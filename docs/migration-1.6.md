@@ -1,8 +1,127 @@
-# Upgrade from 1.5.5 to 1.6.0
+# Upgrading Busbar
 
-For the rule every upgrade follows (formats, the window, what is kept, how to go back), see [Upgrading Busbar](upgrading.md).
+The one page for moving between Busbar versions: the rule every upgrade follows, then one section
+per version step, newest first. Plugin authors have their own part of the 1.6.0 step.
 
-**On an older version? [Upgrade to 1.5.5](upgrade-to-1.5.5.md) first**, and run it once
+## How every upgrade works
+
+### A format is not a release
+
+A config file says what shape it is with one whole number, `config_version`, the first key of
+`config.yaml`. A file without it is format 0: the shape 1.5.x wrote. This release writes format 1.
+
+A format is a number, never a release name. A release that changes no config shape keeps the
+format of the release before it, so 1.6.0 and a later 1.6.x both write `config_version: 1` and
+a file stamped 1 needs nothing from either. Only a release that renames, moves or removes a key,
+changes a type, or changes a default raises the number. A new optional key does not.
+
+### One boot, one write
+
+Any config inside the window (below) reaches this release in one boot. The conversion runs one
+step per format, from the format the file has to the format this release writes. The steps run in
+memory. The boot then makes one write: the finished file, with the new `config_version` as its
+first key. The in-between formats are never written, so a file two formats behind is converted
+to the same bytes it would have reached by stepping through each release in turn.
+
+If the boot stops before the write, the file on disk is still the one you had. If it stops after,
+the next boot finds the new stamp and has nothing to convert.
+
+### What is kept, and how to go back
+
+Before the write, the upgrade keeps your original config beside it, byte for byte:
+
+| The start was | The kept copy is |
+|---|---|
+| unstamped (format 0, 1.5.x) | `config.yaml.1.5.5` |
+| stamped format N | `config.yaml.vN` |
+
+A stamped start is named for its format, not a release, because any release of that format may
+have written it.
+
+There are no down-steps. A newer release never converts a file back. To go back:
+
+1. Stop every process of the newer release.
+2. Restore the kept config copy over `config.yaml`.
+3. Restore the store backup you took before the upgrade. The kept config does not undo a store's
+   own conversion.
+4. Start the older release.
+
+Take the store backup before the first boot of the new release; see
+[backup set and order](operations.md#backup-set-and-order). An older release that finds a newer
+stamp refuses it (see the refusals below), and does not touch the file.
+
+### See the plan first
+
+`busbar --config /path/to/config.yaml --validate` plans the upgrade of an older file and prints the
+change list, one line per change, each starting `migration:`. It writes nothing. It reads files
+only: it opens no store and dials nothing. A plan the upgrade would refuse is refused the same way,
+in the same words, so the run tells you before the real boot does.
+
+```sh
+busbar --config /deployment/config.yaml --validate
+```
+
+Read the change list like this:
+
+- `` `a.b` moved to `c.d`: <why> ``: the value was moved as written to the new place.
+- `` `a.b` removed: <why> ``: the key no longer exists; the reason says what replaced it.
+- `` `a.b`: <what to know> ``: the entry is kept as written and the line says what you must do.
+- A line with no path is a pass that rewrote several places at once; it says what it did.
+
+A line never shows a value, so the list is safe to paste into a ticket.
+
+### The window and the refusals
+
+This release upgrades from format 0 (1.5.5) and every format after it. A config outside that is
+refused before anything is written:
+
+- **UNSUPPORTED**: the format is older than the window's floor. The text names both formats and
+  the releases that wrote them, and gives the route: install the newest release that still reads
+  your file, start it once so it upgrades the config and the store, then install this release.
+  `nothing was written`. A config older than 1.5.5 gets the 1.5.5 route in the words operators
+  already know: upgrade to 1.5.5 first, and back up every store before you do.
+- **NEWER**: the file says `config_version: N` for an N above this release's format. A newer
+  Busbar wrote it. Boot that Busbar, or restore the config it kept beside it.
+
+The window's floor is raised only by a decision at a minor release, and the release notes say so.
+
+### Who converts what
+
+| What | Who converts it | When |
+|---|---|---|
+| The keys core owns in `config.yaml` | core, by the steps above | the one boot that finds an older `config_version` |
+| A section a plugin has taken over (an adopted root) | core moves it, by the plugin's own declaration of where it goes and what its old words mean | inside the same step |
+| A plugin's own settings block | the plugin, when it opens | every load path: the upgrade boot, a later boot, a reload and an admin install |
+| A store's tables and data | the store plugin, when it opens | on every open, before core hands it records |
+| Core's own records (keys, ledger, usage, audit) | core, through the opened store | the upgrade boot, after the config plan and before the config write |
+
+A plugin converts itself even when the engine is not upgraded: install a newer plugin under an
+unchanged Busbar and it converts its own settings on its next open. Core then writes the plugin's
+converted settings back into `config.yaml` through the same writer, and `config_version` does not
+move. A plugin that finds settings newer than it knows refuses that instance and writes nothing.
+
+A section from 1.5.5 that no installed plugin adopts is never dropped. The plan names it, says it
+is kept as written, and says to install the plugin that adopts it. Until you do, the boot refuses
+the section as unknown.
+
+### A stamp never skips a store's own check
+
+`config_version` says only that core's own keys were converted. A stamped config still goes
+through each store's own format check on every open, and through core's record-format check. Do
+not add or edit a stamp to get past a conversion: the store still refuses, and the config is then
+wrong for the keys it did not convert.
+
+### Reach is kept, consent is never invented
+
+Where a newer format denies by default, the upgrade writes the reach you had, explicitly, and
+warns: for example a wildcard where the old release allowed everything. It never widens what a
+key, role or hook could reach. It never writes a plaintext acceptance, a trust grant or a
+private-network allowance you did not hold. Review every `migration:` warning that mentions a
+wildcard after an upgrade, and narrow it on purpose.
+
+## 1.5.5 to 1.6.0
+
+**On an older version? [Upgrade to 1.5.5](#older-releases-to-155) first**, and run it once
 so its own data conversions finish.
 
 1.6.0 uses a new plugin ABI and Store-backed administrative configuration. Configuration
@@ -12,15 +131,15 @@ database schema and data migration during initialization; core does not convert 
 physical schema. Keep the original files and a complete Store backup until you have verified
 the upgrade.
 
-## Before you start
+### Before you start
 
-- Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](upgrade-to-1.5.5.md)), then start
+- Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](#older-releases-to-155)), then start
   1.6.0 on the result. A pre-1.5 config started directly on 1.6.0 is refused with an error that names
   that path.
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
   secret sources, hooks, exports, planes and transports. A native library built for 1.5.5
   cannot be reused. Third-party authors must rebuild against the
-  [1.6.0 SDK](plugin-sdk-migration-1.6.md).
+  [1.6.0 SDK](#plugin-authors-rebuild-against-the-160-sdk).
 - Keep the deployment's signing-key material and secret sources available. Do not generate a
   replacement signing key as an upgrade step. If an identity provider changes principal
   format, follow [principal transition](operations/principal-transition.md).
@@ -36,7 +155,7 @@ the upgrade.
   support that operation: migrate with the directory mounted writable, then restore the
   intended read-only mounting arrangement.
 
-## Upgrade
+### Upgrade
 
 1. Stop **every** 1.5.5 process that can access this deployment's Store or configuration
    directory. Do not run a mixed-version rolling upgrade. Startup probes can detect a live
@@ -86,7 +205,7 @@ write. Fix the reported prerequisite and retry 1.6.0. Do not restart 1.5.5 again
 If a backup or generated catalog already exists with different bytes, preserve it and
 investigate the conflict; do not overwrite it to force the upgrade through.
 
-### Shared datasets with a changing core record format
+#### Shared datasets with a changing core record format
 
 Core record format 2 adds UTC accrual days to new budget measurements. The 1→2 step
 advances the dataset manifest and preserves existing ledger and recovery records byte for
@@ -118,7 +237,7 @@ readers. A configuration stamp and a plugin's physical database migration are se
 These are operator preconditions. A quiet writer list, socket probe or successful build cannot
 prove them.
 
-## Rolling back
+### Rolling back
 
 Stop every 1.6.0 process. Restore the complete pre-upgrade Store backup and configuration
 snapshot together, including the providers catalog, credential files, overlay and old launch
@@ -144,20 +263,21 @@ newer release wrote, and upgrading the node clears it; when every node runs the 
 treat it as tampering.
 
 Fleet cap records are new in 1.6.0: 1.5.5 writes none and reads none. 1.6.0 keeps each unit's
-granted count in the record under the unit's name. A fleet cap record written by a 1.6.0
-pre-release build is not read: its bucket is refused until its window rolls, reported once per
-bucket and window as [BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new
-record. A lifetime (`total`) window never rolls, so a store holding any pre-release fleet cap
-record is refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
+granted count in the record under the unit's name. A fleet cap record that a development build of
+1.6.0 wrote before this release (its first count sits with no unit name) is not read: its bucket is
+refused until its window rolls, reported once per bucket and window as
+[BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new record. A lifetime
+(`total`) window never rolls, so a store holding any fleet cap record from a development build is
+refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
 
-## Configuration and persistence
+### Configuration and persistence
 
-### The old overlay moves into the Store
+#### The old overlay moves into the Store
 
 1.5.5's file overlay held administrative changes. On the upgrade boot, its effective contents
 are folded into `config.yaml`; subsequent administrative changes use the configured Store.
 `config.overlay` is retired; `config.locked` remains the switch for an immutable deployment.
-See [overlay migration](migration-overlay-1.6.md).
+See [overlay migration](#155-deployments-that-used-a-configuration-overlay).
 
 The upgrade selects the old overlay as 1.5.5 did: `config.overlay.file`, otherwise
 `BUSBAR_CONFIG_OVERLAY` when no selector was supplied, otherwise `busbar-overlay.json` beside
@@ -183,7 +303,7 @@ the upgrade; review the report and retained original before accepting the fold.
 from the base configuration alone and leaves the **Store** overlay untouched; boot without it
 to apply the stored configuration again.
 
-### A store-less 1.5.5 configuration gets the Store it ran on
+#### A store-less 1.5.5 configuration gets the Store it ran on
 
 Configuration is literal: a 1.6.0 configuration with no `store:` block has no Store, boots, and
 refuses by name each feature that keeps records past the process (see
@@ -197,7 +317,7 @@ The local `.wal` segments and quarantine files are retired as persistence inputs
 Persistence belongs to the configured Store. Do not use a host journal directory as your
 backup or recovery procedure.
 
-### Environment inputs
+#### Environment inputs
 
 A 1.5.5 launcher still starts. Boot and `--validate` say one `BUSBAR-3029` line for each retired
 variable in the table that is set, before configuration migration or validation, never echoing its
@@ -213,7 +333,7 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
 The data worker count is chosen as in 1.5.5: `BUSBAR_WORKER_THREADS`, then `advanced.worker_threads`
-(1 to 65,535), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
+(1 or more; at most 128 run, as in 1.5.5), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
 and the next source decides. With none of them, 1.6.0 runs one data worker per CPU core the process
 may use (its CPU affinity and container CPU limit).
 
@@ -229,26 +349,29 @@ or `--log <filter>` for one run; a set `RUST_LOG` is named once at start as igno
 upgrade report says the same. `BUSBAR_DATA_DIR` is still
 used for registry data; it does not restore the retired journal.
 
-### A configuration with no `auth:` block
+#### A configuration with no `auth:` block
 
 1.5.5 booted a configuration with no `auth:` block (or an empty one) as an open relay: every
 caller that could reach the listener used the configured provider credentials, with only a
 banner. 1.6.0 never boots an open relay by omission: a configuration written for 1.6.0 with no
 `auth:` block is refused (BUSBAR-8014).
 
-A 1.5.5 configuration is migrated, never refused: the one-time upgrade writes the explicit
-spelling of what 1.5.5 served, `auth: { chain: [anonymous] }` with
+A 1.5.5 configuration is migrated, never refused. 1.5.5 ran an empty data chain as an open relay
+however it was written: no `auth:` block, an `auth:` block with no `chain:` (for example one that
+states only `admin_auth`), a bare `auth.chain:`, or `auth.chain: []`. For each, the one-time
+upgrade writes the explicit spelling of what 1.5.5 served, `auth.chain: [anonymous]` (the rest of
+the `auth:` block is kept as written) with
 `auth.role_bindings.anonymous."*": { allowed_pools: ["*"] }` (every pool, the 1.5.5 reach), and
 reports one BUSBAR-8014 line saying so. The upgraded node still serves callers that present no
 credential. To close it, narrow the binding, or configure a chain
 (`auth: { chain: [keys] }` with virtual keys minted through the admin API).
 
-An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
+In a configuration written for 1.6.0, an empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
 The tools plane refuses to boot behind it.
 
-### Grants and hooks
+#### Grants and hooks
 
 The migrator adds `auth.role_bindings.<provider>."*": { allowed_pools: ["*"] }` for non-key
 providers in `auth.chain` that lack that binding. This explicitly preserves access 1.5.5 admitted
@@ -291,7 +414,7 @@ them. Core keeps them verbatim in the entry's options and hands them, unchanged 
 plane whose schema declares them, which validates the values as 1.5.5 did. The upgrade leaves them
 where they are; a plane that does not declare a key refuses it at boot.
 
-### Recoverable credentials and literal secrets
+#### Recoverable credentials and literal secrets
 
 A Store containing recoverable 1.5.5 credentials, such as SigV4 secret keys, requires a resolved
 `auth.signing_key` before conversion. 1.6.0 seals those credentials under a key derived from
@@ -301,7 +424,7 @@ reference it with `auth.signing_key: { file: /absolute/signing.key }`, then retr
 the key with the deployment's protected backups; replacing it prevents recovery of credentials
 sealed under the previous key.
 
-### Conversion and canonical settings
+#### Conversion and canonical settings
 
 An unstamped configuration selects an explicit conversion boot. Each configured instance must
 return its settled current settings; core validates and combines those answers before writing
@@ -327,7 +450,7 @@ replaced by a reference to it. Only what an instance lifts is externalized: revi
 settings, the new files and their references, and preserve the original secret sources until the
 converted deployment is verified.
 
-### Transport security
+#### Transport security
 
 Outbound connections require verified TLS unless the instance has an explicit, reasoned
 exception. Loopback addresses and Unix sockets do not imply an exception. The upgrader does not
@@ -361,7 +484,7 @@ Add any acceptance of your own after stopping 1.5.5, which does not understand t
 implementation-specific error codes belong to the selected kind's own documentation; do not
 assume a code emitted by one implementation applies to another.
 
-### Listeners without TLS
+#### Listeners without TLS
 
 1.5.5 served the data listener (`listen`) and the admin listener (`admin_listen`) in plaintext
 whenever `tls:` / `admin_tls:` was absent, with no acceptance and no audit. 1.6.0 judges each
@@ -403,7 +526,7 @@ audit row) are in [Configuration: listeners without TLS](configuration.md#listen
 An acceptance never implies admin mTLS: a network-exposed `admin_listen` without
 `admin_tls.client_ca` still refuses unless `admin_require_mtls: false` is set.
 
-## HTTP endpoints and spend refusals
+### HTTP endpoints and spend refusals
 
 Configure clients to call a declared endpoint, including any explicitly configured prefix.
 1.6.0 does not infer an inference endpoint from an arbitrary path suffix or an Anthropic
@@ -436,7 +559,7 @@ policy provides a known wait; a 429 alone does not promise that a short retry wi
 Refusals retain the normal audit and no-upstream-call behavior. This change adds no proprietary
 client fields exposing internal policy identifiers.
 
-## Administrative clients
+### Administrative clients
 
 Paths below are relative to `/api/v1/admin`, unless written in full. Use the running
 `GET /api/v1/admin/openapi.json` and kind discovery to inspect the operations available in your
@@ -500,7 +623,7 @@ instance IDs. Resolve a reported collision and update clients that select by ins
 which `/healthz` showed as `crypto_module`, are the `core/process` instance's `state.crypto`
 (`{backend, module, api, validated_mode, validation}`, `/kinds/core/instances/process`).
 
-### Operator credential
+#### Operator credential
 
 The operator (admin) credential is the SHA-256 of the admin token, on its `identity-providers`
 definition:
@@ -517,7 +640,7 @@ on the definition in 1.6.0 is refused with the same replacement. `admin_auth: []
 boot; delete it and give the operator credential its settings as above (the boot refusal shows how
 to compute the digest, for example `printf %s "$TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1`).
 
-## Usage and rate cards
+### Usage and rate cards
 
 A 1.6.0 rate card entry prices every unit under `units: {<unit>: <rate>}` and has no other key:
 the four 1.5.5 per-token fields are not read, and an entry that still carries one is refused at
@@ -572,7 +695,7 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
 
-## Store data upgrade
+### Store data upgrade
 
 Each Store upgrades a 1.5.5 dataset into the current format on the first 1.6.0 boot and
 preserves its core records. An interrupted upgrade resumes when you start 1.6.0 again. A Store
@@ -582,7 +705,7 @@ backup returns the deployment to 1.5.5 (see [rolling back](#rolling-back)).
 A retired launch variable is either carried into the configuration with the same behavior or
 refused with an explanation; worker count and upstream protocol never change silently.
 
-## Telemetry queries
+### Telemetry queries
 
 The OTLP export implementation prefixes bare span and span-event attribute names with
 `busbar.`: for example `pool` becomes `busbar.pool`, `request_id` becomes `busbar.request_id`,
@@ -595,7 +718,7 @@ for uniqueness), where `<hex>` encodes the original field name's UTF-8 bytes.
 The old top-level `metrics:` configuration was already retired in 1.5.3; use an `export:`
 instance. If it remains in your files, complete the older-version upgrade before this procedure.
 
-### `/metrics` moves to the admin listener
+#### `/metrics` moves to the admin listener
 
 In 1.5.5, `GET /metrics` and `GET /metrics/hooks` were served on the **data** listener (`listen`,
 default `:8080`) once a `module: prometheus` export instance was configured, and a scrape
@@ -616,7 +739,7 @@ configuration for you. Before you upgrade:
 
 See [observability → /metrics](observability.md#metrics).
 
-### Renamed metric families
+#### Renamed metric families
 
 Three 1.5.5 Prometheus families are renamed in 1.6.0. The old names are not emitted, so a
 dashboard, recording rule or alert that selects one returns no data after the upgrade and does not
@@ -631,7 +754,7 @@ report an error. Rewrite the queries:
 Mint labels on key series are unchanged. The family and label tables are in
 [observability](observability.md#metrics-to-watch).
 
-### Log-line changes
+#### Log-line changes
 
 Every 1.5.5 boot and shutdown line is still said, in the same order, with lines 1.6 adds between
 them, except the following, which changed. Update log searches and alerts that match them:
@@ -643,13 +766,13 @@ them, except the following, which changed. Update log searches and alerts that m
 | `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
 | `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
 
-## Retired TLS upgrade flag
+### Retired TLS upgrade flag
 
 `UPGRADE_VERIFY_OFF` is refused in 1.6.0 for every egress class, including operator
 infrastructure. Plugins must use the Need API and its core-held
 `insecure_transport` policy; a plugin flag cannot disable certificate verification.
 
-### Declared upstream registrations
+#### Declared upstream registrations
 
 The core `upstreams:` and `advanced.allow_destinations` keys are removed (a configuration that still carries `advanced.allow_destinations` loads: the key is ignored and one warning line says so). Keep each upstream's `url` or `command`, `tls`, `auth`, `upstream_credentials`, and optional boolean `allow_private` within the registration declared by its plane. Private reach applies to that registration only; it does not bypass metadata, own-listener, or TLS checks. A top-level `upstreams:` key is refused as an unknown field, with guidance to move each entry into the registration that uses it; it is never assigned to a plane by guesswork.
 
@@ -659,7 +782,7 @@ Direct contract plugins must rebuild against the current 1.6 SDK. The retired ho
 callback has been removed; principal scope decisions use the plane `ENTITLE` intent. Admission
 rejects artifacts carrying an earlier common host-table layout fingerprint.
 
-### Removed limits and drain settings
+#### Removed limits and drain settings
 
 `limits.migration_index_bytes`, `limits.migration_value_bytes`,
 `limits.datagram_line_memory_bytes` and `advanced.governance` are not 1.6.0 settings: each is
@@ -667,7 +790,7 @@ refused as an unknown key. Released 1.5.5 configurations do not contain them. Th
 budget is fixed at 20 seconds. `advanced.shutdown.deregister_delay` is not refused: it moved to
 `shutdown.deregister_delay` (see [configuration reading](#configuration-reading)).
 
-## Providers
+### Providers
 
 The `providers:` library keeps its 1.5.5 format. No provider name changes, so keys, ledger rows and usage keep
 their `provider` value. What the first 1.6.0 boot writes from a 1.5.5 configuration:
@@ -689,14 +812,14 @@ A reference to an entry never restates `protocol`: the entry owns it, and a refe
 is refused. One host that speaks two dialects is two entries. The full key table and the examples are in
 [The connection library](configuration.md#the-connection-library-providers).
 
-## Other changes from 1.5.5
+### Other changes from 1.5.5
 
 These changes were recorded as owner rulings or adopted designs. Each is a difference you can
 see after the upgrade. Nothing here is carried back by an alias, a deprecated spelling or a
 compatibility flag: 1.6.0 removes a 1.5.5 surface rather than keeping it beside the new one. The
 [changelog](../CHANGELOG.md) lists the remaining behavior changes release by release.
 
-### Command line
+#### Command line
 
 Core owns the whole command line; no plugin of any kind defines a flag.
 
@@ -706,7 +829,7 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
   `--config-only` replaces `--safe-mode` and `--ignore-overlay`, which are usage errors naming it.
 
-### Listener TLS
+#### Listener TLS
 
 A listener without TLS that is not bound only to loopback refuses boot unless the operator sets an
 explicit, audited acceptance; a loopback listener boots without one, with a warning. The refusal
@@ -727,7 +850,7 @@ naming the address bound at boot: restart busbar to change it. A written `issuer
 cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an `issuer` other than
 `public_url`, or nothing to sign with) refuses boot and the apply, naming the key.
 
-### Authentication, keys and sign-in
+#### Authentication, keys and sign-in
 
 - **The admin token becomes a digest on the first boot.** The first 1.6.0 boot replaces the
   1.5.5 admin token (an `identity-providers.<name>.token:` secret reference) with a one-way
@@ -784,7 +907,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   routes. A route that must ignore a presented credential (for example a push callback that
   carries the remote party's own bearer token) is stated `CALLER_PUBLIC` by its plane: it reads
   no credential and ignores one that is presented. Planes built for 1.6.0 state the class each
-  route needs; see the [1.6.0 SDK](plugin-sdk-migration-1.6.md).
+  route needs; see the [1.6.0 SDK](#plugin-authors-rebuild-against-the-160-sdk).
 - **New: delegated credentials (`POST /auth/delegate`, `DELETE /auth/delegate/{id}`).** Off until
   `auth.policy.delegated_mint.enabled` is set; nothing changes for a 1.5.5 configuration. The
   path `/auth/delegate` and every path under it are core's: no plane or plugin route answers there. See
@@ -792,7 +915,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant;
   `auth.operator_pub` is gone, so stop signing corrections.
 
-### Configuration reading
+#### Configuration reading
 
 - **YAML is read as YAML 1.2.** A NEL character (U+0085) is content, not a line break, and an
   alias bomb is refused even inside a field that is otherwise ignored. 1.5.5 differed on both;
@@ -827,10 +950,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
 - `advanced.worker_threads` still sets the data worker count, as in 1.5.5, read once at start: the
   upgrade carries a 1.5.5 value unchanged (a `0`, which 1.5.5 ignored, is removed with one report
-  line). 1.6.0 refuses a value outside 1 to 65,535, naming the key and the range (1.5.5 ran a larger
-  value as 128). `BUSBAR_WORKER_THREADS` still wins over the key and `TOKIO_WORKER_THREADS` still stands
-  in for an unset key, as in 1.5.5 (a variable above 65,535 runs 65,535; 1.5.5 ran above 128 as
-  128). Without any of them, one data worker runs per CPU core the process may use.
+  line). A count above 128, from the key or either variable, runs 128 as in 1.5.5, and 1.6.0 says
+  so once at start; it is not refused. `BUSBAR_WORKER_THREADS` still wins over the key and
+  `TOKIO_WORKER_THREADS` still stands in for an unset key, as in 1.5.5. Without any of them, one
+  data worker runs per CPU core the process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
@@ -842,7 +965,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   carrying an old key loads and behaves the same: the value is carried to the new home (a new key
   also written wins), one warning line names the move, and the old key is never written back.
 
-### Plane names in integrations
+#### Plane names in integrations
 
 Use **models, tools, agents, streams and decisions** for the five planes. Match plugin diagnostics on the implementation identity as well as the number. For example, the tools catalog contains `BUSBAR-busbar-plane-tools-7108`. Model, tool and agent diagnostic catalogs use the corresponding `busbar-plane-models`, `busbar-plane-tools` and `busbar-plane-agents` prefixes. The streams diagnostic catalog in this build still contains `BUSBAR-busbar-plane-streaming-7110`. Keep that spelling in alert rules for this build.
 
@@ -855,12 +978,12 @@ Use **models, tools, agents, streams and decisions** for the five planes. Match 
 
 A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CREDENTIAL`. Use the served instance name in uppercase, replacing punctuation with underscores. For the `busbar-plane-tools` instance this is `BUSBAR_BUSBAR_PLANE_TOOLS_STDIO_CREDENTIAL`. Keep the protocol words (`mcp`, `a2a`) in connection entries and use the existing wire paths. The models plane still declares `pools:` and grants pools through `allowed_pools`.
 
-### Plugins and diagnostics
+#### Plugins and diagnostics
 
 - **1.5.5 plugins are refused.** Each plugin ABI version is its 1.5.5 value plus one and must
   match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly with an
   explanation, an audit record and a download link; rebuild or install the 1.6.0 release.
-  Third-party authors follow the [SDK migration note](plugin-sdk-migration-1.6.md).
+  Third-party authors follow the [SDK migration note](#plugin-authors-rebuild-against-the-160-sdk).
 - **A plane plugin built before unit sums is refused at load.** A plane image that ledgers
   a class in the unit earlier releases summed by themselves is refused (`describe.usage_class`),
   because core no longer sums anything itself and a limit or budget could not count its usage;
@@ -890,7 +1013,7 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   a warning at every boot and exports nothing (no `/metrics`, no request log). Install the plugin,
   then remove the acceptance; see [`export`](configuration.md#export).
 
-### Hook signal, export stream and export field names
+#### Hook signal, export stream and export field names
 
 1.6.0 names kinds, never a plugin: every hook signal, export stream and export field whose 1.5.5 name carried a plugin word (model, pool, tool, prompt, completion, decision, token, message, finish reason) has a kind-generic name. Stream numbers and field bits do not move; hook signal bits after the removed `request_tool_count` move down by one. A hook's `signals:` list and an export's `streams:` and `fields:` lists take the 1.6.0 names; a 1.5.5 name there is refused. Every 1.5.5 name has exactly one row below (`abi-1.5.5-to-1.6.0.tsv`, checked against the code by `abi_1_5_5_wire_mapping`).
 
@@ -963,7 +1086,7 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | hook-reply | `messages` | `messages` | 0 | unchanged |
 | hook-reply | `tools` | `definitions` | 1 | renamed: rewrite reply key; a reply still carrying the old key is refused, never ignored |
 
-### Requests and callers
+#### Requests and callers
 
 - **A request that repeats a key Busbar decides on is refused.** The models plane answers `400`
   with an audited refusal when the top-level JSON repeats `model`, `stream`, `max_tokens` or
@@ -999,7 +1122,820 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   deployment from a browser is refused until you list its origin, e.g.
   `allowed_origins: ["http://localhost:6274"]`. Agents send no `Origin` and are unaffected.
 
-### Support policy
+#### Support policy
 
 Each `x.y` line receives security fixes until the later of 12 months after `x.y.0` or 6 months
 after the next `x.y.0`. 1.5.5 is the only supported source for this upgrade.
+
+### 1.5.5 deployments that used a configuration overlay
+
+1.6.0 has no `--migrate-config` and no `--migrate-overlay`. The first boot of a 1.5.5
+`config.yaml` migrates it in place. Follow the stop, backup and artifact prerequisites in the
+[upgrade guide](#upgrade), including the additional full-stop requirements for
+[shared core record-format changes](#shared-datasets-with-a-changing-core-record-format).
+
+```sh
+busbar --config /deployment/config.yaml
+```
+
+Keep the old secret sources and working directory available. Mount the configuration directory
+writable for migration's file replacements and sibling backups; a single-file mount does not
+support those replacements. Keep `BUSBAR_PROVIDERS`, if used by 1.5.5, through this first boot
+so migration captures the same catalog; do not pass `--providers` on an unstamped boot.
+`--validate` plans this conversion in memory and prints its report as `migration:` lines, but
+writes nothing. A later startup refusal can follow Store changes
+or created secret/catalog files, so it does not prove that returning to 1.5.5 is safe.
+
+#### Selection and folding
+
+The upgrader selects `config.overlay.file`, otherwise a nonempty `BUSBAR_CONFIG_OVERLAY` when
+the selector is absent or null, otherwise `busbar-overlay.json` beside the config. Relative
+`config.overlay.file` paths resolve beside the config; an environment-selected relative path uses the working
+directory. A locked configuration has no overlay. A file 1.5.5 could not write was not read
+by that version and is not folded. Review the report naming the selected absolute path and
+whether it was folded, absent or not writable; investigate an unexpected absence.
+
+For a mutable config, `config.overlay: false`, `true` or `{file: null}` refuses with guidance
+rather than selecting the default file; 1.5.5 refused those forms too. A locked config skips
+overlay selection. Values containing a literal `${` refuse folding because moving them into
+interpolated YAML would change their meaning; preserve the original and resolve the named value
+deliberately. Migration does not guess a replacement value.
+
+Recognized settings, definitions and removals are folded with their old semantics. Conflicting
+definitions, invalid recognized shapes and unsupported default-hook ordering refuse instead
+of guessing. Unknown top-level keys in an otherwise valid overlay are dropped and reported
+by name, as 1.5.5 ignored them. This rule does not permit unknown current configuration or
+plugin settings. Old plugin rollback pins are also dropped and reported: their 1.5.x artifacts
+cannot load on the new ABI.
+
+Invalid JSON, duplicate JSON keys, unsupported versions, an oversized file (over 64 MiB) or
+an unreadable selected file refuses migration. Resolve the refusal or deliberately preserve
+and move aside the unwanted file before retrying. Do not use `--config-only` to bypass
+settings that still need folding; it refuses an upgrade with such an overlay.
+
+#### Handoff and recovery
+
+The plan checks existing config and overlay backup conflicts before opening instances. The
+final write checks them again under its directory lock, so a new conflict or a later failure
+can still happen after Store conversion. Preserve the Store snapshot and every recovery file;
+an unchanged `config.yaml` is not evidence that no other write occurred.
+
+After instance conversion, core-record processing and successful write-back, the accepted
+configuration carries `config_version: 1` and the process re-executes onto it. The original
+configuration remains at `<config>.1.5.5`. A matching stamp skips the one-shot file migration;
+a newer unsupported stamp refuses startup. Do not add a stamp to bypass conversion: it does
+not establish that the Store has the current format.
+
+The original overlay bytes remain at `<overlay>.1.5.5`; its old path is guarded by a directory
+containing `busbar-1.6-folded`. Keep that guard while an old executable could still launch.
+An interrupted fold can leave `<overlay>.busbar-folding`. If both an ordinary overlay file and
+a folding copy exist, stop all writers and reconcile the snapshots; do not delete one to
+force progress. Preserve recovery files until the deployment and any rollback are verified.
+
+A stamped boot reads current YAML and the Store overlay, never the old file or its selector.
+`--safe-mode` and `--ignore-overlay` are removed (usage errors naming `--config-only`). After migration, `--config-only` reads the base configuration
+alone and leaves the Store overlay intact; omit it to apply the stored configuration again.
+
+Preserve the existing signing-key reference and material, revocations, expiry, limits and
+accounting in the original Store. Released 1.5.5 had one effective rate card rather than dated
+card history; retain that card, including its overlay values, as the opening current card.
+Identity transitions needing trusted historical IDs remain explicit cold maintenance; a
+mutable username cannot establish a stable numeric identity.
+
+Verify `GET /readyz`, administrative access, supported traffic and Store recovery before
+accepting the upgrade. For rollback, stop the new cohort and restore the complete Store and
+configuration snapshot together, including the old overlay path. Restoring only the YAML
+backup does not undo Store changes. See [rolling back](#rolling-back).
+
+### Plugin authors: rebuild against the 1.6.0 SDK
+
+A 1.5.5 plugin does not load in 1.6.0: rebuild it against the 1.6.0 SDK, `busbar-plugin-abi`. Linked
+and dropped-in plugins use the same interface. An image whose versions do not agree with the engine
+is refused at admission, before its library is loaded or the plugin opens.
+
+Operators keep the normal startup migration path. Rebuilding a plugin is an author task; it
+does not introduce a separate operator migration tool.
+
+#### Contract versions
+
+Each contract has a version `first.second`: the core contract and each of the seven kind contracts
+has its own (`busbar_plugin_abi::versions`). The first number moves when something existing is
+changed or removed; the second when something is added. In 1.6.0:
+
+| Contract | Kind code | First number |
+|---|---|---|
+| core | | 2 |
+| store | 1 | 3 |
+| secret | 2 | 2 |
+| auth | 3 | 3 |
+| hook | 4 | 2 |
+| export | 5 | 3 |
+| plane | 6 | 1 |
+| transport | 7 | 1 |
+
+The loader reads the image's stamp and admits it only when, for core and then its kind, the first
+number equals the engine's, the second is not above the engine's, and the fingerprint is exactly
+that version's (`crates/plugin-loader/src/admit.rs`). Use the SDK constants rather than copying
+numbers. The new 1.6.0 interface items are listed in
+[plugin interface 1.6 growth](plugin-interface-1.6-growth.md).
+
+Auth: the `Auth` trait gained the optional `frame` method (`M_FRAME`, slot 5). Its SDK default answers
+unsupported, so an auth image without a `STYLE_FRAME` style needs no code change; it only re-packs against
+the new auth fingerprint. A `STYLE_FRAME` style also states `STYLE_PER_REQUEST`, answers `CHAIN_SEED` from
+`outbound`, and implements `frame` (FR_OUT and FR_CHAIN_NEXT).
+The trait also keeps `verify_io` (`M_VERIFY_IO`, slot 6): the verify an image declares instead of `verify`
+when its check needs I/O. It receives the request as records (Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, one
+PAIR per header, Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED after an ISSUED_WANTED lookup, then FACT(F_NOW_S)) and
+answers as `verify` does.
+
+#### One header, one symbol
+
+A plugin's only busbar dependency is `busbar-plugin-abi`; its one busbar dev-dependency is the test
+host, `busbar-plugin-test`. It cannot depend on another plugin, the loader, the kernel or a core
+adapter.
+
+The complete glue for a plugin is:
+
+- the kind trait (`busbar_plugin_abi::{Store, Secret, Auth, Hook, Export, Plane, Transport}`) and
+  `busbar_plugin_abi::plugin::Open`, implemented by the plugin's type;
+- `busbar_plugin_abi::plugin!(<Kind>, <Type>)` in the logic crate, which emits the stamp, the kind
+  table and `pub static PLUGIN`. Optional arms, in this order: `engine_min`, `engine_max`,
+  `out_of_process`, `former_names`, `name`;
+- `busbar_plugin_abi::export!(<logic crate>::PLUGIN)` in the dropped-in `cdylib` crate only, which
+  emits the one exported symbol, `busbar_plugin`.
+
+A linked build registers `&<logic crate>::PLUGIN` with the loader and exports no symbol. The usual
+layout is a logic rlib that forbids `unsafe` and exports nothing, beside a thin `cdylib` crate whose
+only line of glue is `export!`; it also forbids `unsafe`, because the macro carries the one
+`#[unsafe(no_mangle)]` token.
+
+Build with `panic = "unwind"` (the default). The SDK's entry shims catch a panic and report it as a
+fault rather than unwinding across the boundary.
+
+#### Kind-bound access
+
+The host issues caller identity. Plugins cannot construct its namespace or incarnation authority or
+mint a kernel seal. Host calls check the bound kind, lifecycle phase and instance before they run;
+C and raw ABI callers meet the same checks. Revoked or stale handles do not regain authority on
+reopen.
+
+#### Preserve custody and domain ownership
+
+Secret-bearing buffers use the SDK's wiping storage (`busbar_plugin_abi::secure`). Return opaque held
+values and release readable material as soon as the operation permits. Do not duplicate readable
+token storage or turn secrets into ordinary request headers when the host's credential mechanism
+applies.
+
+A store implements native persistence primitives, not accounting, credential revocation or plane
+rules. Core prepares operations and owns replay, arithmetic and domain relationships. Plugins do
+not know which other plugin consumes their output. Automatic migration coordination belongs to
+core's migration path; a store supplies its native inspection and bootstrap adapter.
+
+#### Hook signal, export stream and export field names (plugin authors)
+
+A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and field bits do not move: `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` is `STREAM_REQUEST_CONTENT` (7), `STREAM_COMPLETIONS` is `STREAM_RESPONSE_CONTENT` (8). Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field. A hook that answers with a `rewrite` reply names its injected definitions array `definitions`, not `tools`: the reply may carry only `messages` and `definitions`, and a 1.5.5 image that still writes `tools` (even `"tools": []`) has its whole rewrite refused, so the hook's failure policy applies. Rebuild such a hook before upgrading.
+
+The full 1.5.5 to 1.6.0 name table is [Hook signal, export stream and export field names](#hook-signal-export-stream-and-export-field-names) above: every 1.5.5 name has exactly one row there.
+
+#### Build and test
+
+Pin `busbar-plugin-abi` and `busbar-plugin-test` to one immutable engine revision, and record it in
+`.busbar-ref`. Keep manifests and lockfiles coherent with that revision. Do not use sibling checkout
+overrides in committed plugin manifests.
+
+`busbar-plugin-test` runs one suite per kind against the plugin's own static and against its built
+`cdylib` through real admission. Build the cdylib first and supply its path in
+`BUSBAR_PLUGIN_CDYLIB`; a missing library is a failure, not a skipped test.
+
+These boundaries prevent accidental architectural coupling and enforce runtime authority at the
+ABI. Native plugins remain trusted native code; this is not a sandbox for intentionally hostile
+machine code.
+
+## Older releases to 1.5.5
+
+For anyone on 1.3, 1.4 or 1.5.0 to 1.5.4 (1.2.x configs convert too).
+
+The upgrade path is: any older version → 1.5.5 → 1.6.0. 1.6.0 converts only 1.5.5 data and
+config. Going through 1.5.5 means every upgrade runs on proven code.
+
+**Everything on this page describes the 1.5.5 binary, not 1.6.0.** Several things below do not exist
+in 1.6.0: `busbar --migrate-config` is gone; each retired launch environment variable is reported at boot (BUSBAR-3029), and
+only `BUSBAR_PROVIDERS` and the two upstream HTTP flags are still read as 1.5.5 read them; `config:` accepts only `locked` (the `config.overlay` block is refused); and a
+provider `api_key` that does not resolve refuses startup. The [1.6.0 guide](#155-to-160) is
+authoritative for 1.6.0.
+
+**Which page do I need?** On 1.5.5: [Upgrade from 1.5.5 to 1.6.0](#155-to-160). On anything
+older: this page first, run 1.5.5 once so it converts your data, then the 1.6.0 page.
+
+---
+
+### Upgrade to 1.5.5
+
+1. **Install 1.5.5.** Durable stores are signed plugins: install the 1.5.5 build of each one you use.
+2. **Convert the config** with the 1.5.5 binary:
+
+   ```sh
+   busbar --migrate-config old.yaml > config.yaml
+   ```
+
+   It prints the new YAML on stdout and a TODO/WARNING summary on stderr, and takes a config from
+   1.2.x onward all the way to the 1.5.5 shape. Review every line, especially each
+   `allowed_pools: []`, whose meaning flipped from *all pools* to *none* in 1.5.0. An unconverted
+   config refuses to start with a message naming what to write instead.
+3. **Do the steps for the version you are leaving:**
+   - **1.4.x or older:** every virtual key stops working; re-mint keys after starting
+     ([static token auth](#1-static-token-auth-authclient_tokens--busbar_client_token--signed-minted-keys)).
+     A durable store is dropped and recreated on first open, so usage history resets.
+   - **1.5.0:** set `auth.signing_key` explicitly ([1.5.0 to 1.5.1](#from-150-151)).
+   - **1.5.2 or older:** a CI job that runs `busbar --validate` needs the secret references it
+     names ([`--validate` resolves secrets](#153-behavior-change-busbar---validate-resolves-secret-references)).
+   - **Read-only config directory (1.5.2 or older):** choose an overlay path or `config.locked: true`
+     ([read-only config](#upgrade-action-for-read-only-config-deployments)).
+4. **Validate and start.** `busbar --validate`, then start 1.5.5 and let it run once, so it
+   converts your store. If Busbar starts, the upgrade is complete; there are no silent fallbacks.
+
+The sections below list every change by release.
+
+---
+
+### From 1.2.x: routing, hooks and auth (1.3)
+
+1.3 moved routing and hooks into one per-pool `hooks:` list and replaced `auth.mode`.
+`busbar --migrate-config` in 1.5.5 rewrites all of these; the 1.5.5 shape is shown.
+
+| 1.2.x | 1.5.5 |
+|---|---|
+| pool `route: <weighted\|cheapest\|fastest\|least_busy\|usage>` | pool `hooks: [<same>]` (`weighted` is the default; just delete `route: weighted`) |
+| `route: socket\|webhook` with a `policy:` block | a `kind: hook` plugin in the top-level `hooks:` map, named in the pool's `hooks:` list ([hooks](#2-hooks-the-top-level-hooks-registry--built-in-socketwebhook-transports--kind-hook-plugins)) |
+| `policy.send_prompt: true` | hook `prompt: ro` (or `rw` to allow a rewrite) |
+| `policy.send_user: true` | hook `user: ro` |
+| `route: script` (embedded Rhai) | removed; write a `kind: hook` plugin |
+| `auth.mode: token` | `auth.chain: [keys]` with minted keys ([static token auth](#1-static-token-auth-authclient_tokens--busbar_client_token--signed-minted-keys)) |
+| `auth.mode: none` | `auth.chain: []` |
+| `auth.mode: passthrough` | `auth.chain: []` and `pools.upstream_credentials: passthrough` |
+
+A pool may name several gates; they run together, any reject wins and restrictions intersect.
+
+---
+
+### From 1.4.x (1.5.0)
+
+1.5.0 redesigned config, identity and cost.
+
+#### 1. Static token auth: `auth.client_tokens` / `BUSBAR_CLIENT_TOKEN` → signed minted keys
+
+The static-token allowlist is **removed**. The `tokens` / `static-tokens` module and
+`auth.client_tokens` no longer authenticate anyone. Data-plane auth is now the built-in `keys`
+module (Busbar-signed, expiring virtual keys minted over the Admin API) plus any `kind: auth` IdP
+plugins.
+
+**Before (1.4.x):**
+
+<!-- config-check: historical -->
+```yaml
+auth:
+  chain: [tokens]
+  client_tokens: [ "${BUSBAR_CLIENT_TOKEN}" ]
+```
+
+**After (1.5.3):** the operator credential is a NAMED identity-provider definition, referenced by
+bare name. (1.5.0 wrote it inline in `admin_auth:`; 1.5.3 retired the inline form. See
+[the 1.5.3 config grammar lock](#the-153-config-grammar-lock) below.)
+
+```yaml
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+
+auth:
+  chain: [keys]                                    # the built-in signed-key verifier
+  admin_auth: [admin-tokens]                       # a bare PROVIDER NAME
+```
+
+Mint a key with `POST /api/v1/admin/keys` (the signed token is returned once) and roll the new
+tokens out to callers; the old `BUSBAR_CLIENT_TOKEN` secrets are dead. The operator credential that
+guards the Admin API is the built-in `admin-tokens` module, whose `token` is a secret reference
+(`BUSBAR_ADMIN_TOKEN` by convention). See [admin-api.md](admin-api.md) for minting.
+
+---
+
+#### 2. Hooks: the top-level `hooks:` registry + built-in `socket`/`webhook` transports → `kind: hook` plugins
+
+The 1.4.x `hooks:` REGISTRY block is **gone**, and the built-in `socket`/`webhook` hook transports
+are retired. A hook is now a signed `kind: hook` plugin and requires `plugins.enabled: true`. For the
+HTTP-sidecar case (out-of-process forwarding), use the first-party `busbar-hook-webrequest` plugin.
+
+**Before (1.4.x):** a registry entry carrying a built-in transport.
+
+<!-- config-check: historical -->
+```yaml
+hooks:
+  pii-guard:
+    kind: gate
+    webhook: https://sidecar.internal/pii
+    prompt: ro
+pools:
+  smart:
+    hooks: [pii-guard]
+```
+
+**After (1.5.3):** the top-level `hooks:` key is back, but as a **named-DEFINITION map** whose
+entries name a `module:` (never a `socket:`/`webhook:` transport) and are referenced by bare name.
+(1.5.0 briefly used an INLINE plugin ref in the pool list instead; 1.5.3 retired inline instances, so
+write the definition map. Busbar tells the two top-level `hooks:` shapes apart by shape, not by
+presence: a legacy registry entry still loud-fails at boot.)
+
+```yaml
+plugins: { enabled: true, dir: /etc/busbar/plugins }
+
+hooks:
+  pii-guard:
+    module: webrequest
+    settings: { url: "https://sidecar.internal/pii" }
+    kind: gate
+    prompt: ro
+
+pools:
+  smart:
+    hooks: [pii-guard]                             # a bare NAME, exactly as in 1.4.x
+```
+
+The `global:` / `default:` flags on a hook are gone. The two bare-name lists (the reserved all-pools
+`pools.hooks:` and a pool's own `hooks:`) subsume them. See [hooks.md](hooks.md) and
+[plugins.md](plugins.md).
+
+---
+
+#### 3. Governance: the `governance:` block → `groups:`, `rate_card`, `per_request_fee`, `store`
+
+The `governance:` block dissolved; its contents moved to owning top-level keys:
+
+| 1.4.x | 1.5.0 |
+|---|---|
+| `governance.budget_groups` | `groups:` (the generic limit tree, described below) |
+| `governance.rate_card` | top-level `rate_card:` |
+| `governance.price_per_request_cents` | top-level `per_request_fee:` |
+| `governance.price_per_1k_tokens_cents` / member `cost_per_mtok` | `rate_card:` is the only cost source (the first-boot migration synthesizes card entries) |
+| `governance.store` / `governance.db_path` | `store: { module, settings }` |
+| `governance.admin_token` | the `admin-tokens` module's `token` secret reference |
+| `governance.rate_sweep_interval` / `usage_flush_interval_ms` | `advanced:` |
+| `governance.enabled` / `governance.budget_on_store_error` | removed (governance is always-on; admission never touches the store) |
+
+Governance has no on/off switch in 1.5.0: it is inert until keys exist. Spend is derived from a
+token ledger × the `rate_card` at read time; nothing dollar-shaped is stored.
+
+#### 1.5.2: the admin token no longer gates the data plane
+
+Data-plane admission is now decided **solely** by the shape of `auth.chain` (see
+[configuration.md](configuration.md#auth) → "Three orthogonal axes"). The operator admin token
+(`auth.admin_auth`) gates only `/api/v1/admin/*`. Two behavior changes fall out:
+
+- **`chain: []` + an admin token** now means **open (anonymous) relay + protected admin API**, the
+  previously-inexpressible "admin-managed box, anonymous inference" posture. Before 1.5.2, setting an
+  admin token silently forced a virtual key onto **every** data-plane request, overriding the empty
+  chain. Deployments that set an admin token but named **no** data-plane chain change from
+  "vkey-required" to "open relay". Add `keys` to `auth.chain` if you intended the data plane to
+  require a virtual key.
+- **`chain: [keys]` with no usable admin mint path is now a boot error** (previously it booted as a
+  silent open relay that admitted anonymously). Provide a mint path: an `admin_auth` `admin-tokens`
+  entry with a `token:`, an admin module granting `mint`/`full`, or (dev only) an explicit open
+  `admin_auth: []`.
+
+The idle-RAM property is preserved: with no `keys` in the chain and no minted keys, the store stays
+idle. A durable store that still holds keys while `auth.chain` does not name `keys` now logs the
+inert-keys advisory (recomputed from the chain shape, not the admin token).
+
+---
+
+#### 4. Per-key limits → the `groups:` limit tree
+
+The per-key cap fields are **removed** from mint, `PATCH`, the store schema, and key metadata:
+`rpm_limit`, `tpm_limit`, `max_budget_cents`, `budget_period`. A **key is pure auth**; every limit
+lives on the `group` the key is bound to.
+
+```yaml
+# 1.5.0: limits live on a group, keys bind to it
+groups:
+  search-team:
+    limits:
+      - { requests: 300, per: minute }
+      - { tokens: 500000, per: minute }
+      - { budget: 20000, per: month }
+```
+
+A group is `{ parent?, enabled, limits: [...], child_default? }`, forming an acyclic chain;
+admission walks the chain up through `parent` and ANDs every limit. A budget derives at check time
+from the token ledger × the current `rate_card` + the flat `per_request_fee`. Mint a key with
+`group: search-team` to enforce these. See
+[Configuration → `groups`](configuration.md#groups).
+
+---
+
+#### 5. Store: durable backends are signed plugins; `memory` is the compiled-in one
+
+In 1.5.x the store defaulted to `memory`, the compiled-in **ephemeral** RAM store (keys, usage, audit
+reset on restart). Every durable backend (`sqlite` / `postgres` / `valkey`) is a signed plugin
+tarball loaded through `plugins`, so it requires `plugins.enabled: true` and the tarball in
+`plugins.dir`.
+
+```yaml
+# 1.5.0
+plugins: { enabled: true, dir: /etc/busbar/plugins }
+store:
+  module: postgres                                 # or sqlite / valkey, or memory
+  settings: { url: "postgres://user:pass@host/busbar" }
+```
+
+> **Renamed in 1.5.3 (the only place these words still appear):** the first-party Redis-protocol store plugin is now **Valkey**. `store.module: redis` → `valkey`, artifact `busbar-store-redis-*.tar.gz` → `busbar-store-valkey-<ver>-<target>.tar.gz`, manifest name `busbar-store-redis` → `busbar-store-valkey`. the first-boot migration rewrites the module for you and boot loud-fails on the old spelling; install the renamed tarball, and leave your `settings.url` alone (`redis://` / `rediss://` is the driver's URL scheme, not a Busbar name). Any `plugins.min_versions` / pinned version floor keyed by the OLD name no longer applies. Re-pin it under the new name if you rely on it.
+
+See [Configuration → `store`](configuration.md#store) and [plugins.md](plugins.md).
+
+---
+
+#### 6. TLS: `cert_file` / `key_file` / `client_ca_file` → secret references
+
+The plaintext path keys are gone. Each TLS field (`cert`, `key`, `client_ca`) is now a **secret
+reference**, taking `{ file: /path }`, `{ env: VAR }`, or `{ module: <secret-plugin>, settings:
+{...} }`. The same shape applies to `admin_tls`.
+
+**Before (1.4.x):**
+
+```yaml
+tls:
+  cert_file: /etc/busbar/tls/fullchain.pem
+  key_file:  /etc/busbar/tls/privkey.pem
+  client_ca_file: /etc/busbar/tls/ca.pem
+```
+
+**After (1.5.0, unchanged in 1.5.3):**
+
+```yaml
+tls:
+  cert: { file: /etc/busbar/tls/fullchain.pem }
+  key:  { file: /etc/busbar/tls/privkey.pem }
+  client_ca: { file: /etc/busbar/tls/ca.pem }
+```
+
+See [Configuration → `tls`](configuration.md#tls) and [Inbound TLS and mutual TLS](tls.md).
+
+---
+
+#### 7. Provider credentials: `api_key_env:` → `api_key: { env: VAR }`
+
+Every secret in config is now a reference; there are no `*_env` suffix fields. A provider's
+credential moves from `api_key_env` to a secret reference under `api_key`.
+
+**Before (1.4.x):**
+
+<!-- config-check: historical -->
+```yaml
+providers:
+  openai:
+    api_key_env: OPENAI_KEY
+```
+
+**After (1.5.0, unchanged in 1.5.3):**
+
+```yaml
+providers:
+  openai:
+    api_key: { env: OPENAI_KEY }                   # or { file: /path } / { module: <secret-plugin> }
+```
+
+The same conversion applies to `auth.signing_key` and the admin token. See
+[Configuration → `providers`](configuration.md#providers).
+
+---
+
+#### 8. Retired config aliases
+
+Along with the above, these one-name-each renames are enforced (unknown keys fail boot):
+
+| 1.4.x alias | 1.5.0 canonical |
+|---|---|
+| `auth.mode` | `auth.chain` / `pools.upstream_credentials` (1.5.3) |
+| member `target` | member `model` |
+| `window_s` | `window_secs` |
+| `n` (breaker) | `consecutive_n` |
+| `deadline_secs` | `timeout_secs` |
+| `cap` (failover) | `max_hops` |
+| `otlp_endpoint` | an `export:` instance with `module: otlp` (1.5.3) |
+
+---
+
+---
+
+### From 1.5.0 (1.5.1)
+
+1.5.1 is a small, targeted breaking change on top of 1.5.0: **busbar no longer auto-generates a
+signing key at boot.**
+
+#### What changed, and why
+
+In 1.5.0, if `auth.signing_key` was absent, busbar generated an ed25519 secret on first boot and
+wrote it to `busbar-signing.key` (mode `0600`) beside the config file. That write-on-first-boot
+behavior boot-loops any deployment where the config directory is a read-only mount (the common case
+for config delivered via a container image, a ConfigMap, or a read-only bind mount): busbar fails
+the write, exits, and, because nothing was persisted, tries to generate and write the key again on
+the very next boot, forever, with a Permission-denied error that doesn't obviously point at the
+signing key as the cause.
+
+1.5.1 removes the auto-generation entirely. `auth.signing_key` is now a plain secret **reference**
+like any other (`{ env: VAR }` / `{ file: /path }`). Busbar only ever resolves it, never creates it.
+
+#### Do you need to do anything?
+
+Only if your deployment verifies busbar-signed keys, i.e. `auth.chain` names the built-in `keys`
+module. If it does, and `auth.signing_key` was relying on the old auto-generated
+`busbar-signing.key`, you must now generate and provide the key explicitly. `config_validate` fails
+closed at `--validate`/boot with an actionable error if `keys` is in the chain and
+`auth.signing_key` is unset.
+
+If `auth.chain` never names `keys` (no signed-token verification), nothing changes for you.
+
+#### Migration steps
+
+1. Generate a key. `--generate-signing-key` has zero side effects: it mints a fresh ed25519 secret
+   from the OS RNG and prints it; it does not write any file or touch your config.
+
+   ```sh
+   busbar --generate-signing-key > /run/secrets/busbar-signing.key
+   ```
+
+   (The 64-hex-char secret goes to stdout only, so it's safe to redirect straight to a file; guidance
+   goes to stderr and never contains the secret.)
+
+2. Point `auth.signing_key` at it:
+
+   Before (1.5.0, implicit; no `auth.signing_key` set, so busbar generated one on first boot):
+
+   ```yaml
+   auth:
+     chain: [keys]
+   ```
+
+   After (1.5.1 and later, explicit):
+
+   ```yaml
+   auth:
+     chain: [keys]
+     signing_key: { file: /run/secrets/busbar-signing.key }   # or { env: BUSBAR_SIGNING_KEY }
+   ```
+
+3. If you already have an existing `busbar-signing.key` file that busbar auto-generated under
+   1.5.0, you can keep using it. Copy or mount its bytes to wherever you now point
+   `auth.signing_key`, so upgrading doesn't invalidate outstanding minted keys. There's nothing
+   special about a freshly-generated key versus the old auto-generated one; both are just 32
+   raw bytes (or 64 hex chars) of ed25519 secret material.
+
+#### Fleet note
+
+`auth.signing_key` is a **shared secret**: every node that verifies busbar-signed keys must resolve
+the exact same bytes, or nodes will reject each other's tokens. Generate the key **once**, then
+distribute that same value to every node in the fleet (a shared secrets file, the same env var
+sourced from a central vault, etc.). Do not run `busbar --generate-signing-key` separately on each
+node. Rotating the key revokes every outstanding key fleet-wide, since every node stops being able to
+verify tokens signed with the old secret.
+
+---
+
+### From 1.5.2 or older (1.5.3)
+
+1.5.3 is the **break-once config-stability release**. Two independent changes ship in it: a
+**grammar lock** (breaking, mechanical, migrated for you) and a **config consolidation** (soft,
+env-var deprecations). After 1.5.3 the config grammar is frozen and additive-only for the rest of 1.5.x.
+
+#### The 1.5.3 config grammar lock
+
+One pattern replaces several ad-hoc ones: **every plugin-instance kind is a top-level NAMED
+DEFINITION map (`name → {module, settings, …}`) and is REFERENCED BY BARE NAME everywhere else.**
+Define once, reference many; the name is the instance, `module:` is which plugin backs it. Built-ins
+(`keys`, `admin-tokens`, `cheapest`) are referenced bare and need a definition entry only when they
+carry config.
+
+Every change below is detected at boot: an un-migrated config **refuses to start**, naming the
+retired key AND its new home. the first-boot migration rewrites all of them.
+
+| Retired in 1.5.2 and earlier | 1.5.3 |
+|---|---|
+| top-level `global_hooks:` (a list of inline hook instances) | the top-level `hooks:` DEFINITION map + the reserved all-pools `pools.hooks: [names]` attach list |
+| an inline hook instance in any `hooks:` list | a `hooks:` definition entry, referenced by bare name |
+| an inline identity provider under `auth.chain:` / `auth.admin_auth:` | an `identity-providers:` definition entry, referenced by bare name |
+| `auth.methods:` | the matching `identity-providers:` definition (`settings:` + `browser_login:` are per-provider) |
+| `auth.modules:` | the top-level `identity-providers:` map |
+| `auth.upstream_credentials:` | `pools.upstream_credentials:` (the all-pools default) + a per-pool override |
+| the whole `observability:` block, incl. `otlp_url` / `otlp_endpoint` | an `export:` instance with `module: otlp` and `settings.url` |
+| `observability.request_log_webhook_url`, `max_inflight_webhook_deliveries`, `webhook_delivery_timeout_secs` | an `export:` instance with `module: request-log-webhook` and `settings.url`, `settings.max_inflight_deliveries`, `settings.delivery_timeout_secs` |
+| `observability.emit_server_timing` | `advanced.response_headers.server_timing` |
+| the top-level `metrics:` block (`buffer_seconds`, `key_gauge_limit`) | an `export:` instance with `module: prometheus`, the same names under `settings` |
+| a type-keyed `export:` block (`export.prometheus: { settings: … }`) | a named instance (`export.metrics: { module: prometheus, settings: … }`) |
+| the `generic-webhook` exporter | `request-log-webhook` |
+| `admin_insecure: true` | `admin_require_mtls: false`. **INVERTED**, so the safe posture is what an omitted key gives you |
+| a tap's single-valued `at: route` / `attempt` / `completion` | a hook's `phase:` **LIST**: `candidate` / `routing` / `response` (plus `request`) |
+
+`observability.otlp_url: null` was how the shipped example spelled "tracing off". Drop it rather than creating an `otlp` instance without a URL: `settings.url` is required.
+
+**Before (1.5.2):**
+
+<!-- config-check: historical -->
+```yaml
+admin_insecure: true
+
+global_hooks:
+  - { module: busbar-audit-hook, kind: tap, at: completion }
+
+auth:
+  chain: [keys]
+  upstream_credentials: own
+  admin_auth:
+    - admin-tokens: { token: { env: BUSBAR_ADMIN_TOKEN } }
+  methods:
+    oidc: { issuer: "https://idp.example.com/", audience: "busbar" }
+
+observability:
+  otlp_url: "http://localhost:4318/v1/traces"
+  request_log_webhook_url: "https://logs.example.com/busbar"
+
+metrics:
+  buffer_seconds: 60
+
+pools:
+  smart:
+    hooks:
+      - { module: busbar-pii-hook, kind: gate, prompt: ro, on_error: reject }
+    members: [ { model: claude-sonnet-4-5 } ]
+```
+
+**After (1.5.3):**
+
+```yaml
+admin_require_mtls: false          # INVERTED; omit it entirely to keep the safe default
+
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+  oidc:
+    module: oidc
+    settings: { issuer: "https://idp.example.com/", audience: "busbar" }
+    #                              # per-provider admin ceiling, on the DEFINITION:
+    #                              # OMIT max_admin_scope for the most restrictive default
+    #                              # (read-only). The only accepted values are `read-only`
+    #                              # and `full`.
+
+hooks:                             # define once…
+  audit: { module: busbar-audit-hook, kind: tap, phase: [response] }
+  pii:   { module: busbar-pii-hook,  kind: gate, prompt: ro, on_error: reject }
+
+export:                            # …a NAMED map: several instances of one module are fine
+  metrics: { module: prometheus,          settings: { buffer_seconds: 60 } }
+  traces:  { module: otlp,                settings: { url: "http://localhost:4318/v1/traces" } }
+  req-log: { module: request-log-webhook, settings: { url: "https://logs.example.com/busbar" } }
+
+auth:
+  chain: [keys, oidc]              # bare provider NAMES
+  admin_auth: [admin-tokens]
+
+pools:
+  hooks: [audit]                   # reserved all-pools attach (LIST → additive)
+  upstream_credentials: own        # reserved all-pools default (SCALAR → override)
+  smart:
+    hooks: [pii]                   # …reference many, by bare name
+    members: [ { model: claude-sonnet-4-5 } ]
+```
+
+**The two combine rules**, which govern every inherited setting: **LISTS are ADDITIVE**. A pool
+fires `pools.hooks` ∪ its own `hooks:`, deduped by name, so a hook named in both fires exactly ONCE
+at its first position. **SCALARS OVERRIDE**. A pool's own `upstream_credentials:` replaces the
+all-pools default outright. `hooks` and `upstream_credentials` are therefore RESERVED names at the
+`pools:` level: a pool may not be called either.
+
+**One deliberate exemption:** `secrets:` stays keyed BY MODULE, not by instance name. It configures a
+secret plugin's `open()`: the delivery path (address, namespace, CA) that is a property of the
+module itself, not an instance of one. It is the one block that is not a named-definition map, on
+purpose.
+
+**Terminology:** "auth module" is now "identity provider" throughout config and docs.
+
+#### 1.5.3 config consolidation
+
+1.5.3 also moves operational config out of environment variables and **into `config.yaml`**, and makes admin-API
+config mutability explicit and **durable by default**. 
+##### Env var → config.yaml (deprecated since 1.5.3, still honored by 1.5.5; 1.6.0 reads only `BUSBAR_PROVIDERS` and the two upstream flags, and reports each one set)
+
+| Deprecated env var | New home in config.yaml |
+|---|---|
+| `BUSBAR_PROVIDERS` | `providers_file:` (top-level; relative to config.yaml; default `providers.yaml` next to it), or the `--providers <path>` flag. |
+| `BUSBAR_CONFIG_OVERLAY` | `config.overlay.file` |
+| `BUSBAR_WORKER_THREADS` | `advanced.worker_threads` |
+| `BUSBAR_UPSTREAM_HTTP1_ONLY` | `advanced.upstream_http1_only` |
+| `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | `advanced.upstream_h2_prior_knowledge` |
+
+`BUSBAR_CONFIG` (which locates config.yaml), secret `{ env: NAME }` references, `RUST_LOG`, and
+`TOKIO_WORKER_THREADS` (a standard tokio fallback) are unchanged.
+
+```yaml
+# before: env
+#   BUSBAR_PROVIDERS=/etc/busbar/providers.yaml
+#   BUSBAR_CONFIG_OVERLAY=/var/lib/busbar/overlay.json
+#   BUSBAR_WORKER_THREADS=4
+
+# after: config.yaml
+providers_file: /etc/busbar/providers.yaml
+config:
+  locked: false
+  overlay:
+    file: /var/lib/busbar/overlay.json
+advanced:
+  worker_threads: 4
+```
+
+##### Behavior change: durable-by-default config mutation (1.5.x only)
+
+This section and the overlay settings below describe 1.5.5. In 1.6.0 `config:` accepts only `locked`; `config.overlay` is refused.
+
+Before 1.5.3, admin-API config changes were **live-only unless** you set `BUSBAR_CONFIG_OVERLAY`, so a group
+or hook provisioned over the API **silently vanished on restart**. Now, with nothing configured, config is
+*mutable* and mutations persist to `busbar-overlay.json` next to config.yaml. **No action needed** for the
+common (writable config directory) case: your admin-API changes simply become durable.
+
+Two new postures:
+
+- **`config.locked: true`**: an immutable/GitOps deployment. Admin-API config mutations are refused at
+  runtime (edit config.yaml + `POST /config/reload` to change config). Set this if you never want runtime
+  mutation.
+- **Boot invariant**: no snapshot ever carries an overlay backend it cannot durably write. A
+  *mutable* config whose `overlay:` is explicitly disabled **refuses to boot**; one whose backend
+  path is merely not writable (a read-only mount) **boots with no overlay** and refuses config
+  mutations instead.
+
+##### Upgrade action for read-only-config deployments
+
+If your `config.yaml` lives on a **read-only mount** (e.g. `/etc/busbar` mounted read-only, or a read-only
+container layer), the default overlay path is not writable. Busbar **still starts and serves traffic**;
+it logs a warning and refuses admin-API config mutations, because a change it cannot persist would
+silently revert on the next restart. No action is required if that is the posture you want. To change
+it, choose one:
+
+1. **Point the overlay at a writable path** (a persistent volume) so runtime mutations are durable:
+   ```yaml
+   config:
+     overlay:
+       file: /var/lib/busbar/busbar-overlay.json   # a writable, persistent location
+   ```
+2. **Declare the deployment immutable**, the natural choice for a GitOps/read-only rollout that never
+   mutates config at runtime anyway:
+   ```yaml
+   config:
+     locked: true
+   ```
+
+Either resolves the boot refusal. Busbar never silently falls back to the old lose-on-restart behavior.
+
+#### 1.5.3 behavior change: `busbar --validate` resolves secret references
+
+**What changed.** Through 1.5.2, `--validate` checked that a secret reference was well FORMED and
+stopped there: a config saying `api_key: { env: ANTHROPIC_KEY }` with `ANTHROPIC_KEY` unset printed
+`ok: config valid` and exited `0`. From 1.5.3 it RESOLVES every built-in `env:` and `file:`
+reference and exits `1` naming the first one that fails.
+
+**Why.** Exit `0` meant "this config is good", and it was being returned for a config that cannot
+serve a single request. Every provider lane in it fails upstream on a missing credential. A gate
+whose green result does not distinguish a working deployment from a broken one is not a gate.
+
+**Scope.** Only `--validate` changed.
+
+- BOOT is unchanged (on 1.5.5; 1.6.0 refuses startup for a provider `api_key` that does not
+  resolve). An unresolvable reference still logs a warning and Busbar still serves, so no
+  running deployment starts failing on upgrade and no restart turns into an outage.
+- The admin apply/reload path is unchanged, and still WARNS rather than rejecting. A live config
+  change must not be refused for a secret that will resolve on the next deploy.
+- References served by a secret PLUGIN are not resolved by `--validate`. Only the built-in `env:`
+  and `file:` modules are.
+
+**Upgrade action.** If a CI pipeline runs `busbar --validate` without production secrets present, it
+will go red on the first upgraded run. Pick one:
+
+1. **Give the job the references it needs.** This is the honest fix and it is usually cheap, because
+   `--validate` only needs the values to EXIST, never for them to be correct. Dummy values are fine:
+
+   ```sh
+   # CI: satisfy the references the config names, without shipping real secrets to CI
+   export ANTHROPIC_KEY=ci-placeholder
+   export OPENAI_KEY=ci-placeholder
+   busbar --validate
+   ```
+
+   For a `{ file: /path }` reference, write a stand-in at that path, or point the config at one.
+
+2. **Validate a config whose references resolve in CI.** Keep the production config for the deploy
+   step and validate a CI variant whose `env:` names are ones your runner sets. This is the right
+   shape when the pipeline validates on a runner that legitimately has no access to production
+   secret material.
+
+3. **Real secrets in the job** if your CI already has them (an OIDC-federated secrets manager, for
+   example). Nothing about `--validate` requires this, but it makes the gate cover the most.
+
+Do NOT work around it by dropping `--validate` from the pipeline. The exit code is now telling you
+something true that it used to hide.
+
+---
+
+**Next: [upgrade to 1.6.0](#155-to-160).**

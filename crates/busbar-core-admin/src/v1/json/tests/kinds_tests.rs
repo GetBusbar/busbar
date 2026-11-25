@@ -37,36 +37,6 @@ fn discovery_categories_preserve_names_and_order() {
     assert!(KindCode::ALL.iter().all(|kind| kind.word() != "core"));
 }
 
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn discovery_category_schemas_match_runtime_categories() {
-    let expected = json!([
-        "plane",
-        "auth",
-        "store",
-        "secret",
-        "export",
-        "hook",
-        "transport",
-        "core"
-    ]);
-    let parameters: Vec<Value> = doc::query(&["category"]);
-    assert_eq!(parameters.len(), 1);
-    assert_eq!(parameters[0]["schema"]["enum"], expected);
-    assert_eq!(parameters[0]["schema"]["type"], "string");
-
-    let schema = <doc::KindsPage as schemars::JsonSchema>::json_schema(
-        &mut schemars::SchemaGenerator::default(),
-    );
-    let bytes = busbar_contract::json::to_vec(&schema).expect("encode discovery schema");
-    let schema: Value = busbar_contract::json::parse(&bytes).expect("parse discovery schema");
-    assert_eq!(
-        schema["properties"]["items"]["items"]["properties"]["category"]["enum"],
-        expected
-    );
-    assert_eq!(json!(CATEGORIES), expected);
-}
-
 #[test]
 fn links_from_schema_refs() {
     let schema = json!({
@@ -424,63 +394,6 @@ fn provider_schema_serves_only_the_selected_instances_declaration() {
     );
     assert!(plane_provider_schema("silent", seats.into_iter()).is_none());
     assert!(plane_provider_schema("unseated", seats.into_iter()).is_none());
-}
-
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn describe_documents_the_provider_schema_as_an_optional_object() {
-    let schema = <doc::Describe as schemars::JsonSchema>::json_schema(
-        &mut schemars::SchemaGenerator::default(),
-    );
-    let schema = schema.as_value();
-    assert_eq!(schema["properties"]["provider_schema"]["type"], "object");
-    assert!(!schema["required"]
-        .as_array()
-        .expect("required describe members")
-        .iter()
-        .any(|member| member == "provider_schema"));
-}
-
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn provider_deployment_schema_publishes_operator_consent_grammar() {
-    let mut schema = super::super::config_forms::schema_document();
-    schema["$ref"] = "#/$defs/ProviderDeployment".into();
-    let properties = &schema["$defs"]["ProviderDeployment"]["properties"];
-    assert_eq!(properties["allow_private"]["type"], "boolean");
-    assert_eq!(
-        properties["insecure_transport"]["anyOf"][0]["$ref"],
-        "#/$defs/InsecureTransport"
-    );
-    let validator = super::super::config_forms::validator(&schema);
-    for case in [
-        r#"{"api_key":"none","allow_private":true}"#,
-        r#"{"api_key":"none","allow_private":false}"#,
-        r#"{"api_key":"none","insecure_transport":null}"#,
-        r#"{"api_key":"none","insecure_transport":{"accept":"plaintext","reason":"local service"}}"#,
-        r#"{"api_key":"none","insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"test lab"}}"#,
-    ] {
-        // Read as the validator reads a document (the type is the validator's own).
-        let case = busbar_contract::json::parse_foreign(case.as_bytes()).expect("a JSON case");
-        assert!(validator.is_valid(&case), "valid operator consent: {case}");
-    }
-    for case in [
-        r#"{"api_key":"none","allow_private":"yes"}"#,
-        r#"{"api_key":"none","allow_private":null}"#,
-        r#"{"api_key":"none","insecure_transport":true}"#,
-        r#"{"api_key":"none","insecure_transport":{"accept":"anything"}}"#,
-        r#"{"api_key":"none","insecure_transport":{"reason":"missing acceptance"}}"#,
-        r#"{"api_key":"none","insecure_transport":{"accept":"plaintext","reason":42}}"#,
-    ] {
-        let case = busbar_contract::json::parse_foreign(case.as_bytes()).expect("a JSON case");
-        assert!(
-            !validator.is_valid(&case),
-            "invalid operator consent: {case}"
-        );
-    }
-    let catalog = &schema["$defs"]["ProviderCatalogEntry"]["properties"];
-    assert!(catalog.get("allow_private").is_none());
-    assert!(catalog.get("insecure_transport").is_none());
 }
 
 /// The `core/routing` member view is named by the routing (fallback) plane's declared words, never

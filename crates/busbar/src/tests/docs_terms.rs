@@ -37,15 +37,10 @@ const OWED: &str = include_str!("docs_terms_owed.tsv");
 const GENERATED: [&str; 2] = ["diagnostics.md", "errors/"];
 
 /// Release-history pages: they name removed keys, flags and plugins on purpose. Only codes are
-/// checked there (a code is never deleted, so a page naming one still resolves).
-const HISTORY: [&str; 6] = [
-    "migration-1.6.md",
-    "migration-overlay-1.6.md",
-    "upgrade-to-1.5.5.md",
-    "plugin-sdk-migration-1.6.md",
-    "advisories/",
-    "security/advisories/",
-];
+/// checked there (a code is never deleted, so a page naming one still resolves). `migration-1.6.md`
+/// is the one version-upgrade page: the general rule, 1.5.5 to 1.6.0 (with the overlay and plugin
+/// SDK parts), and older releases to 1.5.5.
+const HISTORY: [&str; 3] = ["migration-1.6.md", "advisories/", "security/advisories/"];
 
 /// Names a page uses as the operator's own choice, never a name the binary declares.
 const EXAMPLES: [(&str, &str); 3] = [

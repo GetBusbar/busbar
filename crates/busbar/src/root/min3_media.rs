@@ -15,10 +15,8 @@
 //! certificate and transport are the generation's one each; each plane instance gets its own carrier over them
 //! because route ids are numbered per plane, so one plane's route never binds on another plane's address. Every
 //! far address a session names is judged by the generation's egress guard ([`EgressTargets`]) and every refusal
-//! the carrier makes is a row of the node's audit chain ([`ChainAudit`]), never a log line in its place.
+//! the carrier makes is a row of the node's audit chain ([`DatagramAudit`]), never a log line in its place.
 
-use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use busbar_contract::conn::codes::EGRESS_DEFAULT;
@@ -27,7 +25,6 @@ use busbar_core_connector::datagram::secure::DtlsHostCert;
 use busbar_core_connector::datagram::target::EgressTargets;
 use busbar_core_connector::datagram::{DatagramAudit, HostCertificate};
 use busbar_core_connector::guard::Guard;
-use busbar_kernel::audit::auditlog::AuditRowInput;
 use busbar_kernel::config::min3::RouteMediaListens;
 use busbar_kernel::media::{DatagramCarrier, Rendezvous};
 use busbar_plugin_abi::plane::CARRIER_DATAGRAM;
@@ -116,11 +113,11 @@ impl MediaBoot {
                 );
             }
         }
-        let listeners = RouteListeners::of(instance, &self.listens, declares);
+        let listeners = MediaListeners::of(instance, &self.listens, declares);
         if listeners.is_empty() {
             return None;
         }
-        let audit: Arc<dyn DatagramAudit> = Arc::new(ChainAudit::new(Arc::from(instance)));
+        let audit = Arc::new(DatagramAudit::new(Arc::from(instance)));
         // A plane route states no egress class of its own: every far address is judged under the default
         // class, which the guard resolves under the deployment's destination policy.
         let class_of: Arc<dyn Fn(u32) -> u32 + Send + Sync> = Arc::new(|_| EGRESS_DEFAULT);
@@ -131,143 +128,13 @@ impl MediaBoot {
         ));
         let carrier = ConnectorDatagramCarrier::new(
             Arc::clone(&self.transport),
-            Arc::new(listeners),
+            listeners,
             targets,
             Arc::clone(&self.cert),
             audit,
         );
         let rendezvous: SeatRendezvous = Arc::new(Rendezvous::new(carrier));
         Some(rendezvous)
-    }
-}
-
-/// One plane instance's media listen addresses: only its routes that declare media sessions.
-pub(crate) struct RouteListeners(BTreeMap<u32, IpAddr>);
-
-impl RouteListeners {
-    /// `instance`'s routes of `listens` that `declares` answers true for.
-    pub(crate) fn of(
-        instance: &str,
-        listens: &RouteMediaListens,
-        declares: impl Fn(u32) -> bool,
-    ) -> Self {
-        Self(
-            listens
-                .iter()
-                .filter(|((plane, route), _)| &**plane == instance && declares(*route))
-                .map(|((_, route), ip)| (*route, *ip))
-                .collect(),
-        )
-    }
-
-    /// No route of the instance serves media sessions.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl MediaListeners for RouteListeners {
-    fn bind_ip(&self, route: u32) -> Option<IpAddr> {
-        self.0.get(&route).copied()
-    }
-}
-
-/// Where a [`ChainAudit`] row goes: the node's audit chain in production.
-type RowSink = Arc<dyn Fn(AuditRowInput) + Send + Sync>;
-
-/// The carrier's refusals as rows of the node's audit chain, resource `plane:<instance>`.
-pub(crate) struct ChainAudit {
-    instance: Arc<str>,
-    sink: RowSink,
-}
-
-impl ChainAudit {
-    /// Rows on the node's audit chain.
-    pub(crate) fn new(instance: Arc<str>) -> Self {
-        Self::with_sink(
-            instance,
-            Arc::new(|row| busbar_kernel::audit_ring::AUDIT.record_row(row)),
-        )
-    }
-
-    /// Rows handed to `sink` (the chain's writer, or a test's).
-    pub(crate) fn with_sink(instance: Arc<str>, sink: RowSink) -> Self {
-        Self { instance, sink }
-    }
-
-    fn resource(&self) -> String {
-        format!("plane:{}", self.instance)
-    }
-}
-
-impl DatagramAudit for ChainAudit {
-    fn target_denied(&self, route: u32, addr: SocketAddr) {
-        (self.sink)(AuditRowInput {
-            action: "datagram_target_denied".into(),
-            resource: self.resource(),
-            outcome: "rejected".into(),
-            principal: "busbar".into(),
-            kind: Some("plane".into()),
-            instance: Some(self.instance.to_string()),
-            severity: "warning".into(),
-            message: format!("route={route} target={addr}"),
-            ..Default::default()
-        });
-    }
-
-    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
-        (self.sink)(AuditRowInput {
-            action: "datagram_denied_then_heard".into(),
-            resource: self.resource(),
-            outcome: "applied".into(),
-            principal: "busbar".into(),
-            kind: Some("plane".into()),
-            instance: Some(self.instance.to_string()),
-            severity: "warning".into(),
-            message: format!("route={route} heard={addr}"),
-            ..Default::default()
-        });
-    }
-
-    fn targets_refused_unjudged(&self, route: u32, count: u64) {
-        (self.sink)(AuditRowInput {
-            action: "datagram_targets_refused_unjudged".into(),
-            resource: self.resource(),
-            outcome: "rejected".into(),
-            principal: "busbar".into(),
-            kind: Some("plane".into()),
-            instance: Some(self.instance.to_string()),
-            severity: "warning".into(),
-            message: format!("route={route} refused_unjudged={count}"),
-            ..Default::default()
-        });
-    }
-
-    fn fingerprint_mismatch(&self, route: u32) {
-        (self.sink)(AuditRowInput {
-            action: "dtls_fingerprint_mismatch".into(),
-            resource: self.resource(),
-            outcome: "rejected".into(),
-            principal: "busbar".into(),
-            kind: Some("plane".into()),
-            instance: Some(self.instance.to_string()),
-            severity: "warning".into(),
-            message: format!("route={route}"),
-            ..Default::default()
-        });
-    }
-
-    fn session_ended(&self, route: u32, reason: &'static str) {
-        (self.sink)(AuditRowInput {
-            action: "datagram_session_ended".into(),
-            resource: self.resource(),
-            outcome: "completed".into(),
-            principal: "busbar".into(),
-            kind: Some("plane".into()),
-            instance: Some(self.instance.to_string()),
-            message: format!("route={route} reason={reason}"),
-            ..Default::default()
-        });
     }
 }
 

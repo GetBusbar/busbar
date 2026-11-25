@@ -86,23 +86,10 @@ fn authorize_native_image(bytes: &[u8], display: &str) -> Result<(), String> {
     }
 }
 
+/// Admit the store's record format, converting an older one this release reads (#319 r4 §5).
 pub(crate) async fn admit_format(
     backend: busbar_contract::persistence::axis::OpenedBackend,
     initialize_empty: bool,
-) -> Result<busbar_kernel::persistence::startup::Startup, String> {
-    admit_format_with(
-        backend,
-        initialize_empty,
-        busbar_migrate::records::RECORD_STEPS,
-    )
-    .await
-}
-
-/// [`admit_format`] converting older record formats with `steps` (#319 r4 §5).
-pub(crate) async fn admit_format_with(
-    backend: busbar_contract::persistence::axis::OpenedBackend,
-    initialize_empty: bool,
-    steps: &'static [busbar_migrate::records::RecordStep],
 ) -> Result<busbar_kernel::persistence::startup::Startup, String> {
     use busbar_kernel::persistence::{
         facade::Limits,
@@ -111,6 +98,9 @@ pub(crate) async fn admit_format_with(
     let stored = backend.clone();
     let mut startup = Startup::new(
         backend,
+        // Core's READ budgets. M16: the store's declared commit bound does not lower them (a
+        // record readable before stays readable); commit groups are sized under it where they are
+        // built (`journal::runtime::within_commit_bound`, `RuntimeJournal::commit_limits`).
         Limits {
             pending_operations: 4096,
             conflict_retries: 16,
@@ -125,7 +115,7 @@ pub(crate) async fn admit_format_with(
     .map_err(|error| format!("Store format admission refused: {error:?}"))?
     // An older record format this release converts is opened and converted here, before any
     // ordinary admission, overlay read, hydration or listener (#319 r4 §5).
-    .with_format_chain(Arc::new(super::migrate_records::Chain(steps)));
+    .with_format_chain(Arc::new(super::migrate_records::Chain));
     let mut waits = 0u32;
     loop {
         let advanced = match startup.advance().await {
@@ -166,7 +156,7 @@ pub(crate) async fn admit_format_with(
                     "converting this store's records from format {} (the whole fleet must be stopped)",
                     owner.format()
                 );
-                let rows = super::migrate_records::evolve(owner, steps).await?;
+                let rows = super::migrate_records::evolve(owner).await?;
                 tracing::info!(
                     target: "busbar::migrate",
                     "the store's records were converted ({rows} rows); admitting"
@@ -316,7 +306,7 @@ fn registry_with_floor(
     let scan = match plugins {
         None => None,
         Some(p) => Some(Scan {
-            policy: trust_policy(p, env!("CARGO_PKG_VERSION"))
+            policy: trust_policy(p, busbar_contract::release::RELEASE)
                 .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
 
             data_dir: None,
@@ -1039,7 +1029,7 @@ pub(crate) fn phase_one(
 /// opened or listed as admitted. Order per archive: pin, then signature, then load. Nothing is
 /// fetched or written here.
 fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
-    let policy = trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|e| format!("plugins.trust is invalid: {e}"))?;
     let dir = plugins
         .enabled
@@ -1614,8 +1604,11 @@ impl BookPreparation {
         let core = governance
             .core_store_handle()
             .map_err(|error| error.to_string())?;
-        let identity =
-            Arc::new(busbar_kernel::persistence::boot_identity::BootIdentity::new(core.clone())?);
+        // The deployment keyset is kept sealed under the at-rest key of auth.signing_key (SA-1).
+        let identity = Arc::new(
+            busbar_kernel::persistence::boot_identity::BootIdentity::new(core.clone())?
+                .sealing_keyset_with(&governance),
+        );
         Ok(Self {
             core,
             governance,

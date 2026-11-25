@@ -3,8 +3,8 @@
 
 //! The A2A operator `connect` on the real binary (`docs/a2a.md`, Admin operations): connect reaches
 //! the network, fetches the registered agent's card, records it and answers `200` with the card's
-//! fingerprint and the state `pending` (it approves nothing); a card that cannot be fetched is still
-//! a `200`, with the reason in `failure` and the state `error`. The fetch is the operator's own
+//! fingerprint and the state `pending` (it approves nothing); a card that cannot be fetched is a
+//! failure in core's envelope: `500` internal (BUSBAR-8109), the plane's words (agent, reason) only in `details.text`. The fetch is the operator's own
 //! egress to the one agent the route names: it runs with no caller key and bills nothing.
 //!
 //! Every fact here crossed a socket of the real binary.
@@ -131,27 +131,43 @@ fn e2e_a2a_connect_reports_a_card_it_could_not_fetch_as_a_failure() {
     let agent = Agent::start(false);
     let node = boot("a2a-connect-failed", &agent);
     let (status, body) = connect(&node);
+    // The plane's 5xx answer is core's envelope (S-PLANE-ADMIN-TEXT: a non-503 5xx is 500
+    // internal, core's code and message, the plane's words only in `details.text`).
     assert_eq!(
-        status, 502,
-        "a card that could not be fetched is a plane failure: {body}"
+        status, 500,
+        "a card that could not be fetched is a plane failure in core's envelope: {body}"
     );
     let report: Value = busbar_contract::json::parse_value(body.as_bytes())
         .unwrap_or_else(|_| panic!("the failure is JSON: {body}"));
     assert_eq!(
-        report["error"]["code"].as_str(),
-        Some("agent_unreachable"),
-        "an unfetched card is an unreachable agent: {report}"
+        report["code"].as_str(),
+        Some("BUSBAR-8109"),
+        "the failure carries core's diagnostic: {report}"
     );
     assert_eq!(
-        report["agent"].as_str(),
-        Some(AGENT),
-        "the failure names the agent: {report}"
+        report["error"]["code"].as_str(),
+        Some("internal"),
+        "a plane failure is core's internal code: {report}"
+    );
+    assert_eq!(
+        report["error"]["message"].as_str(),
+        Some("the plugin failed the request (its text is in `details`)"),
+        "the message is core's own words: {report}"
+    );
+    let text = report["error"]["details"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        text.contains("agent_unreachable"),
+        "the plane's words say the agent is unreachable: {report}"
     );
     assert!(
-        report["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("404")),
-        "the failure names the 404 the agent answered: {report}"
+        text.contains(&format!("\"{AGENT}\"")),
+        "the plane's words name the agent that failed: {report}"
+    );
+    assert!(
+        text.contains("404"),
+        "the plane's words name the 404 the agent answered: {report}"
     );
     assert!(
         agent.requests() >= 1,
