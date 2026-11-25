@@ -509,7 +509,6 @@ fn terminal_checkpoint(k: &VirtualKey, actual: &[(&str, u64)], at: u64) -> UnitC
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 

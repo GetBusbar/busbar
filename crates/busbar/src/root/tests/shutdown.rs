@@ -539,7 +539,6 @@ impl Fixture {
             audit: Some(serde_json::to_vec(&audit).unwrap().into()),
             measurement: None,
             unread: None,
-            partitions: None,
         }
     }
     pub(super) fn stage(&self, count: usize) {

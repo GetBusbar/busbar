@@ -102,7 +102,7 @@ impl OrdinarySignal {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.accepted.is_some() || !snapshot.ended || snapshot.partitions.is_some() {
+        if state.accepted.is_some() || !snapshot.ended {
             return Err(error(
                 "ordinary terminal reservation already used or wrong mode",
             ));
@@ -158,7 +158,6 @@ impl OrdinarySignal {
         if accepted.id != snapshot.id
             || accepted.unit != snapshot.unit
             || accepted.revision > snapshot.revision
-            || snapshot.partitions.is_some()
             || !snapshot.ended
             || state.applied.is_some()
         {
@@ -203,7 +202,7 @@ impl GovState {
         reservation: &OrdinaryTerminalReservation,
         after_publish: impl FnOnce(),
     ) -> RecordStoreResult<OrdinaryTerminalCompletion> {
-        if !self.unit_checkpoints_enabled() || snapshot.partitions.is_some() {
+        if !self.unit_checkpoints_enabled() {
             return Err(error(
                 "ordinary terminal requires original durable checkpoint custody",
             ));

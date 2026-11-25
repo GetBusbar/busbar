@@ -28,35 +28,8 @@ const LAST_RUNNING_REVISION: u64 = u64::MAX - 2;
 
 mod ordinary_completion;
 pub mod partitions;
-mod terminal_completion;
 pub use ordinary_completion::OrdinaryTerminalCompletion;
 pub(crate) use ordinary_completion::OrdinaryTerminalReservation;
-pub use terminal_completion::SelectedTerminalCompletion;
-use terminal_completion::TerminalSignal;
-
-/// Terminal ownership is explicit. A refusal returns the entire unowned snapshot to its caller.
-pub enum SelectedTransfer {
-    Applied(Arc<UnitCheckpoint>),
-    RetainedPending(Arc<UnitCheckpoint>),
-    RejectedNotOwned {
-        snapshot: Box<UnitCheckpoint>,
-        error: RecordStoreError,
-    },
-}
-
-/// Initial custody refused before publication, or the synchronous admission publication failed.
-#[derive(Debug)]
-pub(crate) enum SelectedActivationError<E> {
-    Custody(RecordStoreError),
-    Publish(E),
-}
-
-/// Dispatch custody validation failed, or the synchronous rate commitment was refused.
-#[derive(Debug)]
-pub(crate) enum SelectedCommitError<E> {
-    Custody,
-    Commit(E),
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,8 +89,7 @@ impl<'de> Deserialize<'de> for AuditFacts {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UnitCheckpoint {
     pub id: [u8; 16],
     pub revision: u64,
@@ -146,9 +118,89 @@ pub struct UnitCheckpoint {
     /// read in). Absent when nothing went unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<busbar_contract::kept::Text>,
-    /// Absent is the historical single-lane representation, never an inferred attempt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub partitions: Option<partitions::PartitionedUsageV1>,
+}
+
+/// A stored checkpoint as it is read: [`UnitCheckpoint`]'s fields, with its serde names and
+/// defaults, plus the retired selected `partitions`. Unknown fields are refused, as before.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitCheckpointRecord {
+    id: [u8; 16],
+    revision: u64,
+    unit: u64,
+    principal: String,
+    group: String,
+    arrived: u64,
+    #[serde(default)]
+    budget_by_arrival_day: bool,
+    lane: String,
+    provider: Option<String>,
+    era_at: u64,
+    era_entry: Option<[u8; 12]>,
+    units: BTreeMap<String, Count>,
+    targets: Vec<UnitTarget>,
+    metered: bool,
+    ended: bool,
+    terminal: Option<Vec<RecoveryEvent>>,
+    audit: Option<AuditFacts>,
+    #[serde(default)]
+    measurement: Option<crate::host_measurement::MeasurementEvidence>,
+    #[serde(default)]
+    unread: Option<busbar_contract::kept::Text>,
+    /// Never present on a record a released build wrote: reading one is refused by name.
+    #[serde(default)]
+    #[allow(dead_code)]
+    partitions: Option<partitions::RetiredSelectedPartitions>,
+}
+
+impl<'de> Deserialize<'de> for UnitCheckpoint {
+    /// Read as it was always written. A record carrying the retired selected `partitions`
+    /// (a pre-release record) is refused by name: never misread, never silently dropped.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let UnitCheckpointRecord {
+            id,
+            revision,
+            unit,
+            principal,
+            group,
+            arrived,
+            budget_by_arrival_day,
+            lane,
+            provider,
+            era_at,
+            era_entry,
+            units,
+            targets,
+            metered,
+            ended,
+            terminal,
+            audit,
+            measurement,
+            unread,
+            partitions: _,
+        } = UnitCheckpointRecord::deserialize(deserializer)?;
+        Ok(Self {
+            id,
+            revision,
+            unit,
+            principal,
+            group,
+            arrived,
+            budget_by_arrival_day,
+            lane,
+            provider,
+            era_at,
+            era_entry,
+            units,
+            targets,
+            metered,
+            ended,
+            terminal,
+            audit,
+            measurement,
+            unread,
+        })
+    }
 }
 
 impl UnitCheckpoint {
@@ -209,22 +261,6 @@ pub(crate) fn error(message: &'static str) -> RecordStoreError {
     RecordStoreError::fixed(message)
 }
 
-/// Keeps a new, unpublished entry invisible to flush until admission commits. Removal also
-/// restores the book's indexes on an unwind; it never invokes Store or changes fee ownership.
-struct InitialActivation<'a> {
-    pending: book::PendingGuard<'a>,
-    id: [u8; 16],
-    committed: bool,
-}
-
-impl Drop for InitialActivation<'_> {
-    fn drop(&mut self) {
-        if !self.committed {
-            self.pending.remove(&self.id);
-        }
-    }
-}
-
 impl GovState {
     /// Bind after usage recovery is attached and before admitting any units. A recovered running
     /// unit ends at its last confirmed report, without reconstructing an admission or a fee. Off the
@@ -244,8 +280,6 @@ impl GovState {
         {
             let mut pending = self.unit_checkpoints.pending.lock();
             for mut snapshot in recovered {
-                // A selected running recovery was advanced before audit reconstruction above;
-                // its recovered disposition must still be published, not treated as an ACK.
                 let persisted = persisted_versions.get(&snapshot.id).copied();
                 if !snapshot.ended {
                     snapshot.ended = true;
@@ -279,395 +313,6 @@ impl GovState {
         Ok(())
     }
 
-    /// Install initial custody and publish admission under the same book lock. The caller holds
-    /// its Open shard throughout and must not reenter this book from `publish`. On refusal it
-    /// retains responsibility for removing Open and releasing the original pending admission.
-    /// No checkpoint can reach the flusher before the synchronous publication succeeds.
-    pub(crate) fn activate_selected_checkpoint<R, E>(
-        &self,
-        snapshot: UnitCheckpoint,
-        publish: impl FnOnce(Arc<UnitCheckpoint>) -> Result<R, E>,
-    ) -> Result<R, SelectedActivationError<E>> {
-        let validate = || -> RecordStoreResult<()> {
-            let Some(parts) = &snapshot.partitions else {
-                return Err(error("selected activation requires partitioned custody"));
-            };
-            if snapshot.revision != 0
-                || snapshot.ended
-                || snapshot.metered
-                || snapshot.terminal.is_some()
-                || parts.disposition != partitions::Disposition::Running
-                || !parts.attempts.is_empty()
-                || parts.session.is_some()
-                || parts.far_end_answered
-                || parts.caller_bytes_committed
-                || parts.final_target.is_some()
-                || !matches!(
-                    &parts.fee,
-                    partitions::CapturedFee::PendingOwner { .. }
-                        | partitions::CapturedFee::NotOwner { .. }
-                )
-            {
-                return Err(error("selected activation requires empty initial facts"));
-            }
-            snapshot.validate()?;
-            parts.preflight_terminal_bound(snapshot.targets.len())?;
-            self.validate_selected_terminal_capacity(&snapshot)
-        };
-        validate().map_err(SelectedActivationError::Custody)?;
-        let mut pending = self.unit_checkpoints.pending.lock();
-        if pending.get(&snapshot.id).is_some() {
-            return Err(SelectedActivationError::Custody(error(
-                "selected activation already has checkpoint custody",
-            )));
-        }
-        let accepted = Arc::new(snapshot.clone());
-        let id = snapshot.id;
-        pending.insert(
-            id,
-            Pending::selected(snapshot, self.unit_checkpoints_enabled(), false),
-        );
-        let mut activation = InitialActivation {
-            pending,
-            id,
-            committed: false,
-        };
-        let result = publish(accepted).map_err(SelectedActivationError::Publish)?;
-        activation.committed = true;
-        Ok(result)
-    }
-
-    /// Commit the last prepared attempt at the actual connector handoff. All validation and
-    /// allocation precede `commit`; its success is followed only by infallible replacement of
-    /// the existing live entry. Refusal leaves the predecessor unchanged. The caller retains
-    /// its Open lock, borrows its reservation into this callback, and installs the returned Arc
-    /// before sending. Lock order is Open, checkpoint book, then the callback's rate cells;
-    /// the synchronous callback must not reenter this book.
-    pub(crate) fn commit_selected_checkpoint<R, E>(
-        &self,
-        mut snapshot: UnitCheckpoint,
-        expected_revision: u64,
-        commit: impl FnOnce() -> Result<R, E>,
-    ) -> Result<(Arc<UnitCheckpoint>, R), SelectedCommitError<E>> {
-        use partitions::{Disposition, Finality, Transport};
-        let mut pending = self.unit_checkpoints.pending.lock();
-        let mut entry = pending
-            .edit(&snapshot.id)
-            .ok_or(SelectedCommitError::Custody)?;
-        let preflight = || -> bool {
-            let before = entry.snapshot();
-            if before.revision != expected_revision
-                || before.ended
-                || before.terminal.is_some()
-                || entry.is_recovered()
-            {
-                return false;
-            }
-            let Some(parts) = &before.partitions else {
-                return false;
-            };
-            if parts.disposition != Disposition::Running {
-                return false;
-            }
-            true
-        };
-        if !preflight() {
-            return Err(SelectedCommitError::Custody);
-        }
-        let mut expected = entry.snapshot().clone();
-        expected.revision = expected
-            .revision
-            .checked_add(1)
-            .ok_or(SelectedCommitError::Custody)?;
-        let parts = expected
-            .partitions
-            .as_mut()
-            .ok_or(SelectedCommitError::Custody)?;
-        let dispatch = parts
-            .attempts
-            .iter()
-            .filter_map(|attempt| attempt.dispatch)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or(SelectedCommitError::Custody)?;
-        let last = parts
-            .attempts
-            .last_mut()
-            .ok_or(SelectedCommitError::Custody)?;
-        if last.transport != Transport::Prepared
-            || last.dispatch.is_some()
-            || last.finality != Finality::Live
-        {
-            return Err(SelectedCommitError::Custody);
-        }
-        last.transport = Transport::Committed;
-        last.dispatch = Some(dispatch);
-        snapshot.revision = expected.revision;
-        if snapshot != expected {
-            return Err(SelectedCommitError::Custody);
-        }
-        partitions::validate_successor(entry.snapshot(), &snapshot)
-            .map_err(|_| SelectedCommitError::Custody)?;
-        self.validate_selected_terminal_capacity(&snapshot)
-            .map_err(|_| SelectedCommitError::Custody)?;
-        let accepted = Arc::new(snapshot.clone());
-        let committed = commit().map_err(SelectedCommitError::Commit)?;
-        entry.replace_snapshot(snapshot);
-        Ok((accepted, committed))
-    }
-
-    /// Publish one selected revision into the existing book, including RAM-only selected units.
-    /// The money owner publishes the returned same revision into Open while retaining its lock.
-    pub fn stage_selected_checkpoint(
-        &self,
-        snapshot: UnitCheckpoint,
-        expected_revision: Option<u64>,
-    ) -> RecordStoreResult<Arc<UnitCheckpoint>> {
-        self.stage_selected_checkpoint_with(snapshot, expected_revision, || Ok(()))
-    }
-
-    /// Run the preparation's hold resize after custody accepts its candidate, while the
-    /// book lock still excludes other revisions. Only infallible publication follows.
-    pub(crate) fn stage_selected_checkpoint_with<E: From<RecordStoreError>>(
-        &self,
-        mut snapshot: UnitCheckpoint,
-        expected_revision: Option<u64>,
-        before_publish: impl FnOnce() -> Result<(), E>,
-    ) -> Result<Arc<UnitCheckpoint>, E> {
-        if snapshot.ended || snapshot.terminal.is_some() || snapshot.partitions.is_none() {
-            return Err(
-                error("selected running publication requires a running selected snapshot").into(),
-            );
-        }
-        let mut pending = self.unit_checkpoints.pending.lock();
-        let previous = pending.get(&snapshot.id);
-        if previous.map(|entry| entry.snapshot().revision) != expected_revision {
-            return Err(error("selected running publication has a stale predecessor").into());
-        }
-        if let Some(entry) = previous {
-            snapshot.revision = entry.snapshot().revision;
-            if &snapshot == entry.snapshot() {
-                return Ok(Arc::new(snapshot));
-            }
-        }
-        snapshot.revision = match previous {
-            Some(entry) => entry
-                .snapshot()
-                .revision
-                .checked_add(1)
-                .ok_or_else(|| error("selected checkpoint revision exhausted"))?,
-            None => 0,
-        };
-        snapshot.validate()?;
-        if let Some(entry) = previous {
-            partitions::validate_successor(entry.snapshot(), &snapshot)?;
-        } else if let Some(parts) = &snapshot.partitions {
-            parts.preflight_terminal_bound(snapshot.targets.len())?;
-        }
-        self.validate_selected_terminal_capacity(&snapshot)?;
-        let accepted = Arc::new(snapshot.clone());
-        before_publish()?;
-        match pending.edit(&snapshot.id) {
-            Some(mut entry) => entry.replace_snapshot(snapshot),
-            None => {
-                pending.insert(
-                    snapshot.id,
-                    Pending::selected(snapshot, self.unit_checkpoints_enabled(), false),
-                );
-            }
-        }
-        Ok(accepted)
-    }
-
-    /// Transfer all terminal facts before the money owner removes Open or releases participation.
-    /// A selected unit never falls back to a separate ordinary bill on a refused transfer.
-    pub fn finish_selected_checkpoint(
-        &self,
-        snapshot: UnitCheckpoint,
-        expected_revision: Option<u64>,
-    ) -> SelectedTransfer {
-        self.finish_selected_checkpoint_with_fee(snapshot, expected_revision, None)
-    }
-
-    pub fn finish_selected_checkpoint_with_fee(
-        &self,
-        snapshot: UnitCheckpoint,
-        expected_revision: Option<u64>,
-        completion: Option<Arc<partitions::SelectedFeeCompletion>>,
-    ) -> SelectedTransfer {
-        self.finish_selected_checkpoint_held(snapshot, expected_revision, completion, None)
-    }
-
-    /// [`Self::finish_selected_checkpoint_with_fee`] for a unit whose admission `grant` may hold
-    /// part of the capped windows of its budgets of a unit (design d). Once the transfer is owned,
-    /// the hold leaves the grant: the apply that posts the unit's counts here gives it back in the
-    /// step that publishes them, under the same shard guards; an entry kept pending (its fee
-    /// still open, or its apply refused) owns it until its counts post, and gives it back exactly
-    /// once when it leaves the book. A refused transfer leaves the hold on the grant, with the
-    /// Open the caller still owns.
-    pub(crate) fn finish_selected_checkpoint_held(
-        &self,
-        mut snapshot: UnitCheckpoint,
-        expected_revision: Option<u64>,
-        completion: Option<Arc<partitions::SelectedFeeCompletion>>,
-        grant: Option<&super::AdmitGrant>,
-    ) -> SelectedTransfer {
-        // Given back in the step that publishes the counts, under the shard guards that publish
-        // them (the hold table's lock rule).
-        fn give_back(hold: &mut Option<super::unit_window::UnitHold>) {
-            if let Some(hold) = hold.take() {
-                hold.release();
-            }
-        }
-        let mut pending = self.unit_checkpoints.pending.lock();
-        if let Some(previous) = pending
-            .get(&snapshot.id)
-            .filter(|entry| entry.snapshot().ended)
-        {
-            snapshot.revision = previous.snapshot().revision;
-            return if &snapshot == previous.snapshot() {
-                SelectedTransfer::RetainedPending(Arc::new(previous.snapshot().clone()))
-            } else {
-                SelectedTransfer::RejectedNotOwned {
-                    snapshot: Box::new(snapshot),
-                    error: error("selected terminal custody is already frozen"),
-                }
-            };
-        }
-        let prepare = || -> RecordStoreResult<(u64, bool, Option<u64>)> {
-            if !snapshot.ended || snapshot.partitions.is_none() || snapshot.terminal.is_some() {
-                return Err(error(
-                    "selected terminal transfer requires a complete unfrozen terminal",
-                ));
-            }
-            let previous = pending.get(&snapshot.id);
-            if previous.is_none() {
-                return Err(error("selected terminal has no activated custody owner"));
-            }
-            if previous.map(|entry| entry.snapshot().revision) != expected_revision {
-                return Err(error("selected terminal transfer has a stale predecessor"));
-            }
-            let revision = match previous {
-                Some(entry) => entry
-                    .snapshot()
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| error("selected checkpoint revision exhausted"))?,
-                None => 0,
-            };
-            snapshot.validate()?;
-            if snapshot
-                .partitions
-                .as_ref()
-                .is_some_and(|parts| parts.fee.pending())
-                && completion.is_none()
-            {
-                return Err(error(
-                    "pending selected fee requires its nonparticipating observer",
-                ));
-            }
-            partitions::ValidatedSelectedCheckpoint::try_from(&snapshot)?.project()?;
-            self.validate_selected_terminal_capacity(&snapshot)?;
-            if let Some(entry) = previous {
-                partitions::validate_successor(entry.snapshot(), &snapshot)?;
-            }
-            Ok((
-                revision,
-                previous.map_or_else(
-                    || self.unit_checkpoints_enabled(),
-                    |entry| !entry.is_memory_selected(),
-                ),
-                previous.and_then(Pending::persisted),
-            ))
-        };
-        let (revision, durable, persisted) = match prepare() {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                return SelectedTransfer::RejectedNotOwned {
-                    snapshot: Box::new(snapshot),
-                    error,
-                }
-            }
-        };
-        snapshot.revision = revision;
-        let accepted = Arc::new(snapshot.clone());
-        // The transfer is owned from here: the unit's hold leaves its grant for this entry.
-        let mut hold = grant.and_then(super::AdmitGrant::take_units);
-        if snapshot
-            .partitions
-            .as_ref()
-            .is_some_and(|parts| parts.fee.pending())
-        {
-            // The counts post once the fee resolves: the entry keeps the hold until then.
-            pending.insert(
-                snapshot.id,
-                Pending::selected(snapshot, durable, true)
-                    .with_fee_completion(completion)
-                    .with_unit_hold(hold),
-            );
-            return SelectedTransfer::RetainedPending(accepted);
-        }
-        if durable {
-            let applied = self
-                .apply_unit_checkpoint_live_then(&snapshot, || give_back(&mut hold))
-                .is_ok();
-            // Refused, nothing was posted: the recovered entry keeps the hold until its durable
-            // custody reloads the counts and it leaves the book.
-            let entry = if applied {
-                Pending::terminal(snapshot, persisted)
-            } else {
-                Pending::recovered(snapshot, persisted)
-            };
-            pending.insert(
-                entry.snapshot().id,
-                entry.require_terminal_reader().with_unit_hold(hold),
-            );
-            SelectedTransfer::RetainedPending(accepted)
-        } else if self
-            .apply_selected_checkpoint_memory_then(&snapshot, || give_back(&mut hold))
-            .is_ok()
-        {
-            pending.remove(&snapshot.id);
-            SelectedTransfer::Applied(accepted)
-        } else {
-            pending.insert(
-                snapshot.id,
-                Pending::selected(snapshot, false, true)
-                    .require_terminal_reader()
-                    .with_unit_hold(hold),
-            );
-            SelectedTransfer::RetainedPending(accepted)
-        }
-    }
-
-    /// A selected entry left the book after its durable custody reloaded its counts into its
-    /// targets (`targets`): the hold it owned is given back now, under the write guards of the
-    /// targets' shards (the cells it holds are its targets' buckets), taken in ascending order as
-    /// admission takes them. The caller holds no book or shard lock. An entry holding nothing
-    /// takes no guard.
-    pub(crate) fn give_back_entry_hold(
-        &self,
-        targets: &[UnitTarget],
-        hold: Option<super::unit_window::UnitHold>,
-    ) {
-        let Some(hold) = hold else {
-            return;
-        };
-        let mut left = targets.iter().fold(0u64, |mask, target| {
-            mask | (1u64 << self.budget.shard_index(&target.bucket))
-        });
-        let mut guards: smallvec::SmallVec<[std::sync::RwLockWriteGuard<'_, _>; 4]> =
-            smallvec::SmallVec::new();
-        while left != 0 {
-            let sh = left.trailing_zeros() as usize;
-            left &= left - 1;
-            guards.push(self.budget.shard_at(sh).write());
-        }
-        hold.release();
-        drop(guards);
-    }
-
     /// Admission's question, answered from the book's recovered-target index without its lock.
     #[cfg(test)]
     pub(super) fn unresolved_unit_target(&self, bucket: &str, window: u64) -> bool {
@@ -678,12 +323,6 @@ impl GovState {
     #[cfg(test)]
     pub(crate) fn unit_checkpoint_states(&self) -> Vec<UnitCustody> {
         self.unit_checkpoints.pending.lock().custody_states()
-    }
-
-    /// Entries in custody, without copying them (the drain progress line).
-    #[cfg(test)]
-    pub(crate) fn unit_checkpoint_count(&self) -> usize {
-        self.unit_checkpoints.pending.lock().len()
     }
 
     #[cfg(test)]
@@ -858,58 +497,7 @@ impl GovState {
             diag_lock.phase(0, 0);
             crate::test_hooks::diag_settle::Span::start("pass")
         };
-        let memory = self.unit_checkpoints.pending.lock().memory_order();
         let mut first_error = None;
-        for batch in memory.chunks(UNIT_FLUSH_BATCH) {
-            if halt() {
-                break;
-            }
-            for id in batch {
-                let mut pending = self.unit_checkpoints.pending.lock();
-                let Some(mut entry) = pending.edit(id) else {
-                    continue;
-                };
-                match entry.resolve_fee() {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        first_error.get_or_insert(error);
-                        continue;
-                    }
-                }
-                if entry.awaiting_terminal_reader() {
-                    continue;
-                }
-                let snapshot = entry.snapshot().clone();
-                // The unit's hold is given back in the step that publishes its counts, under the
-                // shard guards that publish them; a refused apply hands it back to the entry.
-                let mut hold = entry.take_unit_hold();
-                let applied = self.apply_selected_checkpoint_memory_then(&snapshot, || {
-                    if let Some(hold) = hold.take() {
-                        hold.release();
-                    }
-                });
-                if applied.is_err() {
-                    entry.put_unit_hold(hold.take());
-                }
-                match applied {
-                    Ok(()) => {
-                        pending.remove(id);
-                        #[cfg(any(test, feature = "test-support"))]
-                        crate::test_hooks::diag_settle::settled(1);
-                    }
-                    Err(failed) => {
-                        first_error.get_or_insert_with(|| {
-                            // The rendered text is moved into the error: made once, never copied.
-                            RecordStoreError::from(
-                                crate::cold::governance::selected_policy::unit_checkpoint_selected_unresolved(&failed),
-                            )
-                        });
-                    }
-                }
-            }
-            tokio::task::yield_now().await;
-        }
         let Some(sink) = self.unit_checkpoints.sink.get() else {
             #[cfg(any(test, feature = "test-support"))]
             {
@@ -953,12 +541,7 @@ impl GovState {
             return Ok(None);
         };
         entry.snapshot().validate()?;
-        let fee_ready = !entry.snapshot().ended || entry.resolve_fee()?;
-        if fee_ready
-            && !entry.is_memory_selected()
-            && entry.snapshot().ended
-            && entry.snapshot().terminal.is_none()
-        {
+        if entry.snapshot().ended && entry.snapshot().terminal.is_none() {
             let events = self.unit_terminal_events(entry.snapshot())?;
             let revision = entry
                 .snapshot()
@@ -980,56 +563,9 @@ impl GovState {
             persisted: entry.persisted(),
             recovered: entry.is_recovered(),
             sealed_here: entry.sealed_here(),
-            awaiting_terminal_reader: entry.awaiting_terminal_reader(),
             ordinary_signal: entry.ordinary_signal().cloned(),
             failed: None,
         }))
-    }
-
-    /// Transfer the exact final immutable revision to the root terminal/audit reader. Pending
-    /// fee completion returns None; the caller uses its existing terminal retry owner. In RAM
-    /// mode the book cannot retire before this handoff. No live money is reread or reconstructed.
-    pub fn take_selected_terminal_snapshot(
-        &self,
-        id: [u8; 16],
-    ) -> RecordStoreResult<Option<Arc<UnitCheckpoint>>> {
-        self.take_selected_terminal_snapshot_for(id, None)
-    }
-
-    fn take_selected_terminal_snapshot_for(
-        &self,
-        id: [u8; 16],
-        signal: Option<&Arc<TerminalSignal>>,
-    ) -> RecordStoreResult<Option<Arc<UnitCheckpoint>>> {
-        let Some(item) = self.unit_flush_item(id)? else {
-            return Ok(None);
-        };
-        if !item.snapshot.ended
-            || item
-                .snapshot
-                .partitions
-                .as_ref()
-                .is_none_or(|parts| parts.fee.pending())
-        {
-            return Ok(None);
-        }
-        let snapshot = Arc::new(item.snapshot);
-        let mut pending = self.unit_checkpoints.pending.lock();
-        let Some(mut entry) = pending.edit(&id) else {
-            return Ok(None);
-        };
-        if !entry.matches_terminal_signal(signal) {
-            return Err(error(
-                "selected terminal reader belongs to a different completion lease",
-            ));
-        }
-        if entry.snapshot() != snapshot.as_ref() {
-            return Err(error(
-                "selected terminal revision changed before reader handoff",
-            ));
-        }
-        entry.terminal_reader_accepted();
-        Ok(Some(snapshot))
     }
 }
 
@@ -1042,7 +578,6 @@ pub(crate) struct UnitFlushItem {
     /// K4A: this process sealed the snapshot's terminal vector, so its revision-0 Intents were
     /// first sent here (see `Pending::sealed_here`). False for a terminal replayed from the Store.
     pub(crate) sealed_here: bool,
-    pub(crate) awaiting_terminal_reader: bool,
     pub(crate) ordinary_signal: Option<Arc<ordinary_completion::OrdinarySignal>>,
     pub(crate) failed: Option<RecordStoreError>,
 }

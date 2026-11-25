@@ -559,9 +559,7 @@ impl CarrierSession {
                 queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
                 continue;
             }
-            let lent = follow
-                .as_mut()
-                .filter(|_| id != 0 && !exchange.cut && !task.selected_attempts());
+            let lent = follow.as_mut().filter(|_| id != 0 && !exchange.cut);
             let Some(lent) = lent else {
                 tracing::debug!(
                     exchange = id,

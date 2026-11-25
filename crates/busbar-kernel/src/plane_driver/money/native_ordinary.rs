@@ -158,7 +158,6 @@ impl PlaneMoney {
         let grant = open.grant.as_ref().ok_or(NativeAdmissionError::NotLive)?;
         if !request.matches_money_identity(&self.book, &open.identity, grant)
             || !request.matches_governance(&self.gov)
-            || open.native.is_some()
             || !open
                 .ordinary_terminal
                 .as_ref()
@@ -258,7 +257,6 @@ impl PlaneMoney {
         let grant = open.grant.as_ref().ok_or(NativeAdmissionError::NotLive)?;
         if !request.matches_money_identity(&self.book, &open.identity, grant)
             || !request.matches_governance(&self.gov)
-            || open.native.is_some()
             || !open
                 .ordinary_terminal
                 .as_ref()

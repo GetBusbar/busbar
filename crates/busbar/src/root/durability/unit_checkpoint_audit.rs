@@ -24,6 +24,9 @@ use super::Durability;
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunningAudit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Captured for every unit (plane_node), read by nothing since the selected-session money path
+    // was deleted: kept so a stored row still decodes; it goes with this file (cold-path D1).
+    #[allow(dead_code)]
     pub selected_identity: Option<SelectedAuditIdentity>,
     pub incarnation: u64,
     pub principal: String,
@@ -38,6 +41,7 @@ pub(crate) struct RunningAudit {
     pub hooks: Vec<(String, String, bool)>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SelectedAuditIdentity {
@@ -58,6 +62,7 @@ pub(crate) struct SelectedAuditIdentity {
 
 /// The delegate tail a checkpoint captures: the fields of [`busbar_kernel_audit::DelegateFacts`],
 /// in its order. The token itself is never captured.
+#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapturedDelegate {
@@ -113,59 +118,6 @@ fn is_principal(subject: &Subject, principal: &str) -> bool {
     matches!(subject, Subject::PrincipalId(name) if name.as_str() == principal)
 }
 
-fn selected_billing(
-    snapshot: &UnitCheckpoint,
-) -> RecordStoreResult<Option<busbar_kernel_audit::record::billing::PartitionedBillingV1>> {
-    if snapshot.partitions.is_none() {
-        return Ok(None);
-    }
-    let view = busbar_kernel::governance::unit_checkpoint::partitions::ValidatedSelectedCheckpoint::try_from(snapshot)?;
-    crate::root::selected_report::selected_billing(&view)
-        .map(Some)
-        .map_err(error)
-}
-
-fn selected_matches(
-    snapshot: &UnitCheckpoint,
-    facts: &RunningAudit,
-    audit: &busbar_kernel_audit::AuditRecord,
-) -> RecordStoreResult<()> {
-    let Some(expected) = selected_billing(snapshot)? else {
-        return Ok(());
-    };
-    let identity = facts
-        .selected_identity
-        .as_ref()
-        .ok_or_else(|| error("selected checkpoint lacks original audit identity"))?;
-    if audit.node != identity.node
-        || audit.unit.boot_nonce != identity.boot_nonce
-        || audit.what.unit_key.get() != snapshot.unit
-        || audit.what.incarnation != facts.incarnation
-        || audit.wall != facts.wall
-        || audit.mono != facts.mono
-        || audit.unit.records.user != identity.user
-        || !audit
-            .unit
-            .records
-            .labels
-            .iter()
-            .map(|(key, value)| (key.as_ref(), value.as_str()))
-            .eq(identity
-                .labels
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())))
-        || audit.unit.billing.as_ref() != Some(&expected)
-        || !audit.usage.lines.is_empty()
-        || audit.usage.fee_count != expected.fee_count()
-        || audit.usage.rate_card_version != facts.rate_card
-    {
-        return Err(error(
-            "selected audit differs from exact captured terminal evidence",
-        ));
-    }
-    Ok(())
-}
-
 /// A live terminal cannot retire its money head ahead of the root's one fixed audit line.
 /// Returning an error keeps the exact terminal raw operation IDs for the next flush or restart.
 pub(super) async fn confirm(
@@ -199,7 +151,6 @@ pub(super) async fn confirm(
             .map(|(_, audit)| audit),
     };
     if let Some(audit) = found {
-        selected_matches(snapshot, &facts, &audit)?;
         if !is_principal(&audit.subject, &snapshot.principal)
             || audit.what.op_class.as_str() != facts.op_class
         {
@@ -231,7 +182,6 @@ pub(super) async fn recover(
         .lookup_audit(snapshot.unit, facts.incarnation, lookup.as_deref_mut())
         .await?
     {
-        selected_matches(snapshot, &facts, &audit)?;
         if !is_principal(&audit.subject, &snapshot.principal)
             || audit.what.op_class.as_str() != facts.op_class
         {
@@ -242,7 +192,6 @@ pub(super) async fn recover(
         return line_proves(book, &audit, "recovered unit");
     }
     if let Some((_node_seq, pending)) = evidence.pending_audit(snapshot.unit, facts.incarnation) {
-        selected_matches(snapshot, &facts, &pending)?;
         if !is_principal(&pending.subject, &snapshot.principal)
             || pending.what.op_class.as_str() != facts.op_class
         {
@@ -254,63 +203,6 @@ pub(super) async fn recover(
         publish(book, pending, node_seq);
         return Ok(());
     }
-    let billing = selected_billing(snapshot)?;
-    if billing.is_some() && facts.selected_identity.is_none() {
-        return Err(error(
-            "selected recovery lacks captured node, boot and record identity",
-        ));
-    }
-    let captured_node = facts
-        .selected_identity
-        .as_ref()
-        .map(|identity| identity.node);
-    let current_node = book.lock().unwrap_or_else(|p| p.into_inner()).record.node();
-    if billing.is_some() && captured_node != Some(current_node) {
-        return Err(error("selected recovery belongs to another node"));
-    }
-    let fee_count = billing.as_ref().map_or(0, |billing| billing.fee_count());
-    let records = facts
-        .selected_identity
-        .as_ref()
-        .filter(|_| billing.is_some())
-        .map(|identity| busbar_kernel_audit::RecordFacts {
-            user: identity.user.clone(),
-            labels: identity
-                .labels
-                .iter()
-                .map(|(key, value)| (Arc::<str>::from(key.as_str()), value.clone()))
-                .collect(),
-        })
-        .unwrap_or_default();
-    let boot_nonce = facts
-        .selected_identity
-        .as_ref()
-        .filter(|_| billing.is_some())
-        .map_or([0; 16], |identity| identity.boot_nonce);
-    // Core-issuer design S14: the client core's issuer minted the unit's credential for, as captured.
-    let minted_via = facts
-        .selected_identity
-        .as_ref()
-        .filter(|_| billing.is_some())
-        .and_then(|identity| identity.minted_via.as_ref())
-        .map(|(issuer, client)| busbar_kernel_audit::MintedVia {
-            issuer: issuer.clone(),
-            client: client.clone(),
-        });
-    // A2 v2 section 9: the delegated token the unit was admitted on, as captured.
-    let delegate = facts
-        .selected_identity
-        .as_ref()
-        .filter(|_| billing.is_some())
-        .and_then(|identity| identity.delegate.as_ref())
-        .map(|delegate| busbar_kernel_audit::DelegateFacts {
-            id: delegate.id.clone(),
-            chain: delegate.chain.clone(),
-            exp: delegate.exp,
-            audience: delegate.audience.clone(),
-            ceiling: delegate.ceiling,
-            scope_digest: delegate.scope_digest,
-        });
     let parent = facts.parent.map(UnitKey::new);
     let origin = match facts.origin.as_str() {
         "client" => OriginKind::Client,
@@ -382,7 +274,7 @@ pub(super) async fn recover(
         usage: Usage {
             lines,
             tier_bp: 10_000,
-            fee_count,
+            fee_count: 0,
             rate_card_version: facts.rate_card,
             bucket_chain_ref: String::new(),
         },
@@ -395,11 +287,6 @@ pub(super) async fn recover(
         // A recovered unit ran in a predecessor process: its nonce is not this one's, so none is
         // sealed (no unit id), and its member group was not checkpointed.
         unit: busbar_kernel_audit::UnitFacts {
-            billing,
-            boot_nonce,
-            records,
-            minted_via,
-            delegate,
             attribution: busbar_kernel_audit::attribution(
                 &snapshot.group,
                 "",
