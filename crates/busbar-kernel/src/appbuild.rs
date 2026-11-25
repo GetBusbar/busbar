@@ -1038,9 +1038,9 @@ async fn admit_signing_keys(
 async fn name_before_sealing(
     marker: Option<&governance::at_rest::marker::AtRestMarker>,
     kids: &[String],
-) -> Result<(), String> {
+) -> Result<Option<governance::at_rest::marker::Named>, String> {
     let Some(marker) = marker else {
-        return Ok(());
+        return Ok(None);
     };
     marker.name_before_sealing(kids).await.map_err(|error| {
         format!(
@@ -2622,6 +2622,16 @@ async fn build_app_native(
         }
     };
 
+    // A test makes the build fail here, after the governance step, as any later step may fail
+    // (Designer 2A-sec 22:17 c1).
+    #[cfg(any(test, feature = "test-support"))]
+    if governance::at_rest::marker::fault::FAIL_BUILD_AFTER_GOVERNANCE
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(
+            "the configuration build failed after its governance step (test fault)".to_owned(),
+        );
+    }
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("build.consumers");
     // Construct serving consumers only after the complete Store governance owner exists.
