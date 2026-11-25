@@ -6,7 +6,7 @@
 //! notary starts; a tail with no anchor gets a signed break notice, a finding and an alert; boot
 //! never fails on either; a second walk finds nothing to seal.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use busbar_kernel_audit::{
     break_from_journal_body, stamp_body, stamp_from_journal_body, AuditSigningKey,
@@ -35,7 +35,7 @@ fn caps() -> (NotaryCap, BootstrapSigner) {
 
 fn signers() -> signer::Signers {
     let (notary, bootstrap) = caps();
-    signer::spawn(notary, bootstrap, Arc::new(OnceLock::new())).unwrap()
+    signer::spawn(notary, bootstrap).unwrap()
 }
 
 async fn seal_n(book: &Arc<Mutex<Durability>>, from: u64, n: u64) {
