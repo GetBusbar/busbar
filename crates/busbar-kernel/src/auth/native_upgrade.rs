@@ -188,6 +188,7 @@ impl NativeUpgradeRoute {
             None,
             self.public_url.as_deref().or(self.audience.as_deref()),
             false,
+            self.chain.consumes("authorization"),
         )
         .await?;
         if proven.is_some()
@@ -198,7 +199,12 @@ impl NativeUpgradeRoute {
             return Err(DataRefused::Credential);
         }
         if let Some(audience) = self.audience.as_deref() {
-            super::native_data::refuse_foreign_audience(&snapshot, &self.chain, audience)?;
+            super::native_data::refuse_foreign_audience(
+                &snapshot,
+                &self.chain,
+                self.chain.consumes("authorization"),
+                audience,
+            )?;
         }
         let prepared = self
             .chain
