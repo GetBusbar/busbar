@@ -60,7 +60,10 @@
 //! store reads at most, never O(requests). The read's OTHERS (the base plus every node's rows but
 //! this node's) replace the others the cell already holds: the difference is added to the cell's
 //! counts AND to its flushed watermarks, so this node's own counts (live or committed) are never
-//! counted twice and others' spend never becomes this node's debt.
+//! counted twice and others' spend never becomes this node's debt. This node's OWN CORRECTION
+//! rows are read beside the others: no accrual put them in the cell, so the cell is shifted by the
+//! change of their totals the same way (`shift_own_corrections`, the one shift; the admin
+//! correction's early copy goes through it too, so it is never counted twice).
 //!
 //! STALENESS BOUND. Let `I` be the flush interval (`advanced.usage_flush_interval_ms`) and `L` one
 //! commit plus one read. For a bucket read every tick, the spend of another node j that this node
@@ -88,7 +91,7 @@ use crate::governance::persistence::custody_leftover::{leftover_custody, Custody
 use crate::governance::state::durable_cell;
 use crate::governance::{
     budget_window, cohort_tag, parse_cohort_tag, BudgetCell, BudgetEra, GovState, LaneCell,
-    ERA_FEE_UNIT, ERA_LANE_SEP,
+    LiveAdmissions, ERA_FEE_UNIT, ERA_LANE_SEP,
 };
 use crate::off_path::governance::correction_rows::{
     changing, failure, generation, predicates, read_ledger_cell, repair_below_zero, time_partition,
@@ -195,7 +198,7 @@ fn segment_at(segment: &Segment) -> (DeficitAt, i128) {
 /// the nodes in `sums`), read ONCE by [`checked_total`]: below zero reads 0, its deficit noted
 /// under [`segment_at`]. Every segment either source names is returned, a clamped one at 0. The
 /// facade ([`with_node_sums`]) shapes its rows from these totals, a whole counter being the sum
-/// of its clamped segments, never clamped again; the cold read ([`others_of`]) merges them; the
+/// of its clamped segments, never clamped again; the cold read ([`others_and_own`]) merges them; the
 /// repair (`correction_rows::repair_below_zero`) credits exactly the deficits noted here. So two
 /// readers of one fact cannot disagree.
 pub(crate) fn segment_totals(
@@ -495,7 +498,7 @@ fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
 /// `ERA_FEE_UNIT` micro-units, units under `cohort_lane`); the dated row's own whole counters are
 /// kept as stored. Nothing is added when no node row exists, so a shared-only store reads back
 /// byte for byte. Read back as a cell (`durable_cell`), the rows are exactly the segment totals:
-/// the cold read ([`others_of`]) and this facade read one total.
+/// the cold read ([`others_and_own`]) and this facade read one total.
 pub(crate) fn with_node_sums(
     plain: &UsageLedger,
     dated: &UsageLedger,
@@ -783,12 +786,18 @@ pub struct ColdTick {
     pub repaired: Vec<BucketDeficits>,
 }
 
-/// The others' spend a cell already holds, as of the read that put it there.
+/// The others' spend a cell already holds, as of the read that put it there. This node's own
+/// correction totals the cell holds are kept beside it, per cell ([`shift_own_corrections`]): the
+/// admin correction's early copy reaches them too, and it holds no `ColdReads`.
 struct Seen {
     window: u64,
     others: BTreeMap<Segment, i128>,
     tick: u64,
     at_secs: u64,
+    /// The cell instance the others went into (its live-admissions handle): a cell made again
+    /// since (a sweep, a group reclaim) is another instance and holds none of them. Dangling when
+    /// no cell was installed.
+    cell: std::sync::Weak<LiveAdmissions>,
 }
 
 struct Tracked {
@@ -1015,19 +1024,45 @@ fn segment_of(cell: &UsageCell) -> RecordStoreResult<Segment> {
     })
 }
 
-/// One cold read of a bucket-window, per SEGMENT of the cell (designer 1 CHANGE 3), through THE
-/// ONE CLAMP ([`segment_totals`], the same function the facade reads through: join3 designer 1A
-/// BLOCKER 1): the TOTAL per segment is the frozen base plus every node's rows, clamped ONCE at
-/// zero (its deficit noted under [`segment_at`]); this node's own rows are never in the others:
-/// the others the cell takes are that total less the own rows, so own + others is always the
-/// total and no merge ever shifts a segment below zero.
+/// [`others_and_own`] without this node's own correction totals.
+#[cfg(test)]
 async fn others_of(
     store: &CoreStore,
     bucket: &str,
     window: u64,
     node: u64,
 ) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>, Deficits)> {
+    let (others, _, total, deficits) = others_and_own(store, bucket, window, node).await?;
+    Ok((others, total, deficits))
+}
+
+/// One cold read of a bucket-window, per SEGMENT of the cell (designer 1 CHANGE 3), through THE
+/// ONE CLAMP ([`segment_totals`], the same function the facade reads through: join3 designer 1A
+/// BLOCKER 1): the TOTAL per segment is the frozen base plus every node's rows, clamped ONCE at
+/// zero (its deficit noted under [`segment_at`]); this node's own rows are never in the others:
+/// the others the cell takes are that total less the own rows, so own + others is always the
+/// total and no merge ever shifts a segment below zero.
+///
+/// SW-CORR round 3: beside the others, THIS node's own correction totals per segment (its
+/// correction rows, admin corrections and below-zero repairs alike): no accrual of this node ever
+/// put them in its cell, so the merge shifts the cell by their change ([`shift_own_corrections`]).
+async fn others_and_own(
+    store: &CoreStore,
+    bucket: &str,
+    window: u64,
+    node: u64,
+) -> RecordStoreResult<(
+    BTreeMap<Segment, i128>,
+    BTreeMap<Segment, i128>,
+    BTreeMap<Segment, i128>,
+    Deficits,
+)> {
     let read = BucketRead::of(store, bucket, window).await?;
+    let mut corrections: BTreeMap<Segment, i128> = BTreeMap::new();
+    for (cell, count) in read.cell.own_corrections(node) {
+        add_to(&mut corrections, segment_of(&cell)?, count)?;
+    }
+    corrections.retain(|_, count| *count != 0);
     // This node's own rows (usage AND correction rows: its own committed counts) per segment.
     let mut own: BTreeMap<Segment, i128> = BTreeMap::new();
     for (cell, count) in read.cell.own(node)? {
@@ -1054,7 +1089,7 @@ async fn others_of(
             others.insert(segment, theirs);
         }
     }
-    Ok((others, total, deficits))
+    Ok((others, corrections, total, deficits))
 }
 
 /// Whether `cell` can still hold the others `from` describes. Hydrate and every merge put the
@@ -1064,6 +1099,157 @@ async fn others_of(
 /// way must be reported with [`ColdReads::forget`].)
 fn holds(cell: &BudgetCell, from: &BTreeMap<Segment, i128>) -> RecordStoreResult<bool> {
     Ok(from.is_empty() || !segments(cell, true)?.is_empty())
+}
+
+/// This node's own correction totals one cell instance holds of one window (SW-CORR round 3).
+struct OwnHeld {
+    /// The cell instance: its live-admissions handle, made with the cell and kept by a roll and by
+    /// every clone, never shared with another cell. Held weakly, so the address is never reused
+    /// while the entry lives; a dropped cell's entry is let go.
+    cell: std::sync::Weak<LiveAdmissions>,
+    window: u64,
+    totals: BTreeMap<Segment, i128>,
+}
+
+/// THE OWN CORRECTIONS EACH CELL HOLDS, beside the others' spend each cold read remembers
+/// (`Seen`). Per cell instance, not per bucket: a cell the sweep dropped and admission made again,
+/// or a cell that rolled to a later window, holds none (so it takes the whole totals at the next
+/// merge), exactly. Touched only under the cell's shard write lock (lock order: shard, then this),
+/// by the cold read's merge and by the admin correction's early copy; never on the request path.
+static OWN_HELD: std::sync::Mutex<Vec<OwnHeld>> = std::sync::Mutex::new(Vec::new());
+
+fn own_held_lock() -> std::sync::MutexGuard<'static, Vec<OwnHeld>> {
+    OWN_HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn is_cell(entry: &OwnHeld, cell: &BudgetCell) -> bool {
+    std::ptr::eq(entry.cell.as_ptr(), Arc::as_ptr(&cell.live))
+}
+
+/// The own correction totals `cell` holds of its current window (none when unrecorded).
+fn own_held(cell: &BudgetCell) -> BTreeMap<Segment, i128> {
+    own_held_lock()
+        .iter()
+        .find(|entry| is_cell(entry, cell) && entry.window == cell.window_start)
+        .map(|entry| entry.totals.clone())
+        .unwrap_or_default()
+}
+
+/// What a shifted cell holds of this node's own corrections: recorded by [`Self::keep`] once the
+/// shifted cell is installed (under the same shard write lock), never before, so a merge refused
+/// after the shift records nothing.
+#[must_use = "recorded only by keep(), once the shifted cell is installed"]
+pub(crate) struct OwnShift {
+    cell: std::sync::Weak<LiveAdmissions>,
+    window: u64,
+    totals: BTreeMap<Segment, i128>,
+}
+
+impl OwnShift {
+    /// `cell` (as installed) holds `totals` of its window.
+    fn of(cell: &BudgetCell, totals: &BTreeMap<Segment, i128>) -> Self {
+        Self {
+            cell: Arc::downgrade(&cell.live),
+            window: cell.window_start,
+            totals: totals.clone(),
+        }
+    }
+
+    /// Record it: the cell's entry is replaced (any earlier window of it goes), and every entry of
+    /// a dropped cell is let go.
+    pub(crate) fn keep(self) {
+        let mut held = own_held_lock();
+        held.retain(|entry| {
+            entry.cell.strong_count() != 0 && !std::ptr::eq(entry.cell.as_ptr(), self.cell.as_ptr())
+        });
+        if !self.totals.is_empty() {
+            held.push(OwnHeld {
+                cell: self.cell,
+                window: self.window,
+                totals: self.totals,
+            });
+        }
+    }
+}
+
+/// Where the own correction totals a cell must hold come from.
+pub(crate) enum OwnTotals<'a> {
+    /// A cold read's: every own correction total of the bucket-window (absent: zero).
+    Read(&'a BTreeMap<Segment, i128>),
+    /// The admin correction's EARLY COPY: the absolute totals of the own correction rows it just
+    /// committed in the cell's bucket-window (only the rows it touched; the others are kept).
+    Committed(&'a BTreeMap<UsageCell, i128>),
+}
+
+/// THE ONE SHIFT of this node's own correction totals into its cell (SW-CORR round 3, designer
+/// 1A-switch 16:22 RULE). No accrual of this node puts a correction in its cell, so the cell is
+/// shifted by the CHANGE of the totals it holds ([`own_held`]) to `totals`, as the others' spend
+/// is: its count and its flushed watermarks together (a correction is never this node's debt).
+/// The merge passes what it read; the admin correction passes what it committed (an early copy
+/// the next merge then finds already held: never counted twice, and a correction whose reply was
+/// lost, or that found no cell of its window, reaches the cell at the next merge). The caller
+/// installs the shifted cell and then [`OwnShift::keep`]s the answer, under one shard write lock.
+///
+/// A watermark is never taken below zero: a correction of counts committed but not yet
+/// acknowledged in this cell stops it at zero (the cell's own debt then reads less, and the
+/// acknowledgement sets it to the count). The count stops at zero too: only a cell that does not
+/// hold this node's committed counts (made again by admission after the sweep dropped it) can hold
+/// less than a refund lowers, and refusing would stop every later merge of the others' spend.
+pub(crate) fn shift_own_corrections(
+    cell: &mut BudgetCell,
+    totals: OwnTotals<'_>,
+) -> RecordStoreResult<OwnShift> {
+    let from = own_held(cell);
+    let mut to = match totals {
+        OwnTotals::Read(read) => read.clone(),
+        OwnTotals::Committed(rows) => {
+            let mut to = from.clone();
+            for (row, total) in rows {
+                if row.window != cell.window_start {
+                    return Err(RecordStoreError::fixed(
+                        "a committed correction names another window than the cell's",
+                    ));
+                }
+                to.insert(segment_of(row)?, *total);
+            }
+            to
+        }
+    };
+    to.retain(|_, count| *count != 0);
+    for (segment, by) in difference(&from, &to)? {
+        shift_own(cell, &segment, by)?;
+    }
+    Ok(OwnShift::of(cell, &to))
+}
+
+/// Move one segment of a cell by an own correction: its count and its flushed watermarks together,
+/// each stopped at zero (see [`shift_own_corrections`]).
+fn shift_own(cell: &mut BudgetCell, segment: &Segment, by: i128) -> RecordStoreResult<()> {
+    let Segment::Unit { lane, unit, era } = segment else {
+        return shift(cell, segment, by);
+    };
+    let cohort = cohort_of(era.as_ref())?;
+    let Some(at) = cell
+        .lanes
+        .iter()
+        .position(|row| *row.lane == **lane && row.cohort() == cohort)
+    else {
+        // No lane: nothing of it to lower; a raise makes it.
+        return if by > 0 {
+            shift(cell, segment, by)
+        } else {
+            Ok(())
+        };
+    };
+    let row = &mut cell.lanes[at];
+    for counts in [&mut row.cur, &mut row.flushed, &mut row.flushed_era] {
+        let now = counts.get(unit).map_or(0, |count| count.micros());
+        let next = now.checked_add(by).ok_or_else(overflow)?.max(0);
+        counts.insert(unit.clone(), Count::from_micros(next));
+    }
+    Ok(())
 }
 
 impl GovState {
@@ -1121,6 +1307,7 @@ impl GovState {
                         others: segments(&cell, false)?,
                         tick: 0,
                         at_secs: now,
+                        cell: Arc::downgrade(&cell.live),
                     }),
                 },
             );
@@ -1202,9 +1389,9 @@ impl GovState {
                 continue;
             }
             tick.read += 1;
-            let read = others_of(&self.core, bucket, window, node).await;
-            let from = seen.map(|seen| &seen.others);
-            let merged = read.and_then(|(others, total, deficits)| {
+            let read = others_and_own(&self.core, bucket, window, node).await;
+            let from = seen.map(|seen| (&seen.others, &seen.cell));
+            let merged = read.and_then(|(others, own, total, deficits)| {
                 if !deficits.is_empty() {
                     tick.deficits.push(BucketDeficits {
                         bucket: bucket.clone(),
@@ -1212,11 +1399,11 @@ impl GovState {
                         deficits,
                     });
                 }
-                let merged = self.merge_others(bucket, window, from, &others, &total, now)?;
+                let merged = self.merge_others(bucket, window, from, &others, &own, &total, now)?;
                 Ok((merged, others))
             });
             match merged {
-                Ok((Some(changed), others)) => {
+                Ok((Some((changed, cell)), others)) => {
                     if changed {
                         tick.merged += 1;
                     }
@@ -1225,6 +1412,7 @@ impl GovState {
                         others,
                         tick: tick_no,
                         at_secs: now,
+                        cell,
                     });
                 }
                 // The cell is ahead of this tick's window: nothing merged, nothing remembered.
@@ -1278,24 +1466,28 @@ impl GovState {
         tick
     }
 
-    /// Replace the others a cell holds (`from`, as last merged) by `to`. With no cell yet, the
-    /// bucket-window's whole committed `total` is installed (this node's committed rows too, as
-    /// hydrate installs them). `Ok(None)`: the cell is on a later window than `window`.
-    /// `Ok(Some(changed))` otherwise. All or nothing.
+    /// Replace the others a cell holds (`from`, as last merged into the cell instance it names) by
+    /// `to`. With no cell yet, the bucket-window's whole committed `total` is installed (this
+    /// node's committed rows too, as hydrate installs them). `Ok(None)`: the cell is on a later
+    /// window than `window`. `Ok(Some((changed, cell)))` otherwise, `cell` the instance now
+    /// holding the others (dangling: none). All or nothing. A cell made again since `from` (another
+    /// instance) holds none of it and takes the whole of `to`. This node's own correction totals
+    /// `own` (in `total` too) are shifted in by [`shift_own_corrections`], the one shift they have.
     fn merge_others(
         &self,
         bucket: &str,
         window: u64,
-        from: Option<&BTreeMap<Segment, i128>>,
+        from: Option<(&BTreeMap<Segment, i128>, &std::sync::Weak<LiveAdmissions>)>,
         to: &BTreeMap<Segment, i128>,
+        own: &BTreeMap<Segment, i128>,
         total: &BTreeMap<Segment, i128>,
         now: u64,
-    ) -> RecordStoreResult<Option<bool>> {
+    ) -> RecordStoreResult<Option<(bool, std::sync::Weak<LiveAdmissions>)>> {
         let none = BTreeMap::new();
         let mut cells = self.budget.write(bucket);
         if cells.get(bucket).is_none() {
             if total.is_empty() {
-                return Ok(Some(false));
+                return Ok(Some((false, std::sync::Weak::new())));
             }
             let mut cell = BudgetCell::fresh(window);
             for (segment, by) in total {
@@ -1305,12 +1497,16 @@ impl GovState {
                 return Err(negative());
             }
             cell.last_touch = now;
+            // `total` holds this node's own correction totals: the new cell holds them.
+            let held = OwnShift::of(&cell, own);
+            let instance = Arc::downgrade(&cell.live);
             self.fleet.others_merged(bucket, window, None, &cell);
             crate::governance::sharded::put(&mut cells, bucket, cell);
-            return Ok(Some(true));
+            held.keep();
+            return Ok(Some((true, instance)));
         }
         let Some(live) = cells.get_mut(bucket) else {
-            return Ok(Some(false));
+            return Ok(Some((false, std::sync::Weak::new())));
         };
         if live.correction.is_some() {
             return Err(RecordStoreError::fixed(
@@ -1324,27 +1520,44 @@ impl GovState {
         if cell.window_start < window {
             cell.roll(window);
         }
-        // A rolled cell holds nothing of this window yet; a remade cell holds none of `from`.
+        // A rolled cell holds nothing of this window yet; a remade cell (another instance than
+        // the one `from` went into) holds none of `from`.
         let kept = match from {
-            Some(from) if cell.window_start == live.window_start => holds(&cell, from)?,
+            Some((from, instance))
+                if cell.window_start == live.window_start
+                    && std::ptr::eq(instance.as_ptr(), Arc::as_ptr(&live.live)) =>
+            {
+                holds(&cell, from)?
+            }
             _ => false,
         };
         let from = match from {
-            Some(from) if kept => from,
+            Some((from, _)) if kept => from,
             _ => &none,
         };
         let change = difference(from, to)?;
-        for (segment, by) in &change {
+        // The others' raises, then this node's own corrections, then the others' falls: a segment
+        // whose others fall while its own corrections rise (or the reverse) never passes through
+        // a count below zero on its way to a total that is not.
+        for (segment, by) in change.iter().filter(|(_, by)| **by > 0) {
+            shift(&mut cell, segment, *by)?;
+        }
+        let before = own_held(&cell);
+        let held = shift_own_corrections(&mut cell, OwnTotals::Read(own))?;
+        for (segment, by) in change.iter().filter(|(_, by)| **by < 0) {
             shift(&mut cell, segment, *by)?;
         }
         if segments(&cell, false)?.values().any(|count| *count < 0) {
             return Err(negative());
         }
-        let changed = !change.is_empty() || cell.window_start != live.window_start;
+        let changed =
+            !change.is_empty() || before != held.totals || cell.window_start != live.window_start;
         self.fleet
             .others_merged(bucket, window, Some(&*live), &cell);
+        let instance = Arc::downgrade(&live.live);
         *live = cell;
-        Ok(Some(changed))
+        held.keep();
+        Ok(Some((changed, instance)))
     }
 }
 
