@@ -155,12 +155,15 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// The streaming plane over the Realtime provider at `rt` and the llm plane's pool `e2e` over the
-/// chat provider at `chat`, on a listener that can carry an upgrade.
+/// chat provider at `chat`, on a listener that can carry an upgrade, over the application Store: the
+/// records the stopped process settled are read after its restart, which the in-memory Store (its
+/// journal ends with the process) can never serve.
 fn boot(rt: u16, chat: u16) -> Node {
     realtime(
         Deployment::new("session-drain"),
         &format!("ws://127.0.0.1:{rt}"),
     )
+    .durable_store()
     .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{chat}"))
     .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(
