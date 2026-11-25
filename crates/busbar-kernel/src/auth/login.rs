@@ -318,15 +318,16 @@ pub fn bind_native_logins<'a>(
 }
 
 /// `--validate`'s lines for the hosted logins boot will leave unserved for want of a pinned
-/// origin: the line [`bind_native_logins`] warns (BUSBAR-3177), one per such provider. Validation
-/// opens no login instance, so this reads the settings source of the pin only.
+/// origin: the line [`bind_native_logins`] warns (BUSBAR-3177), for a redirect login only.
+/// Validation opens no login instance: `described(module)` is the image's describe (D_METHODS,
+/// describe facts), and a module it cannot describe gets "origin decided at open (not known to
+/// --validate)".
 #[must_use]
 pub fn unserved_at_validate(
     auth: Option<&crate::config::AuthCfg>,
     described: &dyn Fn(&str) -> Option<(u64, u64)>,
 ) -> Vec<String> {
-    let _ = described;
-    crate::off_path::auth::login::unserved_at_validate(auth)
+    crate::off_path::auth::login::unserved_at_validate(auth, described)
 }
 
 /// FINISH-g4 point 8 (designer 2, 13:51): whether hosted credential (form) sign-in, LDAP's, is
