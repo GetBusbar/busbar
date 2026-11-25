@@ -1116,11 +1116,13 @@ impl<'h> Resolver<'h> {
     }
 
     /// One media row (`crate::media::unit`: opened or refused) on the session's books, and in the trace.
+    /// Written to the audit chain at once (`Books::audit_now`), never kept back until the unit retires:
+    /// a held session outlives its request, and the operator reads its open while it lasts.
     #[cold]
     fn media_audit(&self, verdict: u32, action: &'static str, resource: String) {
         tracing::info!(audit = action, route = self.route, resource = %resource, "a media session row");
         if let Some(books) = self.books {
-            books.audit(&super::port_money::AuditRow {
+            books.audit_now(&super::port_money::AuditRow {
                 verdict,
                 action: action.into(),
                 resource: resource.into(),
