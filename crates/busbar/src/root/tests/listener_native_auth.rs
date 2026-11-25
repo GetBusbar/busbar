@@ -4017,25 +4017,20 @@ async fn binding_the_book_keeps_key_standing_and_a_slot_assembled_after_it_admit
 // The slot is its unit's carrier guard: dropping it sends its receipt once. These cases drive the
 // connection's side as it is (its ingress and slot), never a stand-in receipt.
 
-/// [`settlement_after_head`], keeping the request's original stream owner: the one its unit's
-/// entry holds, and its connection's slot carries.
-async fn settlement_on_its_slot(
+/// One request on the keyed route, authorized by `token`, its unit installed in `installer`'s book
+/// with its pending authority bound, as `prepare_for` makes it up to its session: the unit's node
+/// handle, the request's original stream owner (the one the entry holds), its money slot and its
+/// pending authority. Its unit is never admitted (no session runs here).
+async fn installed_unit(
     rig: &Rig,
     installer: &Installer,
     token: &str,
     stream: u64,
-    work: Option<
-        tokio::task::JoinHandle<
-            Result<
-                busbar_kernel::plane_driver::port::NativeServed,
-                busbar_kernel::plane_driver::port::ServeError,
-            >,
-        >,
-    >,
-    cut: tokio_util::sync::CancellationToken,
 ) -> (
-    super::data::DataSettlement,
+    crate::root::plane_node::NativeNodeHandle,
     Arc<busbar_kernel::inbound::native::StreamOwner>,
+    Arc<busbar_kernel::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
+    Arc<busbar_kernel::auth::native_data::NativeDataPending>,
 ) {
     let (mut request, owner) = Rig::arrive_classed(
         &rig.connection,
@@ -4083,6 +4078,30 @@ async fn settlement_on_its_slot(
     handle
         .bind_pending(Arc::clone(&pending))
         .expect("the unit's entry binds its pending authority");
+    (handle, owner, ordinary, pending)
+}
+
+/// [`settlement_after_head`] of an [`installed_unit`], keeping the request's original stream
+/// owner: the one its unit's entry holds, and its connection's slot carries.
+async fn settlement_on_its_slot(
+    rig: &Rig,
+    installer: &Installer,
+    token: &str,
+    stream: u64,
+    work: Option<
+        tokio::task::JoinHandle<
+            Result<
+                busbar_kernel::plane_driver::port::NativeServed,
+                busbar_kernel::plane_driver::port::ServeError,
+            >,
+        >,
+    >,
+    cut: tokio_util::sync::CancellationToken,
+) -> (
+    super::data::DataSettlement,
+    Arc<busbar_kernel::inbound::native::StreamOwner>,
+) {
+    let (handle, owner, ordinary, pending) = installed_unit(rig, installer, token, stream).await;
     let settlement = super::data::DataSettlement::after_head(
         pending,
         installer.billing.clone(),
@@ -4307,6 +4326,241 @@ async fn a_slot_retired_before_its_drivers_end_gives_its_place_back_once() {
         .expect("the supervisor retires the unit's slot");
     settled_once(&rig, &installer, places).await;
     drop(ingress);
+    println!("{TERMINAL_WITNESS}");
+}
+
+// PLACE, THE PRE-HEAD GUARD (designer 1A-reds 16:28, the fourth place leak): between its install
+// in the Node's book and its settlement, a unit's end was nobody's. A preparation dropped while it
+// waited for its head or for its session, and every early error after the install (a refused
+// header credit or bind: the preparation fails `HeldNode`), elected no terminal, and the Node's
+// pulse sweeps only entries with one: the place and the entry were held for ever, so one refusal
+// after install lowered the process's capacity for good. `listener_native_data::PreHead` is that
+// end's owner from the install on. Acceptance (the designer's): places_in_use and native_pending
+// return to their start, each place once.
+
+/// The unit's end is settled once and its place and entry are back where they started: the
+/// node's book holds no native entry and the process count holds the places it held before the
+/// request (`places`), with one sealed line ([`settled_once_answered`], status not judged: no
+/// answer was measured).
+async fn back_at_start(rig: &Rig, installer: &Installer, places: usize) {
+    settled_once_answered(rig, installer, places, None).await;
+    assert_eq!(
+        (rig.budget.places_in_use(), installer.node.native_pending()),
+        (places, 0),
+        "places_in_use and native_pending are back at their start"
+    );
+}
+
+/// PLACE pre-head, a refusal after install: the preparation fails after its unit was installed (a
+/// header credit or a bind refused), so it fails `HeldNode` and the connection's slot is handed
+/// the unit's node handle; its guard goes with the failure. The connection then ends (its slot let
+/// go). The unit's end is elected once, its place goes back once, its entry retires.
+#[tokio::test]
+async fn a_refusal_after_install_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-refused-after-install").await;
+    let places = rig.budget.places_in_use();
+    let (handle, owner, ordinary, pending) = installed_unit(&rig, &installer, &token, 1).await;
+    let mut guard = super::data::PreHead::new(
+        handle.clone(),
+        Arc::clone(&owner),
+        Some(installer.billing.clone()),
+        Some(ordinary),
+    );
+    guard.holds_pending(pending);
+    guard.handed_out();
+    let ingress = ingress_holding(&rig, 1, &owner, Some(handle));
+    drop(guard);
+    held_by_its_carrier(&rig, &installer, places).await;
+    drop(ingress);
+    back_at_start(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// The unit's session, as `prepare_for` spawns it, here one that runs until its unit is cut, and
+/// that cut.
+fn session_until_cut() -> (
+    tokio_util::sync::CancellationToken,
+    tokio::task::JoinHandle<
+        Result<
+            busbar_kernel::plane_driver::port::NativeServed,
+            busbar_kernel::plane_driver::port::ServeError,
+        >,
+    >,
+) {
+    let cut = tokio_util::sync::CancellationToken::new();
+    let session_cut = cut.clone();
+    let work = tokio::spawn(async move {
+        session_cut.cancelled().await;
+        Err(busbar_kernel::plane_driver::port::ServeError::Cancelled)
+    });
+    (cut, work)
+}
+
+/// PLACE pre-head, a drop while waiting for the head: the preparation's future is dropped while
+/// its unit's session runs and no head came (its connection torn down while preparing), so its
+/// guard is dropped with its node handle never handed to a slot. The session is cut and joined,
+/// the end elected once, the carrier retired by the guard itself; place and entry back.
+#[tokio::test]
+async fn a_preparation_dropped_waiting_for_its_head_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-dropped-before-head").await;
+    let places = rig.budget.places_in_use();
+    let (handle, owner, ordinary, pending) = installed_unit(&rig, &installer, &token, 1).await;
+    let mut guard = super::data::PreHead::new(
+        handle,
+        owner,
+        Some(installer.billing.clone()),
+        Some(ordinary),
+    );
+    guard.holds_pending(pending);
+    let (cut, work) = session_until_cut();
+    guard.holds_cut(cut);
+    guard.holds_work(work);
+    drop(guard);
+    back_at_start(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// PLACE pre-head, a drop while waiting for the session: the preparation waits on its unit's
+/// session (no head came, it joins the session to state its end) and its future is dropped there.
+/// The guard still holds the session: it is cut and joined, the end elected once, the carrier
+/// retired by the guard; place and entry back.
+#[tokio::test]
+async fn a_preparation_dropped_waiting_for_its_work_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-dropped-at-work").await;
+    let places = rig.budget.places_in_use();
+    let (handle, owner, ordinary, pending) = installed_unit(&rig, &installer, &token, 1).await;
+    let mut guard = super::data::PreHead::new(
+        handle,
+        owner,
+        Some(installer.billing.clone()),
+        Some(ordinary),
+    );
+    guard.holds_pending(pending);
+    let (cut, work) = session_until_cut();
+    guard.holds_cut(cut);
+    guard.holds_work(work);
+    let waited = tokio::time::timeout(Duration::from_millis(200), guard.joined()).await;
+    assert!(
+        waited.is_err(),
+        "the preparation waits on its unit's session until it is torn down"
+    );
+    drop(guard);
+    back_at_start(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// PLACE, THE FIFTH LEAK (designer 1A-reds 19:06, B2): `install_native` made the unit's book
+/// entry, holding its request's lease (its place), and only then entered the unit's owner in the
+/// node's in-flight table. An enter the table refuses left the entry behind with an owner that
+/// never entered, so no terminal could ever be elected on it (`freeze` asks for an entered owner),
+/// the pulse never retired it, and the place was held for ever. Install is all or nothing: a
+/// refused enter takes the just-made entry out again under the same book lock and hands no handle,
+/// so the lease drops with it, the place goes back and nothing bills (nothing was admitted).
+///
+/// Driven through the in-flight table itself: the unit's own key is already held there, so the
+/// table refuses its enter (`InFlight::insert`'s held-key refusal, the one arm of the table's
+/// refusal a test can reach: the node's table has no cap, `Node::new`).
+#[tokio::test]
+async fn an_install_refused_at_enter_gives_its_place_back_and_leaves_no_entry() {
+    use busbar_contract::caps::{OriginKind, PrincipalId};
+    use busbar_kernel::inflight::{arrival_hold, Enter};
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-refused-at-enter").await;
+    let places = rig.budget.places_in_use();
+    let mut unit = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    assert!(
+        rig.budget.places_in_use() > places,
+        "the request holds its place"
+    );
+    // The unit's key, already in the node's in-flight table: its owner's enter is refused.
+    let key = busbar_contract::UnitKey::new(unit.allocation.context().unit());
+    let node = &installer.node;
+    let occupant = node
+        .inflight
+        .insert(Enter {
+            key,
+            origin: OriginKind::Client,
+            session: None,
+            admin_listener: false,
+            zero_hold_tick: false,
+            now: 0,
+            arrival: arrival_hold(
+                &node.kernel,
+                &crate::root::kernel::AdmissionDoor,
+                PrincipalId::new("occupant"),
+                node.kernel.next_call(),
+            ),
+        })
+        .expect("the in-flight table takes the occupant of the unit's key");
+    let request_before = rig.budget.used();
+    let handle = match unit.install(&installer) {
+        Ok(_) => panic!("a unit whose key the in-flight table holds is entered"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Invalid),
+                "refused at its enter: {error:?}"
+            );
+            handle
+        }
+    };
+    // The occupant leaves: what the table holds after is only what the install left.
+    drop(occupant);
+    drop(node.inflight.remove(key));
+    assert_eq!(
+        (handle.is_none(), installer.held()),
+        (true, (0, 0, 0, 0, (0, 0))),
+        "an install refused at its enter hands no handle and leaves no entry, owner, \
+         record-to-be or node byte"
+    );
+    assert_eq!(
+        rig.budget.used(),
+        request_before,
+        "the refused install returns every byte it reserved from its request"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "nothing was admitted, so nothing bills"
+    );
+    drop(unit);
+    assert_eq!(
+        (rig.budget.places_in_use(), installer.node.native_pending()),
+        (places, 0),
+        "the request's place is back: places_in_use and native_pending at their start"
+    );
+    let mut cursor = None;
+    assert_eq!(
+        installer.node.drive_native_sweep(&mut cursor).await,
+        0,
+        "a later pulse finds nothing to retire"
+    );
     println!("{TERMINAL_WITNESS}");
 }
 
