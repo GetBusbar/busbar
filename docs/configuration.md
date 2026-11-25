@@ -2217,12 +2217,19 @@ it for every honest sign-in on the node: the per-source limiter is the remedy.
 Credential sign-in starts and credential form submissions each have a node ceiling of their own at
 the same cap, counted apart from the redirect starts and callbacks and from each other, and also
 held with `per_source.enabled: false`: the next start is answered 429 before its form is served
-(BUSBAR-4070, `limiter=credential_begin_ceiling`), the next submission before its single-use claim
-reaches the core store, the per-account limiter or the plugin (BUSBAR-4071,
-`limiter=credential_submit_ceiling`), each first refusal of a minute audited under `source:node`, outside
-the audit budget like the other node ceilings' rows. A credential start
-then spends the per-source budget like a redirect start; a submission's per-source step follows its
-claim.
+(BUSBAR-4070, `limiter=credential_begin_ceiling`), the next submission before its state is
+checked, its single-use claim reaches the core store, the per-account limiter or the plugin
+(BUSBAR-4071, `limiter=credential_submit_ceiling`); each ceiling's first refusal of a minute is
+audited under `source:node`, outside the audit budgets, like the other node ceilings' rows. A
+credential start spends the per-source budget like a redirect start, and a submission, like a
+callback, is charged to its source's per-source budget before the node ceiling is spent, so one
+source (one replayed login cookie) never spends the node's ceiling while the per-source limiter
+is on. A caller who knows a username can keep that account's hosted sign-in refused: three wrong
+passwords in 15 minutes (`per_account`, by design, fleet-wide) answer 429 for that account from
+any source (BUSBAR-4045, warned once a window). The operator's remedy is to raise
+`browser_login.max_failures` or shorten `failure_window` for the provider within the directory's
+own lockout threshold, and to block the caller's sources upstream; the account's own owner signs
+in once the window passes.
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 

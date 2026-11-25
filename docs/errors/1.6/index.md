@@ -231,7 +231,7 @@ The thousands digit is the area.
 | [BUSBAR-4068](/docs/1.6/errors/BUSBAR-4068/) | Hosted sign-in callback refused: the login plugin could not be started | 1.6.0 |
 | [BUSBAR-4069](/docs/1.6/errors/BUSBAR-4069/) | Login plugin step dropped at core's deadline (sign-in refused, retryable) | 1.6.0 |
 | [BUSBAR-4070](/docs/1.6/errors/BUSBAR-4070/) | Hosted sign-in begin throttled: the node's begin ceiling is spent | 1.6.0 |
-| [BUSBAR-4071](/docs/1.6/errors/BUSBAR-4071/) | Hosted sign-in callback throttled: the source or the node spent its budget | 1.6.0 |
+| [BUSBAR-4071](/docs/1.6/errors/BUSBAR-4071/) | Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget | 1.6.0 |
 | [BUSBAR-4072](/docs/1.6/errors/BUSBAR-4072/) | A provider-less self-serve key was adopted by the first provider to sign its subject in | 1.6.0 |
 
 ## 5xxx: Proxy & routing
