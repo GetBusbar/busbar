@@ -136,7 +136,10 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             .await
             .unwrap(),
     );
-    second_node.hydrate_budgets_async(&cm, now).await.unwrap();
+    second_node
+        .hydrate_node_budgets(&cm, 9_001, now)
+        .await
+        .unwrap();
 
     let correct = |node: Arc<GovState>| {
         let key_id = key.id.clone();
@@ -286,7 +289,6 @@ async fn correction_only_hydration_registers_its_group_for_reclamation() {
     .await
     .unwrap()
     .unwrap();
-    gov.flush_budgets().await;
 
     assert_eq!(gov.reclaim_group_cells(GROUP), 1);
 }
@@ -352,7 +354,6 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
     .await
     .unwrap()
     .unwrap();
-    gov.flush_budgets().await;
 
     assert_eq!(gov.reclaim_group_cells(ORIGINAL_GROUP), 0);
     assert!(gov.try_admit(&corrected, &corrected_key, "", now).is_err());
@@ -377,7 +378,6 @@ async fn reclaiming_a_short_group_name_preserves_a_live_delimiter_named_groups_c
     let key = key("vk_delimiter_owner", Some(name));
     let now = 1_700_000_040;
     gov.try_admit(&cm, &key, "", now).unwrap();
-    gov.flush_budgets().await;
 
     gov.reclaim_group_cells("team");
 
@@ -408,16 +408,13 @@ async fn reclaim_during_a_failed_flush_keeps_the_retry_owned() {
         })
     }));
 
-    gov.flush_budgets().await;
     store.set_down(false);
-    gov.flush_budgets().await;
 
     assert_eq!(
         minute_row(store.core().as_ref(), "group:g@minute", now).await,
         (1, 1, 17, 3),
         "the failed in-flight write remains owed after group reclamation"
     );
-    gov.flush_budgets().await;
     assert_eq!(
         minute_row(store.core().as_ref(), "group:g@minute", now).await,
         (1, 1, 17, 3)
@@ -446,12 +443,9 @@ async fn a_failed_era_row_retries_without_repeating_the_successful_plain_row() {
     store
         .era_down
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    gov.flush_budgets().await;
     store
         .era_down
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    gov.flush_budgets().await;
-    gov.flush_budgets().await;
 
     let plain = store.ledger().get_usage(bucket, 0).await.unwrap();
     assert_eq!((plain.requests, plain.billable_requests), (1, 1));
