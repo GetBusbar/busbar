@@ -196,7 +196,7 @@ const NEVER_A_CALLER_CARRIER_PREFIX: [&str; 2] = ["proxy-", "x-forwarded-"];
 
 /// B4, TC2: whether `field` is one no plane may declare as a caller carrier: one of [`NEVER_A_CALLER_CARRIER`], a
 /// `proxy-*` or `x-forwarded-*` field, or the field the issuer owner carries a proof of possession in, when the
-/// build links one. Provider key fields (`authorization`, `x-api-key`, ...) stay declarable.
+/// build links one. Provider key fields (`authorization`, a provider's own key header) stay declarable.
 #[must_use]
 pub fn withheld_from_callers(field: &str) -> bool {
     NEVER_A_CALLER_CARRIER
@@ -247,8 +247,8 @@ pub fn reserved_kind_refusal(image: &str, kinds: &[&str]) -> Option<String> {
 /// B2 (designer 2A-sec 15:40): the provider bindings of a load ([`super::bind_providers`]) with its Caller-source
 /// members' own keyless instances ([`bind_caller`]), refusing any two instances, authored or implicit, that carry
 /// one name: which instance a member is bound to never depends on which of two same-named instances was opened
-/// last (a provider named `openai-openai-caller` yields `openai-openai-caller-outbound`, the keyless instance of
-/// provider `openai`'s Caller members). With no Caller member this is `bind_providers` (rule 9).
+/// last (a provider named `alpha-alpha-caller` yields `alpha-alpha-caller-outbound`, the keyless instance of
+/// provider `alpha`'s Caller members). With no Caller member this is `bind_providers` (rule 9).
 ///
 /// # Errors
 /// Every refusal text.

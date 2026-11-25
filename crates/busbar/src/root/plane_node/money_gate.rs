@@ -28,7 +28,7 @@ impl Node {
     /// ([`RuntimeJournal::admits_money`]); only a refusal does more. A node with no journal bound
     /// admits, as the old path did.
     ///
-    /// `now` is the request's ONE admitted clock reading (charter: one clock read for decisions);
+    /// `now` is the request's ONE admitted clock reading (charter: one clock read for every verdict);
     /// the gate reads no clock of its own (designer 1A, MW REVIEW 15:07 change 3).
     #[inline]
     pub(crate) fn money_gate(&self, now: tokio::time::Instant) -> Result<(), ClientRefusal> {
