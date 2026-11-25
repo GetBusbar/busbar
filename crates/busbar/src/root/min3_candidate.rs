@@ -38,6 +38,7 @@ pub(crate) fn install_initial(
     // The boot generation is the one that serves: its opens' metric sinks are the live ones.
     boot.publish_request_budgets();
     boot.publish_metrics();
+    boot.publish_authorization_origins();
     Ok(())
 }
 
@@ -252,6 +253,7 @@ impl Workers {
             state.recovering && !next.native.seats.is_empty(),
         );
         next.native.publish_metrics();
+        next.native.publish_authorization_origins();
         state.active = Some(RunningGeneration {
             generation: next,
             workers: workers.start(),

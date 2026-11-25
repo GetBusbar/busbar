@@ -348,6 +348,9 @@ pub(crate) struct Booted {
     /// The metric sinks this generation's opens staged, published once it serves
     /// ([`Self::publish_metrics`]).
     metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
+    /// INTERFACE-MOVE row 26: the authorization origins this generation's auth opens stated, compared with the
+    /// last installed generation's and audited once it serves ([`Self::publish_authorization_origins`]).
+    authorization_origins: busbar_plugin_loader::instance::authorization::StagedOrigins,
 }
 
 impl std::fmt::Debug for Booted {
@@ -408,6 +411,23 @@ impl Booted {
         if let Some(staged) = staged {
             staged.publish(busbar_kernel::recorder::process());
         }
+    }
+
+    /// INTERFACE-MOVE row 26, once this generation serves: one audit row per auth instance whose stated
+    /// authorization origin differs from the last installed generation's, and that memory moved. A refused
+    /// candidate never reaches here, so it writes no row and moves no memory (designer 2B 16:08).
+    pub(crate) fn publish_authorization_origins(&self) {
+        self.authorization_origins
+            .publish(&mut |instance, module, change| {
+                busbar_kernel::audit_ring::AUDIT.record_row(
+                    busbar_kernel::config_validate::authorization_origin::origin_changed_row(
+                        instance,
+                        module,
+                        change.before.as_deref(),
+                        change.after.as_deref(),
+                    ),
+                );
+            });
     }
 
     /// The boot's one summary line: what ran, never a value.
@@ -3705,6 +3725,8 @@ pub(super) async fn finish_with_store(
     let mut export_doors = Vec::new();
     let mut opened_hooks = std::collections::BTreeMap::new();
     let mut opened_planes = Vec::new();
+    // INTERFACE-MOVE row 26: the authorization origins the auth opens state, published at install.
+    let staged_origins = busbar_plugin_loader::instance::authorization::StagedOrigins::default();
     // The opens stage their metric sinks: a candidate refused after this point leaves every
     // live series untouched; its generation publishes them when it serves
     // (`Booted::publish_metrics`).
@@ -3730,23 +3752,13 @@ pub(super) async fn finish_with_store(
                     .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
                     .await
                     .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
-                // INTERFACE-MOVE row 26: one audit row when the authorization origin this instance's plugin
-                // states at open is not the one the last serving open of the same instance stated.
-                if let Some(change) =
-                    busbar_plugin_loader::instance::authorization::generation_origin(
-                        &who.name,
-                        opening.authorization.stated.as_deref(),
-                    )
-                {
-                    busbar_kernel::audit_ring::AUDIT.record_row(
-                        busbar_kernel::config_validate::authorization_origin::origin_changed_row(
-                            &who.name,
-                            &who.plugin,
-                            change.before.as_deref(),
-                            change.after.as_deref(),
-                        ),
-                    );
-                }
+                // INTERFACE-MOVE row 26: staged here, compared and audited only when this generation is
+                // installed (`Booted::publish_authorization_origins`): a refused candidate writes nothing.
+                staged_origins.stage(
+                    &who.name,
+                    &who.plugin,
+                    opening.authorization.stated.as_deref(),
+                );
                 let port = Arc::clone(&opening.port);
                 opened_auth.push(super::min3_auth::OpenedAuth {
                     who,
@@ -4374,6 +4386,7 @@ pub(super) async fn finish_with_store(
         metrics: Mutex::new(Some(
             staged_metrics.configured(instances.iter().map(|i| (i.kind, i.name.as_str()))),
         )),
+        authorization_origins: staged_origins,
         journal,
     });
     // Retain dormant maintenance until root has published the serving routes.
