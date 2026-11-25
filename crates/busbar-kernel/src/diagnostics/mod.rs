@@ -393,6 +393,13 @@ diagnostics! {
         "The configured store image's describe facts do not carry `FB_ATOMIC_COMMIT`, the store interface's declaration that one commit applies its slot row, every fence and condition and every write together or none of them, on any error, timeout, cancellation or lost connection, and a candidate it does not apply leaves none of its writes behind. Busbar keeps spend, budgets and its journal in the store, and a commit that could land in part could count a charge twice or lose it, so such a store is refused by its own declaration at `--validate` and at boot, before any read or write. The message names the instance and the module.",
         "Install a release of the store plugin built for this busbar that declares `FB_ATOMIC_COMMIT`, or select another store with `store.module`.";
 
+    /// CRED-ONCE: a credential carrier named as the proof field of core's issuer of OAuth grants. Refused at load, by `--validate`, on an admin apply and when a chain is assembled, never per request.
+    CONFIG_AUTH_CARRIER_PROOF_FIELD = 3181, Config, Fatal, "config-auth-carrier-proof-field", "1.6.0", false,
+        "A credential carrier is named as the proof-of-possession field",
+        "A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
+        "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header."
+        => config_auth_carrier_proof_field(at, carrier) "{at} names `{carrier}`, the field a proof of possession is carried in; a proof is not a credential, so remove it from the carriers";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",
@@ -2281,6 +2288,12 @@ diagnostics! {
         "A money step at a unit's end was refused and its money was not carried",
         "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
         "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
+
+    /// A config removes or replaces auth.signing_key without a rotation while state is sealed under it; refused.
+    SIGNING_KEY_IN_USE = 8040, Governance, Actionable, "signing-key-in-use", "1.6.0", false,
+        "auth.signing_key cannot be removed or replaced while state is sealed under it (refused)",
+        "A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.",
+        "Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it, wait until a node logs 'auth.signing_key rotation complete' (the sealed state is re-sealed under the new key), then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none. A lost key has no bypass: state sealed under a lost key cannot be recovered. The node boots again only with that key restored (as auth.signing_key, or first in auth.signing_keys_verify_only to rotate away from it), or over a store that holds no sealed state, which in 1.6.0 means a new, empty store: everything the old store kept starts over. There is no supported way to remove only the sealed rows from a store.";
 
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,

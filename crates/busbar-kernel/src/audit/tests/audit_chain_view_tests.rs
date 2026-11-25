@@ -2011,3 +2011,34 @@ fn rows_gone_from_an_ended_chain_behind_the_cursor_are_reported_missing() {
     let (again, _) = walk_minted(&rows, &ended, cursor, scope);
     assert!(again.is_empty(), "the reader finishes");
 }
+
+/// Security doctor 15:10: the refusals the gate held back are owed, never dropped: the shutdown
+/// write (a reading past every window, as the refresher's last pass makes it) writes their count as
+/// one row, once.
+#[test]
+fn the_held_back_refusals_are_written_at_shutdown() {
+    use crate::audit::cursor::{refuse_into, write_owed_into, REFUSED_ACTION};
+    let gate = std::sync::Mutex::new(crate::auth::login_limits::node::AuditGate::default());
+    for second in 0..5u64 {
+        refuse_into(&gate, capture_refusal, "key:owed", 3_000_000 + second);
+    }
+    write_owed_into(&gate, capture_refusal, u64::MAX);
+    write_owed_into(&gate, capture_refusal, u64::MAX);
+    let owed: Vec<_> = REFUSAL_ROWS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.1 == "suppressed:4")
+        .cloned()
+        .collect();
+    assert_eq!(
+        owed,
+        [(
+            REFUSED_ACTION.to_string(),
+            "suppressed:4".to_string(),
+            "rejected".to_string(),
+            "audit-cursor".to_string()
+        )],
+        "four held-back refusals are one owed row, written once"
+    );
+}

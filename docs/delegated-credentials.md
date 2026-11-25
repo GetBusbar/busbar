@@ -122,6 +122,9 @@ A mint never needs the Store, so a Store outage does not refuse a mint.
 
 Follow [Rotating the signing key with delegated credentials](configuration.md#rotating-the-signing-key-with-delegated-credentials):
 add the new key as verify-only on every node, swap, and remove the old key after
-`delegated_mint.max_ttl`. If the signing key is compromised, remove it at once instead (emergency
-rotation): every live delegate is refused on every node, and, as for any signing-key rotation
-in 1.6.0, every stored `bbk_` key is revoked too and must be minted again.
+`delegated_mint.max_ttl`. If the signing key is compromised, rotate in two applies minutes apart
+(the emergency procedure there): swap with the leaked key FIRST in
+`auth.signing_keys_verify_only`, wait for the re-seal to complete on every node (every node applied it and none logged BUSBAR-8024 since), then remove the leaked key at
+once. Until then the leaked key still verifies the delegates signed with it; after it every live
+delegate it signed is refused on every node, and, as for any signing-key rotation in 1.6.0, every
+stored `bbk_` key is revoked too and must be minted again.

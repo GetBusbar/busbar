@@ -193,7 +193,7 @@ impl BootSecrets {
     /// One reference, resolved for a synchronous reader: dispatched onto `runtime` (the owned I/O executor, which
     /// progresses even when the reader runs on a current-thread runtime) and awaited up to the core secret
     /// deadline. A refusal carries no value: it is the source's own value-free answer (its kind and text, as
-    /// `SecretRefused` passes them through) when the source answered, else a fixed text.
+    /// `SecretRefused`: its class and fixed core text, never the source's own text) when the source answered, else a fixed text.
     pub(crate) fn resolve_blocking(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
@@ -215,7 +215,7 @@ impl BootSecrets {
         task.abort();
         match result {
             Ok(Ok(value)) => Ok(busbar_contract::redacted::Secret::new(value.into_vec())),
-            // The source's own value-free answer, passed through unchanged (SecretRefused).
+            // The source's refusal class with its fixed core text (custody drops the source's own text, SA-14).
             Ok(Err(SourceRefusal {
                 reason: Some(reason),
                 ..

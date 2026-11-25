@@ -50,6 +50,11 @@ type IssuerBuildFn =
 type IssuerSettleFn =
     fn(&IssuerHandle, Vec<String>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
+type IssuerRewrapFn = fn(
+    Arc<crate::persistence::facade::CoreStore>,
+    Arc<crate::governance::at_rest::AtRestKeys>,
+) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
+
 type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
 /// One credential presentation, lent for the length of its judgement: the request's method, the
@@ -175,12 +180,28 @@ pub struct ConstraintTexts {
     pub unverifiable: &'static str,
 }
 
-/// The owner's reading of one head: its fields as received (name, value) and whether the route
-/// reads a credential from a named field (`authorization` is always read).
+/// The owner's reading of one head: its fields as received (name, value), whether the route
+/// reads a credential from a named field (`authorization` is always read), and where the owner
+/// states each line's verdict ([`LineVerdict`]).
 type ConstraintFn = for<'i, 'h> fn(
     &'i mut dyn Iterator<Item = (&'h str, &'h [u8])>,
     &'i dyn Fn(&str) -> bool,
+    &'i mut dyn FnMut(LineVerdict),
 ) -> Constraint<'h>;
+
+/// The owner's verdict on one line of a head it read ([`IssuerSeam::constraint`]): the line at
+/// `at` (its position in the fields the owner was given, from 0) presents a token as a bearer (an
+/// `authorization` line of the `Bearer` scheme, or a text value of a carrier the route reads),
+/// and `bound` says whether that token is bound to a key. The owner states one for EVERY such
+/// line, in the same reading that answers the head's [`Constraint`]: that is core's only
+/// question about the line (CRED-ONCE designer ruling, 2026-11-24: one function, one call, so the
+/// head's constraint and its lines' bindings cannot drift apart). A line core reads as a token
+/// that has no verdict is refused (`native_data` bound-carrier scan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineVerdict {
+    pub at: usize,
+    pub bound: bool,
+}
 
 /// What the owner of core-issued credentials gives core, once, at the composition root.
 pub struct IssuerSeam {
@@ -231,11 +252,14 @@ pub struct IssuerSeam {
     /// revoke a delegate there. Unsettled: none is.
     pub protects: fn(Option<&IssuerHandle>, &str) -> bool,
     /// Read a head's sender constraint ([`Constraint`]), before any verifier and before any proof
-    /// is judged: every occurrence of every carrier the route reads, never a decoy first one.
+    /// is judged: every occurrence of every carrier the route reads, never a decoy first one. In
+    /// the same reading, state each bearer line's [`LineVerdict`]: core asks nothing more of a line.
     pub constraint: ConstraintFn,
 
     /// Whether a credential presented as a bearer is bound to a key, so that only a proof of
-    /// possession may present it. It only ever refuses: it reads an unverified credential.
+    /// possession may present it. It only ever refuses: it reads an unverified credential. Asked by
+    /// the header-map door (`auth::sender`); a native route takes each line's verdict from
+    /// [`Self::constraint`] and never asks this as well.
     pub bound: fn(&str) -> bool,
 
     /// The `Authorization` scheme of a proof-of-possession presentation, as the owner names it.
@@ -252,6 +276,13 @@ pub struct IssuerSeam {
     /// Whether the generation holding `handle` serves as an authorization server: settled and
     /// issuing. A dormant or unsettled generation verifies no proof of possession.
     pub serves: fn(&IssuerHandle) -> bool,
+
+    /// The owner's step of the at-rest re-wrap pass (Designer 2A-sec-A 16:17 B1): the state it keeps
+    /// sealed under core's at-rest key (the issuer's kept signing key) and that opens only under the
+    /// previous key is re-sealed under the current one. `Ok(true)`: re-sealed now; `Ok(false)`: nothing
+    /// rests on the previous key; `Err`: still pending, so the pass is not complete and the previous
+    /// key may not be dropped yet.
+    pub rewrap: IssuerRewrapFn,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -265,6 +296,18 @@ pub fn install(seam: IssuerSeam) {
 
 pub fn seam() -> Option<&'static IssuerSeam> {
     SEAM.get()
+}
+
+/// The installed owner's step of the at-rest re-wrap pass ([`IssuerSeam::rewrap`]) over `store` under
+/// `keys`. `Ok(false)` when this build links no owner: it keeps nothing sealed.
+pub async fn rewrap(
+    store: Arc<crate::persistence::facade::CoreStore>,
+    keys: Arc<crate::governance::at_rest::AtRestKeys>,
+) -> Result<bool, String> {
+    match SEAM.get() {
+        Some(seam) => (seam.rewrap)(store, keys).await,
+        None => Ok(false),
+    }
 }
 
 /// Settle the generation `handle` with its protected resources ([`IssuerSeam::settle`]). Nothing to
@@ -339,19 +382,37 @@ pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> Iss
     }
 }
 
-/// Read a head's sender constraint through the owner ([`IssuerSeam::constraint`]). A build that
-/// links no owner names no sender constraint, so every head is `Unbound`.
+/// Read a head's sender constraint through the owner ([`IssuerSeam::constraint`]), and each
+/// bearer line's [`LineVerdict`] into `verdict`. The reading is the installed owner's, or, in a
+/// build that links none, the no-owner reading ([`NO_OWNER_CONSTRAINT`]): one call either way, so
+/// a caller has one path and never branches on whether an owner is linked.
 pub fn constraint<'h>(
     headers: impl Iterator<Item = (&'h str, &'h [u8])>,
     reads: impl Fn(&str) -> bool,
+    mut verdict: impl FnMut(LineVerdict),
 ) -> Constraint<'h> {
-    match SEAM.get() {
-        Some(seam) => {
-            let mut headers = headers;
-            (seam.constraint)(&mut headers, &reads)
-        }
-        None => Constraint::Unbound,
+    let read: ConstraintFn = SEAM
+        .get()
+        .map_or(NO_OWNER_CONSTRAINT, |seam| seam.constraint);
+    let mut headers = headers;
+    read(&mut headers, &reads, &mut verdict)
+}
+
+/// The sender-constraint reading of a build that links no owner of core-issued credentials: it
+/// names no sender constraint and binds nothing, so every head is `Unbound` and every line it is
+/// given is stated unbound. The shipped composition root always installs its owner
+/// (`busbar-core-oauth2`), so this answers only a build or a test that installs none.
+pub const NO_OWNER_CONSTRAINT: ConstraintFn = no_owner_constraint;
+
+fn no_owner_constraint<'h>(
+    headers: &mut dyn Iterator<Item = (&'h str, &'h [u8])>,
+    _reads: &dyn Fn(&str) -> bool,
+    verdict: &mut dyn FnMut(LineVerdict),
+) -> Constraint<'h> {
+    for (at, _) in headers.enumerate() {
+        verdict(LineVerdict { at, bound: false });
     }
+    Constraint::Unbound
 }
 
 /// Whether a credential presented as a bearer is bound to a key ([`IssuerSeam::bound`]). A build
