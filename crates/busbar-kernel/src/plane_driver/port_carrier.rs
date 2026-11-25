@@ -563,7 +563,8 @@ impl CarrierSession {
             // bridge held under the exchange; it is never sent to a member.
             if super::port_upstream::datagram_leg(&exchange) {
                 let answer =
-                    super::port_upstream::dial_leg(task, &exchange, resolver, effects).await?;
+                    super::port_upstream::dial_leg(task, &exchange, None, resolver, effects)
+                        .await?;
                 queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
                 continue;
             }
