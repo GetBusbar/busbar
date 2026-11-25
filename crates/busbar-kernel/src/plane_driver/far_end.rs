@@ -3362,6 +3362,11 @@ impl EgressFarEnd<'_> {
                     pause_ms = (pause_ms * 2).min(WRITE_PAUSE_MAX_MS);
                 }
                 Err(err) => {
+                    // A send-once walk reads the connector's evidence of this attempt as the read
+                    // does (`next_piece`): an opening whose dial failed before a byte of it reached
+                    // the wire was not sent, so the walk may still move to the next member.
+                    let proven_unsent =
+                        self.route.once && (e.conns.failed_before_send)(e.caller, conn);
                     let mut w = self.lock();
                     if let Some(live) = w
                         .live
@@ -3376,6 +3381,8 @@ impl EgressFarEnd<'_> {
                             w.sent = sent_before_open;
                             w.unsent = Some(RefusalCode::UnsentAuthFailed);
                             w.credential_refused = true;
+                        } else if proven_unsent {
+                            w.sent = sent_before_open;
                         }
                     }
                     return false;
