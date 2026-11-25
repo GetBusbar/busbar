@@ -657,6 +657,97 @@ fn an_endpoint_path_overlapping_the_planes_public_url_path_is_refused_at_admissi
     }
 }
 
+/// A plane describe stating the core-written positions `core` (tag, raw pointer bytes) and the D_ENDPOINT_PATH
+/// `items` (purpose, pointer), judged as admission judges it.
+fn decode_plane_core(
+    core: &[(u16, &[u8])],
+    items: &[(u32, &str)],
+) -> Result<Described, crate::refusal::Refusal> {
+    let mut frame = Reply::new();
+    frame
+        .put_pod(
+            tag::D_METHODS,
+            &MaskRec {
+                mask: busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+            },
+        )
+        .unwrap();
+    for (core_tag, pointer) in core {
+        frame.put(*core_tag, pointer).unwrap();
+    }
+    for (purpose, pointer) in items {
+        frame
+            .put_pod_tail(
+                tag::D_ENDPOINT_PATH,
+                &EndpointPathRec {
+                    purpose: *purpose,
+                    _r: 0,
+                },
+                pointer.as_bytes(),
+            )
+            .unwrap();
+    }
+    crate::chains::decode_described(KindCode::Plane, Records::new(frame.as_bytes()))
+}
+
+/// Designer 2A-move 17:19 RC1 (E6b, row 26 R10): core writes into a plane's bag at THREE positions before `check`
+/// and `open` (D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH, D_ROUTE_AUTH_PATH), so admission refuses a
+/// D_ENDPOINT_PATH overlapping any of them, by the one overlap function (`overlaps_endpoint_path`), whatever its
+/// purpose. A core pointer admission cannot read (not UTF-8, not an RFC 6901 member pointer, `""`) is REFUSED,
+/// never dropped from the comparison.
+#[test]
+fn an_endpoint_path_overlapping_any_core_written_position_is_refused_and_an_unreadable_core_pointer_too(
+) {
+    use busbar_plugin_abi::plane::tag::{
+        D_CALLER_UPSTREAMS_PATH, D_PUBLIC_URL_PATH, D_ROUTE_AUTH_PATH,
+    };
+    let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
+    let three: &[(u16, &[u8])] = &[
+        (D_PUBLIC_URL_PATH, b"/public_url"),
+        (D_CALLER_UPSTREAMS_PATH, b"/callers"),
+        (D_ROUTE_AUTH_PATH, b"/route_auth"),
+    ];
+    for items in [
+        &[(f, "/public_url")][..],
+        &[(f, "/callers")],
+        &[(f, "/callers/*/url")],
+        &[(f, "/callers/a/token_url")],
+        &[(b, "/route_auth")],
+        &[(f, "/route_auth/7")],
+        &[(f, "/url"), (b, "/route_auth/*/challenge")],
+    ] {
+        assert!(decode_plane_core(three, items).is_err(), "{items:?}");
+    }
+    for (core_tag, pointer, items) in [
+        (D_CALLER_UPSTREAMS_PATH, "/agents", &[(f, "/agents/*")][..]),
+        (D_ROUTE_AUTH_PATH, "/auth/routes", &[(b, "/auth")]),
+    ] {
+        assert!(
+            decode_plane_core(&[(core_tag, pointer.as_bytes())], items).is_err(),
+            "{pointer} {items:?}"
+        );
+    }
+    for items in [
+        &[(f, "/url")][..],
+        &[(f, "/public_urls/*"), (b, "/authorize_base")],
+        &[(f, "/caller"), (b, "/routes/*/url")],
+    ] {
+        assert!(decode_plane_core(three, items).is_ok(), "{items:?}");
+    }
+    for core_tag in [
+        D_PUBLIC_URL_PATH,
+        D_CALLER_UPSTREAMS_PATH,
+        D_ROUTE_AUTH_PATH,
+    ] {
+        for unreadable in [&b"public_url"[..], b"", b"/a~2b", b"/\xff"] {
+            assert!(
+                decode_plane_core(&[(core_tag, unreadable)], &[(f, "/url")]).is_err(),
+                "{core_tag:#06x} {unreadable:?}: an unreadable core pointer is refused, not dropped"
+            );
+        }
+    }
+}
+
 /// Designer 2A-move E2: a settled write-back may not put a secret reference at a declared `fetch` position
 /// unless the operator's own bag holds that same reference at one: the next boot would resolve it and grant
 /// whatever host it names. Moving the operator's reference is allowed; a new one, or a different one, is refused
