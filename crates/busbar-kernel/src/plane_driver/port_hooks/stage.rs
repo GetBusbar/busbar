@@ -660,6 +660,17 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 // Where in the rewrite's chain (the hook, then its fallbacks, then `on_error`)
                 // the next call is asked from.
                 let mut from = 0;
+                // Set once a call's rewrite was one the plane could not apply (R_INVALID): a
+                // later answer that neither rewrites nor refuses then falls to this rewrite's
+                // `on_error`, as a failed call's chain does, rather than keeping the original.
+                let mut invalid = false;
+                let kept = |invalid: bool| {
+                    if invalid && matches!(rewrite.on_error, crate::config::PolicyOnError::Reject) {
+                        Err(unavailable())
+                    } else {
+                        Ok(())
+                    }
+                };
                 loop {
                     let (called, mut answer, next) =
                         call::chain_from(&rewrite, from, abi::POINT_REWRITE, &input, &mut records)
@@ -675,10 +686,10 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         ));
                     }
                     if answer.verb != abi::VERB_REWRITE || !called.prompt.can_rewrite() {
-                        return Ok(());
+                        return kept(invalid);
                     }
                     let Some(bytes) = answer.rewrite.take() else {
-                        return Ok(());
+                        return kept(invalid);
                     };
                     let bytes = busbar_contract::secure::SecureVec::from(bytes);
                     // `chain_from` recorded the answering call last; the plane's answer decides
@@ -721,6 +732,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                             if let Some(row) = records.last_mut() {
                                 row.failed = true;
                             }
+                            invalid = true;
                             from = next;
                         }
                         Err(error) => return Err(error),
