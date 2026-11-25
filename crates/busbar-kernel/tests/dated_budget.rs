@@ -74,7 +74,13 @@ mod cold {
         pub async fn open(store: &Arc<CoreStore>) -> Self {
             if live().is_none() {
                 let identity = BootIdentity::new(Arc::clone(store)).expect("a boot identity");
-                publish_live(Arc::new(identity), NODE, "dated-budget".to_string());
+                use busbar_kernel::persistence::node_identity as nid;
+                let node = nid::NodeIdentity {
+                    stable: nid::ephemeral().expect("a stable node id"),
+                    source: nid::StableSource::Ephemeral,
+                    incarnation: NODE,
+                };
+                publish_live(Arc::new(identity), node, "dated-budget".to_string());
             }
             let latch = MoneyLatch::new(1 << 20, tokio::time::Instant::now());
             let writer = MoneyWriter::open(Arc::clone(store), NODE, latch)
