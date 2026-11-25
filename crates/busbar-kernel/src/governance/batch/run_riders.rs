@@ -16,7 +16,7 @@
 //! 4. [`ended`]: each rider end is told back to the book by id (`RunBook::rode`): committed =
 //!    bound or receipted; conflicted = judged alone (same digest: already applied, nothing billed
 //!    twice; another: refused, coded); refused alone = coded. Only the book's own ids
-//!    (`RUN_RIDER_IDS` and above) are told: a correction rider's end never reaches the book. A
+//!    (`RUN_RIDER_IDS` and above) are told: an end below them (a misfiled rider) never reaches the book. A
 //!    committed final's usage is told to the node's admission view ([`RunSpend`]): it is real
 //!    spend, posted in full even past a cap, and the cap then refuses the next create.
 //! 5. [`after_commit`]: in memory only, it queues on the [`RunWorkLane`] the runs whose binding
@@ -61,7 +61,7 @@ pub fn ride(book: &mut RunBook, writer: &mut MoneyWriter) {
 }
 
 /// AFTER THE TICK: each rider end told back to the book by id. Ids below [`RUN_RIDER_IDS`]
-/// belong to another owner (C2X's corrections) and are never told to the book. A committed final
+/// are not the book's (a misfiled rider, refused alone by the writer) and are never told to it. A committed final
 /// is told to `spend` (the node's admission view) once, before the book ends it.
 pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSpend>) -> usize {
     let mut unposted = 0;

@@ -823,7 +823,7 @@ pub struct RunStats {
 }
 
 /// The rider ids the run book hands out ([`Boarding::id`]) are at and above this: the money
-/// writer's other riders (C2X corrections) take ids below it, so a rider end is never misrouted.
+/// writer refuses a receipt rider below it alone (IX-D 5b), so a rider end is never misrouted.
 pub const RUN_RIDER_IDS: u64 = 1 << 63;
 
 /// ONE RUN ENTRY ON THE MONEY CANDIDATE: MW's `Rider` at the join (kind `Receipt`, the one
