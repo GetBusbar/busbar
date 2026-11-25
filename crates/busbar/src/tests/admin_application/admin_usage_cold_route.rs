@@ -8,6 +8,7 @@
 //! on the served native admin listener, over the Store boot admitted.
 
 use crate::root::test_plugins as plugins;
+use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_kernel::governance::persistence::node_cells::{
     family_index_put, family_put, Counter, UsageCell, NODE_USAGE,
 };
@@ -105,7 +106,7 @@ async fn the_admin_group_usage_route_answers_the_frozen_base_plus_every_node_s_r
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
-    let mut document = serde_json::json!({
+    let mut document = json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
@@ -114,15 +115,15 @@ async fn the_admin_group_usage_route_answers_the_frozen_base_plus_every_node_s_r
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let provider_defs = super::admin_usage_history::complete_usage_fixture(
+    document["identity-providers"][operator] = json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
+    let provider_defs = super::admin_usage_history::complete_usage_fixture_facade(
         &mut document,
         &directory,
         &[("m", "usage-store-fixture")],
     );
     // A lifetime window: the read cannot cross a window edge while the test runs.
     document["groups"] =
-        serde_json::json!({ (GROUP): { "limits": [{ "requests": 100, "per": "total" }] } });
+        json::json!({ (GROUP): { "limits": [{ "requests": 100, "per": "total" }] } });
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -178,7 +179,7 @@ async fn the_admin_group_usage_route_answers_the_frozen_base_plus_every_node_s_r
     let status = response.status().as_u16();
     let body = response.text().await.unwrap();
     assert_eq!(status, 200, "group usage answered: {body}");
-    let view: serde_json::Value = serde_json::from_str(&body).expect("a JSON answer");
+    let view = json::parse_value(body.as_bytes()).expect("a JSON answer");
     assert_eq!(
         view["buckets"][0]["requests"].as_u64(),
         Some(10 + 3 + 4 - 2),
@@ -190,7 +191,7 @@ async fn the_admin_group_usage_route_answers_the_frozen_base_plus_every_node_s_r
 }
 
 /// One admin read on the served listener, answered 200 with a JSON body.
-async fn admin_get(addr: std::net::SocketAddr, path: &str) -> serde_json::Value {
+async fn admin_get(addr: std::net::SocketAddr, path: &str) -> json::Value {
     let response = reqwest::Client::new()
         .get(format!("http://{addr}{path}"))
         .header("authorization", "Bearer admintok")
@@ -200,7 +201,7 @@ async fn admin_get(addr: std::net::SocketAddr, path: &str) -> serde_json::Value 
     let status = response.status().as_u16();
     let body = response.text().await.unwrap();
     assert_eq!(status, 200, "{path} answered: {body}");
-    serde_json::from_str(&body).expect("a JSON answer")
+    json::parse_value(body.as_bytes()).expect("a JSON answer")
 }
 
 /// The REQUESTS counter and the INPUT tokens (micro-units) the one reader reads COMMITTED in the
@@ -291,7 +292,7 @@ async fn the_admin_usage_answers_read_every_node_each_era_a_below_zero_segment_a
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
-    let mut document = serde_json::json!({
+    let mut document = json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
@@ -300,14 +301,14 @@ async fn the_admin_usage_answers_read_every_node_each_era_a_below_zero_segment_a
         "store": { "module": module, "settings": settings },
         "advanced": { "usage_flush_interval_ms": 600_000 },
     });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let provider_defs = super::admin_usage_history::complete_usage_fixture(
+    document["identity-providers"][operator] = json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
+    let provider_defs = super::admin_usage_history::complete_usage_fixture_facade(
         &mut document,
         &directory,
         &[("m", "usage-store-fixture")],
     );
     // Lifetime windows: no read crosses a window edge while the test runs.
-    document["groups"] = serde_json::json!({
+    document["groups"] = json::json!({
         (GROUP): { "limits": [{ "requests": 100, "per": "total" }] },
         (BETA): { "limits": [{ "requests": 100, "per": "total" }] },
     });
@@ -366,10 +367,21 @@ async fn the_admin_usage_answers_read_every_node_each_era_a_below_zero_segment_a
         .head_key()
         .expect("card A's entry")
         .hex();
-    drop(
-        gov.try_admit(&cost, &key, "", now)
-            .expect("admitted on acme"),
-    );
+    // FLEET-FIRST-LEASE (designer 1A 04:17, (i)): acme's lease is warmed and claimed by the boot's
+    // renewal off the request path, and until that first claim lands a cold lease refuses (fails
+    // closed, charging nothing). So the admission waits for the claim, bounded, then is admitted.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let grant = loop {
+        match gov.try_admit(&cost, &key, "", now) {
+            Ok(grant) => break grant,
+            Err(refused) => assert!(
+                std::time::Instant::now() < deadline,
+                "admitted on acme once the boot's first claim landed: {refused:?}"
+            ),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    drop(grant);
     gov.record_usage(
         &cost,
         &key,
@@ -382,8 +394,7 @@ async fn the_admin_usage_answers_read_every_node_each_era_a_below_zero_segment_a
     served
         .publish_document(
             |document| {
-                document["advanced"]["usage_flush_interval_ms"] =
-                    busbar_contract::json::json!(600_001);
+                document["advanced"]["usage_flush_interval_ms"] = json::json!(600_001);
             },
             |_| {},
         )
@@ -509,12 +520,9 @@ async fn the_admin_usage_answers_read_every_node_each_era_a_below_zero_segment_a
     served
         .publish_document(
             |document| {
-                document["advanced"]["usage_flush_interval_ms"] =
-                    busbar_contract::json::json!(600_001);
-                document["pools"]["rate_card"]["m"]["units"]["input"] =
-                    busbar_contract::json::json!(1);
-                document["pools"]["rate_card"]["m"]["units"]["cache_write"] =
-                    busbar_contract::json::json!(1);
+                document["advanced"]["usage_flush_interval_ms"] = json::json!(600_001);
+                document["pools"]["rate_card"]["m"]["units"]["input"] = json::json!(1);
+                document["pools"]["rate_card"]["m"]["units"]["cache_write"] = json::json!(1);
             },
             |_| {},
         )

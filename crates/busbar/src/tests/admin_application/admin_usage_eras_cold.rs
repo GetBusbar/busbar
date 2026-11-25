@@ -139,7 +139,7 @@ async fn application(
     let settings = plugins::application_store_settings(directory);
     let operator =
         crate::distribution::rig::native_admin::bind_operator(&plugins::trusted_config(directory));
-    let mut document = serde_json::json!({
+    let mut document = json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([(
             LANE,
@@ -151,11 +151,11 @@ async fn application(
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
-    document["identity-providers"][operator] = serde_json::json!({
+    document["identity-providers"][operator] = json::json!({
         "module": operator,
         "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
     });
-    let provider_defs = super::admin_usage_history::complete_usage_fixture(
+    let provider_defs = super::admin_usage_history::complete_usage_fixture_facade(
         &mut document,
         directory,
         &[(LANE, PROVIDER)],
