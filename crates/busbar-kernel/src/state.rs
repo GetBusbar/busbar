@@ -1206,9 +1206,6 @@ impl AppHandle {
     /// applier that panics cannot skip the others or the asynchronous phase (the native root joins
     /// the generation it retired there): every callback runs, and the first panic resumes after.
     async fn finish_apply(&self, next: &Arc<App>) {
-        if let Some(governance) = &next.governance {
-            governance.apply_fleet_cap_lists(&next.cost).await;
-        }
         let appliers = self
             .appliers
             .lock()
@@ -1467,6 +1464,11 @@ impl AppHandle {
         // never for a candidate refused above (TRUST-RELOAD-STAGE).
         if let Some(staged) = &next.staged_trust {
             staged.commit();
+        }
+        // FC-r5: this node's fleet cap leases follow the published cap lists, as part of the
+        // publication, before the App is stored (synchronous: no caller can drop it).
+        if let Some(governance) = &next.governance {
+            governance.apply_fleet_cap_lists(&next.cost);
         }
         #[cfg(test)]
         if PANIC_BEFORE_STORE.with(|armed| armed.replace(false)) {
