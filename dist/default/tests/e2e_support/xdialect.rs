@@ -613,10 +613,12 @@ fn escape(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
-/// The pointer of every leaf of `value` under `at`: a scalar, an empty array, an empty object.
+/// The pointer of every leaf of `value` under `at`: a scalar, an empty array, an empty object. An
+/// empty envelope itself (`at` the root: a request with no route value, query or body) carries no
+/// member, so it is no leaf.
 pub fn leaves(value: &Value, at: &str, out: &mut Vec<String>) {
     if let Some(object) = value.as_object() {
-        if object.is_empty() {
+        if object.is_empty() && !at.is_empty() {
             out.push(at.to_owned());
         }
         for (key, member) in object.iter() {
@@ -2075,7 +2077,16 @@ pub fn upstream_request_valid(
         } else if !request.session {
             match json::parse_value(&request.body) {
                 Ok(body) => vec![body],
-                Err(_) if request.body.is_empty() && request.method == "GET" => Vec::new(),
+                // No body: a GET's, or one of an operation whose dialect documents no request body
+                // (shapes.tsv states no request shape for it: A2A HTTP+JSON GetTask, CancelTask,
+                // SubscribeToTask). A body there is still judged against what is documented.
+                Err(_)
+                    if request.body.is_empty()
+                        && (request.method == "GET"
+                            || !shapes.has(&cell.upstream, &cell.op, MessageKind::Request)) =>
+                {
+                    Vec::new()
+                }
                 Err(_) => {
                     faults.push(Fault::product(
                         2,
@@ -3446,6 +3457,10 @@ pub fn bill_holds(
             )),
         }
     }
+    // A class counted 0 is billed 0 whether the record writes it or leaves it out (a bodiless
+    // request's `request_bytes`): judged as 0 on both sides, every other count exactly.
+    got.retain(|_, count| count.as_str() != "0");
+    want.retain(|_, count| count.as_str() != "0");
     if got != want {
         faults.push(Fault::product(
             6,
