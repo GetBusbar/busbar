@@ -29,11 +29,12 @@ use crate::diagnostics::{diag_error, FIRST_START_TAKEOVER, FIRST_START_TAKEOVER_
 const NAMESPACE: NamespaceId = witness::FORMAT_NAMESPACE;
 const KEY: &[u8] = b"active";
 /// Where every pre-release (1.6.0 development) build kept its manifest (its formats 1 and 2 are not
-/// this release's): read beside the manifest so such a store is refused, never relabelled.
+/// this release's 1): read beside the manifest so such a store is refused, never relabelled.
 const RETIRED_NAMESPACE: NamespaceId = witness::RETIRED_FORMAT_NAMESPACE;
 /// The record-format cursor's key (`busbar_migrate::records::CURSOR_KEY` names the same bytes).
 const CURSOR_KEY: &[u8] = b"step";
-const FORMAT: u32 = 2;
+/// 1: 1.6.0 is the first release with native records (VERSIONS-ARE-155-PLUS-ONE).
+const FORMAT: u32 = 1;
 
 /// Base stall window: longer than the longest legitimate gap between two progress writes of an
 /// owner that resumes nothing: one READY plus margin for opens, driver builds and the

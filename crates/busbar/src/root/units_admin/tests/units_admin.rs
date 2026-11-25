@@ -5122,18 +5122,17 @@ fn amendment_codec_fixture(version: u8, key_bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn original_v1_v2_v3_and_keyed_v4_amendments_retain_their_exact_byte_formats() {
-    for version in 1..=4 {
+fn original_v1_and_keyed_v4_amendments_retain_their_exact_byte_formats() {
+    for version in [1u8, 4] {
         let bytes = amendment_codec_fixture(version, &[0x4a; 20]);
         let record = amendment_from_body(&bytes).expect("the original durable format decodes");
         assert_eq!(amendment_body(&record).unwrap(), bytes);
         assert_eq!(
             record.version,
-            match version {
-                1 => AmendmentVersion::V1,
-                2 => AmendmentVersion::V2,
-                3 => AmendmentVersion::V3,
-                _ => AmendmentVersion::V4,
+            if version == 1 {
+                AmendmentVersion::V1
+            } else {
+                AmendmentVersion::V4
             }
         );
         match record.sealed_over {
@@ -5145,16 +5144,16 @@ fn original_v1_v2_v3_and_keyed_v4_amendments_retain_their_exact_byte_formats() {
                 assert_eq!(key.as_bytes(), &[0x4a; 20]);
                 assert_eq!(rate_card_digest, [7; 32]);
             }
-            Some(crate::root::kernel::CorrectionBase::LegacyOrdinal {
-                seq,
-                rate_card_digest,
-            }) => {
-                assert_eq!(version, 3);
-                assert_eq!(seq.get(), 17);
-                assert_eq!(rate_card_digest, [7; 32]);
-            }
-            None => assert!(version <= 2),
+            None => assert_eq!(version, 1),
         }
+    }
+    // FORMATS2 (designer 1A-switch (b)): v1 and v4 are the tags of the two layouts a build
+    // writes; no build reads a v2 or v3 record.
+    for version in [2u8, 3] {
+        assert!(
+            amendment_from_body(&amendment_codec_fixture(version, &[0x4a; 20])).is_none(),
+            "a v{version} amendment record has no read arm"
+        );
     }
 }
 
@@ -5163,19 +5162,30 @@ fn amendment_key_lengths_trailing_bytes_and_version_base_mismatches_fail_closed(
     for len in [0, 19, 21] {
         assert!(amendment_from_body(&amendment_codec_fixture(4, &vec![0x4a; len])).is_none());
     }
-    for version in 1..=4 {
+    for version in [1u8, 4] {
         let mut bytes = amendment_codec_fixture(version, &[0x4a; 20]);
         bytes.push(0);
         assert!(amendment_from_body(&bytes).is_none());
     }
     let mut record = amendment_from_body(&amendment_codec_fixture(4, &[0x4a; 20])).unwrap();
-    record.version = AmendmentVersion::V3;
-    assert!(amendment_body(&record).is_err());
     record.version = AmendmentVersion::V1;
+    assert!(
+        amendment_body(&record).is_err(),
+        "an unbased layout over a keyed base"
+    );
     record.sealed_over = None;
     record.rates[0].2 = None;
-    assert!(amendment_body(&record).is_err());
-    record.version = AmendmentVersion::V2;
+    assert!(
+        amendment_body(&record).is_err(),
+        "the unbased layout cannot hold an unpriced cell"
+    );
+    record.version = AmendmentVersion::V4;
+    assert!(
+        amendment_body(&record).is_err(),
+        "the keyed layout without its base"
+    );
+    record.version = AmendmentVersion::V1;
+    record.rates[0].2 = Some(19);
     let encoded = amendment_body(&record).unwrap();
     assert_eq!(amendment_from_body(&encoded).unwrap(), record);
 }

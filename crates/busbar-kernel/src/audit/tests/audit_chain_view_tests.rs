@@ -695,11 +695,11 @@ fn a_fork_arriving_below_a_running_reread_is_served_by_one_more_pass() {
     );
 }
 
-/// A v4 key round-trips its evidence exactly, a position without evidence is minted saying nothing
-/// is behind it (keys from before v4 are refused: Designer 2 CHANGE 13:28), and an edited v4 key is
+/// A v1 key round-trips its evidence exactly, a position without evidence is minted saying nothing
+/// is behind it (keys of an untagged (pre-release) form are refused: Designer 2 CHANGE 13:28), and an edited v1 key is
 /// refused, never interpreted.
 #[test]
-fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
+fn a_v1_cursor_round_trips_and_an_edited_one_is_refused() {
     use crate::audit::cursor::{ChainEvidence, CursorEvidence, ForkPass, Segment};
     let evidence = CursorEvidence {
         chains: vec![
@@ -748,7 +748,7 @@ fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
         evidence: Some(Box::new(evidence)),
     };
     let key = position.key();
-    assert!(key.starts_with("v4:"), "{key}");
+    assert!(key.starts_with("v1:"), "{key}");
     assert!(
         key[3..]
             .bytes()
@@ -773,7 +773,7 @@ fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
     let edited = String::from_utf8(edited).unwrap();
     assert_eq!(AuditPosition::parse(&edited), None, "{edited}");
     assert_eq!(AuditPosition::parse(&format!("{key}A")), None);
-    assert_eq!(AuditPosition::parse("v4:"), None);
+    assert_eq!(AuditPosition::parse("v1:"), None);
 }
 
 /// Counter cells by `name{labels}`, for `metrics::with_local_recorder`.
@@ -894,10 +894,10 @@ fn serving_a_late_row_counts_it_by_view_only() {
     );
 }
 
-/// The ruling's keyed check: a v4 key edited and re-sealed with the public digest (anyone can
+/// The ruling's keyed check: a v1 key edited and re-sealed with the public digest (anyone can
 /// compute a SHA-256) is refused; only the node's key seals a cursor it accepts.
 #[test]
-fn a_v4_key_resealed_after_an_edit_is_refused() {
+fn a_v1_key_resealed_after_an_edit_is_refused() {
     use base64::Engine as _;
     let log = line_log();
     let cursor = log
@@ -910,8 +910,8 @@ fn a_v4_key_resealed_after_an_edit_is_refused() {
         .unwrap();
     let key = cursor.key();
     let b64 = key
-        .strip_prefix("v4:")
-        .expect("an ascending page mints a v4 key");
+        .strip_prefix("v1:")
+        .expect("an ascending page mints a v1 key");
     let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let mut bytes = engine.decode(b64).unwrap();
     // The position's seq digits: `...node_b.00000000000000000001`; make it seq 7.
@@ -926,7 +926,7 @@ fn a_v4_key_resealed_after_an_edit_is_refused() {
     bytes[seq_at] = b'7';
     let check = crate::hashing::Sha256::digest(&bytes);
     bytes.extend_from_slice(&check[..4]);
-    let forged = format!("v4:{}", engine.encode(&bytes));
+    let forged = format!("v1:{}", engine.encode(&bytes));
     assert_eq!(
         AuditPosition::parse(&forged),
         None,
@@ -938,7 +938,7 @@ fn a_v4_key_resealed_after_an_edit_is_refused() {
 /// Ruling (c): a cursor is bound to the reader scope it was minted for, and survives a signing-key
 /// rotation (a node keeps accepting the cursor keys of the signing keys before it).
 #[test]
-fn a_v4_key_is_bound_to_its_scope_and_survives_a_key_rotation() {
+fn a_v1_key_is_bound_to_its_scope_and_survives_a_key_rotation() {
     let log = line_log();
     let cursor = log
         .list_after(&AuditQuery {
@@ -989,7 +989,7 @@ fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
     let mut restart = placed[0].position().before();
     restart.fleet_resume = Some(Box::new(placed[2].position()));
     let resumed = AuditPosition::parse(&restart.key()).unwrap();
-    // Minted, a restart position says nothing is behind it (one cursor format, v4).
+    // Minted, a restart position says nothing is behind it (one cursor format, v1).
     assert_eq!(
         resumed,
         AuditPosition {
@@ -1079,7 +1079,7 @@ fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence()
                 seen.push(page.items[0].action.clone());
                 let next = page.last_position.unwrap();
                 cursor = AuditPosition::parse(&next.key());
-                // Every cursor is minted v4: one without evidence (a descending page's) comes
+                // Every cursor is minted v1: one without evidence (a descending page's) comes
                 // back saying nothing is behind it.
                 let minted = AuditPosition {
                     evidence: Some(next.evidence.clone().unwrap_or_default()),
@@ -1094,7 +1094,7 @@ fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence()
             }
             assert_eq!(seen, expected);
         }
-        // A key of the form from before v4 is refused (Designer 2 CHANGE 13:28: one cursor
+        // A key of an untagged (pre-release) form is refused (Designer 2 CHANGE 13:28: one cursor
         // format); a position without a fork hash, built inside a read, still skips the sequence.
         assert_eq!(
             AuditPosition::parse("00000000000000001200.node.a.00000000000000000001"),
@@ -1120,11 +1120,11 @@ fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence()
 }
 
 /// Designer 2 CHANGE (13:28) point 1: there is one cursor format. A hand-made key of any form from
-/// before v4 (a bare position, one with a fork hash, a scoped restart) carries no tag, so it is
+/// before v1 (a bare position, one with a fork hash, a scoped restart) carries no tag, so it is
 /// refused under every scope, never accepted unauthenticated; and every position the server hands
-/// out (a mid-page row position, a restart position) is minted as a tagged v4 key that it accepts.
+/// out (a mid-page row position, a restart position) is minted as a tagged v1 key that it accepts.
 #[test]
-fn a_cursor_from_before_v4_is_refused_and_every_minted_cursor_is_v4() {
+fn a_cursor_of_an_untagged_form_is_refused_and_every_minted_cursor_is_v1() {
     let scope = "audit.0123456789abcdef";
     let v1 = format!("{:020}.node_b.{:020}", 2000, 1);
     let legacy = [
@@ -1201,7 +1201,7 @@ fn a_cursor_from_before_v4_is_refused_and_every_minted_cursor_is_v4() {
         ),
     ] {
         let key = position.key_in(scope);
-        assert!(key.starts_with("v4:"), "{what} is minted as v4: {key}");
+        assert!(key.starts_with("v1:"), "{what} is minted as v1: {key}");
         let parsed = AuditPosition::parse_in(&key, scope)
             .unwrap_or_else(|| panic!("{what}: the server accepts the cursor it minted"));
         assert_eq!(
@@ -1488,7 +1488,7 @@ fn the_worst_case_cursor_encodes_within_its_cap() {
         "past its cap, none is minted"
     );
     // A key longer than the cap is refused unread.
-    let long = format!("v4:{}", "A".repeat(KEY_MAX));
+    let long = format!("v1:{}", "A".repeat(KEY_MAX));
     assert_eq!(AuditPosition::parse_in(&long, scope), None);
 }
 
@@ -2041,4 +2041,21 @@ fn the_held_back_refusals_are_written_at_shutdown() {
         )],
         "four held-back refusals are one owed row, written once"
     );
+}
+
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): the audit cursor is born in 1.6.0 (1.5.5's admin cursor
+/// was `k1`), so every key this build mints is version 1: `v1:` and base64url of a body whose
+/// first byte is 1.
+#[test]
+fn every_minted_audit_cursor_is_version_one() {
+    let key = AuditPosition::walk_start().key();
+    let body = key.strip_prefix("v1:");
+    assert!(body.is_some(), "minted as v1: {key}");
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        body.unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    assert_eq!(bytes.first(), Some(&1), "the body is version 1");
+    assert!(AuditPosition::parse(&key).is_some(), "it reads back");
 }

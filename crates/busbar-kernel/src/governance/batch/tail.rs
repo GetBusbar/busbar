@@ -42,7 +42,9 @@ use crate::governance::{cohort_tag, parse_cohort_tag, BudgetEra, MeterCounts, Me
 /// switch; every such tail is byte-identical to before).
 pub const TAIL_VERSION: u8 = 1;
 /// THE SWITCH (designer SWA condition 1): the encoding version of a tail that carries the
-/// usage-unread mark: version 1's layout, then the mark's reason text.
+/// usage-unread mark: version 1's layout, then the mark's reason text. A layout TAG beside
+/// [`TAIL_VERSION`]'s 1, not a successor version (FORMATS, VERSIONS-ARE-155-PLUS-ONE): both are
+/// written and read by 1.6.0, so the 2 stays.
 pub const TAIL_VERSION_UNREAD: u8 = 2;
 /// The largest encoded tail accepted.
 pub const MAX_TAIL_BYTES: usize = 64 * 1024;

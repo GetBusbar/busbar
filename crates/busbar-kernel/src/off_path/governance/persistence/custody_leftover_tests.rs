@@ -101,7 +101,7 @@ async fn a_released_store_with_no_custody_namespace_passes() {
     for (namespace, key) in [
         (*b"busbar.usage.v1\0", b"widgets/1".as_slice()),
         (*b"busbar.meter.v1\0", b"gadgets/1".as_slice()),
-        (*b"busbar.fleetcap1", b"widgets".as_slice()),
+        (*b"busbar.fleetcaps", b"widgets".as_slice()),
         (*b"busbar.recimp1\0\0", b"adopted".as_slice()),
         (*b"busbar.recctx1\0\0", b"adopted".as_slice()),
     ] {
@@ -275,10 +275,10 @@ async fn a_failed_scan_is_an_error_never_a_pass() {
     assert!(leftover_custody(&core).await.is_err());
 }
 
-/// B5 part A at the join (ledger-M10-B5a.md): a fleet cap record a pre-release build wrote holds
-/// a count no unit name is attached to, so it refuses its bucket until its window rolls, and a
-/// lifetime window never rolls. Boot refuses such a store with BUSBAR-9029, naming the fleet cap
-/// namespace; a current (version 3) fleet cap record passes.
+/// B5 part A at the join (ledger-M10-B5a.md): a fleet cap record a pre-release build wrote (in
+/// `busbar.fleetcap1`, where those builds kept them) cannot be attributed or settled by this
+/// build, and a lifetime window never rolls. Boot refuses such a store with BUSBAR-9029, naming
+/// that namespace; a current (version 1, FORMATS) fleet cap record passes.
 #[tokio::test]
 async fn a_pre_release_fleet_cap_record_refuses_naming_its_namespace() {
     let (backend, core) = store().await;
@@ -286,12 +286,15 @@ async fn a_pre_release_fleet_cap_record_refuses_naming_its_namespace() {
     seed(
         &backend,
         crate::persistence::fleet_caps::record_address("group:bf-current@total", window),
-        br#"{"version":3,"requests":0,"spend":0,"units":[{"unit":"widgets","granted":1}]}"#,
+        br#"{"version":1,"requests":0,"spend":0,"units":[{"unit":"widgets","granted":1}]}"#,
     );
     assert_eq!(leftover_custody(&core).await, Ok(None));
     seed(
         &backend,
-        crate::persistence::fleet_caps::record_address("group:bf-old@total", window),
+        Address {
+            namespace: *b"busbar.fleetcap1",
+            ..crate::persistence::fleet_caps::record_address("group:bf-old@total", window)
+        },
         br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#,
     );
     let found = leftover_custody(&core).await.unwrap().expect("refused");

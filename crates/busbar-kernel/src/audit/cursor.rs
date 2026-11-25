@@ -29,13 +29,13 @@
 //! holding more than [`FORK_BOUND`] off-line rows is served complete (its line too) in `(seq, hash)`
 //! order, flagged `overflow`. There is no cap that ends a read in Expired.
 //!
-//! There is one cursor format (Designer 2 CHANGE 13:28): every cursor the server mints is v4 (a
+//! There is one cursor format (Designer 2 CHANGE 13:28): every cursor the server mints is v1 (a
 //! restart position and every live-stream event id too; a position with no evidence is minted
-//! saying nothing is behind it), and a key of a form from before v4 is refused: it carries no tag,
+//! saying nothing is behind it), and a key of an untagged (pre-release) form is refused: it carries no tag,
 //! so accepting it would let a client forge or downgrade a cursor to skip late rows. Its reader is
 //! told to restart the walk.
 //!
-//! The v4 key is `v4:` and base64url (no padding) of: the position's earlier key text
+//! The v1 key is `v1:` and base64url (no padding) of: the position's earlier key text
 //! (length-prefixed), then per chain in ascending chain order its name, flags, head, counts and
 //! digests, then the ended chains' count, digest and re-read ([`EndedEvidence`]), then a 32-byte
 //! HMAC-SHA256 tag over the reader scope the key was minted for (the
@@ -224,7 +224,9 @@ fn prefix(digest: &[u8; 32]) -> Digest16 {
     out
 }
 
-const VERSION: u8 = 4;
+/// 1: the audit cursor is born in 1.6.0 (1.5.5's admin cursor was `k1`; VERSIONS-ARE-155-PLUS-ONE).
+/// The development builds' tagged and untagged forms are refused: they never verify here.
+const VERSION: u8 = 1;
 const HAS_PASS: u8 = 2;
 const PASS_OVERFLOW: u8 = 4;
 const PASS_MARKER: u8 = 8;
@@ -235,7 +237,7 @@ const TAG: usize = 32;
 /// How many signing keys' cursor keys a node keeps accepting after a rotation.
 pub const KEPT_KEYS: usize = 16;
 
-/// The longest v4 key (`v4:` and its base64url) a server mints or reads (Designer 2 CHANGE 13:28
+/// The longest v1 key (`v1:` and its base64url) a server mints or reads (Designer 2 CHANGE 13:28
 /// point 3: the server never mints a cursor it would refuse). The evidence grows with the LIVE
 /// chains behind a cursor (an ended chain read to its end leaves it, see [`EndedEvidence`]): about
 /// 57 bytes of key text for a chain without gaps or forks, up to about 500 for one with the most
@@ -408,7 +410,7 @@ pub const BAD_SIGNATURE: &str = "bad_signature";
 /// The audit action a refused cursor is recorded under.
 pub const REFUSED_ACTION: &str = "admin.audit_cursor_refused";
 
-/// Whether `text` (a v4 key after `v4:`) is base64url long enough to carry a tag whose tag does not
+/// Whether `text` (a v1 key after `v1:`) is base64url long enough to carry a tag whose tag does not
 /// verify for `scope` under the keys this node holds: an edited, forged or foreign cursor, as against
 /// one that is merely malformed.
 #[must_use]
@@ -542,7 +544,7 @@ fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
     msg
 }
 
-/// The v4 key text after `v4:`: `base` (the position's earlier key) and `evidence`, tagged for
+/// The v1 key text after `v1:`: `base` (the position's earlier key) and `evidence`, tagged for
 /// the reader `scope`; `None` when the key would be longer than [`KEY_MAX`], or the evidence is not
 /// strictly ascending by chain (a key [`decode`] would refuse).
 #[must_use]

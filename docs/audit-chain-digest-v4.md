@@ -3,7 +3,13 @@
 
 # The busbar audit chain, `busbar.audit.digest.v4`
 
-**`v4` is `v2` less `currency`, plus `incarnation`, `node`, `hooks[].head` and `hooks[].failed`. It is verify-only: records this build seals are link lines ([`audit-link-v1`](audit-link-v1.md) or, for a unit carrying selected billing, [`audit-link-v2`](audit-link-v2.md); [`v7`](audit-chain-digest-v7.md) is the newest per-record-signed recipe and is also verify-only), and this page stays published so a `v4` record already on disk keeps verifying.** A unit's key restarts
+> **Retired in 1.6.0 (FORMATS-PUBLISHED-NAMES).** No release sealed this recipe: only 1.6.0
+> development builds did, and 1.6.0 refuses their stores at boot. 1.6.0 neither reads nor verifies
+> a record under it (`busbar-audit-verify` refuses it as an unknown recipe). This page is kept as
+> history; the recipes 1.6.0 publishes are [`v7`](audit-chain-digest-v7.md),
+> [`link.v1`](audit-link-v1.md) and [`billing_link.v1`](audit-billing-link-v1.md).
+
+**`v4` is `v2` less `currency`, plus `incarnation`, `node`, `hooks[].head` and `hooks[].failed`. It is verify-only: records this build seals are link lines ([`audit-link-v1`](audit-link-v1.md) or, for a unit carrying selected billing, [`audit-billing-link-v1`](audit-billing-link-v1.md); [`v7`](audit-chain-digest-v7.md) is the newest per-record-signed recipe and is also verify-only), and this page stays published so a `v4` record already on disk keeps verifying.** A unit's key restarts
 at every boot of a node, so `unit_key` alone named two different units across two boots;
 `incarnation` — which boot of the node the unit ran in — follows `unit_key` directly, and the pair is
 unique. Nodes share one store, and a monotonic reading compares only against readings of the node

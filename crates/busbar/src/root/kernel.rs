@@ -387,10 +387,8 @@ impl RootHistory {
             write.push(applied);
         }
         let mut history = History::new();
-        let mut original_keys = Vec::new();
         if let Some(opening) = opening {
             history.append(opening);
-            original_keys.push(history.head_key());
         }
         for card in rest {
             let draft = match card {
@@ -398,11 +396,7 @@ impl RootHistory {
                 JournalledPriceTable::Amended(draft) => draft,
 
                 JournalledPriceTable::Corrected(correction, sealed_over) => {
-                    match correction.rebuild_from_original_chain(
-                        &history,
-                        sealed_over,
-                        &original_keys,
-                    ) {
+                    match correction.rebuild_from_original_chain(&history, sealed_over) {
                         Ok((_, draft)) => draft,
                         Err(cause) => {
                             let finding = CorrectionRefused {
@@ -414,14 +408,12 @@ impl RootHistory {
                             };
                             tracing::error!("{finding}");
                             refused.push(finding);
-                            original_keys.push(None);
                             continue;
                         }
                     }
                 }
             };
             history.append(draft);
-            original_keys.push(history.head_key());
         }
         RestoredHistory {
             history,
@@ -1447,13 +1439,11 @@ impl Correction {
         history: &busbar_kernel_ledger::cost::History,
         sealed_over: CorrectionBase,
     ) -> Result<busbar_kernel_ledger::cost::PriceEntryDraft, BaseMismatch> {
-        match sealed_over {
-            CorrectionBase::Key {
-                key,
-                rate_card_digest,
-            } => self.rebuild_over_key(history, key, rate_card_digest),
-            CorrectionBase::LegacyOrdinal { .. } => Err(BaseMismatch::MissingBase),
-        }
+        let CorrectionBase::Key {
+            key,
+            rate_card_digest,
+        } = sealed_over;
+        self.rebuild_over_key(history, key, rate_card_digest)
     }
 
     #[cfg(test)]
@@ -1479,12 +1469,12 @@ impl Correction {
             .ok_or(BaseMismatch::NoRateCardForCells)
     }
 
+    /// The rebuild of a journalled correction over the key it was sealed over, and that key.
     #[cfg(test)]
     pub(crate) fn rebuild_from_original_chain(
         &self,
         history: &busbar_kernel_ledger::cost::History,
         sealed_over: CorrectionBase,
-        original_keys: &[Option<busbar_kernel_ledger::cost::EntryKey>],
     ) -> Result<
         (
             busbar_kernel_ledger::cost::EntryKey,
@@ -1492,37 +1482,17 @@ impl Correction {
         ),
         BaseMismatch,
     > {
-        let (key, digest) = match sealed_over {
-            CorrectionBase::Key {
-                key,
-                rate_card_digest,
-            } => (key, rate_card_digest),
-            CorrectionBase::LegacyOrdinal {
-                seq,
-                rate_card_digest,
-            } => {
-                let key = usize::try_from(seq.get())
-                    .ok()
-                    .and_then(|at| original_keys.get(at))
-                    .copied()
-                    .flatten()
-                    .ok_or(BaseMismatch::MissingBase)?;
-                let view = history.current();
-                let sole = view
-                    .sole_entry_over(self.effective_from, self.effective_until)
-                    .ok_or(BaseMismatch::OtherBase(None))?;
-                if sole.key() != key {
-                    return Err(BaseMismatch::OtherBase(Some(sole.key())));
-                }
-                (key, rate_card_digest)
-            }
-        };
-        self.rebuild_over_key(history, key, digest)
+        let CorrectionBase::Key {
+            key,
+            rate_card_digest,
+        } = sealed_over;
+        self.rebuild_over_key(history, key, rate_card_digest)
             .map(|draft| (key, draft))
     }
 }
 
-/// The exact identity a correction was sealed over, or an explicitly legacy journal ordinal.
+/// The exact identity a correction was sealed over. FORMATS2 (designer 1A-switch (b)): the only
+/// base; no build reads the `v3` record that carried a legacy journal ordinal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorrectionBase {
     /// A fleet entry identity and the exact rate card sealed by the live correction.
@@ -1532,22 +1502,12 @@ pub enum CorrectionBase {
         /// The digest of its rate card.
         rate_card_digest: [u8; 32],
     },
-    /// An old v3 record, resolved only through its original journal chain.
-    #[cfg(test)]
-    LegacyOrdinal {
-        /// The original chain-local position, never a current fleet position.
-        seq: busbar_kernel_ledger::cost::HistorySeq,
-        /// The digest sealed by that old record.
-        rate_card_digest: [u8; 32],
-    },
 }
 
 impl std::fmt::Display for CorrectionBase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Key { key, .. } => write!(f, "{key}"),
-            #[cfg(test)]
-            Self::LegacyOrdinal { seq, .. } => write!(f, "legacy ordinal {seq}"),
         }
     }
 }

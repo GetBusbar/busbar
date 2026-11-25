@@ -924,17 +924,20 @@ minted secret carries over.
   JSON reader that maps numbers to doubles rounded it and reported an honest chain as tampered.
   The digest framing is unchanged; the envelope members (`from`, `to`, `next_seq`, and a head's
   `seq`/`wall`) stay JSON numbers. **Migration:** a third-party verifier parses each recipe number
-  from its decimal text, framing it by the kind column of `docs/audit-chain-digest-v4.md`.
-- 1.6.0 Changed: a newly sealed audit record signs under `busbar.audit.digest.v4`, which drops `currency` from the digest and adds `incarnation` and `node`.
-  Money is unitless abstract cost, so the signed preimage no longer names a denomination. A record
-  already sealed keeps verifying under `busbar.audit.digest.v2`, and every record in
-  `GET /api/v1/admin/audit/range` names its own recipe in a `recipe` member. The digest also frames
-  the node's boot `incarnation` after `unit_key`, so two boots that reuse a unit key seal different
-  records, and the sealing `node` after `mono`. `docs/audit-chain-digest-v4.md` publishes the new
-  field order beside the v2 page (and the v3 page, kept as history; v3 never shipped).
-  **Migration:** a third-party verifier adds the v4 order (v2 less `currency`, plus `incarnation`
-  and `node`);
-  no stored record is rewritten.
+  from its decimal text, framing it by the kind column of its recipe page (`docs/audit-chain-digest-v7.md`, `docs/audit-link-v1.md`).
+- 1.6.0 Changed: the audit names 1.6.0 publishes are names no earlier build wrote.
+  A unit seals a link line, recipe `busbar.audit.link.v1` (journal tag `audit.link_line.v1`), or,
+  when it carries selected billing evidence, `busbar.audit.billing_link.v1` (journal tag
+  `audit.billing_line.v1`, page `docs/audit-billing-link-v1.md`); the notary certificate line is
+  `audit.notary_delegation.v1`, signed over `busbar.audit.notary_delegation.v1` with record domain
+  `busbar.audit.notary_delegation.record.v1`; `GET /api/v1/admin/records` serves a selected-billing
+  item as `busbar.billing_unit_record.v1` and every other item as `busbar.unit_record.v1`; the head
+  and key-set reads name `busbar.audit.digest.v7`. Every record names its own recipe. The digest
+  recipes `busbar.audit.digest.v2`, `v4`, `v5` and `v6` were sealed only by 1.6.0 development builds,
+  whose stores 1.6.0 refuses at boot: 1.6.0 neither reads nor verifies them (`busbar-audit-verify`
+  refuses them as unknown recipes), and their pages are kept as history. **Migration:** none for
+  1.5.5, whose admin audit chain named no recipe; a third-party verifier implements the v7, link-v1
+  and billing-link-v1 pages.
 - 1.6.0 Changed: a request served before a rate-card edit keeps the price of the card in force when it arrived.
   1.5.5 priced every row of `GET /api/v1/admin/usage` at the card current at read time, so a card
   edited to one micro-unit per token made requests served earlier under a dearer card read 18

@@ -3,6 +3,12 @@
 
 # The busbar audit chain, `busbar.audit.digest.v5`
 
+> **Retired in 1.6.0 (FORMATS-PUBLISHED-NAMES).** No release sealed this recipe: only 1.6.0
+> development builds did, and 1.6.0 refuses their stores at boot. 1.6.0 neither reads nor verifies
+> a record under it (`busbar-audit-verify` refuses it as an unknown recipe). This page is kept as
+> history; the recipes 1.6.0 publishes are [`v7`](audit-chain-digest-v7.md),
+> [`link.v1`](audit-link-v1.md) and [`billing_link.v1`](audit-billing-link-v1.md).
+
 V5 records the actual rate-card entry key that the sealing caller held. The audit
 crate treats this as twenty opaque bytes and does not depend on a history ledger.
 A missing attachment is distinct from an actual known all-zero entry key.

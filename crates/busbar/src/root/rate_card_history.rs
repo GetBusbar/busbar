@@ -52,7 +52,6 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
         let mut history = History::new();
 
         let mut cards: BTreeMap<EntryKey, RateCardFields> = BTreeMap::new();
-        let mut original_keys = Vec::new();
         for (index, (seq, body, card)) in opening.into_iter().chain(rest).enumerate() {
             let migrated = |reason: Option<String>| EntryAuthor::Migrated {
                 node: *node,
@@ -65,26 +64,21 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
                     (applied.draft(), applied.form.to_fields(), None)
                 }
                 JournalledPriceTable::Corrected(correction, sealed_over) => {
-                    let (base_key, draft) = match correction.rebuild_from_original_chain(
-                        &history,
-                        sealed_over,
-                        &original_keys,
-                    ) {
-                        Ok(resolved) => resolved,
-                        Err(cause) => {
-                            tracing::warn!(
+                    let (base_key, draft) =
+                        match correction.rebuild_from_original_chain(&history, sealed_over) {
+                            Ok(resolved) => resolved,
+                            Err(cause) => {
+                                tracing::warn!(
                                 node,
                                 node_seq = seq,
                                 ?cause,
                                 "a journalled rate correction its chain's rebuild refuses is not \
                                  migrated (it never priced an instant)"
                             );
-                            original_keys.push(None);
-                            continue;
-                        }
-                    };
+                                continue;
+                            }
+                        };
                     let Some(base) = cards.get(&base_key) else {
-                        original_keys.push(None);
                         continue;
                     };
                     let mut fields = base.clone();
@@ -114,9 +108,7 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
                 )
             })?;
             history.append(draft.clone());
-            let entry_key = history.head_key();
-            original_keys.push(entry_key);
-            if let Some(key) = entry_key {
+            if let Some(key) = history.head_key() {
                 cards.insert(key, fields.clone());
             }
             out.push(StoredEntry {

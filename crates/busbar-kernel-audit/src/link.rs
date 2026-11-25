@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE LINK-ONLY LINE (SEALING-FIX r20 §3.1-§3.2; recipe `busbar.audit.link.v1`, journal tag
-//! `audit.v8`).
+//! `audit.link_line.v1`).
 //!
 //! A line is linked to its predecessor by a SHA-256 fingerprint from the crypto seam and signs
 //! nothing: authorship is proven for a whole page of lines at once by a stamp over the newest line's
