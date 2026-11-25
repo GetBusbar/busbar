@@ -728,6 +728,61 @@ async fn a_burst_reports_the_first_unpaged_lines_age_not_the_newest() {
     let _ = task.stop().await;
 }
 
+/// PT1 NOTARY-TAIL e1 (2A-sec ruling, 25 Nov; the bug since 1f9ff2a53b): on an unbound chain a
+/// sign that passes its deadline is retried from the same page, and that page must still sign its
+/// own line's fingerprint. Line 1's sign is held past `SIGN_DEADLINE` (the signer is paused), line
+/// 2 is published, then the signer is released: the retried page ends at line 1, so its stamp
+/// must name line 1's fingerprint, not the newer head's (else a signed stamp binds `to` = 1 to
+/// line 2's hash and never covers its own walk). Executor: tokio current-thread (`#[tokio::test]`),
+/// real time, the sign on the detached signer thread.
+#[tokio::test]
+async fn an_unbound_sign_retried_after_its_deadline_signs_its_own_lines_fingerprint() {
+    let fixture = NativeFixture::new(41).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let pause = SigningPause(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let task = notary_over_signer(
+        &book,
+        1,
+        None,
+        LiveSigner::Delegated(Box::new(SlowNotary {
+            inner: busbar_contract::crypto::LocalSigner::from_seed(&SEED).unwrap(),
+            signs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            paused: pause.0.clone(),
+        })),
+    );
+    seal_n(&book, 1, 1).await;
+    // Line 1's page is submitted and held; its deadline passes and the page waits for a retry.
+    tokio::time::sleep(signer::SIGN_DEADLINE + Duration::from_millis(300)).await;
+    seal_n(&book, 2, 1).await;
+    drop(pause);
+    assert_eq!(stamped_through(&task, 2).await, 2);
+    let end = task.stop().await.unwrap();
+    assert!(end.halted.is_none(), "{:?}", end.halted);
+    let pages = stamps(&book).await;
+    let first = pages.first().expect("the retried page was stamped");
+    assert_eq!(
+        (first.from, first.to),
+        (1, 1),
+        "the retried page is line 1's"
+    );
+    let held = book.lock().unwrap();
+    let line_1 = held
+        .audit_records()
+        .iter()
+        .find(|line| line.seq == 1)
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        Some(first.fingerprint),
+        Fingerprint::from_hex(&line_1.hash),
+        "the retried page's stamp names to = 1 but must sign line 1's own fingerprint, not the \
+         head's at the retry"
+    );
+    first
+        .covers(std::slice::from_ref(&line_1))
+        .expect("the retried page covers its own walk");
+}
+
 /// Test 6, `clean_shutdown_stamps_final_page` (notary half, §3.6.3 step 3): lines left unstamped at
 /// stop get one `final` page from `committed_through + 1` to the head, made by the notary task
 /// itself on the notary signer thread, staged before the journal's final flush; pages stay
