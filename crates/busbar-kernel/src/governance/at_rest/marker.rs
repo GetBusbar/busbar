@@ -8,8 +8,12 @@
 //!
 //! - Written when sealing starts under a key: each time a signing key is installed as the at-rest
 //!   key on a node with a store (from then on any owner may seal under it). After a re-wrap pass
-//!   that completed (every stale row re-sealed under the current key) the row names the current
-//!   key alone; otherwise the current key is added to what it already names.
+//!   that completed the row names the current key alone; otherwise the current key is added to
+//!   what it already names. A pass completes only when EVERY owner of sealed state answered with
+//!   nothing left on the previous key (Designer 2A-sec-A 16:17 B1, asked of the owners): the
+//!   identity credential rows; the deployment keyset row (`busbar.keyset.v1`), which is the seal
+//!   of the audit chain's live key certificate (the certificate is signed by keys derived from that
+//!   keyset); and the issuer's kept signing key (`IssuerSeam::rewrap`).
 //! - A config is admitted only when every id the row names is opened by its keys: the signing
 //!   key's own, or the previous key (the first of `auth.signing_keys_verify_only`). Removing the
 //!   signing key, or replacing it without naming the old one as previous, is refused with
