@@ -50,6 +50,8 @@ pub use moves::{
     Adopted, ExporterRoles, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, LegacyReach,
     Moves,
 };
+mod operator_url_ports;
+pub use operator_url_ports::FetchPaths;
 mod outbound_1_6;
 mod provider_userinfo;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
