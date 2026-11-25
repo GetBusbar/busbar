@@ -61,9 +61,13 @@ pub trait DatagramLeg: Send + Sync + 'static {
     /// per stream before its first message (U64Rec stream id, STREAM_KIND, the transport's PAIR*), its messages
     /// (`P_TEXT` or `P_BINARY`, with `P_FIN`), and `P_END` when the stream ended or was reset. The bytes start
     /// with the stream id (8 bytes LE). `None` once the session has closed. Cancel safe: a piece is taken only
-    /// when returned. The default has none.
+    /// when returned. The default has no piece: it is `None` once the session has closed ([`Self::closed`]), never
+    /// before, so a leg that carries no pieces is held until it closes.
     fn next(&self) -> BoxFut<'_, Option<LegPiece>> {
-        Box::pin(std::future::ready(None))
+        Box::pin(async move {
+            self.closed().await;
+            None
+        })
     }
 }
 

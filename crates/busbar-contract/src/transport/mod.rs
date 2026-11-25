@@ -13,8 +13,8 @@ pub mod trust;
 pub mod wire;
 
 /// A plugin kind's native interface generation: the one ABI version type
-/// ([`crate::versions::AbiVersion`]), equal or not equal and nothing else (LINT-RULES R21).
-pub use crate::versions::AbiVersion;
+/// ([`busbar_artifact_metadata::versions::AbiVersion`]), equal or not equal and nothing else (LINT-RULES R21).
+pub use busbar_artifact_metadata::versions::AbiVersion;
 
 /// The fact keys the kernel reserves for a transport, and the transport settings.
 pub use registry::{
@@ -29,7 +29,7 @@ pub use trust::{ClientIdentity, EgressTrust};
 
 /// The transport wire vocabulary a plane still touches, re-exported at the transport module root so
 pub use wire::{
-    ArrivalRecord, CertFacts, CloseReason, Conn, ConnFacts, ConnHandle, ConnectionIo, Decode,
-    Direction, DiscardCode, Encode, FrameMeta, Framing, Handoff, RawStream, Side, StatusAt,
-    TransportError, Unit0Trigger, WireFault, WireStatus, WireStatusClass,
+    ArrivalRecord, CertFacts, CloseReason, ConnFacts, ConnectionIo, Decode, Direction, DiscardCode,
+    Encode, FrameMeta, Framing, Handoff, Side, StatusAt, TransportError, Unit0Trigger, WireFault,
+    WireStatus, WireStatusClass,
 };

@@ -664,6 +664,7 @@ dependencies = [
  "jsonschema",
  "memchr",
  "serde",
+ "serde_path_to_error",
  "sonic-rs",
 ]
 

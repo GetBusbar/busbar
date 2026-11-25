@@ -188,19 +188,13 @@ impl ResponsePieces {
             match frame.into_data() {
                 Ok(bytes) => {
                     if self.trailers_seen {
-                        tracing::warn!("DIAG-B8c a response body frame after its trailers");
                         return Err(InputError::Invalid);
                     }
                     self.pending = bytes;
                     if let Some(kinds) = &self.kinds {
                         // A body frame of a switched answer that nobody stated as a message is
                         // never written.
-                        self.owed = Some(kinds.next().ok_or_else(|| {
-                            tracing::warn!(
-                                "DIAG-B8c a body frame of a switched answer that nobody stated as a message"
-                            );
-                            InputError::Invalid
-                        })?);
+                        self.owed = Some(kinds.next().ok_or(InputError::Invalid)?);
                     }
                 }
                 Err(frame) => {

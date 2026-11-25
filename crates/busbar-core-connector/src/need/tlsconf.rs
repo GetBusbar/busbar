@@ -39,6 +39,13 @@ impl Configs {
         }
     }
 
+    /// The operator trust store this network generation's dials are judged by (named by a refused
+    /// handshake's BUSBAR-5047 record).
+    #[must_use]
+    pub(crate) fn trust(&self) -> &Arc<TrustStore> {
+        &self.trust
+    }
+
     /// Current withdrawal epoch, also used to fence native pooled connections.
     #[must_use]
     pub fn epoch(&self) -> u64 {
