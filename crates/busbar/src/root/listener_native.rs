@@ -523,6 +523,39 @@ impl InputSlot {
     }
 }
 
+/// PLACE (PT1, the sustained-load 503): THE SLOT IS ITS UNIT'S CARRIER GUARD. A unit's admission
+/// place goes back when its terminal is elected and its carrier is retired
+/// (`plane_node::NativeNodeHandle`: `end_flight`). The carrier's half is this slot's receipt: the
+/// supervisor sends it for every slot holding the unit's node handle once its driver is done; a
+/// slot let go before that sends it here, once. That is a slot retired after its writer and input
+/// lifecycle retired ([`NativeIngress::retire`]), and every slot of a supervisor dropped before its
+/// driver was done (a panic outside its in-place catch, its task aborted or dropped at a runtime's
+/// end), whose driver and writer go with it. Without it the place and the book entry were held for
+/// ever. A receipt already sent is not sent again (`carrier_reported`), and the entry keeps the
+/// first it holds, so the place goes back once. No await, no store; the entry's own lock only,
+/// as the supervisor's loop takes it.
+impl Drop for InputSlot {
+    fn drop(&mut self) {
+        if std::mem::replace(&mut self.carrier_reported, true) {
+            return;
+        }
+        let Some(handle) = self.node.take() else {
+            return;
+        };
+        if let Err(error) = handle.carrier_retired(NativeCarrierRetired::of_dropped_slot(
+            Arc::clone(&self.owner),
+        )) {
+            // The entry is gone (a delivered unit may have retired whole before its slot) or is
+            // another call's: it holds nothing of this slot's, so this is no failure.
+            tracing::debug!(
+                stream = self.stream,
+                error = %error,
+                "a dropped connection slot found no unit entry to retire its carrier on"
+            );
+        }
+    }
+}
+
 pub(crate) struct ReadyInput {
     pub(crate) request: CompletingPhysicalRequest,
     pub(crate) owner: Arc<StreamOwner>,
