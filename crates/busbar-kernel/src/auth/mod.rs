@@ -792,6 +792,14 @@ pub(crate) fn carried_field<'v>(field: &str, value: &'v [u8]) -> Option<&'v str>
     carried_line(value, field.eq_ignore_ascii_case(AUTHORIZATION.as_str()))
 }
 
+/// THE ONE test of whether `value` is a header line (designer 2A-sec-B RC6): the bytes a header map holds as one
+/// field value (`http::HeaderValue`'s rule: tab or any byte from 0x20 but DEL), so what a Caller-source walk captures
+/// (`caller_source::AdmittedHead::capture`) is the line the gate's header map holds; whether that line is then READ
+/// as a credential is [`carried_line`]'s (visible ASCII only), the same reading for both.
+pub(crate) fn header_line(value: &[u8]) -> bool {
+    value.iter().all(|&b| (b >= 0x20 && b != 0x7f) || b == b'\t')
+}
+
 /// [`carried_token`] over a line's value bytes as held (a header line's value): the ONE grammar, also read in
 /// place over a Caller-source walk's wiped carrier line (`caller_source::AdmittedHead::presented`). Visible
 /// ASCII only, as `HeaderValue::to_str` reads it.
