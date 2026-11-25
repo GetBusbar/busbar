@@ -477,6 +477,12 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
             persist(store.clone(), "revoked"),
         );
         tokio::pin!(revoke);
+        // Positive control: before the revocation publishes, the key context stands on the
+        // serving generation, so the denial asserted below is the revocation's and nothing else's.
+        assert!(
+            key_context.revalidate(&handle.load()).await.is_ok(),
+            "the key's admission stands before its provider is revoked"
+        );
         assert!(futures::poll!(&mut revoke).is_pending());
         let queued = effect::scope(
             Some(key_context.clone()),
