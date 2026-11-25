@@ -2432,19 +2432,20 @@ async fn a_manifest_in_the_retired_namespace_is_refused_before_any_write() {
     assert_eq!(row(&backend, &manifest_address()), current);
 }
 
-// The test chain exercises the 1 -> 2 opening, owner handoff and publication.
-struct OneToTwo;
-impl FormatChain for OneToTwo {
+// The test chain exercises the opening, owner handoff and publication of a synthetic step from
+// format 0 to [`RECORD_FORMAT`] (1; 1.6.0 itself has no step, VERSIONS-ARE-155-PLUS-ONE).
+struct ZeroToOne;
+impl FormatChain for ZeroToOne {
     fn has_step(&self, from: u32) -> bool {
-        from == 1
+        from == 0
     }
     fn initial_cursor(&self, from: u32) -> Option<Vec<u8>> {
-        (from == 1).then(|| b"cursor@0".to_vec())
+        (from == 0).then(|| b"cursor@0".to_vec())
     }
 }
 
 fn converting(backend: &Arc<Backend>) -> Startup {
-    startup(backend, false).with_format_chain(Arc::new(OneToTwo))
+    startup(backend, false).with_format_chain(Arc::new(ZeroToOne))
 }
 
 fn row(backend: &Backend, address: &Address) -> Option<Vec<u8>> {
@@ -2477,9 +2478,9 @@ fn set_format(backend: &Backend, format: u32) {
         .insert(manifest_address(), Secret::new(bytes));
 }
 
-/// A dataset at the synthetic older format 1 with its first start published away (absent), and
+/// A dataset at the synthetic older format 0 with its first start published away (absent), and
 /// a process admitted under the old epoch that may still try to write.
-async fn format_one(backend: &Arc<Backend>) -> Arc<CoreStore> {
+async fn format_zero(backend: &Arc<Backend>) -> Arc<CoreStore> {
     let old = admitted(&mut startup(backend, true)).await;
     backend
         .0
@@ -2487,7 +2488,7 @@ async fn format_one(backend: &Arc<Backend>) -> Arc<CoreStore> {
         .unwrap()
         .rows
         .remove(&first_start::address());
-    set_format(backend, 1);
+    set_format(backend, 0);
     old
 }
 
@@ -2526,19 +2527,19 @@ fn secure(bytes: Vec<u8>) -> busbar_contract::secure::SecureVec {
 #[tokio::test]
 async fn an_older_format_is_opened_atomically_and_fences_the_old_epoch() {
     let backend = Arc::new(Backend::default());
-    let old = format_one(&backend).await;
+    let old = format_zero(&backend).await;
     assert_eq!(dataset_epoch(&backend), 1);
     let mut converting = converting(&backend);
     until(&mut converting, Progress::Migrate).await;
     assert!(converting.store().is_none());
     let owner = converting.migration().unwrap();
-    assert_eq!((owner.format(), owner.migrating_to()), (1, 2));
+    assert_eq!((owner.format(), owner.migrating_to()), (0, 1));
     assert_eq!(dataset_epoch(&backend), 2);
     let manifest = row(&backend, &manifest_address()).unwrap();
     assert_eq!(manifest, owner.manifest_bytes());
     assert_eq!(
-        classify(&manifest, |f| f == 1),
-        Format::Migrating { from: 1, to: 2 }
+        classify(&manifest, |f| f == 0),
+        Format::Migrating { from: 0, to: 1 }
     );
     let registrar = Manifest::identities(&manifest).unwrap().registrar;
     assert_eq!((registrar.writer_epoch, registrar.execution_epoch), (2, 1));
@@ -2567,7 +2568,7 @@ async fn an_older_format_is_opened_atomically_and_fences_the_old_epoch() {
 #[tokio::test]
 async fn a_lost_opening_reply_resolves_by_its_owner_witness() {
     let backend = Arc::new(Backend::default());
-    format_one(&backend).await;
+    format_zero(&backend).await;
     let mut converting = converting(&backend);
     assert_eq!(converting.advance().await.unwrap(), Progress::Advanced);
     let applied = {
@@ -2589,7 +2590,7 @@ async fn a_lost_opening_reply_resolves_by_its_owner_witness() {
             registrar,
             format: RECORD_FORMAT,
         }
-        .encode_at(1, 2)
+        .encode_at(0, 1)
         .to_vec()
     );
 }
@@ -2600,7 +2601,7 @@ async fn a_lost_opening_reply_resolves_by_its_owner_witness() {
 #[tokio::test]
 async fn the_final_publication_admits_ordinarily_and_fences_the_owner() {
     let backend = Arc::new(Backend::default());
-    format_one(&backend).await;
+    format_zero(&backend).await;
     let mut converting = converting(&backend);
     until(&mut converting, Progress::Migrate).await;
     let owner = converting.migration().unwrap();
@@ -2662,7 +2663,7 @@ async fn the_final_publication_admits_ordinarily_and_fences_the_owner() {
 #[tokio::test(start_paused = true)]
 async fn a_stalled_conversion_is_claimed_after_the_window_and_its_owner_fenced() {
     let backend = Arc::new(Backend::default());
-    format_one(&backend).await;
+    format_zero(&backend).await;
     let mut first = converting(&backend);
     until(&mut first, Progress::Migrate).await;
     let stalled = first.migration().unwrap();
@@ -2692,7 +2693,7 @@ async fn a_stalled_conversion_is_claimed_after_the_window_and_its_owner_fenced()
     until(&mut next, Progress::Migrate).await;
     assert_eq!(dataset_epoch(&backend), 3);
     let claimed = next.migration().unwrap();
-    assert_eq!((claimed.format(), claimed.migrating_to()), (1, 2));
+    assert_eq!((claimed.format(), claimed.migrating_to()), (0, 1));
     assert_eq!(row(&backend, &cursor_address()), Some(b"cursor@1".to_vec()));
     assert_eq!(
         stalled.access().commit(old_write()).await,
@@ -2707,7 +2708,7 @@ async fn a_stalled_conversion_is_claimed_after_the_window_and_its_owner_fenced()
 async fn an_older_format_with_a_pending_first_start_or_no_chain_is_refused() {
     let backend = Arc::new(Backend::default());
     admitted(&mut startup(&backend, true)).await;
-    set_format(&backend, 1);
+    set_format(&backend, 0);
     let before = backend.0.lock().unwrap().sends.len();
     assert_eq!(
         converting(&backend).advance().await,
