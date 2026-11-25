@@ -1583,9 +1583,12 @@ fn s5_secure_that_never_completes_ends_at_its_own_deadline_and_the_session_by_li
     // The far side keeps the bound path alive with datagrams of its own that never complete the handshake; at each
     // second the session's clock runs and the security's own deadline is owed within the handshake limit.
     let mut failed_at = None;
+    // The last second the bound path was heard: bound at 0, then each datagram the far side sent while it was.
+    let mut heard = 0;
     for at in 1..=HANDSHAKE.as_secs() {
         if [10, 20, 30, 39].contains(&at) {
             r.hear(far(1), b"k", at);
+            heard = at;
         }
         r.timer(at);
         if !r.told(wire::PATH_REJECTED).is_empty() {
@@ -1613,6 +1616,11 @@ fn s5_secure_that_never_completes_ends_at_its_own_deadline_and_the_session_by_li
     // It was the only path: whatever the far side still sends is a new, unbound path and never winds the clock
     // on, so the session ends by liveness 30 s after the closed path was last heard as the bound one.
     let end = r.s.deadline().expect("liveness is still owed");
+    assert_eq!(
+        end,
+        r.at(heard) + SILENCE_LIMIT,
+        "liveness is owed exactly the silence limit after the second the bound path was last heard"
+    );
     assert!(end <= r.t0 + HANDSHAKE + SILENCE_LIMIT);
     r.hear(far(1), b"k", failed_at + 5);
     assert_eq!(r.s.deadline(), Some(end));
