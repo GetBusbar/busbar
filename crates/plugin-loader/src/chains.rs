@@ -538,7 +538,7 @@ pub(crate) fn merge_patch(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> 
 /// The depth of the secret-instance chain a store's open may need (r6 §3 step 2a).
 const MAX_SECRET_DEPTH: usize = 4;
 
-fn plan_error(text: String) -> OpenError {
+pub(crate) fn plan_error(text: String) -> OpenError {
     OpenError::Config {
         code: R_CONFIG,
         text,
@@ -612,12 +612,12 @@ fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
         diag,
         instance = name,
         pointer,
-        "settled configuration names a host the operator did not write; nothing is written back"
+        "settled configuration names a host or port the operator did not write; nothing is written back"
     );
     plan_error(
         diag.coded(format!(
-            "{name}: the settled configuration names a host at {pointer} that the instance's own settings do \
-             not write; a settled answer may not grant its plugin private reach, so nothing is written back"
+            "{name}: the settled configuration names a host or port at {pointer} that the instance's own settings \
+             do not write; a settled answer may not grant its plugin private reach, so nothing is written back"
         ))
         .to_string(),
     )
@@ -862,7 +862,17 @@ pub(crate) fn set_at(
     Ok(())
 }
 
-fn core_value_slot<'v>(
+/// PUBLIC-URL-ECHO-PERSISTED (F4): the operator wrote, at instance `name`'s D_PUBLIC_URL_PATH `pointer`, a value
+/// other than the top-level `public_url` core writes there: two answers to one fact. Core text naming the
+/// section and the position, never either value.
+pub(crate) fn public_url_differs(name: &str, pointer: &str) -> OpenError {
+    plan_error(format!(
+        "{name}{} differs from the top-level public_url; remove it from the section",
+        pointer.replace('/', ".")
+    ))
+}
+
+pub(crate) fn core_value_slot<'v>(
     v: &'v mut json::Value,
     pointer: &str,
     name: &str,
@@ -1186,34 +1196,22 @@ impl Registry {
             .resolve_refs(id, slot, bound, refs)
             .await
             .map_err(|e| bind_error(s.name, e))?;
-        let (urls, ups) = (
-            kind_paths(
-                KindCode::Plane,
-                busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
-            ),
-            kind_paths(
-                KindCode::Plane,
-                busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
-            ),
+        let ups = kind_paths(
+            KindCode::Plane,
+            busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
         );
         let dest_paths = kind_paths(
             KindCode::Export,
             busbar_plugin_abi::export::tag::D_DEST_PATH,
         );
-        let scope_paths = kind_paths(
-            KindCode::Export,
-            busbar_plugin_abi::export::tag::D_SCOPES_PATH,
-        );
-        let write_urls = s.public_url.is_some() && !urls.is_empty();
-        let write_auth = s.route_auth.is_some()
-            && !kind_paths(
-                KindCode::Plane,
-                busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
-            )
-            .is_empty();
+        // The core-written positions come from the one list settle restores (`instance::CORE_WRITTEN`).
+        let writes_core = entry
+            .described
+            .core_written(s.public_url, s.route_auth)
+            .iter()
+            .any(|(.., core)| core.is_some());
         let marked = !marks.is_empty();
-        let rewrite =
-            write_urls || write_auth || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let rewrite = writes_core || !ups.is_empty() || marked;
         let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
@@ -1567,8 +1565,21 @@ impl Registry {
         {
             return Err(leaked(&pointer));
         }
-        let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
-            .unwrap_or(config_json);
+        let restored = described.restore_core_values(
+            &mut settled,
+            operator.as_ref(),
+            s.public_url,
+            s.route_auth,
+            s.name,
+        )?;
+        let config_json =
+            match restore_upstream_facts(&mut settled, operator.as_ref(), described, s)? {
+                Some(bytes) => bytes,
+                None if restored => json::to_vec(&settled).map(SecureVec::from).map_err(|_| {
+                    plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name))
+                })?,
+                None => config_json,
+            };
         // R1-CHECK-ENDPOINTS 3a: the bag written back is the operator's bag on the next boot, where it decides
         // private reach (`judge_operator_reach`): it may name no host the operator's bag did not write.
         let opaque: Vec<&str> = described
@@ -1576,21 +1587,11 @@ impl Registry {
             .chain(described.paths(tag::D_TRUST_PATH))
             .collect();
         let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
-        // Core's own values core writes into the bag (the plane's D_PUBLIC_URL_PATH = core's `public_url`, which
-        // the operator wrote in core's settings): echoed back unchanged at that position they add no host.
-        let core_written: Vec<(&str, &str)> = match s.public_url {
-            Some(url) if described.kind == KindCode::Plane => described
-                .paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH)
-                .map(|pointer| (pointer, url))
-                .collect(),
-            _ => Vec::new(),
-        };
         if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
             operator.as_ref(),
             &settled,
             &opaque,
             &ref_paths,
-            &core_written,
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }
