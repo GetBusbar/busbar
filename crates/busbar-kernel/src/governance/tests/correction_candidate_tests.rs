@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M10 C1: a correction is one deduped candidate. The function is driven over two cell layouts
-//! (today's shared cell; the M10 per-node rows) and, for a table of cases, against today's path
-//! on the native store: the same rows read by a fresh reader.
+//! M10 C1: a correction is one deduped candidate. The function is driven over the real Store
+//! (`correction_cells::test_store`) seeded in two layouts (today's shared cell: the frozen shared
+//! rows; the M10 per-node rows) and, for a table of cases, against each case's written-out answer:
+//! the same rows read by a fresh reader. Faults and races are injected at the store port.
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::state::ledger_adjust::{ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET};
 use crate::governance::{metering_bucket, GovState};
+use crate::off_path::governance::correction_cells::test_store::{unit_cell, Rows, Seed, A, B, C};
 use busbar_contract::count::COUNT_SCALE;
 use busbar_contract::records::correction::canonical_ledger;
 use busbar_contract::records::{LaneTokens, MeteringDelta, ScopeRef, VirtualKey};
 use busbar_kernel_ledger::cost::RawRateEra;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const LANE: &str = "m";
 const WIDGETS: &str = "widgets";
 const GADGETS: &str = "gadgets";
 const KEY: &str = "vk_c1_widgets";
-/// The node today's shared-cell layout writes every row under.
-const SHARED: &str = "";
 
 const fn units(n: i128) -> i128 {
     n * 1_000_000
@@ -36,343 +36,12 @@ fn at(bucket: &str, window: u64) -> UsageAddress {
     }
 }
 
-// ---- the two layouts, over one in-memory book ----
-
-type Units = BTreeMap<(String, String), i128>;
-
-#[derive(Default)]
-struct Book {
-    /// (row, node) -> (lane, unit) -> signed micro-units.
-    rows: BTreeMap<(UsageAddress, String), Units>,
-    receipts: BTreeMap<[u8; 16], [u8; 32]>,
-    keys: BTreeMap<String, bool>,
-    metering: BTreeMap<u64, Vec<MeteringRow>>,
-    /// Candidates committed.
-    applied: usize,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Seen {
-    Key(String, bool),
-    Metering(u64, String, Vec<MeteringRow>),
-    Row(UsageAddress, Vec<(String, Units)>),
-}
-
-fn summed(
-    rows: &BTreeMap<(UsageAddress, String), Units>,
-    at: &UsageAddress,
-    lane: &str,
-    unit: &str,
-) -> i128 {
-    rows.iter()
-        .filter(|((address, _), _)| address == at)
-        .filter_map(|(_, units)| units.get(&(lane.to_owned(), unit.to_owned())))
-        .sum()
-}
-
-impl Book {
-    fn put(&mut self, node: &str, at: &UsageAddress, lane: &str, unit: &str, micros: i128) {
-        *self
-            .rows
-            .entry((at.clone(), node.to_owned()))
-            .or_default()
-            .entry((lane.to_owned(), unit.to_owned()))
-            .or_default() += micros;
-    }
-
-    fn node_rows(&self, at: &UsageAddress) -> Vec<(String, Units)> {
-        self.rows
-            .iter()
-            .filter(|((address, _), _)| address == at)
-            .map(|((_, node), units)| (node.clone(), units.clone()))
-            .collect()
-    }
-
-    fn node_count(&self, node: &str, at: &UsageAddress, lane: &str, unit: &str) -> i128 {
-        self.rows
-            .get(&(at.clone(), node.to_owned()))
-            .and_then(|units| units.get(&(lane.to_owned(), unit.to_owned())))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn count(&self, at: &UsageAddress, lane: &str, unit: &str) -> i128 {
-        summed(&self.rows, at, lane, unit)
-    }
-
-    /// What a fresh reader sees: every node's row summed, canonical.
-    fn total(&self, at: &UsageAddress) -> UsageLedger {
-        let mut lanes: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
-        for (_, units) in self.node_rows(at) {
-            for ((lane, unit), micros) in units {
-                *lanes.entry(lane).or_default().entry(unit).or_default() += micros;
-            }
-        }
-        UsageLedger {
-            requests: 0,
-            billable_requests: 0,
-            lanes: lanes
-                .into_iter()
-                .map(|(lane, mut usage_units)| {
-                    usage_units.retain(|_, micros| *micros != 0);
-                    LaneTokens {
-                        scale: COUNT_SCALE,
-                        lane,
-                        usage_units,
-                    }
-                })
-                .filter(|lane| !lane.usage_units.is_empty())
-                .collect(),
-        }
-    }
-
-    fn metering_of(&self, day: u64, key_id: &str) -> Vec<MeteringRow> {
-        self.metering
-            .get(&day)
-            .map(|rows| {
-                rows.iter()
-                    .filter(|row| row.key_id == key_id)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn holds(&self, seen: &Seen) -> bool {
-        match seen {
-            Seen::Key(id, live) => self.keys.get(id).copied().unwrap_or(false) == *live,
-            Seen::Metering(day, key_id, rows) => self.metering_of(*day, key_id) == *rows,
-            Seen::Row(at, rows) => self.node_rows(at) == *rows,
-        }
-    }
-
-    fn read(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
-        let total = self.total(at);
-        if total
-            .lanes
-            .iter()
-            .any(|lane| lane.usage_units.values().any(|micros| *micros < 0))
-        {
-            return Err(RecordStoreError::fixed("a summed count is below zero"));
-        }
-        Ok((total, Seen::Row(at.clone(), self.node_rows(at))))
-    }
-
-    /// One atomic candidate: receipt absent and every guard holding, or nothing is written.
-    fn commit(
-        &mut self,
-        node: &str,
-        candidate: &CorrectionCandidate<Seen>,
-    ) -> RecordStoreResult<Commit> {
-        if self.receipts.contains_key(&candidate.op.0)
-            || !candidate.guards.iter().all(|seen| self.holds(seen))
-        {
-            return Ok(Commit::Conflict);
-        }
-        let mut next = self.rows.clone();
-        for delta in &candidate.deltas {
-            *next
-                .entry((delta.address.clone(), node.to_owned()))
-                .or_default()
-                .entry((delta.lane.clone(), delta.unit.clone()))
-                .or_default() += delta.micros;
-        }
-        for delta in &candidate.deltas {
-            if summed(&next, &delta.address, &delta.lane, &delta.unit) < 0 {
-                return Err(RecordStoreError::fixed(
-                    "the candidate would take a summed count below zero",
-                ));
-            }
-        }
-        self.rows = next;
-        self.receipts.insert(candidate.op.0, candidate.receipt);
-        self.applied += 1;
-        Ok(Commit::Applied)
-    }
-}
-
-type Shared = Arc<Mutex<Book>>;
-
-fn book(shared: &Shared) -> std::sync::MutexGuard<'_, Book> {
-    shared.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Today's layout: one row per bucket and window, every writer writes it.
-#[derive(Clone)]
-struct SharedCell(Shared);
-
-/// The M10 layout: one row per bucket, window and node; a writer writes only its own node's row.
-#[derive(Clone)]
-struct NodeRows {
-    book: Shared,
-    node: &'static str,
-}
-
-impl CorrectionCells for SharedCell {
-    type Guard = Seen;
-    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
-        Ok(book(&self.0).receipts.get(&op.0).copied())
-    }
-    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
-        let live = book(&self.0).keys.get(key_id).copied().unwrap_or(false);
-        Ok((live, Seen::Key(key_id.to_owned(), live)))
-    }
-    async fn metering(
-        &self,
-        day: u64,
-        key_id: &str,
-    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
-        let rows = book(&self.0).metering_of(day, key_id);
-        Ok((rows.clone(), Seen::Metering(day, key_id.to_owned(), rows)))
-    }
-    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
-        book(&self.0).read(at)
-    }
-    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
-        book(&self.0).commit(SHARED, candidate)
-    }
-}
-
-impl CorrectionCells for NodeRows {
-    type Guard = Seen;
-    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
-        Ok(book(&self.book).receipts.get(&op.0).copied())
-    }
-    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
-        let live = book(&self.book).keys.get(key_id).copied().unwrap_or(false);
-        Ok((live, Seen::Key(key_id.to_owned(), live)))
-    }
-    async fn metering(
-        &self,
-        day: u64,
-        key_id: &str,
-    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
-        let rows = book(&self.book).metering_of(day, key_id);
-        Ok((rows.clone(), Seen::Metering(day, key_id.to_owned(), rows)))
-    }
-    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
-        book(&self.book).read(at)
-    }
-    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
-        book(&self.book).commit(self.node, candidate)
-    }
-}
-
-/// A store that loses acks, or whose process dies right after a commit lands.
-struct Faulty<C> {
-    inner: C,
-    lost_acks: AtomicUsize,
-    die_after_commit: bool,
-    dead: AtomicBool,
-}
-
-impl<C> Faulty<C> {
-    fn new(inner: C, lost_acks: usize, die_after_commit: bool) -> Self {
-        Self {
-            inner,
-            lost_acks: AtomicUsize::new(lost_acks),
-            die_after_commit,
-            dead: AtomicBool::new(false),
-        }
-    }
-    fn alive(&self) -> RecordStoreResult<()> {
-        if self.dead.load(Ordering::SeqCst) {
-            return Err(RecordStoreError::fixed("the process is gone"));
-        }
-        Ok(())
-    }
-}
-
-impl<C: CorrectionCells> CorrectionCells for Faulty<C> {
-    type Guard = C::Guard;
-    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
-        self.alive()?;
-        self.inner.receipt(op).await
-    }
-    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, C::Guard)> {
-        self.alive()?;
-        self.inner.key_live(key_id).await
-    }
-    async fn metering(
-        &self,
-        day: u64,
-        key_id: &str,
-    ) -> RecordStoreResult<(Vec<MeteringRow>, C::Guard)> {
-        self.alive()?;
-        self.inner.metering(day, key_id).await
-    }
-    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, C::Guard)> {
-        self.alive()?;
-        self.inner.usage(at).await
-    }
-    async fn commit(&self, candidate: &CorrectionCandidate<C::Guard>) -> RecordStoreResult<Commit> {
-        self.alive()?;
-        let commit = self.inner.commit(candidate).await?;
-        if commit == Commit::Applied && self.die_after_commit {
-            self.dead.store(true, Ordering::SeqCst);
-            return Err(RecordStoreError::fixed(
-                "the process died after the commit, before the ack",
-            ));
-        }
-        if commit == Commit::Applied && self.lost_acks.load(Ordering::SeqCst) > 0 {
-            self.lost_acks.fetch_sub(1, Ordering::SeqCst);
-            return Err(RecordStoreError::fixed("the ack was lost"));
-        }
-        Ok(commit)
-    }
-}
-
-/// What another writer does between a read and a commit.
-type Race = Box<dyn FnOnce(&mut Book) + Send>;
-
-/// A store where another writer lands a change between this correction's read and its commit.
-struct Racing {
-    inner: NodeRows,
-    race: Mutex<Option<Race>>,
-}
-
-impl Racing {
-    fn new(inner: NodeRows, race: impl FnOnce(&mut Book) + Send + 'static) -> Self {
-        let race: Race = Box::new(race);
-        Self {
-            inner,
-            race: Mutex::new(Some(race)),
-        }
-    }
-}
-
-impl CorrectionCells for Racing {
-    type Guard = Seen;
-    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
-        self.inner.receipt(op).await
-    }
-    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
-        self.inner.key_live(key_id).await
-    }
-    async fn metering(
-        &self,
-        day: u64,
-        key_id: &str,
-    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
-        self.inner.metering(day, key_id).await
-    }
-    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
-        self.inner.usage(at).await
-    }
-    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
-        let race = self.race.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(race) = race {
-            let mut held = book(&self.inner.book);
-            race(&mut *held);
-        }
-        self.inner.commit(candidate).await
-    }
-}
-
 // ---- fixtures ----
 
 struct Fixture {
-    book: Shared,
+    rows: Rows,
+    /// Where the fixture's counts were seeded.
+    seed: Seed,
     now: u64,
     day: u64,
 }
@@ -393,19 +62,19 @@ fn metering_row(key_id: &str, micros: i128) -> MeteringRow {
     }
 }
 
-/// `plain` widgets accrued by `node` in the key's own (total-window) bucket, `metered` widgets
-/// in the day's metering, legacy era 0.
-fn fixture(node: &str, plain: i128, metered: i128) -> Fixture {
+/// `plain` widgets seeded on `seed` in the key's own (total-window) bucket, `metered` widgets in
+/// the day's metering, legacy era 0.
+async fn fixture(seed: Seed, plain: i128, metered: i128) -> Fixture {
     let now = crate::store::now();
     let day = metering_bucket(now);
-    let mut book = Book::default();
-    book.keys.insert(KEY.into(), true);
-    if plain != 0 {
-        book.put(node, &at(KEY, 0), LANE, WIDGETS, plain);
-    }
-    book.metering.insert(day, vec![metering_row(KEY, metered)]);
+    let rows = Rows::new().await;
+    rows.key(KEY).await;
+    rows.put(seed, &at(KEY, 0), LANE, WIDGETS, None, plain)
+        .await;
+    rows.metering(day, &[metering_row(KEY, metered)]).await;
     Fixture {
-        book: Arc::new(Mutex::new(book)),
+        rows,
+        seed,
         now,
         day,
     }
@@ -435,33 +104,34 @@ fn own_targets() -> Vec<(String, u64)> {
     vec![(KEY.to_owned(), 0)]
 }
 
-async fn correct<C: CorrectionCells>(
-    cells: &C,
+/// One correction of the key's own bucket from `node`, in the fixture's correcting process.
+async fn correct(
+    fx: &Fixture,
+    node: u64,
     op: OpId,
     changes: &BTreeMap<String, Count>,
-    now: u64,
 ) -> RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>> {
-    apply_correction_candidate(
-        cells,
-        op,
-        &adj(changes, now),
-        &own_targets(),
-        None,
-        crate::store::now_ms(),
-    )
-    .await
+    fx.rows
+        .apply(
+            &fx.rows.cells(node),
+            op,
+            &adj(changes, fx.now),
+            &own_targets(),
+            None,
+        )
+        .await
 }
 
 fn applied(outcome: RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>>) -> bool {
     matches!(outcome, Ok(Ok(CorrectionOutcome::Applied(_))))
 }
 
-/// Both layouts: today's shared cell seeded on its one row, per-node rows seeded on node `a` and
-/// corrected from node `b`.
-fn layouts(plain: i128, metered: i128) -> [(Fixture, &'static str); 2] {
+/// Both layouts and the node correcting each: today's shared cell seeded on its frozen shared
+/// rows and corrected from node `a`; per-node rows seeded on node `a` and corrected from node `b`.
+async fn layouts(plain: i128, metered: i128) -> [(Fixture, u64); 2] {
     [
-        (fixture(SHARED, plain, metered), SHARED),
-        (fixture("a", plain, metered), "b"),
+        (fixture(Seed::Shared, plain, metered).await, A),
+        (fixture(Seed::Node(A), plain, metered).await, B),
     ]
 }
 
@@ -469,26 +139,12 @@ fn layouts(plain: i128, metered: i128) -> [(Fixture, &'static str); 2] {
 
 #[tokio::test]
 async fn a_correction_applies_once() {
-    for (fx, node) in layouts(units(10), units(10)) {
+    for (fx, node) in layouts(units(10), units(10)).await {
         let op = OpId::from_parts(7, 1);
         let changes = delta(&[(WIDGETS, units(-3))]);
-        let outcome = if node == SHARED {
-            correct(&SharedCell(fx.book.clone()), op, &changes, fx.now).await
-        } else {
-            correct(
-                &NodeRows {
-                    book: fx.book.clone(),
-                    node,
-                },
-                op,
-                &changes,
-                fx.now,
-            )
-            .await
-        };
-        let deltas = match outcome {
+        let deltas = match correct(&fx, node, op, &changes).await {
             Ok(Ok(CorrectionOutcome::Applied(deltas))) => deltas,
-            other => panic!("layout {node:?}: {other:?}"),
+            other => panic!("layout {:?}: {other:?}", fx.seed),
         };
         assert!(
             deltas.iter().any(|d| d.address == at(KEY, 0)
@@ -497,18 +153,24 @@ async fn a_correction_applies_once() {
                 && d.micros == units(-3)),
             "the plain row's signed delta: {deltas:?}"
         );
-        let b = book(&fx.book);
-        assert_eq!(b.applied, 1, "one candidate");
-        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(7));
+        assert_eq!(fx.rows.probe.applied(), 1, "one candidate");
+        assert_eq!(fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await, units(7));
         let slot =
             crate::off_path::governance::ledger::adjustment_slot(KEY, LANE, RawRateEra::legacy(0));
         assert_eq!(
-            b.count(&at(ADJUST_DOWN_BUCKET, fx.day), &slot, WIDGETS),
+            fx.rows
+                .count(&at(ADJUST_DOWN_BUCKET, fx.day), &slot, WIDGETS)
+                .await,
             units(3)
         );
-        assert_eq!(b.count(&at(ADJUST_UP_BUCKET, fx.day), &slot, WIDGETS), 0);
+        assert_eq!(
+            fx.rows
+                .count(&at(ADJUST_UP_BUCKET, fx.day), &slot, WIDGETS)
+                .await,
+            0
+        );
         assert!(
-            b.receipts.contains_key(&op.0),
+            fx.rows.receipt(op).await,
             "the receipt rides the same candidate"
         );
     }
@@ -516,150 +178,81 @@ async fn a_correction_applies_once() {
 
 #[tokio::test]
 async fn a_retry_with_the_same_op_id_after_a_lost_ack_applies_nothing_more() {
-    for (fx, node) in layouts(units(10), units(10)) {
+    for (fx, node) in layouts(units(10), units(10)).await {
         let op = OpId::from_parts(7, 2);
         let changes = delta(&[(WIDGETS, units(-4))]);
-        let first = if node == SHARED {
-            let cells = Faulty::new(SharedCell(fx.book.clone()), 1, false);
-            correct(&cells, op, &changes, fx.now).await
-        } else {
-            let cells = Faulty::new(
-                NodeRows {
-                    book: fx.book.clone(),
-                    node,
-                },
-                1,
-                false,
-            );
-            correct(&cells, op, &changes, fx.now).await
-        };
+        // The store applies the first commit and its reply is lost.
+        fx.rows.probe.lose_replies(1);
+        let first = correct(&fx, node, op, &changes).await;
         assert!(
             applied(first),
             "the identical candidate is re-driven and the receipt proves it landed"
         );
         // The admin lost the HTTP answer too and sends the same action again.
-        let again = if node == SHARED {
-            correct(&SharedCell(fx.book.clone()), op, &changes, fx.now).await
-        } else {
-            correct(
-                &NodeRows {
-                    book: fx.book.clone(),
-                    node,
-                },
-                op,
-                &changes,
-                fx.now,
-            )
-            .await
-        };
+        let again = correct(&fx, node, op, &changes).await;
         assert!(matches!(again, Ok(Ok(CorrectionOutcome::AlreadyApplied))));
-        let b = book(&fx.book);
-        assert_eq!(b.applied, 1);
-        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(6));
+        assert_eq!(fx.rows.probe.applied(), 1);
+        assert_eq!(fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await, units(6));
     }
 }
 
 #[tokio::test]
 async fn a_crash_after_the_commit_before_the_ack_then_a_retry_applies_once() {
-    for (fx, node) in layouts(units(10), units(10)) {
+    for (mut fx, node) in layouts(units(10), units(10)).await {
         let op = OpId::from_parts(7, 3);
         let changes = delta(&[(WIDGETS, units(-5))]);
-        let crashed = if node == SHARED {
-            let cells = Faulty::new(SharedCell(fx.book.clone()), 0, true);
-            correct(&cells, op, &changes, fx.now).await
-        } else {
-            let cells = Faulty::new(
-                NodeRows {
-                    book: fx.book.clone(),
-                    node,
-                },
-                0,
-                true,
-            );
-            correct(&cells, op, &changes, fx.now).await
-        };
+        // The process dies right after its commit lands, before the ack.
+        fx.rows.probe.die_after_commit();
+        let crashed = correct(&fx, node, op, &changes).await;
         assert!(
             crashed.is_err(),
             "no acknowledgement without a known commit"
         );
-        assert_eq!(book(&fx.book).applied, 1, "it did land");
+        assert_eq!(fx.rows.probe.applied(), 1, "it did land");
         // A new process takes the same action.
-        let retried = if node == SHARED {
-            correct(&SharedCell(fx.book.clone()), op, &changes, fx.now).await
-        } else {
-            correct(
-                &NodeRows {
-                    book: fx.book.clone(),
-                    node,
-                },
-                op,
-                &changes,
-                fx.now,
-            )
-            .await
-        };
+        fx.rows.restart().await;
+        let retried = correct(&fx, node, op, &changes).await;
         assert!(matches!(retried, Ok(Ok(CorrectionOutcome::AlreadyApplied))));
-        let b = book(&fx.book);
-        assert_eq!(b.applied, 1);
-        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(5));
+        assert_eq!(fx.rows.probe.applied(), 1);
+        assert_eq!(fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await, units(5));
     }
 }
 
 #[tokio::test]
 async fn a_store_that_never_answers_acknowledges_nothing_and_writes_nothing() {
-    let fx = fixture(SHARED, units(10), units(10));
-    let cells = Faulty::new(SharedCell(fx.book.clone()), 0, false);
-    cells.dead.store(true, Ordering::SeqCst);
+    let fx = fixture(Seed::Shared, units(10), units(10)).await;
+    fx.rows.probe.kill();
     let outcome = correct(
-        &cells,
+        &fx,
+        A,
         OpId::from_parts(7, 4),
         &delta(&[(WIDGETS, units(-1))]),
-        fx.now,
     )
     .await;
     assert!(outcome.is_err());
-    let b = book(&fx.book);
-    assert_eq!((b.applied, b.receipts.len()), (0, 0));
+    assert_eq!((fx.rows.probe.applied(), fx.rows.receipts().await), (0, 0));
 }
 
 #[tokio::test]
 async fn an_over_large_correction_is_refused_whole_and_writes_nothing() {
-    for (fx, node) in layouts(units(10), units(100)) {
+    for (fx, node) in layouts(units(10), units(100)).await {
         let group = "group:c1@day";
         let window = crate::governance::budget_window("day", fx.now);
-        book(&fx.book).put(
-            if node == SHARED { SHARED } else { "a" },
-            &at(group, window),
-            LANE,
-            WIDGETS,
-            units(5),
-        );
+        fx.rows
+            .put(fx.seed, &at(group, window), LANE, WIDGETS, None, units(5))
+            .await;
         let targets = vec![(group.to_owned(), window), (KEY.to_owned(), 0)];
         let changes = delta(&[(WIDGETS, units(-7))]);
-        let outcome = if node == SHARED {
-            apply_correction_candidate(
-                &SharedCell(fx.book.clone()),
+        let outcome = fx
+            .rows
+            .apply(
+                &fx.rows.cells(node),
                 OpId::from_parts(7, 5),
                 &adj(&changes, fx.now),
                 &targets,
                 None,
-                crate::store::now_ms(),
             )
-            .await
-        } else {
-            apply_correction_candidate(
-                &NodeRows {
-                    book: fx.book.clone(),
-                    node,
-                },
-                OpId::from_parts(7, 5),
-                &adj(&changes, fx.now),
-                &targets,
-                None,
-                crate::store::now_ms(),
-            )
-            .await
-        };
+            .await;
         match outcome {
             Ok(Err(AdjustRefused::Exceeds {
                 bucket,
@@ -674,14 +267,20 @@ async fn an_over_large_correction_is_refused_whole_and_writes_nothing() {
             }
             other => panic!("expected Exceeds, got {other:?}"),
         }
-        let b = book(&fx.book);
-        assert_eq!((b.applied, b.receipts.len()), (0, 0), "nothing written");
         assert_eq!(
-            b.count(&at(KEY, 0), LANE, WIDGETS),
+            (fx.rows.probe.applied(), fx.rows.receipts().await),
+            (0, 0),
+            "nothing written"
+        );
+        assert_eq!(
+            fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await,
             units(10),
             "the bucket that fit is untouched too"
         );
-        assert_eq!(b.count(&at(group, window), LANE, WIDGETS), units(5));
+        assert_eq!(
+            fx.rows.count(&at(group, window), LANE, WIDGETS).await,
+            units(5)
+        );
     }
 }
 
@@ -714,7 +313,7 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_bucket() {
         revision: 1,
         ..Default::default()
     };
-    let fx = fixture(SHARED, units(10), units(10));
+    let fx = fixture(Seed::Shared, units(10), units(10)).await;
     let window = crate::governance::budget_window("day", fx.now);
     let wide = crate::cost::group_bucket_id("c1", "day", None);
     let pool_a = crate::cost::group_bucket_id("c1", "day", Some(&ScopeRef::of("pool", "pool-a")));
@@ -734,29 +333,44 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_bucket() {
         "the scoped bucket of pool-a, never pool-b's"
     );
     for bucket in [&wide, &pool_a, &pool_b] {
-        book(&fx.book).put(SHARED, &at(bucket, window), LANE, WIDGETS, units(10));
+        fx.rows
+            .put(
+                Seed::Shared,
+                &at(bucket, window),
+                LANE,
+                WIDGETS,
+                None,
+                units(10),
+            )
+            .await;
     }
     let changes = delta(&[(WIDGETS, units(-2))]);
     let adjustment = Adjustment {
         set: &set,
         ..adj(&changes, fx.now)
     };
-    let outcome = apply_correction_candidate(
-        &SharedCell(fx.book.clone()),
-        OpId::from_parts(7, 6),
-        &adjustment,
-        &targets,
-        None,
-        crate::store::now_ms(),
-    )
-    .await;
+    let outcome = fx
+        .rows
+        .apply(
+            &fx.rows.cells(A),
+            OpId::from_parts(7, 6),
+            &adjustment,
+            &targets,
+            None,
+        )
+        .await;
     assert!(applied(outcome));
-    let b = book(&fx.book);
-    assert_eq!(b.count(&at(&pool_a, window), LANE, WIDGETS), units(8));
-    assert_eq!(b.count(&at(&wide, window), LANE, WIDGETS), units(8));
-    assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(8));
     assert_eq!(
-        b.count(&at(&pool_b, window), LANE, WIDGETS),
+        fx.rows.count(&at(&pool_a, window), LANE, WIDGETS).await,
+        units(8)
+    );
+    assert_eq!(
+        fx.rows.count(&at(&wide, window), LANE, WIDGETS).await,
+        units(8)
+    );
+    assert_eq!(fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await, units(8));
+    assert_eq!(
+        fx.rows.count(&at(&pool_b, window), LANE, WIDGETS).await,
         units(10),
         "pool-b untouched"
     );
@@ -764,38 +378,42 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_bucket() {
 
 #[tokio::test]
 async fn fractional_counts_stay_exact() {
-    for (fx, node) in layouts(1_500_000, 1_500_000) {
-        let run = |op: OpId, changes: BTreeMap<String, Count>| {
-            let book = fx.book.clone();
-            let now = fx.now;
-            async move {
-                if node == SHARED {
-                    correct(&SharedCell(book), op, &changes, now).await
-                } else {
-                    correct(&NodeRows { book, node }, op, &changes, now).await
-                }
-            }
-        };
+    for (fx, node) in layouts(1_500_000, 1_500_000).await {
         assert!(applied(
-            run(OpId::from_parts(8, 1), delta(&[(WIDGETS, -250_000)])).await
+            correct(
+                &fx,
+                node,
+                OpId::from_parts(8, 1),
+                &delta(&[(WIDGETS, -250_000)])
+            )
+            .await
         ));
         assert!(applied(
-            run(OpId::from_parts(8, 2), delta(&[(WIDGETS, 125_000)])).await
+            correct(
+                &fx,
+                node,
+                OpId::from_parts(8, 2),
+                &delta(&[(WIDGETS, 125_000)])
+            )
+            .await
         ));
-        let b = book(&fx.book);
         let slot =
             crate::off_path::governance::ledger::adjustment_slot(KEY, LANE, RawRateEra::legacy(0));
         assert_eq!(
-            b.count(&at(KEY, 0), LANE, WIDGETS),
+            fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await,
             1_375_000,
             "1.5 - 0.25 + 0.125"
         );
         assert_eq!(
-            b.count(&at(ADJUST_DOWN_BUCKET, fx.day), &slot, WIDGETS),
+            fx.rows
+                .count(&at(ADJUST_DOWN_BUCKET, fx.day), &slot, WIDGETS)
+                .await,
             250_000
         );
         assert_eq!(
-            b.count(&at(ADJUST_UP_BUCKET, fx.day), &slot, WIDGETS),
+            fx.rows
+                .count(&at(ADJUST_UP_BUCKET, fx.day), &slot, WIDGETS)
+                .await,
             125_000
         );
     }
@@ -803,68 +421,74 @@ async fn fractional_counts_stay_exact() {
 
 #[tokio::test]
 async fn a_correction_of_another_nodes_usage_is_a_negative_delta_in_the_correcting_nodes_row() {
-    let fx = fixture("a", units(10), units(100));
-    let b_cells = NodeRows {
-        book: fx.book.clone(),
-        node: "b",
-    };
+    let fx = fixture(Seed::Node(A), units(10), units(100)).await;
     let outcome = correct(
-        &b_cells,
+        &fx,
+        B,
         OpId::from_parts(9, 1),
         &delta(&[(WIDGETS, units(-4))]),
-        fx.now,
     )
     .await;
     assert!(applied(outcome));
-    {
-        let b = book(&fx.book);
-        assert_eq!(
-            b.node_count("a", &at(KEY, 0), LANE, WIDGETS),
-            units(10),
-            "node a's row is never written by b"
-        );
-        assert_eq!(
-            b.node_count("b", &at(KEY, 0), LANE, WIDGETS),
-            units(-4),
-            "b's own row goes negative"
-        );
-        assert_eq!(
-            b.count(&at(KEY, 0), LANE, WIDGETS),
-            units(6),
-            "the sum is exact"
-        );
-    }
+    assert_eq!(
+        fx.rows.node_count(A, &at(KEY, 0), LANE, WIDGETS).await,
+        units(10),
+        "node a's row is never written by b"
+    );
+    assert_eq!(
+        fx.rows.node_count(B, &at(KEY, 0), LANE, WIDGETS).await,
+        units(-4),
+        "b's own row goes negative"
+    );
+    assert_eq!(
+        fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await,
+        units(6),
+        "the sum is exact"
+    );
     let more = correct(
-        &b_cells,
+        &fx,
+        B,
         OpId::from_parts(9, 2),
         &delta(&[(WIDGETS, units(-7))]),
-        fx.now,
     )
     .await;
     assert!(
         matches!(more, Ok(Err(AdjustRefused::Exceeds { ref bucket, count, .. })) if bucket == KEY && count == Count::from_micros(units(6))),
         "capacity is the sum across nodes: {more:?}"
     );
-    assert_eq!(book(&fx.book).count(&at(KEY, 0), LANE, WIDGETS), units(6));
+    assert_eq!(fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await, units(6));
 }
 
 #[tokio::test]
 async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
     // Another node's debit lands first: the rebuilt candidate sees 4 left and refuses 6.
-    let fx = fixture("a", units(10), units(10));
-    let racing = Racing::new(
-        NodeRows {
-            book: fx.book.clone(),
-            node: "b",
-        },
-        // Another operator debits 6 on node c between this read and its commit.
-        |book: &mut Book| book.put("c", &at(KEY, 0), LANE, WIDGETS, units(-6)),
-    );
+    let fx = fixture(Seed::Node(A), units(10), units(10)).await;
+    let writer = fx.rows.writer();
+    let now = fx.now;
+    // Another operator debits 6 on node c between this read and its commit (once).
+    fx.rows.probe.before_commits(1, move || {
+        let writer = writer.clone();
+        async move {
+            let changes = delta(&[(WIDGETS, units(-6))]);
+            let raced = writer
+                .correct(
+                    C,
+                    OpId::from_parts(9, 30),
+                    &adj(&changes, now),
+                    &own_targets(),
+                )
+                .await;
+            assert!(
+                matches!(raced, Ok(Ok(CorrectionOutcome::Applied(_)))),
+                "the other operator's debit lands: {raced:?}"
+            );
+        }
+    });
     let outcome = correct(
-        &racing,
+        &fx,
+        B,
         OpId::from_parts(9, 3),
         &delta(&[(WIDGETS, units(-6))]),
-        fx.now,
     )
     .await;
     assert!(
@@ -872,88 +496,54 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
         "{outcome:?}"
     );
     assert_eq!(
-        book(&fx.book).count(&at(KEY, 0), LANE, WIDGETS),
+        fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await,
         units(4),
         "never two debits past zero"
     );
     // Another node's accrual lands first: the rebuilt candidate applies against the larger sum.
-    let fx = fixture("a", units(10), units(10));
-    let racing = Racing::new(
-        NodeRows {
-            book: fx.book.clone(),
-            node: "b",
-        },
-        // Another node accrues 5 between this read and its commit.
-        |book: &mut Book| book.put("c", &at(KEY, 0), LANE, WIDGETS, units(5)),
-    );
+    let fx = fixture(Seed::Node(A), units(10), units(10)).await;
+    let writer = fx.rows.writer();
+    // The accruing node a accrues 5 more between this read and its commit (once).
+    fx.rows.probe.before_commits(1, move || {
+        let writer = writer.clone();
+        async move {
+            writer
+                .batch(A, &[(unit_cell(KEY, 0, LANE, WIDGETS, None), units(5))])
+                .await;
+        }
+    });
     let outcome = correct(
-        &racing,
+        &fx,
+        B,
         OpId::from_parts(9, 4),
         &delta(&[(WIDGETS, units(-6))]),
-        fx.now,
     )
     .await;
     assert!(applied(outcome));
-    let b = book(&fx.book);
     assert_eq!(
-        (b.applied, b.count(&at(KEY, 0), LANE, WIDGETS)),
+        (
+            fx.rows.probe.applied(),
+            fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await
+        ),
         (1, units(9))
     );
 }
 
-/// A store whose rows change under every read: before each of the first `churns` commits another
-/// node accrues one widget on the target row, so that commit's guard fails. Counts the plans
-/// (one key read each) and the commits sent.
-struct Churning {
-    inner: NodeRows,
-    churns: AtomicUsize,
-    plans: AtomicUsize,
-    commits: AtomicUsize,
-}
-
-impl Churning {
-    fn new(inner: NodeRows, churns: usize) -> Self {
-        Self {
-            inner,
-            churns: AtomicUsize::new(churns),
-            plans: AtomicUsize::new(0),
-            commits: AtomicUsize::new(0),
+/// Rows that change under every read: before each of the first `churns` correction commits the
+/// accruing node a accrues one more widget on the target row (a tick's blind Put of its row), so
+/// that commit's guard on the row fails. The store port counts the plans (one key read each) and
+/// the commits sent.
+fn churn(fx: &Fixture, churns: usize) {
+    let writer = fx.rows.writer();
+    fx.rows.probe.before_commits(churns, move || {
+        let writer = writer.clone();
+        async move {
+            writer
+                .batch(A, &[(unit_cell(KEY, 0, LANE, WIDGETS, None), units(1))])
+                .await;
         }
-    }
-}
-
-impl CorrectionCells for Churning {
-    type Guard = Seen;
-    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
-        self.inner.receipt(op).await
-    }
-    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
-        self.plans.fetch_add(1, Ordering::SeqCst);
-        self.inner.key_live(key_id).await
-    }
-    async fn metering(
-        &self,
-        day: u64,
-        key_id: &str,
-    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
-        self.inner.metering(day, key_id).await
-    }
-    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
-        self.inner.usage(at).await
-    }
-    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
-        self.commits.fetch_add(1, Ordering::SeqCst);
-        let churn = self
-            .churns
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        if churn {
-            book(&self.inner.book).put("c", &at(KEY, 0), LANE, WIDGETS, units(1));
-        }
-        self.inner.commit(candidate).await
-    }
+    });
+    fx.rows.probe.watch_key(KEY);
 }
 
 #[tokio::test]
@@ -964,17 +554,11 @@ async fn rows_that_change_on_every_re_read_end_at_plan_attempts_with_the_retryab
     let changes = delta(&[(WIDGETS, units(-6))]);
 
     // Every commit conflicts: exactly PLAN_ATTEMPTS plans and commits, then EXHAUSTED.
-    let fx = fixture("a", units(10), units(10));
-    let churning = Churning::new(
-        NodeRows {
-            book: fx.book.clone(),
-            node: "b",
-        },
-        usize::MAX,
-    );
+    let fx = fixture(Seed::Node(A), units(10), units(10)).await;
+    churn(&fx, usize::MAX);
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        correct(&churning, OpId::from_parts(9, 6), &changes, fx.now),
+        correct(&fx, B, OpId::from_parts(9, 6), &changes),
     )
     .await
     .expect("a view that keeps changing must end at its bound, not loop");
@@ -994,51 +578,45 @@ async fn rows_that_change_on_every_re_read_end_at_plan_attempts_with_the_retryab
         ),
     }
     assert_eq!(
-        churning.commits.load(Ordering::SeqCst),
+        fx.rows.probe.commits(),
         PLAN_ATTEMPTS,
         "one commit per plan, no attempt past the bound"
     );
     assert_eq!(
-        churning.plans.load(Ordering::SeqCst),
+        fx.rows.probe.plans(),
         PLAN_ATTEMPTS,
         "no plan past the bound"
     );
-    {
-        let b = book(&fx.book);
-        assert_eq!(b.applied, 0, "nothing applied");
-        assert!(
-            b.receipts.is_empty(),
-            "no receipt: a retry with the same op is safe"
-        );
-        assert_eq!(b.node_count("b", &at(KEY, 0), LANE, WIDGETS), 0);
-        assert_eq!(
-            b.count(&at(KEY, 0), LANE, WIDGETS),
-            units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS).unwrap(),
-            "only the churn landed"
-        );
-    }
+    assert_eq!(fx.rows.probe.applied(), 0, "nothing applied");
+    assert_eq!(
+        fx.rows.receipts().await,
+        0,
+        "no receipt: a retry with the same op is safe"
+    );
+    assert_eq!(fx.rows.node_count(B, &at(KEY, 0), LANE, WIDGETS).await, 0);
+    assert_eq!(
+        fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await,
+        units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS).unwrap(),
+        "only the churn landed"
+    );
 
     // One conflict fewer than the bound: the last attempt allowed commits from a fresh read.
-    let fx = fixture("a", units(10), units(10));
-    let churning = Churning::new(
-        NodeRows {
-            book: fx.book.clone(),
-            node: "b",
-        },
-        PLAN_ATTEMPTS - 1,
-    );
-    let outcome = correct(&churning, OpId::from_parts(9, 7), &changes, fx.now).await;
+    let fx = fixture(Seed::Node(A), units(10), units(10)).await;
+    churn(&fx, PLAN_ATTEMPTS - 1);
+    let outcome = correct(&fx, B, OpId::from_parts(9, 7), &changes).await;
     assert!(
         matches!(&outcome, Ok(Ok(CorrectionOutcome::Applied(deltas))) if deltas.iter().any(|d| d.address == at(KEY, 0) && d.unit == WIDGETS && d.micros == units(-6))),
         "{outcome:?}"
     );
-    assert_eq!(churning.commits.load(Ordering::SeqCst), PLAN_ATTEMPTS);
-    assert_eq!(churning.plans.load(Ordering::SeqCst), PLAN_ATTEMPTS);
-    let b = book(&fx.book);
-    assert_eq!(b.applied, 1, "applied once");
-    assert_eq!(b.node_count("b", &at(KEY, 0), LANE, WIDGETS), units(-6));
+    assert_eq!(fx.rows.probe.commits(), PLAN_ATTEMPTS);
+    assert_eq!(fx.rows.probe.plans(), PLAN_ATTEMPTS);
+    assert_eq!(fx.rows.probe.applied(), 1, "applied once");
     assert_eq!(
-        b.count(&at(KEY, 0), LANE, WIDGETS),
+        fx.rows.node_count(B, &at(KEY, 0), LANE, WIDGETS).await,
+        units(-6)
+    );
+    assert_eq!(
+        fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await,
         units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS - 1).unwrap() - units(6),
         "the debit against the last fresh read"
     );
@@ -1046,18 +624,19 @@ async fn rows_that_change_on_every_re_read_end_at_plan_attempts_with_the_retryab
 
 #[tokio::test]
 async fn the_same_op_id_with_another_intent_is_refused_and_writes_nothing() {
-    let fx = fixture(SHARED, units(10), units(10));
-    let cells = SharedCell(fx.book.clone());
+    let fx = fixture(Seed::Shared, units(10), units(10)).await;
     let op = OpId::from_parts(9, 5);
     assert!(applied(
-        correct(&cells, op, &delta(&[(WIDGETS, units(-1))]), fx.now).await
+        correct(&fx, A, op, &delta(&[(WIDGETS, units(-1))])).await
     ));
-    assert!(correct(&cells, op, &delta(&[(WIDGETS, units(-2))]), fx.now)
+    assert!(correct(&fx, A, op, &delta(&[(WIDGETS, units(-2))]))
         .await
         .is_err());
-    let b = book(&fx.book);
     assert_eq!(
-        (b.applied, b.count(&at(KEY, 0), LANE, WIDGETS)),
+        (
+            fx.rows.probe.applied(),
+            fx.rows.count(&at(KEY, 0), LANE, WIDGETS).await
+        ),
         (1, units(9))
     );
 }
@@ -1286,9 +865,40 @@ impl Case {
     }
 }
 
-/// C1 over both layouts (today's shared cell; per-node rows seeded on node `a`, corrected from
-/// node `b`) answers every case of the table as written out: the same outcome, and every row it
-/// reads (plain, dated, both audit rows) summed as a fresh reader sees it.
+/// The row the `entries` hold at `address`, as a fresh reader sums it.
+fn ledger_of(entries: &[Entry], address: &UsageAddress) -> UsageLedger {
+    let mut lanes: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
+    for (row, lane, unit, micros) in entries {
+        if row == address {
+            *lanes
+                .entry(lane.clone())
+                .or_default()
+                .entry(unit.clone())
+                .or_default() += micros;
+        }
+    }
+    UsageLedger {
+        requests: 0,
+        billable_requests: 0,
+        lanes: lanes
+            .into_iter()
+            .map(|(lane, mut usage_units)| {
+                usage_units.retain(|_, micros| *micros != 0);
+                LaneTokens {
+                    scale: COUNT_SCALE,
+                    lane,
+                    usage_units,
+                }
+            })
+            .filter(|lane| !lane.usage_units.is_empty())
+            .collect(),
+    }
+}
+
+/// C1 over both layouts (today's shared cell: the frozen shared rows, corrected from node `a`;
+/// per-node rows seeded on node `a`, corrected from node `b`) answers every case of the table as
+/// written out: the same outcome, and every row it reads (plain, dated, both audit rows) summed as
+/// a fresh reader sees it.
 #[tokio::test]
 async fn the_candidate_answers_a_table_of_cases_on_both_layouts() {
     let raw = RawRateEra::entry(0, EntryId([91; 12]));
@@ -1300,20 +910,22 @@ async fn the_candidate_answers_a_table_of_cases_on_both_layouts() {
             pricing_version: EntryId([91; 12]).metering_version(),
             ..metering_row(&id, case.metered)
         };
-        let shared: Shared = Arc::new(Mutex::new(Book::default()));
-        let nodes: Shared = Arc::new(Mutex::new(Book::default()));
-        for (target, node) in [(&shared, SHARED), (&nodes, "a")] {
-            let mut b = book(target);
-            b.keys.insert(id.clone(), true);
-            b.metering.insert(day, vec![metering.clone()]);
-            for (row, lane, unit, micros) in case.seeded(&id, raw, now) {
-                b.put(node, &row, &lane, &unit, micros);
+        let shared = Rows::new().await;
+        let nodes = Rows::new().await;
+        for (rows, seed) in [(&shared, Seed::Shared), (&nodes, Seed::Node(A))] {
+            rows.key(&id).await;
+            rows.metering(day, std::slice::from_ref(&metering)).await;
+            // Each segment's count: on the shared rows the plain row and the dated row's cohort
+            // lane; on node a its one usage cell of that era.
+            for (segment, micros) in [
+                (BudgetEra::from(raw), case.historical),
+                (BudgetEra::at(raw, now), case.dated),
+            ] {
+                rows.put(seed, &at(&id, 0), LANE, WIDGETS, Some(segment), micros)
+                    .await;
             }
         }
-        let mut expected = Book::default();
-        for (row, lane, unit, micros) in case.after(&id, raw, now) {
-            expected.put(SHARED, &row, &lane, &unit, micros);
-        }
+        let expected = case.after(&id, raw, now);
         let changes = delta(case.changes);
         let adjustment = Adjustment {
             key_id: &id,
@@ -1327,29 +939,14 @@ async fn the_candidate_answers_a_table_of_cases_on_both_layouts() {
         };
         let targets = vec![(id.clone(), 0)];
         let op = OpId::from_parts(10, u64::try_from(index).expect("a small index"));
-        let on_shared = apply_correction_candidate(
-            &SharedCell(shared.clone()),
-            op,
-            &adjustment,
-            &targets,
-            None,
-            crate::store::now_ms(),
-        )
-        .await
-        .expect("the shared layout reads");
-        let on_nodes = apply_correction_candidate(
-            &NodeRows {
-                book: nodes.clone(),
-                node: "b",
-            },
-            op,
-            &adjustment,
-            &targets,
-            None,
-            crate::store::now_ms(),
-        )
-        .await
-        .expect("the per-node layout reads");
+        let on_shared = shared
+            .apply(&shared.cells(A), op, &adjustment, &targets, None)
+            .await
+            .expect("the shared layout reads");
+        let on_nodes = nodes
+            .apply(&nodes.cells(B), op, &adjustment, &targets, None)
+            .await
+            .expect("the per-node layout reads");
         for (name, outcome) in [("shared", &on_shared), ("per-node", &on_nodes)] {
             match (case.refusal(&id, day), outcome) {
                 (None, Ok(CorrectionOutcome::Applied(_))) => {}
@@ -1365,14 +962,14 @@ async fn the_candidate_answers_a_table_of_cases_on_both_layouts() {
             at(ADJUST_UP_BUCKET, day),
             at(ADJUST_DOWN_BUCKET, day),
         ] {
-            let want = canonical(expected.total(&address));
+            let want = canonical(ledger_of(&expected, &address));
             assert_eq!(
-                canonical(book(&shared).total(&address)),
+                canonical(shared.total(&address).await),
                 want,
                 "case {index}, shared, {address:?}"
             );
             assert_eq!(
-                canonical(book(&nodes).total(&address)),
+                canonical(nodes.total(&address).await),
                 want,
                 "case {index}, per-node, {address:?}"
             );
@@ -1392,7 +989,7 @@ mod flush_race {
     use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
     use crate::governance::batch::seam;
     use crate::governance::state::ledger_adjust::KERNEL_TEST_NODE;
-    use crate::off_path::governance::correction_cells::{NodeCorrectionCells, RowsSeen};
+    use crate::off_path::governance::correction_cells::{on_usage, NodeCorrectionCells};
     use busbar_contract::persistence::{
         BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Page,
         PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
@@ -1453,51 +1050,28 @@ mod flush_race {
         }
     }
 
-    /// The node's cells, arming the hook at the first usage row the plan reads: it runs after the
-    /// last committed-rows read of that row's cell and before the node's memory is read.
-    struct RacedCells<'a> {
-        inner: NodeCorrectionCells<'a>,
-        backend: Arc<Raced>,
-        reads_of_one_cell: i64,
-        armed: AtomicBool,
+    /// Clears this thread's row-read hook when the test ends (even on a failed assertion).
+    struct Unhook;
+    impl Drop for Unhook {
+        fn drop(&mut self) {
+            on_usage(None);
+        }
     }
-    impl CorrectionCells for RacedCells<'_> {
-        type Guard = RowsSeen;
-        async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
-            self.inner.receipt(op).await
-        }
-        async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
-            self.inner.key_live(key_id).await
-        }
-        async fn metering(
-            &self,
-            day: u64,
-            key_id: &str,
-        ) -> RecordStoreResult<(Vec<MeteringRow>, RowsSeen)> {
-            self.inner.metering(day, key_id).await
-        }
-        async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, RowsSeen)> {
-            if self.armed.swap(false, Ordering::SeqCst) {
-                self.backend
-                    .remaining
-                    .store(self.reads_of_one_cell, Ordering::SeqCst);
+
+    /// The node's cells' row-read seam (`correction_cells::on_usage`), arming the store hook at
+    /// the first usage row the plan reads (and disarming it as each row read ends): it runs after
+    /// the last committed-rows read of that row's cell, inside that one row read.
+    fn arm_at_first_row_read(backend: &Arc<Raced>, reads_of_one_cell: i64) -> Unhook {
+        let backend = Arc::clone(backend);
+        let mut armed = true;
+        on_usage(Some(Box::new(move |starts| {
+            if !starts {
+                backend.remaining.store(0, Ordering::SeqCst);
+            } else if std::mem::take(&mut armed) {
+                backend.remaining.store(reads_of_one_cell, Ordering::SeqCst);
             }
-            let read = self.inner.usage(at).await;
-            self.backend.remaining.store(0, Ordering::SeqCst);
-            read
-        }
-        async fn commit(
-            &self,
-            candidate: &CorrectionCandidate<RowsSeen>,
-        ) -> RecordStoreResult<Commit> {
-            self.inner.commit(candidate).await
-        }
-        async fn settle(
-            &self,
-            candidate: Option<&CorrectionCandidate<RowsSeen>>,
-        ) -> RecordStoreResult<bool> {
-            self.inner.settle(candidate).await
-        }
+        })));
+        Unhook
     }
 
     fn per_day(amount: u64) -> Vec<LimitCfg> {
@@ -1633,12 +1207,8 @@ mod flush_race {
                 flushing.release_tailed_budgets();
             })
         }));
-        let cells = RacedCells {
-            inner: NodeCorrectionCells::with_memory(Arc::clone(&store), KERNEL_TEST_NODE, &gov),
-            backend: Arc::clone(&backend),
-            reads_of_one_cell,
-            armed: AtomicBool::new(true),
-        };
+        let cells = NodeCorrectionCells::with_memory(Arc::clone(&store), KERNEL_TEST_NODE, &gov);
+        let _unhook = arm_at_first_row_read(&backend, reads_of_one_cell);
         let delta = BTreeMap::from([("widgets".to_string(), Count::from_micros(-60_000_000))]);
         let adj = Adjustment {
             key_id: FR_KEY,

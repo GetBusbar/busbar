@@ -19,7 +19,7 @@
 //!    bound or receipted; conflicted = judged alone (same digest: already applied, nothing billed
 //!    twice; another: refused, coded); refused alone = coded. Only the book's own ids
 //!    (`RUN_RIDER_IDS` and above) are told: an end below them (a misfiled rider) never reaches the book. A
-//!    committed final's usage is told to the node's admission view ([`RunSpend`]): it is real
+//!    committed final's usage is told to the node's admission view ([`GovSpend`]): it is real
 //!    spend, posted in full even past a cap, and the cap then refuses the next create.
 //! 5. [`after_commit`]: in memory only, it queues on the [`RunWorkLane`] the runs whose binding
 //!    COMMITTED and the runs whose receipt committed. The lane, BESIDE the writer (never inside
@@ -71,7 +71,7 @@ pub const RUN_RIDER_UNKNOWN_TOTAL: &str = "busbar_run_rider_unknown_total";
 /// AFTER THE TICK: each rider end told back to the book by id. Ids below [`RUN_RIDER_IDS`]
 /// are not the book's (a misfiled rider, refused alone by the writer) and are never told to it. A committed final
 /// is told to `spend` (the node's admission view) once, before the book ends it.
-pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSpend>) -> usize {
+pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&GovSpend<'_>>) -> usize {
     let unknown_before = book.stats().unknown;
     let mut unposted = 0;
     for end in &outcome.riders {
@@ -115,7 +115,7 @@ pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSp
 }
 
 /// A committed final's money, told to the admission view: exactly the cells its run tail wrote.
-fn spent(spend: &dyn RunSpend, tail: &RunTail) -> usize {
+fn spent(spend: &GovSpend<'_>, tail: &RunTail) -> usize {
     if !matches!(tail.receipt().mark, RunMark::Billed) {
         return 0;
     }
@@ -300,16 +300,22 @@ impl RunWorkLane {
     }
 }
 
-/// The node's ADMISSION VIEW of a committed run final (design rule 7): the usage is real spend,
-/// posted in full even past a cap; the cap then refuses the next create. The committed rows are
-/// this node's own rows, which the cold read never merges into a cell it already holds, so the
-/// view is told here, once.
+/// The node's ADMISSION VIEW of a committed run final (design rule 7), over the node's governance
+/// (IX-J REVIEW 15:53 CHANGE 3): the usage is real spend, posted in full even past a cap; the cap
+/// then refuses the next create. The committed rows are this node's own rows, which the cold read
+/// never merges into a cell it already holds, so the view is told here, once. Per cell, the
+/// bucket's budget shard WRITE lock, the lock the cold-read merge (`hydrate::merge_others`)
+/// takes; no metering lock (no metering row is written).
 ///
 /// NO SECOND BILL (IX-J REVIEW 15:53 BLOCKER): the spend is already in the store, in the same
 /// candidate as its receipt. The view is raised with NO money tail and NO metering row, never
 /// through the seam, and on exactly the cells the run tail wrote (CHANGE 2: the binding's chain,
 /// the statement's window and era; nothing re-derived from the key at commit time).
-pub trait RunSpend {
+pub struct GovSpend<'a> {
+    pub gov: &'a crate::governance::GovState,
+}
+
+impl GovSpend<'_> {
     /// `tail` committed: raise the view by its cells. A cell still on an EARLIER window is rolled
     /// to the tail's window first (the roll the cold-read merge takes) and then raised; a cell
     /// under an unresolved correction is raised in both copies (IX-J REVIEW 17:17 BLOCKER).
@@ -318,18 +324,7 @@ pub trait RunSpend {
     /// holds the bucket), a cell already on a LATER window (that window's spend caps nothing
     /// now), a segment a run never writes, or a count that does not fit. The cold read never
     /// merges own rows into a cell it holds, so a cell this view skips is not caught up later.
-    fn spent(&self, tail: &MoneyTail) -> usize;
-}
-
-/// [`RunSpend`] over the node's governance (IX-J REVIEW 15:53 CHANGE 3): per cell, the bucket's
-/// budget shard WRITE lock, the lock the cold-read merge (`hydrate::merge_others`) takes; no
-/// metering lock (no metering row is written).
-pub struct GovSpend<'a> {
-    pub gov: &'a crate::governance::GovState,
-}
-
-impl RunSpend for GovSpend<'_> {
-    fn spent(&self, tail: &MoneyTail) -> usize {
+    pub fn spent(&self, tail: &MoneyTail) -> usize {
         tail.cells()
             .filter(|(key, delta)| !raise(self.gov, key, **delta))
             .count()
@@ -343,7 +338,7 @@ impl RunSpend for GovSpend<'_> {
 /// admission take (`BudgetCell::roll`); a cell under an unresolved correction is raised in BOTH
 /// copies (the roll already moves both). No seam, no metering, no outbox (IX-J REVIEW 15:53).
 /// All or nothing: the cell is changed on a copy (as the merge does) and put back only when every
-/// step took. `false`: not taken (see [`RunSpend`]); the only window skipped is a cell already
+/// step took. `false`: not taken (see [`GovSpend::spent`]); the only window skipped is a cell already
 /// on a LATER window.
 fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool {
     use crate::governance::{parse_cohort_tag, BudgetEra};
