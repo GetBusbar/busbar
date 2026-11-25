@@ -23,6 +23,8 @@ use busbar_plugin_abi::plane::{
 };
 use busbar_ports::plane::route_who;
 
+pub use busbar_kernel_ledger::cost::FeeUnits;
+
 /// The method bit of `GET` in a route's method mask.
 pub const METHOD_GET: u32 = busbar_contract::route::METHOD_GET;
 
@@ -229,6 +231,12 @@ pub struct RouteRecord {
     pub money: Money,
     /// Which money units the route may charge where money moves ([`Charges`]).
     pub charges: Charges,
+    /// The fee units a unit on this route charges where money moves (designer 1A CHANGE (a)),
+    /// resolved once: from its stated charges ([`Self::with_charges`]), then, when its route is
+    /// mounted, to those its plane declares ([`Self::declaring`]), so a route that states no
+    /// charges is charged every fee unit its plane declares and never one it does not. Every fee
+    /// unit until then.
+    pub charged_fee_units: FeeUnits,
     pub caller_state: CallerState,
 }
 
@@ -521,6 +529,7 @@ impl RouteRecord {
             scope_stated: true,
             money,
             charges: Charges::Every,
+            charged_fee_units: FeeUnits::EVERY,
             caller_state: CallerState::Shared,
         }
     }
@@ -533,6 +542,17 @@ impl RouteRecord {
             None => Charges::Every,
             Some(names) => Charges::Only(names.iter().cloned().collect()),
         };
+        self.charged_fee_units = charges.map_or(FeeUnits::EVERY, |names| {
+            FeeUnits::of(names.iter().map(|name| &**name))
+        });
+        self
+    }
+
+    /// This record with its fee units narrowed, once, at mount, to the fee units its plane
+    /// declares (`declared`: core's fee units among the plane's usage classes).
+    #[must_use]
+    pub fn declaring(mut self, declared: FeeUnits) -> Self {
+        self.charged_fee_units = self.charged_fee_units.and(declared);
         self
     }
 
@@ -548,15 +568,12 @@ impl RouteRecord {
             }
     }
 
-    /// The fee units a unit on this route charges (designer 1A CHANGE (a)): core's fee units
-    /// among its stated charges, every fee unit where it stated none (fails closed, as
-    /// [`Charges::Every`]), none where no money moves. Its admission fee is the sum of their fees.
-    pub fn fee_units(&self) -> busbar_kernel_ledger::cost::FeeUnits {
-        use busbar_kernel_ledger::cost::FeeUnits;
-        match (&self.money, &self.charges) {
-            (Money::None, _) => FeeUnits::NONE,
-            (Money::Unit, Charges::Every) => FeeUnits::EVERY,
-            (Money::Unit, Charges::Only(names)) => FeeUnits::of(names.iter().map(|name| &**name)),
+    /// The fee units a unit on this route charges ([`Self::charged_fee_units`]), none where no
+    /// money moves. Its admission fee is the sum of their fees.
+    pub fn fee_units(&self) -> FeeUnits {
+        match self.money {
+            Money::None => FeeUnits::NONE,
+            Money::Unit => self.charged_fee_units,
         }
     }
 }

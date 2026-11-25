@@ -5710,6 +5710,68 @@ async fn a_route_charging_a_session_and_a_request_fee_is_admitted_at_their_sum_o
     assert_eq!(spend(&gov, &cost).await, 0, "a refusal charges nothing");
 }
 
+/// R11-FEE (designer 1A): a route that states no charges is charged every fee unit ITS PLANE
+/// DECLARES, resolved once when the route is mounted, never one the plane does not declare. A
+/// plane declaring `per_request` alone (its usage classes) mounts such a route charging
+/// `per_request` alone: its admission records the `per_request` leg and no `per_session` leg, not
+/// even a zero-priced one.
+#[tokio::test]
+async fn a_plane_declaring_only_per_request_records_no_per_session_leg_for_a_route_with_no_charges()
+{
+    use crate::auth::route_record::{Money, RouteClass, RouteRecord, Scope, Who};
+    use busbar_kernel_ledger::cost::{plane_fee_lane, FeeUnits, PlaneFees, PER_SESSION};
+    let record = RouteRecord::stated(RouteClass::Data, Who::PRINCIPAL, Scope::none(), Money::Unit)
+        .with_charges(None)
+        .declaring(FeeUnits::of(["input", "per_request"]));
+    assert_eq!(
+        record.fee_units(),
+        FeeUnits::REQUEST,
+        "every unit the plane declares"
+    );
+
+    let (_store, gov, k) = team_gov().await;
+    let fees = crate::config::PlaneFeesMap::from([(
+        "rp".to_string(),
+        PlaneFees {
+            per_request: 3,
+            per_session: 0,
+        },
+    )]);
+    let cost = group_cost(5, &[("team", 1_000, "total", None)]).with_plane_fees(&fees);
+    let _grant = gov
+        .try_admit_route(
+            &cost,
+            &k,
+            &plane_pool("rp", "srv"),
+            AT,
+            None,
+            record.fee_units(),
+            record.charges_money(),
+            &[],
+        )
+        .expect("the route is admitted");
+    assert_eq!(spend(&gov, &cost).await, 3);
+    let lane = plane_fee_lane("rp");
+    let rows = gov
+        .bucket_lane_tokens_async("k1", WINDOW_TOTAL, AT)
+        .await
+        .unwrap();
+    let fee_row = rows
+        .iter()
+        .find(|(at, _)| *at == lane)
+        .map(|(_, units)| units)
+        .expect("the plane's fee lane");
+    assert_eq!(
+        fee_row.get(busbar_kernel_ledger::cost::PER_REQUEST),
+        Some(&Count::ONE),
+        "the per_request leg is recorded"
+    );
+    assert!(
+        !fee_row.contains_key(PER_SESSION),
+        "no per_session leg on a plane that declares none: {fee_row:?}"
+    );
+}
+
 /// R11-FEE (designer 1A, CHANGE (a)): the admission fee is per ROUTE, the sum of `fee_of` over the
 /// fee units THAT route charges. On a plane declaring both units (`per_request` 3, `per_session`
 /// 40), a route charging `per_request` alone pays 3, a route charging `per_session` alone pays

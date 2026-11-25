@@ -193,7 +193,12 @@ fn stated_record(
     };
     let record = RouteRecord::from_wire(r.flags, auth, None, &r.resource_kinds, &item, None)
         .ok_or_else(|| refused(RecordRefused::Admission))?
-        .with_charges(port.route_charges(r.route));
+        .with_charges(port.route_charges(r.route))
+        // Resolved once, here: a route charges only fee units its plane declares (a route that
+        // states no charges, every one it declares).
+        .declaring(crate::auth::route_record::FeeUnits::of(
+            port.usage_classes().iter().map(|declared| &*declared.class),
+        ));
     record
         .validate(
             r.methods,
