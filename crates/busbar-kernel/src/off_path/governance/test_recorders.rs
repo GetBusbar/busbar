@@ -95,6 +95,21 @@ impl GovState {
         .expect("whole metering accumulation exceeds Count range");
     }
 
+    /// R12-FILED-REQ: what an admission that keeps every fee unit `grant` charged files at its last
+    /// participant's end (`FeeParticipation`'s drop): those units, once, on the plane fee lane its
+    /// charge landed on. For fixtures that admit through `try_admit` and meter through the recorders
+    /// above instead of serving a unit; nothing on the request path calls it.
+    pub fn record_kept_fee_units(
+        &self,
+        key: &VirtualKey,
+        grant: &crate::governance::AdmitGrant,
+        now: u64,
+    ) {
+        let charge = grant.charge();
+        self.meter_kept_fee_units(key, charge, charge.fee_units(), now)
+            .expect("whole fee metering accrual exceeds Count range");
+    }
+
     pub fn record_lane_metering_for_key(
         &self,
         key: &VirtualKey,
