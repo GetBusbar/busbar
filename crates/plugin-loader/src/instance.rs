@@ -1361,6 +1361,14 @@ impl Registry {
         let owned = OwnedSpec::new(s);
         Box::pin(async move {
             let spec = owned.spec();
+            // Ruling 3 (M17, BUSBAR-3180): a store image that does not declare `FB_ATOMIC_COMMIT` is refused from
+            // its describe facts here, before its dry run, so `--validate` refuses what the open would.
+            if let Some(e) = self
+                .entry_of(spec.identity)
+                .filter(|e| e.described.kind == KindCode::Store)
+            {
+                crate::adapters::store::atomic_commit(e.described.facts, spec.name, &e.identity)?;
+            }
             match self.entry_of(spec.identity).map(|e| e.described.kind) {
                 Some(KindCode::Store) => self.dry_run::<k::Store>(&spec, &*refs, unresolved).await,
                 Some(KindCode::Secret) => {
@@ -1775,6 +1783,9 @@ pub struct Described {
     pub items: Vec<(u16, Vec<u8>)>,
     pub schema: Option<Box<str>>,
     pub metrics: Vec<MetricInfo>,
+    /// INTERFACE-MOVE row 17: the D_ENDPOINT_PATH positions of `items`, decoded and judged once at admission
+    /// (`decode_described`) and kept; read through [`Described::endpoint_paths`].
+    pub endpoint_paths: Box<[busbar_ports::codec::endpoint_paths::EndpointPath]>,
 }
 
 impl Described {
@@ -1792,6 +1803,13 @@ impl Described {
     pub fn formats(&self) -> Option<busbar_plugin_abi::records::FormatsRec> {
         let (t, body) = self.items.iter().find(|(t, _)| *t == tag::D_FORMATS)?;
         busbar_plugin_abi::records::Rec { tag: *t, body }.pod().ok()
+    }
+
+    /// INTERFACE-MOVE row 17 (row 13 folded in): the image's D_ENDPOINT_PATH positions in describe order, each with
+    /// its purpose (`fetch` | `browser-redirect`), as admission decoded and judged them once (`decode_described`);
+    /// never decoded again. Read at check time only. A browser login reads its `browser-redirect` ones.
+    pub fn endpoint_paths(&self) -> &[busbar_ports::codec::endpoint_paths::EndpointPath] {
+        &self.endpoint_paths
     }
 
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
@@ -2069,6 +2087,24 @@ impl ErrorBook {
                 }
                 None
             }
+        }
+    }
+
+    /// The host's lookup of a number it raises itself (the disk lane's faults, IF 12.21): `Declared` and
+    /// `numbers.binary_search(&n)` hits, with 0 < n ≤ 9999 → Some(code); everything else → None. Unlike `resolve`
+    /// it touches no latch and writes no undeclared WARN: a number the image did not declare is not a plugin
+    /// mistake here, and the caller still reports its fault without a code.
+    pub fn declared(&self, n: u16) -> Option<PluginCode> {
+        match self {
+            ErrorBook::Declared { identity, numbers }
+                if n != 0 && n <= 9999 && numbers.binary_search(&n).is_ok() =>
+            {
+                Some(PluginCode {
+                    plugin: identity,
+                    number: n,
+                })
+            }
+            _ => None,
         }
     }
 }
@@ -2879,6 +2915,16 @@ fn decode_kind_items(
         KindCode::Plane => {
             crate::adapters::plane::decode_describe(describe, described.methods, described.facts)
                 .map_err(|e| {
+                // J3: a retired describe word is the retired-word refusal (BUSBAR-7115), coded at admission.
+                if crate::adapters::plane::retired_describe(e) {
+                    let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
+                    busbar_contract::diag_warn!(
+                        diag,
+                        plugin = identity,
+                        word = e.0,
+                        "a plane image's describe states a word the plugin interface retired: the image is refused"
+                    );
+                }
                 Refusal::new(
                     RefusalCode::DescribeInvalid,
                     e.0,
@@ -3151,6 +3197,10 @@ mod endpoint_decode_tests {
 #[path = "tests/transport_endpoint_tests.rs"]
 mod transport_endpoint_tests;
 
+#[cfg(test)]
+#[path = "tests/error_book_declared_tests.rs"]
+mod error_book_declared_tests;
+
 /// Native metadata readers for the composition root (LIFECYCLE-A-PLAN WP1).
 mod facts;
 /// The recognizer's plane instance names and the `--stdio` judgement (WP1-GAP r3).
@@ -3169,8 +3219,9 @@ mod legacy_class_tests;
 #[cfg(test)]
 mod route_auth_tests;
 
-/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
-pub(crate) mod operator_hosts;
+/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the values the operator wrote at the image's
+/// declared `fetch` endpoint positions (INTERFACE-MOVE row 17), its audit sink and the `--validate` notes.
+pub mod operator_hosts;
 
 #[cfg(test)]
 mod operator_hosts_tests;

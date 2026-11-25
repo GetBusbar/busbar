@@ -9,7 +9,7 @@ use crate::caps::*;
 fn every_source() -> Vec<(QuantitySource, bool, bool)> {
     let all = [
         QuantitySource::Locator {
-            direction: crate::ClassDirection::Response,
+            direction: crate::ids::ClassDirection::Response,
             ptr: LocatorPtr::new("/usage/total_tokens"),
         },
         QuantitySource::KernelBytes { divisor: 1_024 },
@@ -70,7 +70,7 @@ fn a_locator_says_where_in_the_payload_the_number_was_found() {
     assert!(format!("{ptr:?}").contains("/usage/output_tokens"));
 
     let source = QuantitySource::Locator {
-        direction: crate::ClassDirection::Response,
+        direction: crate::ids::ClassDirection::Response,
         ptr: LocatorPtr::new("/usage/total_tokens"),
     };
     match &source {
@@ -88,9 +88,9 @@ fn an_authenticate_step_that_asked_for_another_round_names_no_principal() {
         "the step settled on somebody"
     );
 
-    let another_round = Authenticated::Challenge(crate::Challenge {
+    let another_round = Authenticated::Challenge(crate::kinds::Challenge {
         bytes: b"nonce".to_vec(),
-        state: crate::ChallengeState(b"round-1".to_vec()),
+        state: crate::kinds::ChallengeState(b"round-1".to_vec()),
         rounds_left: 2,
     });
     assert_eq!(

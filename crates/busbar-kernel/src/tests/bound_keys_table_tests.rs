@@ -12,7 +12,7 @@
 //!   another's key.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use busbar_contract::records::VirtualKey;
 
@@ -77,11 +77,36 @@ fn get(
     keys.get(module, id, &|| roles.iter().copied(), bindings)
 }
 
+/// The hashes of the principals the table holds now, entry by entry, each shard checked sorted and
+/// holding only its own hashes.
+fn held(keys: &BoundKeys) -> Vec<u64> {
+    let mut hashes = Vec::new();
+    for (at, shard) in keys.shards.iter().enumerate() {
+        let shard = shard.load_full();
+        let shard = shard.as_deref().map_or(&[][..], Vec::as_slice);
+        assert!(
+            shard.windows(2).all(|pair| pair[0].hash <= pair[1].hash),
+            "shard {at} is not sorted by hash"
+        );
+        for bound in shard {
+            assert!(
+                std::ptr::eq(keys.shard(bound.hash), &keys.shards[at]),
+                "an entry in another hash's shard"
+            );
+            hashes.push(bound.hash);
+        }
+    }
+    hashes
+}
+
 /// The principals the table holds now, counted entry by entry (and the table's own count agrees).
 fn entries(keys: &BoundKeys) -> usize {
-    let table = keys.table.read().unwrap_or_else(PoisonError::into_inner);
-    let counted: usize = table.buckets.values().map(Vec::len).sum();
-    assert_eq!(table.entries, counted, "the table miscounts its principals");
+    let counted = held(keys).len();
+    assert_eq!(
+        keys.entries.load(std::sync::atomic::Ordering::Acquire),
+        counted,
+        "the table miscounts its principals"
+    );
     counted
 }
 
@@ -199,10 +224,10 @@ fn principals_whose_hashes_collide_are_told_apart_by_a_full_compare() {
         .iter()
         .map(|&(module, id, roles)| lookup(module, id, roles))
         .collect();
-    {
-        let table = keys.table.read().unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(table.buckets.len(), 1, "every principal shares one bucket");
-    }
+    assert!(
+        held(&keys).iter().all(|&hash| hash == HASH),
+        "every principal shares one hash"
+    );
     assert_eq!(entries(&keys), principals.len(), "one entry per principal");
     for _ in 0..2 {
         for (&(module, id, roles), first) in principals.iter().zip(&first) {
@@ -239,4 +264,55 @@ fn principals_whose_hashes_collide_are_told_apart_by_a_full_compare() {
         first[2].as_ref().unwrap().generation_hash,
         "the same roles in another order are another principal"
     );
+}
+
+/// First sightings that race on one shard: every thread binds the same principals (all in one
+/// shard, half of them sharing one hash), so the compare-and-swap publications conflict. None is
+/// lost, none is held twice, the count agrees, and every principal is served its own key.
+#[test]
+fn racing_first_sightings_lose_no_insert_and_double_none() {
+    let bindings = bindings();
+    let keys = BoundKeys::default();
+    let epoch = crate::plane_grants::grant::described_epoch();
+    let principals: Vec<(u64, String)> = (0..64u64)
+        .map(|n| {
+            let hash = if n % 2 == 0 {
+                0
+            } else {
+                n * super::SHARDS as u64
+            };
+            (hash, format!("r{n}"))
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for (hash, id) in &principals {
+                    let key = keys
+                        .bind(
+                            *hash,
+                            epoch,
+                            PROVIDER,
+                            id,
+                            ["reader"].into_iter(),
+                            &bindings,
+                        )
+                        .expect("bound");
+                    assert_own(&key, &bindings, id, &["reader"]);
+                }
+            });
+        }
+    });
+    assert_eq!(
+        entries(&keys),
+        principals.len(),
+        "an insert was lost or doubled"
+    );
+    for (hash, id) in &principals {
+        let served = keys
+            .get_hashed(*hash, PROVIDER, id, &|| ["reader"].into_iter(), &bindings)
+            .expect("held");
+        assert_own(&served, &bindings, id, &["reader"]);
+    }
+    assert_eq!(entries(&keys), principals.len(), "a hit inserted");
 }

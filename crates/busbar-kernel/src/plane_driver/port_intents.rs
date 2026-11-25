@@ -14,12 +14,15 @@
 //! session stated (HANDLE, [`handle_scope`]). Without one core answers the refusal itself and the host is never
 //! asked (it would otherwise answer from the shared namespace).
 //!
-//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Issue`, `Sign`, `Sight`, `Trust*`,
-//! `Rendezvous`, `Obs*`) are driven the same way, each onto its kernel service (`port_services::Services`); a service
+//! The grant, trust and media intents (`Entitle`, `Judge`, `Issue`, `Sight`, `Trust*`,
+//! `Rendezvous`) are driven the same way, each onto its kernel service (`port_services::Services`); a service
 //! not installed answers its fail-closed value. WORK is decided by [`DurableDecider`] over [`DurableWork`]; with no
 //! decider installed [`NoWork`] answers `R_UNSUPPORTED`, the fail-closed answer the IF defines, so a plane refuses
 //! paid dispatch as it does without a recovery runtime. The store-backed [`DurableWork`] over `host_work/` and
 //! `host_recovery.rs` is the next piece (it needs the recovery binding the governance standing captures).
+//!
+//! RUN_USAGE (`RunUsage`) carries a run's final usage to the host's run tail ([`IntentHost::run_usage`]); it is
+//! fire and record (no piece), and dark until THE SWITCH (the default host refuses it and nothing is billed).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -30,29 +33,33 @@ use busbar_plugin_abi::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_abi::plane::tag::{PUSH as PLANE_PUSH, PUSH_TARGET as PLANE_PUSH_TARGET};
 use busbar_plugin_abi::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
-    LK_RETAIN, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED,
-    P_LOOKUP, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_SIGNED, P_STORE_FAILED,
-    P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
-    TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    LK_RETAIN, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED, P_LOOKUP,
+    P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
+    RV_REMOTE, SIGNED_MALFORMED_ROOT, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN,
+    WORK_SETTLE, WORK_SETTLED,
 };
+use busbar_plugin_abi::plane::{PT_DELETE, P_PUSH};
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
+use busbar_ports::codec::plane::encode_push_answers;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
-    encode_issued, encode_judged, encode_lookup_hits, encode_observed, encode_refusal,
-    encode_set_answers, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
+    encode_issued, encode_judged, encode_lookup_hits, encode_refusal, encode_set_answers,
+    encode_trust_answers, encode_work_answers,
 };
-use busbar_ports::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
+use busbar_ports::plane::{MemberSetAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
-use super::plane_judge::PlaneJudge;
+use super::plane_judge::{JudgeAllowance, PlaneJudge};
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
-use super::port_services::{MediaHeld, ObservationIn, Services};
-use super::port_session::{Answer, Calls, Effects, SessionError, Task, Violation};
+use super::port_services::{MediaHeld, Services};
+use super::port_session::{Answer, Calls, Effects, SessionError, Task, UsageItem, Violation};
+use super::usage::UsageInvalid;
 use crate::channels::SessionSignals;
 use crate::hashing::Sha256;
-use crate::plane_grants::{SignedJws, TicketMint};
+use crate::plane_grants::TicketMint;
 use crate::plugin_records::{
     CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope, MAX_KEY, MAX_VALUE,
 };
@@ -109,21 +116,93 @@ impl Lent {
     }
 }
 
-/// The OBS_REQUIRE classes of an OBS_SCOPE, read back from its validated records.
-pub(crate) fn required_classes(lent: &Lent, require: Span) -> impl Iterator<Item = &str> {
-    lent.records(require)
-        .filter_map(|rec| rec.ok()?.text().ok())
+/// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
+/// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
+/// answer's one [`Intent::RunUsage`] instead, one row per class with its last running total, in class order.
+/// An answer without RUN_USAGE keeps its rows; the unit bills them as before. A second RUN_USAGE in one answer
+/// is `BadRecords`, and a row that is not SRC_REPORTED is `Usage(Source)`: a run's final usage is what the
+/// far end reported, never an estimate or a floor (the unread form is the usage-unread record). Called on
+/// every answer as it is checked, before its usage reaches the session.
+pub fn route_run_usage(answer: &mut Answer) -> Result<(), Violation> {
+    let mut runs = answer
+        .intents
+        .iter()
+        .filter(|intent| matches!(intent, Intent::RunUsage { .. }));
+    if runs.next().is_none() {
+        return Ok(());
+    }
+    if runs.next().is_some() {
+        return Err(Violation::BadRecords);
+    }
+    if answer
+        .usage
+        .iter()
+        .any(|row| row.source != busbar_plugin_abi::plane::SRC_REPORTED)
+    {
+        return Err(Violation::Usage(UsageInvalid::Source));
+    }
+    let mut last: std::collections::BTreeMap<Box<str>, UsageItem> =
+        std::collections::BTreeMap::new();
+    for row in std::mem::take(&mut answer.usage) {
+        last.insert(row.class.clone(), row);
+    }
+    for intent in &mut answer.intents {
+        if let Intent::RunUsage { rows, .. } = intent {
+            *rows = last.into_values().collect();
+            break;
+        }
+    }
+    Ok(())
 }
 
-/// The (class, amount, scale) counts of an OBSERVE, read back from its validated USAGE records.
-pub(crate) fn observed_counts(lent: &Lent, counts: Span) -> impl Iterator<Item = (&str, u64, u32)> {
-    lent.records(counts).filter_map(|rec| {
-        let (head, class) = rec
-            .ok()?
-            .pod_tail::<busbar_plugin_abi::plane::UsageRec>()
-            .ok()?;
-        Some((std::str::from_utf8(class).ok()?, head.amount, head.scale))
-    })
+/// One run's final usage as core hands it on (RUN-ONCE): `run` is the WK_REF text of the run's work, `rows`
+/// its USAGE (reported, one per class), `evidence` the plane's evidence digest, recorded and never compared.
+/// The money side builds the run tail from it (IX-D `governance::batch::run_tail::RunTail`: addressed to the
+/// binding's cells, once-id = the run id, receipt digest over the run id, class and count only).
+/// `caller` is who states it (INTERFACE-MOVE J1, designer 1A-SWITCH ruling (d)): the unit's verified principal,
+/// exactly as [`WorkIntent::identity`] carries it, or a recovery poll, which has no caller. An anonymous or a
+/// delegated principal states no run: core refuses it before the host is asked (no lookup).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunStatement<'a> {
+    pub run: &'a str,
+    pub evidence: [u8; 32],
+    pub rows: &'a [UsageItem],
+    pub caller: RunCaller<'a>,
+}
+
+/// Who states a [`RunStatement`] (ruling (d)). Core takes RUN_USAGE only for a run the SAME plugin instance
+/// opened; with a caller, only when that caller finds the run (WORK_FIND's predicate, [`WorkDecider`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunCaller<'a> {
+    /// A verified principal's request (never the anonymous one, never a delegate): its ID_* identity records,
+    /// as [`WorkIntent::identity`].
+    Principal(&'a [u8]),
+    /// A recovery poll (`RQ_RECOVERY`): no caller. `polled` is the work reference core itself handed this
+    /// instance's poll (`PlaneIn::work`, one of the instance's own rows); it is checked by instance alone.
+    Recovery { polled: &'a str },
+}
+
+/// Where a run's final usage goes once core has checked who states it (IX-D's `RunTail` is the money side's).
+/// Installed on [`KernelIntents::with_run_tail`]; none is installed until THE SWITCH, so every statement is
+/// [`RunStated::Refused`] and nothing is billed.
+pub trait RunTail: Send + Sync + 'static {
+    /// Hands `statement` (already checked: `who`'s run, its caller finds it) to the run's tail.
+    fn state<'a>(
+        &'a self,
+        who: &'a Namespace,
+        statement: &'a RunStatement<'a>,
+    ) -> BoxFut<'a, RunStated>;
+}
+
+/// What became of a [`RunStatement`]. The stating answer never waits on it: a statement that is lost before
+/// its batch commits is stated again by the next read of the run, and the receipt decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStated {
+    /// Handed to the run's tail.
+    Stated,
+    /// Not taken (no run-once billing is installed, or the run is not this instance's): nothing is billed,
+    /// to the run or to the stating unit; core warns once per statement.
+    Refused,
 }
 
 /// The (name, digest) items of a SIGHT, read back from its validated pair records.
@@ -135,7 +214,7 @@ pub(crate) fn sighted_items(lent: &Lent, items: Span) -> impl Iterator<Item = (&
 }
 
 /// One intent of an answer. Its bytes live in the answer's [`Lent`] buffer (copied there once, as the sink's borrows end
-/// with the answer); a [`Span`] names them. A nested record list (OBS_REQUIRE, OBSERVE counts, SIGHT items, COMMIT
+/// with the answer); a [`Span`] names them. A nested record list (SIGHT items, COMMIT
 /// ops, PUSH records, a CHANNEL head) keeps the records the adapter validated, read again where they are used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
@@ -168,6 +247,18 @@ pub enum Intent {
     /// `recs` = the nested records core's push queue copies and owns.
     Push {
         ttl_s: u64,
+        recs: Span,
+    },
+    /// PUSH_TARGET (DATA-PUSH-HELD-TARGET): set (flags 0) or delete (PT_DELETE) the held push target of a task;
+    /// `recs` = the nested records the adapter validated. Answered in P_PUSH.
+    PushTarget {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        recs: Span,
+    },
+    /// The held PUSH: `recs` = PUSH_REF (`<reference>.<task>`), BODY. Resolved in memory; answered in P_PUSH.
+    PushHeld {
         recs: Span,
     },
     Signal {
@@ -210,12 +301,6 @@ pub enum Intent {
         resource: Span,
         record: Option<Span>,
     },
-    /// SIGN: sign `payload` with the host's key (§12.11); `flags` = SIGN_JWS_COMPACT or SIGN_JWS_DETACHED.
-    Sign {
-        check: u32,
-        flags: u32,
-        payload: Span,
-    },
     /// RENDEZVOUS: `flags` = RV_ACCEPT (a client's offer, accepted as client exchange `exchange`) or RV_REMOTE
     /// (the far end's answer for upstream exchange `exchange`); `description` = the session description (§12.13).
     Rendezvous {
@@ -223,25 +308,13 @@ pub enum Intent {
         flags: u32,
         description: Span,
     },
-    /// OBS_SCOPE: create, reattach or close usage-observation custody (§12.4); `require` = the OBS_REQUIRE classes.
-    ObsScope {
-        check: u32,
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: Span,
-    },
-    /// OBSERVE: one owned usage observation (§12.4); `counts` = (class, amount, scale).
-    Observe {
-        check: u32,
-        state: u32,
-        rated_subject: u32,
-        revision_order: u64,
-        scope: [u8; 32],
-        event: Span,
-        component: Span,
-        revision: Option<Span>,
-        counts: Span,
-        evidence: Option<Span>,
+    /// RUN_USAGE (RUN-ONCE): the answer's USAGE rows are the final usage of the run whose work reference is
+    /// `run` (WK_REF text). [`route_run_usage`] moves them here from the answer when it is checked, so the
+    /// stating unit bills none of them; `evidence` is recorded and never compared. No answer piece.
+    RunUsage {
+        run: Span,
+        evidence: [u8; 32],
+        rows: Vec<UsageItem>,
     },
     /// SIGHT: the plane observed `party` offering `items` (name, SHA-256 digest); no answer (§12.14).
     Sight {
@@ -528,6 +601,22 @@ pub trait IntentHost: Send + Sync {
         Box::pin(std::future::ready(WorkOutcome::unsupported()))
     }
     fn push<'a>(&'a self, ttl_s: u64, recs: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>>;
+    /// PUSH_TARGET as `setter` (None: no verified, non-anonymous caller with a governed key): Ok = the target's
+    /// reference (a SET) or None (a DELETE); Err = a generic REFUSED code. The default refuses.
+    fn push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        _flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
+    /// The held PUSH: resolved in memory, never a store call (a DATA unit's push). Err = a generic REFUSED code.
+    /// The default refuses.
+    fn push_held(&self, _recs: &[u8]) -> Result<(), u32> {
+        Err(R_UNSUPPORTED)
+    }
     /// SIGNAL: every session of this instance detached under `key` (only `subject`'s when it is Some).
     fn signal(&self, key: &[u8], subject: Option<[u8; 32]>);
     /// A command signal cannot fall back to instance or subject-wide delivery.
@@ -573,14 +662,6 @@ pub trait IntentHost: Send + Sync {
     /// ([`record_issue`]). The default writes the row to the kernel's own audit chain.
     fn issue_recorded(&self, issue: &IssueRecord<'_>) {
         record_issue(&super::CoreAudit, issue);
-    }
-    /// SIGN `payload` with the host key as a JWS, or the generic REFUSED code. The default is `R_UNSUPPORTED`.
-    fn sign<'a>(
-        &'a self,
-        _payload: &'a [u8],
-        _detached: bool,
-    ) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
     /// SIGHT: record that `party` offered `items` (name, digest), under the listing's `catalog` hash. A sighting
     /// the book cannot record is logged; the plane is not told (SIGHT has no answer). The default records nothing.
@@ -638,25 +719,12 @@ pub trait IntentHost: Send + Sync {
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
-    /// OBS_SCOPE as the principal whose identity records are `identity`: (OBS_READY | OBS_CLOSED | OBS_PENDING |
-    /// OBS_REFUSED, the scope id for READY and CLOSED). Durable before it returns. The default is `OBS_REFUSED`.
-    fn obs_scope<'a>(
-        &'a self,
-        _identity: &'a [u8],
-        _op: u32,
-        _scope: Option<[u8; 32]>,
-        _require: &'a [&'a str],
-    ) -> BoxFut<'a, (u32, Option<[u8; 32]>)> {
-        Box::pin(std::future::ready((OBS_REFUSED, None)))
-    }
-    /// OBSERVE as the principal whose identity records are `identity`: (OBS_ACCEPTED | OBS_PENDING |
-    /// OBS_REFUSED, the receipt bytes). Durable before it returns. The default is `OBS_REFUSED`.
-    fn observe<'a>(
-        &'a self,
-        _identity: &'a [u8],
-        _o: &'a ObservationIn<'a>,
-    ) -> BoxFut<'a, (u32, Vec<u8>)> {
-        Box::pin(std::future::ready((OBS_REFUSED, Vec::new())))
+    /// RUN_USAGE (RUN-ONCE): hand one run's final usage to its run tail (IX-D's `RunTail`, addressed to the
+    /// cells of the run's binding, never to the stating request's). No store call: the tail rides the money
+    /// batch, and its receipt makes a second statement of the same run AlreadyApplied. The default, and every
+    /// production host until THE SWITCH, is [`RunStated::Refused`]: dark, nothing billed anywhere.
+    fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
+        Box::pin(std::future::ready(RunStated::Refused))
     }
 }
 
@@ -796,6 +864,8 @@ pub struct Resolver<'h> {
     /// The session's books ([`Self::with_books`]): where its media rows (`media_session_opened`,
     /// `media_session_refused`) go, the audit chain its `media_session_closed` goes to. `None`: traced only.
     books: Option<&'h dyn super::port_serve::Books>,
+    /// A recovery poll's polled work reference ([`Self::with_recovery`]): the session has no caller.
+    polled: Option<&'h str>,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -847,7 +917,17 @@ impl<'h> Resolver<'h> {
             anonymous: false,
             handle: std::sync::Mutex::new(Handle::Unset),
             books: None,
+            polled: None,
         }
+    }
+
+    /// The session is a recovery poll (`RQ_RECOVERY`) of the work reference `polled` (`PlaneIn::work`): it has
+    /// no caller, so a RUN_USAGE it states is checked by instance alone ([`RunCaller::Recovery`]). `None` (the
+    /// default): a caller's request.
+    #[must_use]
+    pub fn with_recovery(mut self, polled: Option<&'h str>) -> Self {
+        self.polled = polled;
+        self
     }
 
     pub(super) fn with_credential(
@@ -1053,6 +1133,41 @@ impl<'h> Resolver<'h> {
         scope
     }
 
+    /// Who states a RUN_USAGE (ruling (d)): a recovery poll (no caller), or the request's verified principal,
+    /// as WORK binds to it. `Err` names why core refuses the statement itself, before the host is asked (no
+    /// lookup): no verified principal, the anonymous one (its subject is every open-chain caller's), or a
+    /// delegate (its subject names the root key, as for WORK_OPEN).
+    fn run_caller(&self) -> Result<RunCaller<'h>, &'static str> {
+        if let Some(polled) = self.polled {
+            return Ok(RunCaller::Recovery { polled });
+        }
+        let Some(principal) = self.principal else {
+            return Err("no_principal");
+        };
+        if self.anonymous || self.subject.is_none() {
+            return Err("anonymous");
+        }
+        if self.delegated {
+            return Err("delegated");
+        }
+        Ok(RunCaller::Principal(principal.identity))
+    }
+
+    /// The verified caller a PUSH_TARGET runs as: the principal's subject and the governed key its request was
+    /// admitted as (its standing is re-checked by it at every delivery). None for the anonymous caller, a
+    /// request with no principal, or one admitted as no key: core refuses the SET (DATA-PUSH-HELD-TARGET).
+    fn push_setter(&self) -> Option<crate::push::held::Setter<'h>> {
+        if self.anonymous {
+            return None;
+        }
+        let principal = self.principal?;
+        let key: &'h Arc<busbar_contract::records::VirtualKey> = self.admitted?;
+        Some(crate::push::held::Setter {
+            subject: principal.subject,
+            key_id: key.id.as_str(),
+        })
+    }
+
     /// Applies `intents` in answer order and returns the pieces to deliver, in the IF order. `reads` is the
     /// task's read buffer: what a LOOKUP, a TRUST_STATE or a TRUST_VERIFY reads from the host lies there until
     /// it is encoded.
@@ -1067,6 +1182,8 @@ impl<'h> Resolver<'h> {
         // A failed write's key is the first kind of piece, so it is delivered from here as it fails.
         let mut pieces = Pieces::new();
         let mut committed: Option<Reply> = None;
+        // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET).
+        let mut pushed: Option<Reply> = None;
         let mut channel_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         let mut rendezvous_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         // HANDLE before everything else: it decides the anonymous caller's scope for every intent here.
@@ -1112,6 +1229,37 @@ impl<'h> Resolver<'h> {
                     if let Err(denied) = self.host.push(*ttl_s, lent.bytes(*recs)).await {
                         tracing::warn!(?denied, "a plane push was not queued");
                     }
+                }
+                Intent::PushTarget {
+                    check,
+                    flags,
+                    ttl_s,
+                    recs,
+                } => {
+                    let answer = self
+                        .host
+                        .push_target(self.push_setter(), *flags, *ttl_s, lent.bytes(*recs))
+                        .await;
+                    let (status, reference) = match &answer {
+                        Ok(reference) => (0, reference.as_deref().unwrap_or("")),
+                        Err(status) => (*status, ""),
+                    };
+                    let put = encode_push_answers(
+                        pushed.get_or_insert_with(Reply::new),
+                        &[(PLANE_PUSH_TARGET, *check, status, reference)],
+                    );
+                    debug_assert!(put.is_ok(), "PUSH_TARGET answers fit a Reply");
+                }
+                Intent::PushHeld { recs } => {
+                    let status = match self.host.push_held(lent.bytes(*recs)) {
+                        Ok(()) => 0,
+                        Err(status) => status,
+                    };
+                    let put = encode_push_answers(
+                        pushed.get_or_insert_with(Reply::new),
+                        &[(PLANE_PUSH, 0, status, "")],
+                    );
+                    debug_assert!(put.is_ok(), "held PUSH answers fit a Reply");
                 }
                 Intent::Signal { flags, key } => {
                     let key = lent.bytes(*key);
@@ -1186,9 +1334,43 @@ impl<'h> Resolver<'h> {
                         tracing::warn!(?denied, party, "a plane sighting was not recorded");
                     }
                 }
+                Intent::RunUsage {
+                    run,
+                    evidence,
+                    rows,
+                } => {
+                    // Fire and record: the stating answer never waits on the run's tail, and gets no piece.
+                    let caller = match self.run_caller() {
+                        Ok(caller) => caller,
+                        Err(reason) => {
+                            tracing::warn!(
+                                audit = "run_usage_refused",
+                                route = self.route,
+                                run = lent.text(*run),
+                                rows = rows.len(),
+                                reason,
+                                "a run's final usage was refused by core: its caller states no run"
+                            );
+                            continue;
+                        }
+                    };
+                    let statement = RunStatement {
+                        run: lent.text(*run),
+                        evidence: *evidence,
+                        rows,
+                        caller,
+                    };
+                    if self.host.run_usage(&statement).await == RunStated::Refused {
+                        tracing::warn!(
+                            audit = "run_usage_refused",
+                            route = self.route,
+                            run = statement.run,
+                            rows = statement.rows.len(),
+                            "a run's final usage was not taken: nothing is billed for it here"
+                        );
+                    }
+                }
                 Intent::Lookup { .. }
-                | Intent::ObsScope { .. }
-                | Intent::Observe { .. }
                 | Intent::Trust { .. }
                 | Intent::TrustVerify { .. }
                 | Intent::Work { .. }
@@ -1197,7 +1379,6 @@ impl<'h> Resolver<'h> {
                 | Intent::Credential { .. }
                 | Intent::MemberSetHealth { .. }
                 | Intent::Issue { .. }
-                | Intent::Sign { .. }
                 | Intent::Handle { .. } => {}
             }
         }
@@ -1207,7 +1388,7 @@ impl<'h> Resolver<'h> {
                 self.lookups(intents, lent, &mut reads.looked).await,
             ),
             records_piece(P_COMMITTED, committed),
-            records_piece(P_OBSERVED, self.observeds(intents, lent).await),
+            records_piece(P_PUSH, pushed),
             records_piece(P_WORK, self.works(intents, lent).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
@@ -1221,7 +1402,6 @@ impl<'h> Resolver<'h> {
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
             ),
             records_piece(P_ISSUED, self.issues(intents, lent).await),
-            records_piece(P_SIGNED, self.signs(intents, lent).await),
         ];
         pieces.extend(kinds.into_iter().flatten());
         pieces.extend(channel_pieces);
@@ -1577,81 +1757,6 @@ impl<'h> Resolver<'h> {
         recheck_media_dial(self.host, self.route, opening)
     }
 
-    /// The OBS_SCOPE_ANS and OBS_RECEIPT of the answer's OBS_SCOPE and OBSERVE, in intent order; `None` when it
-    /// has none. Custody is the verified principal's: without one every answer is OBS_REFUSED and the host is
-    /// not asked. The host's calls are durable before they return, so the piece is delivered after the commit.
-    async fn observeds(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            match intent {
-                Intent::ObsScope {
-                    check,
-                    op,
-                    scope,
-                    require,
-                } => {
-                    let (status, id) = match self.principal {
-                        None => (OBS_REFUSED, None),
-                        Some(p) => {
-                            let mut classes: smallvec::SmallVec<[&str; 16]> =
-                                smallvec::SmallVec::new();
-                            classes.extend(required_classes(lent, *require));
-                            self.host.obs_scope(p.identity, *op, *scope, &classes).await
-                        }
-                    };
-                    let answer = ObservedAnswer::Scope {
-                        check: *check,
-                        status,
-                        scope: id,
-                    };
-                    let put = encode_observed(reply.get_or_insert_with(Reply::new), &[answer]);
-                    debug_assert!(put.is_ok(), "OBS answers fit a Reply");
-                }
-                Intent::Observe {
-                    check,
-                    state,
-                    rated_subject,
-                    revision_order,
-                    scope,
-                    event,
-                    component,
-                    revision,
-                    counts,
-                    evidence,
-                } => {
-                    let (status, receipt) = match self.principal {
-                        None => (OBS_REFUSED, Vec::new()),
-                        Some(p) => {
-                            let mut counted: smallvec::SmallVec<[(&str, u64, u32); 16]> =
-                                smallvec::SmallVec::new();
-                            counted.extend(observed_counts(lent, *counts));
-                            let observation = ObservationIn {
-                                scope: *scope,
-                                event: lent.bytes(*event),
-                                component: lent.bytes(*component),
-                                revision: revision.map(|r| (lent.bytes(r), *revision_order)),
-                                state: *state,
-                                counts: &counted,
-                                rated_subject: *rated_subject,
-                                evidence: evidence.map_or(&[][..], |e| lent.bytes(e)),
-                            };
-                            self.host.observe(p.identity, &observation).await
-                        }
-                    };
-                    let answer = ObservedAnswer::Receipt {
-                        check: *check,
-                        status,
-                        receipt: &receipt,
-                    };
-                    let put = encode_observed(reply.get_or_insert_with(Reply::new), &[answer]);
-                    debug_assert!(put.is_ok(), "OBS answers fit a Reply");
-                }
-                _ => {}
-            }
-        }
-        reply
-    }
-
     /// The TRUST_ANS of every TRUST and TRUST_VERIFY of the answer, in intent order; `None` when it has none.
     /// A STATE's item states are read into `items` and a VERIFY's named member into `named` (the task's read
     /// buffers), both empty for every other intent.
@@ -1815,48 +1920,6 @@ impl<'h> Resolver<'h> {
                 Err(status) => encode_issued(reply, &[(*check, *status, 0, "")]),
             };
             debug_assert!(put.is_ok(), "I_ISSUED records fit a Reply");
-        }
-        reply
-    }
-
-    /// The SIGNED of every SIGN of the answer, in intent order; `None` when it has none.
-    async fn signs(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            let Intent::Sign {
-                check,
-                flags,
-                payload,
-            } = intent
-            else {
-                continue;
-            };
-            let detached = *flags == SIGN_JWS_DETACHED;
-            let jws = self.host.sign(lent.bytes(*payload), detached).await;
-            let answer = match &jws {
-                Ok(SignedJws::Compact(jws)) if !detached => {
-                    SignedAnswer::Compact { check: *check, jws }
-                }
-                Ok(SignedJws::Detached {
-                    protected,
-                    signature,
-                }) if detached => SignedAnswer::Detached {
-                    check: *check,
-                    protected,
-                    signature,
-                },
-                // A signer that answers the other form than the one asked is a core bug, never a signature.
-                Ok(_) => SignedAnswer::Refused {
-                    check: *check,
-                    status: R_DENIED,
-                },
-                Err(status) => SignedAnswer::Refused {
-                    check: *check,
-                    status: *status,
-                },
-            };
-            let put = encode_signed(reply.get_or_insert_with(Reply::new), &[answer]);
-            debug_assert!(put.is_ok(), "SIGNED records fit a Reply");
         }
         reply
     }
@@ -2433,6 +2496,10 @@ impl Namespace {
 pub struct KernelIntents<R: PluginRecords> {
     records: Arc<R>,
     push: Arc<StorePushQueue>,
+    /// This instance's held push targets, resolved once at assembly (`with_held_push`): what a held PUSH is
+    /// admitted against, with no lookup on the request (DATA-PUSH-HELD-TARGET). None (the default): the plane
+    /// declares no held push (D_HELD_PUSH), and its PUSH_TARGET and held PUSH are R_UNSUPPORTED.
+    held: Option<Arc<crate::push::held::HeldTable>>,
     signals: Arc<dyn SessionSignals>,
     work: Arc<dyn WorkDecider>,
     services: Services,
@@ -2447,6 +2514,11 @@ pub struct KernelIntents<R: PluginRecords> {
     /// The client-facing prefix of every ticket this instance mints: its own declared prefix, or core's assignment
     /// (empty: none). A mint never takes a prefix from the plane per call.
     ticket_prefix: Box<str>,
+    /// This instance's own JUDGE lookup allowance and audit window, made here at instance open (no lock).
+    judge_allowance: JudgeAllowance,
+    /// Where a checked RUN_USAGE goes ([`Self::with_run_tail`]). None (the default, and every production host
+    /// until THE SWITCH): every statement is refused, with no lookup.
+    run_tail: Option<Arc<dyn RunTail>>,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2604,8 +2676,10 @@ impl<R: PluginRecords> KernelIntents<R> {
         signals: Arc<dyn SessionSignals>,
         who: Namespace,
     ) -> Self {
+        let judge_allowance = JudgeAllowance::new(&who.name);
         Self {
             records,
+            held: None,
             push,
             signals,
             work: Arc::new(NoWork),
@@ -2615,7 +2689,17 @@ impl<R: PluginRecords> KernelIntents<R> {
             admin_routes: Box::default(),
             media_routes: Box::default(),
             ticket_prefix: Box::default(),
+            judge_allowance,
+            run_tail: None,
         }
+    }
+
+    /// A RUN_USAGE this instance's run is stated by its finder (or its own recovery poll) is handed to `tail`
+    /// instead of refused. Nothing installs one until THE SWITCH (dark).
+    #[must_use]
+    pub fn with_run_tail(mut self, tail: Arc<dyn RunTail>) -> Self {
+        self.run_tail = Some(tail);
+        self
     }
 
     /// WORK is decided by `work` instead of refused.
@@ -2666,6 +2750,28 @@ impl<R: PluginRecords> KernelIntents<R> {
     pub fn with_ticket_prefix(mut self, prefix: &str) -> Self {
         self.ticket_prefix = prefix.into();
         self
+    }
+
+    /// The plane declares held push (D_HELD_PUSH, `PortDriver::held_push`): its instance's held-target table is
+    /// made here, once (assembly time). Not declared: none, and no table, refresh or drain exists for it.
+    #[must_use]
+    pub fn with_held_push(mut self, declared: bool) -> Self {
+        self.held = declared.then(|| self.push.held_table(&self.who.caller()));
+        self
+    }
+}
+
+/// The instance's destination judge as a SET's address judge: asked only after the setter stands.
+struct SetJudge<'k, R: PluginRecords>(&'k KernelIntents<R>);
+
+impl<R: PluginRecords> crate::push::held::Judge for SetJudge<'_, R> {
+    fn judge<'a>(&'a self, url: &'a str) -> BoxFut<'a, u32> {
+        self.0.judge(
+            url,
+            busbar_plugin_abi::need::egress::OPEN_WEB,
+            busbar_plugin_abi::plane::JUDGE_RESOLVE
+                | busbar_plugin_abi::plane::JUDGE_REFUSE_PRIVATE,
+        )
     }
 }
 
@@ -2815,6 +2921,47 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         })
     }
 
+    fn push_target<'a>(
+        &'a self,
+        setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        ttl_s: u64,
+        recs: &'a [u8],
+    ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        use crate::push::held::Refusal;
+        Box::pin(async move {
+            // Unconfigured = absent: a plane that declares no held push holds no target.
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
+            let who = self.who.caller();
+            let done = match flags {
+                // The address is judged at SET as a plane's JUDGE is (resolved, private reach refused), only once
+                // the setter stands (no resolution for a caller who cannot SET), and again at every delivery by
+                // the connector's guard on the address dialled.
+                0 => self
+                    .push
+                    .set_target(&who, setter.as_ref(), ttl_s, recs, SetJudge(self))
+                    .await
+                    .map(Some),
+                PT_DELETE => self
+                    .push
+                    .delete_target(&who, setter.as_ref(), recs)
+                    .await
+                    .map(|()| None),
+                _ => Err(Refusal::Invalid),
+            };
+            done.map_err(Refusal::status)
+        })
+    }
+
+    fn push_held(&self, recs: &[u8]) -> Result<(), u32> {
+        let Some(held) = &self.held else {
+            return Err(R_UNSUPPORTED);
+        };
+        held.admit(recs).map_err(crate::push::held::Refusal::status)
+    }
+
     fn signal(&self, key: &[u8], subject: Option<[u8; 32]>) {
         self.signals
             .signal(self.who.instance, key, subject, P_SIGNAL, key);
@@ -2852,7 +2999,17 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                 .judge
                 .clone()
                 .unwrap_or_else(PlaneJudge::unavailable);
-            judge.judge(dest, class, flags, who.deadline).await
+            judge
+                // The intent's one clock reading (`who.mono_ns`) is the allowance's time: none is read here.
+                .judge_as(
+                    &self.judge_allowance,
+                    who.mono_ns,
+                    dest,
+                    class,
+                    flags,
+                    who.deadline,
+                )
+                .await
         })
     }
 
@@ -2870,17 +3027,6 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let who = self.who.caller();
             tickets
                 .mint(&who, TicketMint { prefix, ..m })
-                .await
-                .map_err(|denied| denied_status(&denied))
-        })
-    }
-
-    fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(async move {
-            let signer = self.services.signer.as_ref().ok_or(R_UNSUPPORTED)?;
-            let who = self.who.caller();
-            signer
-                .sign_jws(&who, payload, detached)
                 .await
                 .map_err(|denied| denied_status(&denied))
         })
@@ -2972,34 +3118,32 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         dial_on(self.services.media.as_deref(), route, opening)
     }
 
-    fn obs_scope<'a>(
-        &'a self,
-        identity: &'a [u8],
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: &'a [&'a str],
-    ) -> BoxFut<'a, (u32, Option<[u8; 32]>)> {
+    /// RUN_USAGE (ruling (d)): taken only for a run THIS plugin instance opened. With a caller, only when that
+    /// caller finds the run: the instance's own WORK_FIND, decided by its [`WorkDecider`] on `who` exactly as a
+    /// WORK_FIND the caller stated (another instance's run, or another principal's, answers as no run). A
+    /// recovery poll has no caller: it is checked by instance alone, the run being the one of this instance's
+    /// rows core polled. No run tail installed (every production host until THE SWITCH): refused, no lookup.
+    fn run_usage<'a>(&'a self, statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
         Box::pin(async move {
-            let Some(custody) = self.services.observations.as_ref() else {
-                return (OBS_REFUSED, None);
+            let Some(tail) = self.run_tail.as_deref() else {
+                return RunStated::Refused;
             };
-            let who = self.who.caller();
-            custody.scope(&who, identity, op, scope, require).await
-        })
-    }
-
-    fn observe<'a>(
-        &'a self,
-        identity: &'a [u8],
-        o: &'a ObservationIn<'a>,
-    ) -> BoxFut<'a, (u32, Vec<u8>)> {
-        Box::pin(async move {
-            let Some(custody) = self.services.observations.as_ref() else {
-                return (OBS_REFUSED, Vec::new());
+            let ours = match statement.caller {
+                RunCaller::Recovery { polled } => !polled.is_empty() && polled == statement.run,
+                RunCaller::Principal(identity) => {
+                    let find = WorkIntent {
+                        op: WORK_FIND,
+                        target: None,
+                        reference: Some(statement.run),
+                        identity,
+                    };
+                    self.work.decide(&self.who, &find).await.status == 0
+                }
             };
-            let who = self.who.caller();
-            let (status, receipt) = custody.observe(&who, identity, o).await;
-            (status, receipt.into_vec())
+            if !ours {
+                return RunStated::Refused;
+            }
+            tail.state(&self.who, statement).await
         })
     }
 }
@@ -3007,3 +3151,137 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
 #[cfg(test)]
 #[path = "tests/port_intents_tests.rs"]
 mod tests;
+
+/// RUN-ONCE (IX-B): the USAGE rows of an answer that states RUN_USAGE are the run's, never the stating unit's.
+#[cfg(test)]
+mod run_usage_tests {
+    use busbar_plugin_abi::plane::SRC_REPORTED;
+
+    use super::super::port_session::{Answer, UsageItem, Violation};
+    use super::super::usage::UsageInvalid;
+    use super::{route_run_usage, Intent};
+
+    fn usage(class: &str, amount: u64, source: u32) -> UsageItem {
+        UsageItem {
+            class: class.into(),
+            amount,
+            scale: 0,
+            source,
+        }
+    }
+
+    /// An answer with `rows` as its USAGE and one RUN_USAGE per run id in `runs`.
+    fn stating(rows: Vec<UsageItem>, runs: &[&str]) -> Answer {
+        let mut answer = Answer::default();
+        answer.usage = rows;
+        for run in runs {
+            let run = answer.lent.put(run.as_bytes());
+            answer.intents.push(Intent::RunUsage {
+                run,
+                evidence: [3; 32],
+                rows: Vec::new(),
+            });
+        }
+        answer
+    }
+
+    #[test]
+    fn the_usage_of_a_run_usage_answer_leaves_the_stating_unit_for_the_run() {
+        let rows = vec![
+            usage("widgets", 18, SRC_REPORTED),
+            usage("gadgets", 8, SRC_REPORTED),
+        ];
+        let mut answer = stating(rows.clone(), &["wk-1"]);
+        route_run_usage(&mut answer).expect("one RUN_USAGE with reported rows");
+        assert!(
+            answer.usage.is_empty(),
+            "the stating unit bills none of the run's usage"
+        );
+        let [Intent::RunUsage {
+            run,
+            evidence,
+            rows: stated,
+        }] = answer.intents.as_slice()
+        else {
+            panic!(
+                "the RUN_USAGE intent stays, carrying the rows: {:?}",
+                answer.intents
+            );
+        };
+        assert_eq!(answer.lent.text(*run), "wk-1");
+        assert_eq!(*evidence, [3; 32]);
+        assert_eq!(*stated, rows);
+    }
+
+    #[test]
+    fn usage_without_run_usage_stays_on_the_stating_unit() {
+        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let mut answer = stating(rows.clone(), &[]);
+        route_run_usage(&mut answer).expect("no RUN_USAGE");
+        assert_eq!(answer.usage, rows);
+        assert!(answer.intents.is_empty());
+    }
+
+    #[test]
+    fn a_second_run_usage_in_one_answer_is_refused() {
+        let mut answer = stating(vec![usage("widgets", 18, SRC_REPORTED)], &["wk-1", "wk-2"]);
+        assert_eq!(
+            route_run_usage(&mut answer),
+            Err(Violation::BadRecords),
+            "at most one RUN_USAGE per answer"
+        );
+    }
+
+    #[test]
+    fn a_run_final_states_reported_usage_only() {
+        // The retired sources 2 (estimated) and 3 (floor): row 20 removed their names (`plane::RETIRED_VALUES`).
+        for source in [2, 3] {
+            let mut answer = stating(
+                vec![
+                    usage("widgets", 18, SRC_REPORTED),
+                    usage("gadgets", 8, source),
+                ],
+                &["wk-1"],
+            );
+            assert_eq!(
+                route_run_usage(&mut answer),
+                Err(Violation::Usage(UsageInvalid::Source)),
+                "no estimate or floor in a run's final usage (source {source})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_stated_twice_in_a_run_final_keeps_its_last_running_total() {
+        let mut answer = stating(
+            vec![
+                usage("widgets", 10, SRC_REPORTED),
+                usage("gadgets", 8, SRC_REPORTED),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            &["wk-1"],
+        );
+        route_run_usage(&mut answer).expect("one RUN_USAGE");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(
+            *rows,
+            vec![
+                usage("gadgets", 8, SRC_REPORTED),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            "one row per class, its last running total, in class order"
+        );
+    }
+
+    #[test]
+    fn a_run_final_with_no_usage_rows_is_a_zero_final() {
+        let mut answer = stating(Vec::new(), &["wk-1"]);
+        route_run_usage(&mut answer).expect("a terminal run that used nothing");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert!(rows.is_empty());
+    }
+}

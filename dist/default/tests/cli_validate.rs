@@ -1811,9 +1811,9 @@ fn line_has_in_order(line: &str, needles: &[&str]) -> bool {
 }
 
 /// docs/migration-1.6.md:192-200: boot says one BUSBAR-3029 line for a set retired variable "before
-/// configuration migration or validation"; `BUSBAR_WORKER_THREADS` is "ignored" (set
-/// `advanced.worker_threads` instead). The bad key still refuses the boot, and nothing is migrated
-/// first.
+/// configuration migration or validation"; `BUSBAR_WORKER_THREADS` chooses the worker count over
+/// `advanced.worker_threads`, as 1.5.5 ordered it. The bad key still refuses the boot, and nothing
+/// is migrated first.
 #[cfg(linked_section_pools)]
 #[test]
 fn boot_says_a_set_retired_worker_threads_variable_before_config_migration() {
@@ -1831,7 +1831,8 @@ fn boot_says_a_set_retired_worker_threads_variable_before_config_migration() {
     );
     let lines: Vec<&str> = stderr.lines().collect();
     let said = lines.iter().position(|line| {
-        line.contains(&retired_notice("BUSBAR_WORKER_THREADS")) && line.contains("ignored")
+        line.contains(&retired_notice("BUSBAR_WORKER_THREADS"))
+            && line.contains("advanced.worker_threads")
     });
     let refused = lines.iter().position(|line| line.contains("goovernance"));
     assert!(
@@ -1860,7 +1861,7 @@ fn validate_says_each_retired_launch_variable_once_and_goes_on() {
     let catalog = catalog.to_str().unwrap();
     let retired: [(&str, &str, &str); 4] = [
         ("BUSBAR_PROVIDERS", catalog, "providers_file"),
-        ("BUSBAR_WORKER_THREADS", "4", "ignored"),
+        ("BUSBAR_WORKER_THREADS", "4", "advanced.worker_threads"),
         ("BUSBAR_UPSTREAM_HTTP1_ONLY", "", "outbound.http1_only"),
         (
             "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
@@ -2876,7 +2877,17 @@ fn validate_accepts_a_well_formed_oauth_client_credential() {
         "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
     );
     assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("credential"), "no credential refusal: {out}");
+    // Exact (designer 2A, YAML-3.0-MOVE r3 ruling 4): no refusal of the lane's credential (the
+    // sibling refusals' sentence), and the fixture's 1.5.5 `auth: { chain: [] }` is upgraded to the
+    // open chain, which the upgrade says in its BUSBAR-8014 line.
+    assert!(
+        !out.contains("credential (from ") && !out.contains(") is invalid: "),
+        "no credential refusal: {out}"
+    );
+    assert!(
+        out.contains("BUSBAR-8014"),
+        "the 1.5.5 empty chain is upgraded to the open chain and says so: {out}"
+    );
 }
 
 #[cfg(linked_section_pools)]

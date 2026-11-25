@@ -11,6 +11,7 @@
 pub mod capability;
 pub mod egress;
 pub mod hold;
+pub mod refusal_code;
 pub mod seat_verdict;
 pub mod slot;
 pub mod step;
@@ -27,6 +28,7 @@ pub use hold::{
     AccrualPrepareError, AccrualRefused, Admission, AdmitRejected, AdmittedPrepareError, CellError,
     DurabilityLost, Hold, HoldAccrual, HoldCell, HoldCellState, Posted, PostingFlags,
 };
+pub use refusal_code::RefusalCode;
 pub use seat_verdict::{ReasonCode, Refusal, SeatVerdict};
 pub use slot::SlotSeal;
 pub use step::{

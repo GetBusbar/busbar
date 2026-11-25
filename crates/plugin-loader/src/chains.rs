@@ -8,7 +8,7 @@
 //! Every plugin entry here runs inline under `entry::guard` (describe) or through the driver (every open step,
 //! which takes the same guard per step), on the thread that polls the future (I10, §10.7).
 
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -375,6 +375,39 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
+    // INTERFACE-MOVE row 17: the endpoint positions are decoded and judged once, here, and kept on the Described.
+    let endpoint_paths = busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
+        items.iter().map(|(t, b)| (*t, b.as_slice())),
+    )
+    .map_err(|_| {
+        invalid(
+            "describe.endpoint_path",
+            "an invalid endpoint-path declaration",
+            "at most 16 RFC 6901 pointers, none overlapping another, never \"\" and never a D_TRUST_PATH \
+             position, each of at most 8 tokens and 256 bytes with a literal first token and `*` in at most one \
+             token, with purpose fetch (1) or browser-redirect (2) and a zero reserved field",
+        )
+    })?;
+    // Designer 2A-move E6: core writes its `public_url` at a plane's D_PUBLIC_URL_PATH, so no declared endpoint
+    // position may overlap it: a core-written value is never at a fetch position, and settle exempts nothing.
+    if kind == KindCode::Plane
+        && items
+            .iter()
+            .filter(|(t, _)| *t == busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH)
+            .filter_map(|(_, b)| core::str::from_utf8(b).ok())
+            .any(|pointer| {
+                busbar_ports::codec::endpoint_paths::overlaps_endpoint_path(
+                    &endpoint_paths,
+                    pointer,
+                )
+            })
+    {
+        return Err(invalid(
+            "describe.endpoint_path",
+            "an endpoint path overlapping the plane's D_PUBLIC_URL_PATH",
+            "no endpoint position at, above or under the position core writes `public_url` at",
+        ));
+    }
     if kind == KindCode::Auth {
         style_schemas(&items)?;
         judge_credentials(&items)?;
@@ -400,6 +433,7 @@ pub(crate) fn decode_described(
         items,
         schema,
         metrics,
+        endpoint_paths,
     })
 }
 
@@ -598,6 +632,37 @@ fn resolved_secret_at(
         }
     }
     None
+}
+
+/// R1-CHECK-ENDPOINTS 3a: settled write-backs refused because they named a host the operator's bag did not write.
+static SETTLED_HOSTS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// BUSBAR-6020: the refusal of a settled answer at `pointer` that names a host the operator never wrote. Core
+/// text naming the instance and the pointer, never the value; counted and logged once per refusal (open time).
+fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
+    SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
+    busbar_contract::diag_warn!(
+        diag,
+        instance = name,
+        pointer,
+        "settled configuration names a host or port the operator did not write; nothing is written back"
+    );
+    plan_error(
+        diag.coded(format!(
+            "{name}: the settled configuration names a host or port at {pointer} that the instance's own settings \
+             do not write; a settled answer may not grant its plugin private reach, so nothing is written back"
+        ))
+        .to_string(),
+    )
+}
+
+impl Registry {
+    /// How many settled write-backs this process refused for naming a host the operator's bag did not write
+    /// (BUSBAR-6020).
+    pub fn settled_hosts_refused(&self) -> u64 {
+        SETTLED_HOSTS_REFUSED.load(Ordering::Relaxed)
+    }
 }
 
 /// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
@@ -1536,6 +1601,19 @@ impl Registry {
         }
         let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
             .unwrap_or(config_json);
+        // R1-CHECK-ENDPOINTS 3a in the row-17 form: the bag written back is the operator's bag on the next boot,
+        // where it decides private reach (`judge_operator_reach`, the same reading): a value at a declared `fetch`
+        // endpoint position may name only a host the operator's own bag already names at one.
+        // Core's `public_url` (a plane's D_PUBLIC_URL_PATH) is never at a fetch position (admission refuses an
+        // endpoint path overlapping it, designer 2A-move E6), so its echo is never judged and nothing is exempted.
+        if let Some(pointer) = crate::instance::operator_hosts::settled_unwritten_host(
+            operator.as_ref(),
+            &settled,
+            described.endpoint_paths(),
+            &secret_paths,
+        ) {
+            return Err(introduced_host_refused(s.name, &pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
@@ -2211,6 +2289,7 @@ mod tests {
             items: vec![(rec.tag, rec.body.to_vec())],
             schema: None,
             metrics: Vec::new(),
+            endpoint_paths: Box::default(),
         }
     }
 

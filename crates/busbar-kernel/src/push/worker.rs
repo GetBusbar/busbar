@@ -23,6 +23,9 @@ use crate::plane_driver::port_intents::Namespace;
 use crate::plugin_records::RecordsDenied;
 use crate::retry::{PortError, Retry, RetryPolicy, RetrySite};
 
+/// How often [`refresh`] reloads its instance's held push targets from the store.
+const REFRESH: Duration = Duration::from_secs(30);
+
 /// Deliver `who`'s queued pushes through `sink` until the task is dropped. Every push that leaves the queue is
 /// audited and, when `driver` (the instance's own) is given, handed back to its plane ([`outcome`]).
 pub async fn run(
@@ -74,6 +77,20 @@ pub async fn run(
             }
             None => wake.notified().await,
         }
+    }
+}
+
+/// The held push targets of `who`, loaded now and kept current every [`REFRESH`] until the task is dropped (the
+/// cold path behind a DATA unit's held PUSH: another node's SET reaches this node within one refresh, a subject
+/// that no longer stands loses its targets, and the request never reads the store). Root assembles it ONLY for
+/// an instance whose plane declares held push (D_HELD_PUSH, designer 2A B4): any other seat has no such task,
+/// no timer and no scan.
+pub async fn refresh(queue: Arc<StorePushQueue>, who: Namespace) {
+    loop {
+        if let Err(denied) = queue.refresh_targets(&who.caller()).await {
+            tracing::warn!(instance = %who.name, ?denied, "the held push targets could not be read");
+        }
+        tokio::time::sleep(REFRESH).await;
     }
 }
 

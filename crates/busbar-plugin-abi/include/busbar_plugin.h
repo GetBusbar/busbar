@@ -17,6 +17,10 @@
 #define BB_CORE_MINOR 0u
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
+/* The kind interface revision the image is built against (row 24): its items at or below it are what it knows;
+ * the engine admits an equal fingerprint at a revision from the kind's floor (1) to its own. Write it into
+ * bb_stamp.kind_revision: a stamp stating 0 is refused. */
+#define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
 #define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
 #define BB_SECRET_FP 0x1fe7008b620522c8ull /* C-HEADER asserts == secret::FP */
@@ -35,7 +39,8 @@ typedef uint64_t bb_token;
 /* The one call record (core 2.0). Every method of every kind, and describe, open and resume, cross as
  * entry(inst, host, &call, &out). Read by prefix and by position: a field added later goes at the end of head,
  * texts or blobs, where an older image never looks. A pair list crosses as ONE blob lending a bb_pair array
- * (len = n * sizeof(bb_pair)). */
+ * (len = n * sizeof(bb_pair)), and the host marks it in `pairs` (bit i: blob i is a pair list); read a pair
+ * list only through bb_call_pairs, which refuses a blob the host did not mark (FFI-ARGS-PAIRS-UNSOUND). */
 typedef struct { const bb_str *ptr; size_t len; } bb_strs;
 typedef struct { const bb_bytes *ptr; size_t len; } bb_blobs;
 typedef struct {
@@ -44,6 +49,7 @@ typedef struct {
     bb_bytes head;                             /* the method's numbers: little-endian, natural alignment */
     bb_strs texts;                             /* borrowed UTF-8 fields, by position */
     bb_blobs blobs;                            /* borrowed byte fields, by position */
+    uint64_t pairs;                            /* bit i set: blobs[i] is a bb_pair array the host built as one */
 } bb_call;
 struct bb_host;
 /* The only entry type. Every kind table is an array of these. */
@@ -109,6 +115,17 @@ enum { BB_LOG_ERROR = 1, BB_LOG_WARN = 2, BB_LOG_INFO = 3, BB_LOG_DEBUG = 4, BB_
 #define BB_TAG_D_REGISTRATION_DEFAULT_PROTOCOL 0x01BBu
 
 typedef struct { bb_str name; bb_bytes value; } bb_pair;
+/* Blob i as the pair list the host marked it (bit i of call->pairs): false when the blob is missing, not
+ * marked, or not a whole bb_pair array aligned as a pointer (LP64/LLP64). An unmarked blob is never read as pairs. */
+static inline bool bb_call_pairs(const bb_call *c, size_t i, const bb_pair **pairs, size_t *n) {
+    bb_bytes b = bb_call_blob(c, i);
+    if (i >= 64 || ((c->pairs >> i) & 1u) == 0 || i >= c->blobs.len) return false;
+    if (b.len == 0) { *pairs = NULL; *n = 0; return true; }
+    if (b.len % sizeof(bb_pair) != 0 || (uintptr_t)b.ptr % sizeof(void *) != 0) return false;
+    *pairs = (const bb_pair *)(const void *)b.ptr;
+    *n = b.len / sizeof(bb_pair);
+    return true;
+}
 /* Core 2.0: there are no per-kind view structs and no per-kind table types. A kind's table is an array of
  * bb_entry in the kind's method order, and each method's head / texts / blobs layout is the kind contract's
  * (the interface revision's LAYOUT table). The plane's table has 11 entries: request, upstream, piece, end,
@@ -146,7 +163,8 @@ typedef struct {
     uint8_t magic[16]; uint32_t format, size, kind, kind_abi, core_abi, flags;
     uint64_t layout, core_layout;              /* the kind's and the core's wire fingerprints at exactly these versions */
     uint32_t kind_minor, core_minor;           /* the second numbers */
-    uint8_t _reserved2[8];                     /* 0 */
+    uint32_t kind_revision;                    /* BB_SECRET_REVISION: the kind revision built against */
+    uint8_t _reserved2[4];                     /* 0 */
     bb_engine_version engine_min, engine_max;  /* any engine: {0,0,0,0} and {65535,65535,65535,0} */
     uint8_t name[64], version[32], target[32], build_id[32], crypto[8], _reserved[16];
 } bb_stamp;                                    /* 272 bytes, format 3; crypto = "external" */

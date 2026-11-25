@@ -799,7 +799,7 @@ pub struct FeeCharge {
     lane: Option<String>,
     era: BudgetEra,
     /// Each bucket by the budget map's own key (shared, never copied) and the window it landed on.
-    cells: Vec<(Text, u64)>,
+    pub(crate) cells: Vec<(Text, u64)>,
     chain: Option<crate::cost::ChainPlan>,
 }
 
@@ -837,6 +837,9 @@ pub struct AdmitGrant {
     /// The gauges were given back: by settlement or by the drop, whichever came first.
     freed: std::sync::atomic::AtomicBool,
     charge: FeeCharge,
+    /// M10 net at end: the charge was reported into a tail already (by the admission's last unit
+    /// end, [`Self::end_charge_in_tail`]); the drop then reports nothing.
+    charge_reported: std::sync::atomic::AtomicBool,
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
     hold: Option<drain::GateHold>,
@@ -856,6 +859,16 @@ pub struct AdmitGrant {
 impl AdmitGrant {
     pub fn charge(&self) -> &FeeCharge {
         &self.charge
+    }
+
+    /// M10 net at end: report the admission's charge NOW, into the tail open on this thread (the
+    /// end of the admission's LAST unit), once; the drop then reports nothing. A grant whose end
+    /// never calls this (a rollback, an abandoned admission) reports at its drop.
+    pub fn end_charge_in_tail(&self) {
+        if batch::seam::building() && !self.charge_reported.swap(true, Ordering::AcqRel) {
+            let _tail = batch::seam::grouped();
+            batch::seam::add(|tail| batch::build::admitted(tail, &self.charge));
+        }
     }
 
     /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
@@ -913,6 +926,12 @@ impl AdmitGrant {
 
 impl Drop for AdmitGrant {
     fn drop(&mut self) {
+        // M10 dark seam (designer ruling M10-RT-FINDINGS B): the admission ends with its last
+        // holder, the admission's last unit, inside that unit's end: its charge joins that ONE
+        // tail, netted with the refunds and releases applied there; with no end open, one
+        // tail-only item of its own, at the admission's end (off until SW).
+        // Once only: skipped when the last unit's end already reported it.
+        self.end_charge_in_tail();
         self.settled();
     }
 }
@@ -1695,6 +1714,35 @@ impl MeterCounts {
                     let first = Count::default().checked_add(n).expect(checked);
                     self.usage_units.insert(class.clone(), first);
                 }
+            }
+        }
+        Ok(())
+    }
+    /// Add a HELD SESSION'S SIGNED REMAINDER (M10 B2b; designer M10-SESSION-END-BELOW-PUBLISHED
+    /// option 1). The doctor's ruling allows a negative class HERE ONLY, never for an ordinary
+    /// unit, which still goes through [`Self::try_merge_units`] and its refusal of a negative
+    /// count. Every sum checked before any count changes; a class that nets to zero leaves the
+    /// row. A priced row is refused as [`Self::try_merge_units`] refuses it. The caller nets only
+    /// what the row holds (`GovState::meter_session_returned`): no class goes below zero.
+    pub(crate) fn try_merge_session_units(
+        &mut self,
+        units: &std::collections::BTreeMap<String, Count>,
+    ) -> Result<(), CountError> {
+        if self.pricing.is_some() {
+            return Err(CountError::Malformed);
+        }
+        for (class, n) in units {
+            let held = self.usage_units.get(class).copied().unwrap_or_default();
+            held.checked_add(*n)?;
+        }
+        let checked = "unit sum checked before the counts changed";
+        for (class, n) in units {
+            let held = self.usage_units.get(class).copied().unwrap_or_default();
+            let sum = held.checked_add(*n).expect(checked);
+            if sum.is_zero() {
+                self.usage_units.remove(class);
+            } else {
+                self.usage_units.insert(class.clone(), sum);
             }
         }
         Ok(())

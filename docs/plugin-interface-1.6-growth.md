@@ -81,10 +81,12 @@ Retired tags: `CAT_MODEL` 0x0115, `MINT` 0x011D, `MINTED` 0x011E, `CONNECT` 0x01
 Values: `AUTH_PRINCIPAL` 1, `AUTH_OPTIONAL` 2, `AUTH_PUBLIC` 4, `AUTH_TICKET` 8, `AUTH_SIGNED_INGRESS` 16,
 `AUTH_OPERATOR` 32, `MINT_ONCE`, `MAX_TICKET_RECORD`, `P_MINTED` 0x4000, `P_CONNECT` 0x1_0000, `CONNECT_BEGIN/STATUS/
 REVOKE`, `CONN_*`, `CARRIER_GRPC` 2, `CARRIER_WEBSOCKET` 3, `W_MODEL` 0x100,
-`CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_AFFINITY` 0x105, `F_MODEL` 0x200, `F_TASK_ID` 0x206, `F_TOOL` 0x207, `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
+`CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_AFFINITY` 0x105, `F_MODEL` 0x200, `F_TASK_ID` 0x206, `F_TOOL` 0x207 (the name only: the fact is `F_NAMED_UNIT`, same number), `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
 `FC_CONTENT_POLICY` 10, `PRESENT_HEADER`/`PRESENT_SIGN` words, `USES_CONVERSATION`.
-Reworded (kept): `D_ATTEMPT_CLASS`, `D_ROUTE_RESOURCES`, `FB_ATTEMPT_USAGE`, `FB_PREPARED_ESTIMATES` (no plugin
-names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
+Reworded (kept): `D_ROUTE_RESOURCES` (no plugin names; kind terms only). Retired by INTERFACE-MOVE row 1-I (no plugin
+stated them; numbers on the plane retired lists, never reused): `D_ATTEMPT_CLASS` 0x0198, `SELECTED_RESOURCE` 0x0160,
+`PREPARED_ESTIMATES` 0x0161, `PREPARED_ESTIMATE` 0x0162, `ATTEMPT_USAGE` 0x0163, `ATTEMPT_USAGE_END` 0x0164 and the fact
+bits `FB_ATTEMPT_USAGE` (1 << 1) and `FB_PREPARED_ESTIMATES` (1 << 2); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
 
 ---
 
@@ -158,7 +160,7 @@ content by `S_CONTENT_TYPE` only; `S_INGRESS_PROTOCOL` retires with no replaceme
 ### Superseded hook items
 
 Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOCOL` 0x110, `S_STAGE_MODEL` 0x115,
-`C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16, `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0, now `REQUEST_RETIRED_FLAGS`) and the `RequestView.max_tokens` member (the view keeps its size: `_reserved` follows `flags`); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
+`C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16, `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
 
 ---
@@ -193,6 +195,15 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
   cells after the table id in each R0_ROW key); one TEXT 1.5.5 reference name per column, in R0_ROW value order.
   A row with no head, a duplicate name, an unknown role, or a cell count differing from its head: refused BOUNDS,
   nothing imported (DESIGN-REFINE §1; supersedes ARCH-X08's proposed `R0_ROW_NAMES`).
+- `FB_ATOMIC_COMMIT: u64 = 0b100` — store `D_FACTS` bit (designer ruling 3, the money cold path). Declares that one
+  `commit` applies the slot row, every `FENCE`, the guard, every `PREDICATE` and every `MUTATION` together or none of
+  them, on any error, timeout, cancellation or connection loss. Every `FENCE`, the guard and every `PREDICATE` are
+  judged before the first `MUTATION` is written, and an answer that applies nothing (FENCED, STALE, OPID_CONFLICT,
+  CONDITION_CONFLICT, TIME_GUARD_FAILED, CAPACITY_REFUSED, a REFUSED or FAILED status) leaves no `MUTATION`
+  written: at most an evaluated verdict's own slot row, written with that verdict. Required: a store image that does not declare it is refused at `check` (`--validate`) and at `open`
+  (`OpenError::Config`, `R_CONFIG`, BUSBAR-3180) before any read or write. A store states in its describe doc
+  which native mechanism makes the claim true (one transaction, one script whose checks all precede its first
+  write, one mutex). Adding the bit moves the store fingerprint (`ci/abi.pin` `store` line).
 - Superseded (still in the 1.6.0 interface): `R0_KEY` 1, `R0_USAGE` 5, `R0_METERING` 6 column-order documentation (the values stay
   reserved).
 
@@ -221,6 +232,12 @@ candidate lines) and their record and flag are retired.
 |---|---|---|---|
 | `PATH_TARGET` | 0x011F | TEXT `ip:port` | Datagram answer: a far address the session wants to reach. Core judges it with the egress guard before a path id exists or a byte goes to it: EV_PATH(PATH_NEW) or EV_PATH(PATH_DENIED), audited `datagram_target_denied`. |
 | `PATH_PROVEN` | 0x0120 | Pod `PathReqRec`, from = 0 | Datagram answer: the session's own reachability proof passed on `path`. Core accepts it only if it has itself received a datagram from that address on the session's port since the path was made (EV_PATH(PATH_VERIFIED)), else EV_PATH(PATH_REJECTED). Until then sends to the path are held to core's unproven-path budget (size and rate); SECURE needs a verified path; DG_SECURED goes only to the bound path; a bound path silent for 30 s ends the session. |
+
+Bytes taken (interface move row 18). Every `ingest` and every `timer` answer states, exactly once, how much of its
+input the session consumed; what it leaves is core's and is never dropped.
+| Name | Num | Shape | Meaning |
+|---|---|---|---|
+| `TAKEN` | 0x0121 | Pod `U32Rec` | Answer of `ingest` (at most the input's length) and `timer` (0). Missing, twice, larger, or in any other answer: FAULT BadRecords. Accepted connection: bytes left after a request core read to its end are the next request, held (nothing more is read) and offered first once that request is answered; after an answer core ended before its request was read to its end, or after NO_NEW_STREAMS / CLOSE, they are never offered and the session closes after the answer. Dialled connection: bytes left after a complete answer close the session (never reused), counted and audited `transport_residue_closed` (one row per window per instance). TAKEN 0 of a non-empty input twice in a row: FAULT BadRecords. |
 
 ## Need classes
 `need::egress::PROVIDER` (1) stays: the class of a providers-library dial (D2); doc names no plane.

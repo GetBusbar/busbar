@@ -468,6 +468,20 @@ fn store_legacy_head() {
     }
 }
 
+/// Designer ruling 3 (board M17): the atomic-commit describe fact has its frozen bit, a bit of its own beside
+/// every store describe fact before it.
+#[test]
+fn store_atomic_commit_fact() {
+    assert_eq!(store::FB_ATOMIC_COMMIT, 0b100);
+    for bit in [store::F_BLOCKING_FILE, store::FB_EPHEMERAL] {
+        assert_eq!(
+            bit & store::FB_ATOMIC_COMMIT,
+            0,
+            "FB_ATOMIC_COMMIT is a bit of its own"
+        );
+    }
+}
+
 /// DESIGN-REFINE section 13: Target.flags TGT_CALLER_OWNED, distinct from TGT_SIGHT.
 #[test]
 fn target_caller_owned() {
@@ -544,6 +558,25 @@ fn common_formats() {
     assert_eq!(size_of::<FormatsRec>(), 24);
     assert_eq!(FMT_CHECK_SETTLES, 2);
     assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES | crate::records::FMT_NARRATES);
+}
+
+/// INTERFACE-MOVE row 17 (row 13 folded in): `D_ENDPOINT_PATH` is a common describe item, the next free number of
+/// the describe range after D_FORMATS, never a retired one; its body is the 8-byte EndpointPathRec + pointer; the
+/// two purpose words are fetch 1 and browser-redirect 2; the bound is 16; an OK answer may carry it.
+#[test]
+fn common_endpoint_path() {
+    use crate::records::{ENDPOINT_PATH_MAX, EndpointPathRec, endpoint_purpose, tag};
+    assert_eq!(tag::D_ENDPOINT_PATH, 0x004F);
+    assert_eq!(tag::D_ENDPOINT_PATH, tag::D_FORMATS + 1);
+    assert!(!tag::RETIRED.contains(&tag::D_ENDPOINT_PATH));
+    assert_eq!(size_of::<EndpointPathRec>(), 8);
+    assert_eq!(
+        (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT),
+        (1, 2)
+    );
+    assert_eq!(ENDPOINT_PATH_MAX, 16);
+    #[cfg(feature = "host")]
+    assert!(crate::host_side::answer::top_level(tag::D_ENDPOINT_PATH).is_ok());
 }
 
 /// D295: `BOOT_LINE` is a common answer tag with its frozen number, distinct from every other common tag and

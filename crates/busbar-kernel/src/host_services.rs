@@ -13,10 +13,6 @@ use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::services::{merge_list, Caller, Later, NestAsk, Ran, RecordsList, Stored};
 
-#[path = "host_observations.rs"]
-mod observations_runtime;
-pub(crate) use observations_runtime::UnitObservations;
-
 #[path = "host_recovery.rs"]
 mod recovery_runtime;
 pub(crate) use recovery_runtime::recovery_binding_of;
@@ -193,8 +189,8 @@ pub const NO_NEST_ROUTE: &str = "no nested dispatch is installed";
 
 pub const NEST_DROPPED: &str = "the nested unit ended with no reply";
 /// THE ONE JUDGEMENT'S REFUSAL: the `DEST_*` verdict, and what decided it when an address or the
-/// resolution did (the refused address as text; the resolver's own reason), which `dest.judge`
-/// writes for a caller that asks (`DEST_EXPLAIN`).
+/// resolution did (the refused address as text; the resolver's own reason); the dial and the plane JUDGE
+/// read the verdict, and a dial's refusal reports the detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     /// The `DEST_*` verdict.
@@ -212,21 +208,6 @@ impl From<u64> for Refused {
     }
 }
 
-pub(crate) const NO_DEST_JUDGE: &str = "no destination judge is installed";
-
-/// BUSBAR-6014: `dest.judge` refuses the operator-infrastructure egress class from a plugin. That
-/// class is a property of a config-declared target, never a plugin's choice; a host named inside
-/// content is judged in the default or open-web class.
-const DEST_JUDGE_OPERATOR_INFRASTRUCTURE: &str = "BUSBAR-6014: dest.judge refuses the \
-     operator-infrastructure egress class: that class belongs to a target the operator configured, \
-     never to a host a plugin names; judge it in the default or open-web class";
-
-/// BUSBAR-6014: `dest.judge` refuses an egress class outside the defined `EGRESS_*` set. The guard
-/// refuses private addresses only for the classes it knows, so an undefined class fails CLOSED here:
-/// refused before the guard is asked, no address returned.
-const DEST_JUDGE_UNDEFINED_CLASS: &str = "BUSBAR-6014: dest.judge refuses an undefined \
-     egress class: judge a destination in the default, provider, open-web or loopback-allowed class";
-
 /// Whether `class` is one of the defined `EGRESS_*` classes.
 const fn defined_egress_class(class: u32) -> bool {
     use busbar_contract::conn::codes::{
@@ -242,27 +223,6 @@ const fn defined_egress_class(class: u32) -> bool {
             | EGRESS_LOOPBACK_ALLOWED
     )
 }
-
-/// Logs and audits a plugin's `dest.judge` ABI-rule refusal, once per process.
-fn flag_dest_judge_refusal(what: &str) {
-    if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        crate::diagnostics::diag_warn!(
-            crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
-            "a plugin asked dest.judge under {what}; refused (logged once per process)"
-        );
-        crate::audit::auditlog::record_plugin_refusal(
-            crate::audit::auditlog::PluginRefusal::Op,
-            "plugin",
-            "dest.judge",
-            "BUSBAR-6014",
-        );
-    }
-}
-
-/// Whether the refusal of a plugin's operator-infrastructure `dest.judge` was already logged and
-/// audited (once per process: the service carries no caller).
-static DEST_JUDGE_CLASS_FLAGGED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 pub type AsyncJob = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
 
@@ -902,7 +862,6 @@ impl Drop for WorkOpening {
 }
 
 pub struct KernelServices {
-    observations: observations_runtime::ObservationRuntime,
     pub(crate) wall_ms: WallMs,
 
     instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
@@ -1123,7 +1082,6 @@ impl std::fmt::Debug for KernelServices {
 impl KernelServices {
     pub fn from_inputs(inputs: CoreServicesInputs) -> Self {
         Self {
-            observations: observations_runtime::ObservationRuntime::default(),
             wall_ms: Arc::new(crate::store::now_ms),
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
@@ -1162,7 +1120,6 @@ impl KernelServices {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            observations: observations_runtime::ObservationRuntime::default(),
             wall_ms: Arc::new(crate::store::now_ms),
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
@@ -1397,7 +1354,7 @@ impl KernelServices {
         self
     }
 
-    /// The destination judge this host runs `dest.judge` under, if one is installed: the plane port's JUDGE
+    /// The destination judge this host judges under, if one is installed: the plane port's JUDGE
     /// intents ask the same guard.
     #[must_use]
     pub fn installed_dest_judge(&self) -> Option<Arc<dyn DestJudge>> {
@@ -2729,38 +2686,6 @@ pub fn demotion_key(instance: &str, counterparty: &str) -> String {
 /// THE HOST SERVICES, as the kernel serves them: one inherent method per service, called by the
 /// loader's dispatcher for every instance it opened.
 impl KernelServices {
-    /// Host-only input for a plane's observation extension. No grant is the default.
-    pub fn usage_observation_input(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::services::codes::Ticket,
-        unit: Option<u64>,
-    ) -> Option<Vec<u8>> {
-        self.observation_input(caller, ticket, unit)
-    }
-    /// Submit a plane observation under its invocation authority.
-    pub fn usage_observation_submit(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::services::codes::Ticket,
-        unit: Option<u64>,
-        observation: busbar_contract::observation::Observation<'static>,
-        done: busbar_contract::services::ObservationDone,
-    ) -> Result<(), &'static str> {
-        self.observation_submit(caller, ticket, unit, observation, done)
-    }
-    /// Bind or create a durable observation scope under this invocation.
-    pub fn usage_observation_scope(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::services::codes::Ticket,
-        unit: Option<u64>,
-        request: busbar_contract::observation::ScopeRequest,
-        done: busbar_contract::services::ObservationDone,
-    ) -> Result<(), &'static str> {
-        self.observation_scope_request(caller, ticket, unit, request, done)
-    }
-
     /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.
     pub fn inspect(
         &self,
@@ -2808,54 +2733,6 @@ impl KernelServices {
                     .collect();
                 Ok(InspectionObservation::CarrierSessions(observations))
             }
-        }
-    }
-
-    /// `dest.judge`: judge `dest` against egress class `class`'s rules.
-    pub fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
-        let resolve = flags & svc::DEST_RESOLVE != 0;
-        let refuse_private = flags & svc::DEST_REFUSE_PRIVATE != 0;
-        let explain = flags & svc::DEST_EXPLAIN != 0;
-
-        if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
-            flag_dest_judge_refusal("the operator-infrastructure egress class");
-            return Ran::Now(Stored::refused(DEST_JUDGE_OPERATOR_INFRASTRUCTURE));
-        }
-        if !defined_egress_class(class) {
-            flag_dest_judge_refusal("an undefined egress class");
-            return Ran::Now(Stored::refused(DEST_JUDGE_UNDEFINED_CLASS));
-        }
-        let Some(j) = &self.judge else {
-            return Ran::Now(Stored::refused(NO_DEST_JUDGE));
-        };
-        if flags & svc::DEST_PLAINTEXT_INTENT != 0 {
-            return Ran::Now(Stored::ready(if j.plaintext_admitted(dest) {
-                svc::DEST_ALLOWED
-            } else {
-                svc::DEST_PLAINTEXT
-            }));
-        }
-        let named = j.judge_name(dest, class, refuse_private);
-        match named {
-            Err(v) => return Ran::Now(Stored::ready(v)),
-            Ok(()) if resolve => {}
-            Ok(()) => return Ran::Now(Stored::ready(svc::DEST_ALLOWED)),
-        }
-        let Some(later) = later else {
-            return Ran::Now(Stored::refused(
-                "a service that may pend is callable only inside a ticketed op",
-            ));
-        };
-
-        let judgement = move |v| judged(v, explain);
-        match j.judge(
-            dest,
-            class,
-            refuse_private,
-            Box::new(move |v| later(judgement(v))),
-        ) {
-            Some(v) => Ran::Now(judged(v, explain)),
-            None => Ran::Later,
         }
     }
 
@@ -3472,36 +3349,6 @@ impl KernelServices {
 pub type Judged = Box<dyn FnOnce(Result<SocketAddr, u64>) + Send>;
 
 pub type Admitted = Result<(SocketAddr, Vec<IpAddr>), Refused>;
-
-fn judged(v: Admitted, explain: bool) -> Stored {
-    use std::io::Write as _;
-    // Each key (an admitted address, or the refusal's detail) is written straight into the answer.
-    fn key_span(s: &mut Stored, at: usize) {
-        s.spans.push(ItemSpan {
-            value: absent_span(),
-            ..span(at, s.bytes.len() - at, 0, 0)
-        });
-    }
-    match v {
-        Ok((_, addrs)) => {
-            let mut s = Stored::ready(svc::DEST_ALLOWED);
-            for addr in &addrs {
-                let at = s.bytes.len();
-                let _ = write!(s.bytes, "{addr}");
-                key_span(&mut s, at);
-            }
-            s
-        }
-        Err(r) => {
-            let mut s = Stored::ready(r.verdict);
-            if let Some(detail) = r.detail.filter(|_| explain) {
-                s.bytes.extend_from_slice(detail.as_bytes());
-                key_span(&mut s, 0);
-            }
-            s
-        }
-    }
-}
 
 impl KernelServices {
     /// A connector destination, with explicit security intent supplied by its transport.

@@ -89,7 +89,7 @@ async fn an_undecodable_audit_record_refuses_window_without_reclassifying_journa
     assert_eq!(chain.audit_window(1, 2).await, Some(sealed));
     let mut next = inputs(2);
     next.usage.lines.push(busbar_kernel_audit::UsageLine {
-        class: busbar_contract::MeterClassId::new("unregistered-window-class"),
+        class: busbar_contract::ids::MeterClassId::new("unregistered-window-class"),
         quantity: 3.into(),
         source: busbar_contract::caps::QuantitySource::Count,
         estimated: false,
@@ -157,7 +157,7 @@ async fn an_anchor_survives_a_restart_that_cannot_read_its_record() {
     let book = std::sync::Arc::new(std::sync::Mutex::new(fixture.book().await));
     let mut first = inputs(1);
     first.usage.lines.push(busbar_kernel_audit::UsageLine {
-        class: busbar_contract::MeterClassId::new("unregistered-anchor-class"),
+        class: busbar_contract::ids::MeterClassId::new("unregistered-anchor-class"),
         quantity: 3.into(),
         source: busbar_contract::caps::QuantitySource::Count,
         estimated: false,

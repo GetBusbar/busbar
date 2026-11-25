@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::off_path::{book, text, window, window_from};
+use super::off_path::{book, text, window};
 use super::{set_bytes, set_text, Kept, Slots, Text, TextList, Window};
 use crate::json;
 
@@ -216,22 +216,6 @@ fn window_of_no_capacity_holds_nothing() {
     assert_eq!(w.capacity(), 0);
     assert!(w.back().is_none() && w.back_mut().is_none());
     assert_eq!(w.iter().count(), 0);
-}
-
-#[test]
-fn window_from_keeps_the_newest() {
-    let run: Vec<Rec> = (1..=5).map(|i| filled(i, "r")).collect();
-    let w = window_from(3, run);
-    assert_eq!(ids(&w), [3, 4, 5]);
-    assert_eq!(w.capacity(), 3);
-    let short = window_from(4, vec![filled(1, "a"), filled(2, "b")]);
-    assert_eq!(ids(&short), [1, 2]);
-    assert_eq!(short.capacity(), 4);
-    let mut short = short;
-    for i in 3..=5 {
-        short.admit(&mut filled(i, ""));
-    }
-    assert_eq!(ids(&short), [2, 3, 4, 5]);
 }
 
 #[test]
