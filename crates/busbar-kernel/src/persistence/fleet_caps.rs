@@ -219,6 +219,10 @@ pub enum Error {
     /// The record is of a pre-release (1.6.0-dev) format (single-figure, version 2 or 3): this
     /// build cannot attribute its counts to their units, so nothing is granted over it; its bucket
     /// is refused at admission until the window ends.
+    ///
+    /// FORMATS2 (designer 1A-switch (c)): KEPT for PT1 because it fails closed (and keeps
+    /// BUSBAR-8032 a reachable cause); PT2 row FORMATS-DEAD-ARMS deletes it with the retired
+    /// pre-step custody scan (`custody_leftover::leftover_custody_before_admission`).
     PreRelease,
     /// The cap list names this unit twice (or a name no unit can have): two caps would share one
     /// entry, so nothing is granted, returned or written for it.

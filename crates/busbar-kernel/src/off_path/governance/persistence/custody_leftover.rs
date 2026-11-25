@@ -126,6 +126,10 @@ pub async fn leftover_custody(
 /// (`CoreStore::read_only`): it holds no writer authority and cannot write. `limits` are the
 /// admission's read budgets.
 ///
+/// FORMATS2 (designer 1A-switch (c), (d)): 1.6.0 has no record-format step and its one caller
+/// (`boot::refuse_older_format_custody`) is deleted; this seam stays for PT1 and PT2 row
+/// FORMATS-DEAD-ARMS deletes it with the fleet-cap pre-release arm (`persistence/fleet_caps.rs`).
+///
 /// # Errors
 /// As [`leftover_custody`]; also an attachment the backend's identity refuses.
 pub async fn leftover_custody_before_admission(
