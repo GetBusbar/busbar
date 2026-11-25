@@ -1160,6 +1160,8 @@ pub(super) async fn dial_leg<K: Calls + ?Sized>(
     // awaited against the walk's cut, as the open's wait is, so a unit cut while its leg is dialled
     // holds neither money nor place until the carrier gives up: the dial is dropped (nothing is held
     // under the exchange) and the session ends at the cut, settled once by its owner.
+    // GEMLEAK c1: every datagram dial reaches the far end: a run the session opened is never closed unsent.
+    resolver.reached();
     let piece = tokio::select! {
         biased;
         () = cut_fired(cut) => return Err(SessionError::Cut),
@@ -1265,8 +1267,6 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             // sent to the far end. The plane is handed its outcome and the first exchange its answer opens (the
             // call that carries the local offer) is the attempt's send; none = nothing goes to the far end.
             let (exchange, mut fed) = if datagram_leg(&exchange) {
-                // GEMLEAK: a datagram leg is dialled through the media rendezvous: the far end is reached.
-                resolver.reached();
                 let answer = dial_leg(task, &exchange, cut.as_ref(), resolver, effects).await?;
                 let mut fed = Fed::default();
                 answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
