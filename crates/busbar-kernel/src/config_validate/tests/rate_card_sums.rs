@@ -35,6 +35,7 @@ static SUM_PLANE: PlaneDeclaration = PlaneDeclaration {
     signing_domain: None,
     signing_kid_prefix: None,
     owned_config_sections: &[],
+    price_optional: &[],
     billable_classes: &[
         BillableClass {
             class: "widgets",
@@ -258,7 +259,8 @@ fn a_sum_priced_lane_reads_back_under_the_sum_key_as_written() {
 
 /// 6. Completeness: a sum price prices its members, so a lane pricing the sum and the class
 /// outside it is complete; a class that is neither priced nor a member of a priced sum is still
-/// an unpriced gap on the lane.
+/// unpriced on the lane: refused, as a price-required class (INTERFACE-MOVE row 10, RULING lane 1A
+/// money 24 Nov 20:5x: a present card leaving a required class unpriced is refused, never an advisory).
 #[test]
 fn completeness_accepts_a_sum_price_for_its_members_and_names_a_class_outside_it() {
     install();
@@ -267,6 +269,11 @@ fn completeness_accepts_a_sum_price_for_its_members_and_names_a_class_outside_it
 
     let partial = RateEntryCfg::of([("widget_points", 3)]);
     let (errors, gaps) = judge(&rate_card(partial));
-    assert_eq!(errors, Vec::<String>::new());
-    assert_eq!(gaps, vec![("line".to_string(), "gizmos".to_string())]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0]
+            .contains("widgetry.rate_card['line'] leaves price-required class(es) gizmos unpriced"),
+        "{errors:?}"
+    );
+    assert_eq!(gaps, Vec::<(String, String)>::new());
 }

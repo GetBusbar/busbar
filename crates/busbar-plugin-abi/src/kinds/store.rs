@@ -163,6 +163,26 @@ crate::kind! {
         /// the open (`OpenError::Config { code: R_INVALID, text }`, core text "the store's `info` durability
         /// disagrees with its describe facts") before any read or write.
             FB_EPHEMERAL: u64 = 0b10;
+        /// 1.6 growth (designer ruling 3, the money cold path), describe fact bit (D_FACTS): one `commit` of this
+        /// store applies the slot row, every FENCE, the guard, every PREDICATE and every MUTATION together, or none
+        /// of them, on any error, timeout, cancellation or loss of the connection. Every FENCE, the guard and every
+        /// PREDICATE are judged before the first MUTATION is written, and an answer that applies nothing (FENCED,
+        /// STALE, OPID_CONFLICT, CONDITION_CONFLICT, TIME_GUARD_FAILED, CAPACITY_REFUSED, a REFUSED or FAILED status)
+        /// leaves no MUTATION written: at most an evaluated verdict's own slot row, written with that verdict.
+        /// That slot row is the writer's (slot, seq) record of the evaluated CONDITION_CONFLICT or TIME_GUARD_FAILED
+        /// verdict, never visible to `read` or `scan` as data: a replay of the same candidate at that (slot, seq)
+        /// answers the recorded verdict, and a different body there is OPID_CONFLICT. A FENCED answer writes not
+        /// even its slot row. Static: core reads the bit from the describe. A store that does not declare it
+        /// is refused at `check` (`--validate`) and at `open` (`OpenError::Config { code: R_CONFIG, text }`,
+        /// BUSBAR-3180) before any read or write.
+        /// Row 12b, the commit bound (no item of its own): the largest encoded `commit` a store instance accepts is
+        /// its describe `max_out` (D_MAX_OUT, clamped by core), which core reads as
+        /// `PersistenceBackend::max_commit_bytes` and sizes every commit it builds under; INFO (InfoRec) carries no
+        /// second bound. A store that accepts less than it declares is a store defect, caught when it refuses (a
+        /// journal group: BUSBAR-1019), never modelled by another field. The floor is 256 KiB (`MIN_COMMIT_BOUND`):
+        /// a store declaring a smaller bound is refused at boot, by name, when its journal opens
+        /// (`CommitBoundTooSmall`).
+            FB_ATOMIC_COMMIT: u64 = 0b100;
         /// InfoRec.durability (persistence.rs Durability): state lost with the process / acknowledged on
         /// authoritative local storage / acknowledged by a durable quorum (async replicas are not a quorum).
             DUR_EPHEMERAL: u32 = 1;

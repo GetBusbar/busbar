@@ -9,7 +9,7 @@
 
 use busbar_contract::caps::ReasonCode;
 use busbar_kernel::plane_driver::usage::{bill, Bill, Ending, SessionUsage, CANCEL_RULES};
-use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED, UNIT_COUNT};
+use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED, UNIT_COUNT};
 use busbar_ports::plane::UsageClass;
 
 /// A session whose plane described one class, `tokens` (NEEDS 142: every session declares its classes).
@@ -87,21 +87,26 @@ fn cumulative_usage_and_the_cancel_table() {
         "the refused report adds nothing to what a failed session bills"
     );
 
+    // INTERFACE-MOVE row 20 (doctor-authorised): the retired source 2 (estimated) is never kept, so an
+    // estimate can never reach a cancel's bill.
     let mut estimated = tokens_session();
-    estimated
-        .answer(
-            "tokens",
-            UsageRec {
-                amount: 40,
-                scale: 0,
-                source: SRC_ESTIMATED,
-            },
-        )
-        .unwrap();
+    assert!(
+        estimated
+            .answer(
+                "tokens",
+                UsageRec {
+                    amount: 40,
+                    scale: 0,
+                    source: 2,
+                },
+            )
+            .is_err(),
+        "a retired estimated source is refused"
+    );
     assert_eq!(
         bill(cancel(true, true), &estimated),
         Bill::Nothing,
-        "an SRC_ESTIMATED last value on cancel posts nothing"
+        "nothing was kept, so a cancel posts nothing"
     );
 
     // The four rule texts, byte-equal to the 1.5.5 contract module's numbered headings (its plane

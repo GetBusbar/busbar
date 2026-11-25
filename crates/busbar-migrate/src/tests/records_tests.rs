@@ -273,6 +273,7 @@ fn store_with(rows: &[(Vec<u8>, Vec<u8>)], source_extra: [u64; 8]) -> Mem {
 const NONE: Inputs<'static> = Inputs {
     seal: None,
     self_id: None,
+    self_provider: None,
     stamped: false,
     // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
     grant_kind: Some("pool"),
@@ -666,6 +667,123 @@ fn self_keys_are_converted_when_their_id_is_their_subjects() {
         assert_eq!(key.idp_provider, None);
         assert_eq!(key.revision, 7, "every other field unchanged");
     }
+}
+
+/// A 1.5.5 configuration whose only identity provider able to mint a self-serve key is `sso` (the
+/// data chain's one verifier, with hosted sign-in); `admin-tokens` only authenticates the admin API.
+const ONE_MINTING_PROVIDER: &str = r#"
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+  sso:
+    module: oidc
+    settings: { issuer: "https://idp.example" }
+    browser_login: { client_id: busbar-web, client_secret: { env: SSO_SECRET } }
+auth:
+  chain: [keys, sso]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+"#;
+
+/// The same deployment with a second provider that mints self keys: `corp`, in the data chain.
+const TWO_MINTING_PROVIDERS: &str = r#"
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+  sso:
+    module: oidc
+    settings: { issuer: "https://idp.example" }
+    browser_login: { client_id: busbar-web, client_secret: { env: SSO_SECRET } }
+  corp: { module: header }
+auth:
+  chain: [keys, sso, corp]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+"#;
+
+/// The self-serve rows the two provider tests convert: alice's at her own group, bob's moved.
+fn self_rows() -> [(Vec<u8>, Vec<u8>); 2] {
+    [
+        key_row(
+            &self_id("alice", 0),
+            "self-serve key (alice)",
+            Some("user:alice"),
+            "binding:x:0",
+        ),
+        key_row(
+            &self_id("bob", 3),
+            "self-serve key (bob)",
+            Some("team"),
+            &format!("binding:{}:3", self_id("bob", 3)),
+        ),
+    ]
+}
+
+/// The `idp_provider` of each converted self-serve binding of [`self_rows`], under `config`.
+fn converted_providers(config: &str) -> Vec<Option<String>> {
+    let provider = super::self_keys::sole_self_key_provider(config);
+    let mem = store_with(&self_rows(), [0; 8]);
+    let report = run(
+        &mem,
+        &Inputs {
+            self_id: Some(&self_id),
+            self_provider: provider.as_deref(),
+            ..NONE
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.self_keys_unverified, 0);
+    let natives = mem.natives.borrow();
+    [("alice", 0), ("bob", 3)]
+        .into_iter()
+        .map(|(sub, epoch)| {
+            let Some(Native::Key(key)) = natives.get(&format!("key/{}", self_id(sub, epoch)))
+            else {
+                panic!("{sub}");
+            };
+            assert_eq!(key.idp_subject.as_deref(), Some(sub));
+            assert_eq!(key.binding_mode.as_deref(), Some("user-bound"));
+            key.idp_provider.clone()
+        })
+        .collect()
+}
+
+/// DOCTOR RULING (1): a 1.5.5 configuration that names exactly one identity provider able to mint
+/// self keys has that provider's name stamped on every migrated self-key binding, so no binding
+/// is provider-less after the upgrade (and no other provider's same subject text can adopt it).
+#[test]
+fn a_single_minting_provider_is_stamped_on_every_migrated_self_key_binding() {
+    assert_eq!(
+        super::self_keys::sole_self_key_provider(ONE_MINTING_PROVIDER).as_deref(),
+        Some("sso"),
+        "`admin-tokens` and the built-in `keys` mint no self-serve key"
+    );
+    assert_eq!(
+        converted_providers(ONE_MINTING_PROVIDER),
+        vec![Some("sso".to_owned()); 2],
+        "every migrated self-serve binding names the one provider"
+    );
+}
+
+/// DOCTOR RULING (2): with more than one provider able to mint self keys, the migrator cannot say
+/// whose a binding was, so every migrated self-key binding stays provider-less.
+#[test]
+fn two_minting_providers_leave_every_migrated_self_key_binding_provider_less() {
+    assert_eq!(
+        super::self_keys::sole_self_key_provider(TWO_MINTING_PROVIDERS),
+        None
+    );
+    assert_eq!(converted_providers(TWO_MINTING_PROVIDERS), vec![None; 2]);
+    // A provider is one by hosted sign-in alone, out of the data chain, too.
+    let hosted_only =
+        TWO_MINTING_PROVIDERS.replace("chain: [keys, sso, corp]", "chain: [keys, corp]");
+    assert_eq!(super::self_keys::sole_self_key_provider(&hosted_only), None);
+    // No provider at all: nothing to stamp.
+    assert_eq!(
+        super::self_keys::sole_self_key_provider("auth: { chain: [keys] }\n"),
+        None
+    );
 }
 
 /// (ss3) An admin-minted key with a random id in `user:alice` keeps its 1.5.5 shape and is

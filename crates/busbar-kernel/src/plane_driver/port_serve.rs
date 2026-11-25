@@ -484,7 +484,14 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     {
         return run_hook_session(calls, req, body, drive, hooks).await;
     }
-    let (mut task, first) = Task::begin_booked(calls, req, body, drive.effects, drive.books)?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        drive.effects,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -560,8 +567,15 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             error
         }
     };
-    let (mut task, first) =
-        Task::begin_booked(calls, req, body, &buffered, drive.books).map_err(at("begin"))?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        &buffered,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )
+    .map_err(at("begin"))?;
     let outcome = async {
         // A route that binds no hook has nothing between its walk and its money to show the
         // request to: its screen holds every write, and asks nothing of the plane's answers that
@@ -579,11 +593,31 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 .await
         };
         screened.map_err(at("screen"))?;
-        let wants = answers
+        // The walk: a FORWARD's, else MEDIA-ANSWER-FIRST's (INTERFACE-MOVE row 25). A session whose answers accept
+        // an offer (RV_ACCEPT) and state no FORWARD answers its caller before it can forward, yet its unit's one
+        // admission is taken now: on the walk its plane stated beside the accept, read once (`Task::accept_walk`;
+        // the plane's statement is the one source of the walk's member). The key's grant and the money are judged
+        // on that member here; an issued credential still walks only its member (`issued_walk`, which refuses an
+        // accept naming another or none); a later FORWARD must restate that same walk or the session refuses it
+        // (`Task::checked`). An accept naming no member admits the route's unnamed walk, never a member named later.
+        // The hook stage is shown a FORWARD's walk only (`stage::enforce`), so a hooked route never admits an
+        // answer-first walk: validation refuses a media route that hooks reach (BUSBAR-3174), and one that reaches a
+        // session anyway is refused here, before any hook is heard and before anything is charged.
+        let wants = match answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
-            .map(|forward| Wants::from_facts(&forward.wants))
-            .or_else(|| answers_first_walk(&answers, drive.effects));
+            .map(|forward| forward.walk().clone())
+        {
+            Some(forwarded) => Some(forwarded),
+            None => match task.answers_first_walk() {
+                Some(_) if hooked => {
+                    return Err(at("an answer-first walk on a hooked route")(
+                        SessionError::HookPrerequisite,
+                    ))
+                }
+                accepted => accepted,
+            },
+        };
         // A credential issued for one member walks that member alone: refused before the walk
         // resolves, before any hook is shown the request and before anything is charged.
         if let Some(wants) = &wants {
@@ -700,7 +734,14 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         .ok_or(SessionError::HookPrerequisite)?
         .opens_no_unit();
     let buffered = Buffered::new(drive.effects);
-    let (mut task, first) = Task::begin_booked(calls, req, body, &buffered, drive.books)?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        &buffered,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -764,25 +805,6 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     outcome
 }
 
-/// MEDIA-ANSWER-FIRST on a pending admission: a session whose answers accept an offer (RV_ACCEPT) and state no
-/// FORWARD answers its caller before it can forward, yet its unit's one admission (the walk judged, then the
-/// money) is taken before any of its answers is resolved. The walk it may forward after its answer is admitted
-/// with the request, as a deferred FORWARD's is: the route's walk, selected as an issued credential names it
-/// (its member) or unpinned. A later FORWARD must name that same walk or the session refuses it (`Task::checked`,
-/// `accepts_forward`), and an issued credential still walks only its member (`issued_walk`).
-fn answers_first_walk(answers: &[Answer], effects: &dyn Effects) -> Option<Wants> {
-    let accepts = answers.iter().any(|answer| {
-        answer.intents.iter().any(|intent| {
-            matches!(intent, super::port_intents::Intent::Rendezvous { flags, .. }
-                if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
-        })
-    });
-    accepts.then(|| Wants {
-        member: effects.issued_member().map(Box::from),
-        ..Wants::default()
-    })
-}
-
 /// The end user a plane projected on its request answer (PJ_END_USER), when it stated one.
 fn end_user_of(first: &Answer) -> Option<&str> {
     first.facts.iter().find_map(|(key, value)| match value {
@@ -801,7 +823,7 @@ fn point_carrier(carrier: Option<&CarrierSession>, forward: Option<&Forward>) {
         return;
     };
     if let Some(member) = forward
-        .wants
+        .wants()
         .iter()
         .rev()
         .find_map(|(key, value)| match value {
@@ -936,7 +958,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         // MEDIA-ANSWER-FIRST R5: the refusal a walk after the client response ended with (it served no member).
         let mut late_refusal: Option<(u32, WalkFailed)> = None;
         if let Some(forward) = forward.take() {
-            let wants = Wants::from_facts(&forward.wants);
+            let wants = forward.walk().clone();
             // Every walk (and command) of a request an issued credential admitted names its member.
             issued_walk(drive.effects, req.route, &wants)?;
             if task.is_command() {

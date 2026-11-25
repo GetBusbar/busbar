@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::count::Count;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, SRC_REPORTED, W_MEMBER};
+use busbar_plugin_abi::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER, W_STREAM};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::{FactRef, PortError};
 
@@ -84,6 +84,39 @@ fn n(count: u64) -> Count {
 struct Live {
     actual: u64,
     pieces: u32,
+    /// An answer-first session ([`ANSWER_FIRST`]): what its plane answers to core's first piece after admission.
+    then: Option<Then>,
+}
+
+/// A request body that makes the session answer first (INTERFACE-MOVE row 25): its `request` answer accepts the
+/// caller's offer (RV_ACCEPT on exchange 1) and states the walk's member `m` beside it, no FORWARD, and the rest
+/// of the body names what the plane answers to core's first piece after the unit is admitted (the accept's
+/// P_RV_FAILED: these tests hold no media service).
+const ANSWER_FIRST: &[u8] = b"accept ";
+
+/// What an answer-first session's plane answers after its unit was admitted on the accept's walk.
+#[derive(Clone, Copy)]
+enum Then {
+    /// `restate`: another accept with the walk's wants beside it (its member `m` again).
+    Restate,
+    /// `forward <member>`: the deferred FORWARD, naming `member`.
+    Forward(&'static str),
+    /// `forward m stream`: the deferred FORWARD naming `m` again, with W_STREAM 1 the accept did not state.
+    ForwardStream,
+}
+
+impl Then {
+    fn of(rest: &[u8]) -> Self {
+        match rest {
+            b"restate" => Self::Restate,
+            b"forward m" => Self::Forward("m"),
+            b"forward p" => Self::Forward("p"),
+            b"forward m stream" => Self::ForwardStream,
+            // A member text no operator name is: 300 bytes (leaked, a test's one string).
+            b"forward long" => Self::Forward(Box::leak("x".repeat(300).into_boxed_str())),
+            _ => panic!("an answer-first fixture body names what follows"),
+        }
+    }
 }
 
 struct Plane {
@@ -133,6 +166,14 @@ fn refused() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
+    /// Every route takes up to two media sessions (RV_ACCEPT), no remote leg: only the answer-first sessions state one.
+    fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
+        crate::plane_driver::port_session::MediaRule::Declared(busbar_ports::plane::RouteMedia {
+            accepts: 2,
+            flags: 0,
+        })
+    }
+
     fn usage_metadata(&self) -> UsageMetadata {
         let declared: Vec<UsageClass> = ["widgets", "gadgets"]
             .into_iter()
@@ -151,6 +192,19 @@ impl Calls for Plane {
         body: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<Live, PortError> {
+        if let Some(rest) = body.strip_prefix(ANSWER_FIRST) {
+            sink(PlaneOut::Rendezvous {
+                exchange: 1,
+                flags: RV_ACCEPT,
+                description: "caller-offer",
+            });
+            sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
+            return Ok(Live {
+                actual: 0,
+                pieces: 0,
+                then: Some(Then::of(rest)),
+            });
+        }
         let (expect, actual) = stated(body);
         sink(PlaneOut::Forward { stream: false });
         sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
@@ -159,7 +213,11 @@ impl Calls for Plane {
             amount: expect,
             scale: 0,
         });
-        Ok(Live { actual, pieces: 0 })
+        Ok(Live {
+            actual,
+            pieces: 0,
+            then: None,
+        })
     }
 
     fn piece(
@@ -171,8 +229,29 @@ impl Calls for Plane {
         _: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        // Core's own pieces (the walk exhausted) are answered with nothing: core renders.
+        // An answer-first session answers core's first piece after its admission as its body said.
         if from == FROM_CORE {
+            match live.then.take() {
+                Some(Then::Restate) => {
+                    sink(PlaneOut::Rendezvous {
+                        exchange: 2,
+                        flags: RV_ACCEPT,
+                        description: "caller-offer",
+                    });
+                    sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
+                }
+                Some(Then::Forward(member)) => {
+                    sink(PlaneOut::Forward { stream: false });
+                    sink(PlaneOut::Want(W_MEMBER, FactRef::Text(member)));
+                }
+                Some(Then::ForwardStream) => {
+                    sink(PlaneOut::Forward { stream: false });
+                    sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
+                    sink(PlaneOut::Want(W_STREAM, FactRef::U(1)));
+                }
+                // Core's own pieces (the walk exhausted) are answered with nothing: core renders.
+                None => {}
+            }
             return Ok(());
         }
         live.pieces += 1;
@@ -335,9 +414,14 @@ impl UpSend for Far {
     }
 }
 
-struct Store;
+/// The instance's intents: it holds the instance's refused-FORWARD count and window (MC3), as `KernelIntents` does.
+struct Store<'a>(&'a crate::plane_driver::port_session::WalkRefusals);
 
-impl IntentHost for Store {
+impl IntentHost for Store<'_> {
+    fn walk_refusals(&self) -> Option<&crate::plane_driver::port_session::WalkRefusals> {
+        Some(self.0)
+    }
+
     fn lookup<'a>(
         &'a self,
         _: Scope,
@@ -450,6 +534,8 @@ struct Rig {
     key: Arc<VirtualKey>,
     routes: Arc<RequestRoutes>,
     plane: Plane,
+    /// This instance's refused-FORWARD count and report window (MC3), lent to its intents.
+    refusals: crate::plane_driver::port_session::WalkRefusals,
 }
 
 async fn rig(id: &str, cap: u64) -> Rig {
@@ -478,6 +564,7 @@ async fn rig(id: &str, cap: u64) -> Rig {
             gov: Arc::clone(&gov),
             upstreams: Mutex::new(Vec::new()),
         },
+        refusals: crate::plane_driver::port_session::WalkRefusals::new(),
         gov,
         money,
         cost: budget(cap),
@@ -608,7 +695,7 @@ async fn serve(
     body: &[u8],
     far: &mut Far,
 ) -> Result<Ran, SessionError> {
-    let store = Store;
+    let store = Store(&rig.refusals);
     let resolver = Resolver::new(&store, Some([1; 32]));
     let refusals = CoreRefusals::new();
     let effects = Admitting(&request.pending);
@@ -971,4 +1058,256 @@ fn an_expect_wins_over_the_declared_default_and_a_class_with_neither_has_none() 
         std::iter::empty(),
     );
     assert!(none.is_empty(), "settle-only: nothing is reserved");
+}
+
+// ---------------------------------------------------------------------------------------------
+// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST): an answer-first unit is admitted, with its money, on
+// the walk its plane stated beside its accept, once. What its plane says after that admission.
+// ---------------------------------------------------------------------------------------------
+
+/// The log lines one session wrote, as text.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One answer-first session of `body` (after [`ANSWER_FIRST`]) on unit `unit`, with what it logged.
+async fn answer_first(
+    rig: &Rig,
+    unit: u64,
+    then: &'static [u8],
+) -> (Result<Ran, SessionError>, Request, String) {
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let mut request = request(rig, unit, &["m"]);
+    let body = [ANSWER_FIRST, then].concat();
+    let ran = {
+        let _logged = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        Box::pin(serve(rig, &mut request, &body, &mut Far::answering())).await
+    };
+    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    (ran, request, logged)
+}
+
+/// M1: the accept's walk is stated before the unit's one admission and read there. An accept that states its wants
+/// again after the unit was admitted on them (here: restating the same member) is a plane fault, never a second
+/// admission and never silently dropped: nothing is walked and no far end is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accept_stating_its_walk_after_the_admission_is_a_plane_fault() {
+    let rig = rig("vk_row25_restate", 1_000_000).await;
+    let (ran, request, _) = answer_first(&rig, 851, b"restate").await;
+    assert!(
+        admitted(&request),
+        "the unit was admitted on the accept's walk"
+    );
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::Violation(
+                crate::plane_driver::port_session::Violation::AcceptWalk
+            ))
+        ),
+        "{ran:?}"
+    );
+    assert!(rig.plane.upstreams().is_empty(), "nothing was walked");
+}
+
+/// M3: the deferred FORWARD of an answer-first unit restates the walk its accept was admitted on. One naming another
+/// walk (`p`, the pool) is refused, never walked, and the refusal is logged with its audit word, the route and both
+/// walks (operator names only); one restating `m` is walked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deferred_forward_naming_another_walk_than_the_admitted_accept_is_refused_and_logged() {
+    let rig = rig("vk_row25_forward", 1_000_000).await;
+    let (ran, request, logged) = answer_first(&rig, 852, b"forward p").await;
+    assert!(
+        admitted(&request),
+        "the unit was admitted on the accept's walk"
+    );
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        rig.plane.upstreams().is_empty(),
+        "the other walk was never walked"
+    );
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+    let refusal = logged
+        .lines()
+        .find(|line| line.contains("forward_walk_refused"))
+        .unwrap_or_default();
+    assert!(
+        refusal.contains("WARN")
+            && refusal.contains("route=1")
+            && refusal.contains("stated=Some(\"p\")"),
+        "{refusal}"
+    );
+
+    let (ran, request, logged) = answer_first(&rig, 853, b"forward m").await;
+    assert!(admitted(&request));
+    assert!(!logged.contains("forward_walk_refused"), "{logged}");
+    assert_eq!(
+        rig.plane.upstreams().len(),
+        1,
+        "the restated walk is walked: {ran:?}"
+    );
+}
+
+/// MC2: the deferred FORWARD of an answer-first unit restates the SAME walk its accept was admitted on, every want
+/// equal. One naming the admitted member `m` but stating a want the accept did not (here W_STREAM 1) is another
+/// walk: refused and logged, never walked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deferred_forward_stating_a_want_the_accept_did_not_is_refused() {
+    let rig = rig("vk_row25_forward_stream", 1_000_000).await;
+    let (ran, request, logged) = answer_first(&rig, 854, b"forward m stream").await;
+    assert!(
+        admitted(&request),
+        "the unit was admitted on the accept's walk"
+    );
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        rig.plane.upstreams().is_empty(),
+        "the other walk was never walked"
+    );
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+}
+
+/// MC3: a refused FORWARD walk is counted per plane instance and logged once per instance per window, never once per
+/// session: two sessions of one instance both name another walk; both are counted, only the first is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_forward_walk_is_counted_per_instance_and_logged_once_a_window() {
+    let rig = rig("vk_row25_refusals", 1_000_000).await;
+    let (_, _, first) = answer_first(&rig, 855, b"forward p").await;
+    let (_, _, second) = answer_first(&rig, 856, b"forward p").await;
+    assert_eq!(
+        rig.refusals.count(),
+        2,
+        "both refusals are counted on the instance"
+    );
+    let lines = |logged: &str| logged.matches("forward_walk_refused").count();
+    assert_eq!(lines(&first), 1, "the window's first is logged: {first}");
+    assert_eq!(lines(&second), 0, "the rest are held: {second}");
+}
+
+/// MC3: the refusal line prints no plane-written member text unbounded: a FORWARD naming a 300-byte member is
+/// refused, and the line that says so holds none of that text whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_forward_walk_line_bounds_the_planes_member_text() {
+    let rig = rig("vk_row25_long", 1_000_000).await;
+    let (ran, _, logged) = answer_first(&rig, 857, b"forward long").await;
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+    assert!(
+        !logged.contains(&"x".repeat(100)),
+        "the plane's member text is bounded in the line: {logged}"
+    );
+}
+
+/// The counters recorded, by metric name (the refused-walk family carries no labels).
+#[derive(Default)]
+struct Counted(Mutex<BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Counted {
+    fn get(&self, name: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(name)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for Counted {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(key.name().to_owned())
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// MCb: a refused FORWARD walk is counted where an operator reads it, not only in the window's line: N refused
+/// walks are N in `busbar_plane_forward_walk_refused_total` (no labels), the held ones included; a FORWARD that
+/// restates its walk counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn n_refused_forward_walks_count_n_in_the_refused_walk_counter() {
+    const FAMILY: &str = "busbar_plane_forward_walk_refused_total";
+    const N: u64 = 3;
+    assert_eq!(crate::snapshot::PLANE_FORWARD_WALK_REFUSED_TOTAL, FAMILY);
+    let counted = Counted::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let rig = rig("vk_mcb_refused_counter", 1_000_000).await;
+    for unit in 0..N {
+        let (ran, _, _) = answer_first(&rig, 860 + unit, b"forward p").await;
+        assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    }
+    assert_eq!(
+        rig.refusals.count(),
+        N,
+        "each refusal is counted on the instance"
+    );
+    assert_eq!(
+        counted.get(FAMILY),
+        N,
+        "N refused walks are N in the counter, the held ones included"
+    );
+    let (_, request, _) = answer_first(&rig, 870, b"forward m").await;
+    assert!(admitted(&request));
+    assert_eq!(counted.get(FAMILY), N, "a restated walk counts nothing");
 }

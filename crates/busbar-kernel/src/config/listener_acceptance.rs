@@ -113,13 +113,10 @@ const LOOPBACK_NOTE: &str =
 /// included) proves nothing about where it binds.
 #[must_use]
 pub fn binds_loopback_only(address: &str) -> bool {
-    match address.parse::<std::net::SocketAddr>().map(|at| at.ip()) {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the GRANT reading, the one copy.
+    address
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|at| busbar_contract::net::ip_is_loopback(at.ip()))
 }
 
 /// The root listeners' accepted plaintext, as resolved from the configuration.

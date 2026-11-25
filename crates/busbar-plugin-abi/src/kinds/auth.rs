@@ -100,6 +100,18 @@ crate::kind! {
             /// for this one far-end attempt only, never caches or shares it (the style is STYLE_PER_REQUEST), wipes
             /// it with the attempt, and a failover attempt re-seeds from its own `outbound`.
             CHAIN_SEED = 0x010E;
+            /// INTERFACE-MOVE row 26, the `open` answer only: AUTHORIZATION_ENDPOINT (TEXT,
+            /// 1..=AUTHORIZATION_ENDPOINT_MAX bytes), the instance's browser-redirect authorization endpoint, which
+            /// the plugin found at open (an identity provider discovery document). Written by `Open::settled`, LAST, after
+            /// INSTANCE and any CONFIG / CORE_CFG*, at most one, and only when no D_ENDPOINT_PATH position of purpose
+            /// BROWSER_REDIRECT holds an operator value. Core reads it once, at open: an absolute `https` URL
+            /// (`http` only on a loopback host: IP loopback or `localhost`) with no user info. It pins the URL's
+            /// ORIGIN for the generation as the one origin a browser login of this instance may be sent to, and
+            /// grants nothing else: no fetch reach, no private reach, never an operator-named host, never written
+            /// back. Nothing re-states it at refresh; a reload opens again and pins again. A statement beside an
+            /// operator value at a browser-redirect position, or one core cannot read as above, refuses the open;
+            /// a second one, one that is not the answer's last record, or one in any other answer is a FAULT.
+            AUTHORIZATION_ENDPOINT = 0x010F;
             /// verify answer instead of a verdict: "look up the core-issued credential with this id" (text).
             /// Core looks it up under this plugin's D_ISSUED_KIND and calls the same method again with
             /// AuthReq.issued set (sync verify) or Q_ISSUED added (verify_io). At most once per request.
@@ -149,7 +161,8 @@ crate::kind! {
             L_NONCE = 0x012A;
             /// outbound inputs: O_METHOD, O_URL, PAIR* headers, O_BODY_SHA256 (32 bytes, if FB_NEEDS_BODY_HASH),
             /// O_CALLER_CRED* (pair shape: the inbound credential header name and raw value core verified for
-            /// this request; present only if FB_PASSTHROUGH and the route enables passthrough), O_SCOPE (text,
+            /// this request; present only to an instance whose image states FB_PASSTHROUGH and only when core
+            /// lends this request's own credential to the binding), O_SCOPE (text,
             /// space-separated: the per-call down-scope the plane stated as UP_SCOPE; round 22: sent only to a
             /// binding whose style declared STYLE_SCOPE, e.g. RFC 8693 exchange), O_CALLER_GRANT (the stored
             /// grant blob of the verified caller for this upstream; round 22: only to a binding whose style
@@ -235,6 +248,8 @@ crate::kind! {
             LOGIN_COMPLETE: u32 = 2;
             LOGIN_CREDENTIAL: u32 = 3;
             REQ_ISSUED_LOOKED_UP: u32 = 1;
+        /// INTERFACE-MOVE row 26: the longest AUTHORIZATION_ENDPOINT text, in bytes (the ENDPOINT dest bound).
+            AUTHORIZATION_ENDPOINT_MAX: u32 = 2048;
         /// refusal codes
         /// (these go to core only; core maps them to generic codes before anything is rendered, §12.15)
             NOT_MINE: u32 = 0x100;
@@ -258,6 +273,8 @@ crate::kind! {
             FB_NEEDS_BODY: u64 = 1;
             FB_NEEDS_BODY_HASH: u64 = 2;
             FB_OPERATOR: u64 = 4;
+        /// FB_PASSTHROUGH: a capability of the style, not a mode: its `outbound` can write a credential core lends it
+        /// (the verified caller's own, O_CALLER_CRED). Core lends one only to an instance whose image states it.
             FB_PASSTHROUGH: u64 = 8;
         /// Round 22, D_STYLE_FLAGS: STYLE_SCOPE = the style reads O_SCOPE (core sends it and keys CredKey.scope);
         /// STYLE_CALLER = the style presents the verified caller's own grant (core resolves the mode to caller).
