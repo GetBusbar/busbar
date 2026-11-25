@@ -49,9 +49,10 @@ use foldhash::HashMap;
 
 use super::budget::{SessionWindow, UnprovenBudget};
 use super::liveness::Liveness;
+use super::target::EgressTargets;
 use super::{
     DatagramAudit, HostCertificate, Keying, Path, PathId, PathRefusal, PathSecurity, Paths,
-    PeerDigest, SecureRole, SecureStep, TargetJudge, MAX_PATHS, MAX_TARGETED_PATHS,
+    PeerDigest, SecureRole, SecureStep, MAX_PATHS, MAX_TARGETED_PATHS,
 };
 
 /// The most media lines, and the most channels, one session records.
@@ -87,7 +88,7 @@ pub struct Deps {
     /// The plane route whose session opened this one (its egress class, its audit rows).
     pub route: u32,
     /// The egress judge of every PATH_TARGET.
-    pub targets: Arc<dyn TargetJudge>,
+    pub targets: Arc<EgressTargets>,
     /// The host certificate datagram security presents.
     pub cert: Arc<dyn HostCertificate>,
     /// The audit rows the session writes.
@@ -233,7 +234,7 @@ impl Live for PortedSession {
 pub(crate) struct Rules {
     pub(crate) opener: Arc<dyn Opener>,
     pub(crate) route: u32,
-    pub(crate) targets: Arc<dyn TargetJudge>,
+    pub(crate) targets: Arc<EgressTargets>,
     pub(crate) cert: Arc<dyn HostCertificate>,
     pub(crate) audit: Arc<DatagramAudit>,
     pub(crate) accept_proven: fn(&Path, Instant) -> Result<(), PathRefusal>,
