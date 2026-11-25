@@ -657,6 +657,15 @@ fn caller_grant_refusal(
     )
 }
 
+/// KC2 tail (designer 2A-sec 15:44 K5, 19:43): what a refused mint or PATCH row states of the caller-credential
+/// grant it asked for: the grant's word only (`{"asked": ["allow_caller_credential"]}`), never a set name; `None`
+/// when the body asked none. (Red stub: states nothing.)
+#[cfg_attr(not(test), allow(dead_code))]
+fn refused_grant_asked(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Option<Value> {
+    let _ = plane;
+    None
+}
+
 /// The running configuration's Caller-source member sets, every seat alike: the names a key's
 /// `allow_caller_credential` may state (BYOK K4).
 fn live_caller_sets(app: &busbar_kernel::state::App) -> Vec<&str> {
