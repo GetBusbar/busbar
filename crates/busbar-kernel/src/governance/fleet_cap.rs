@@ -649,7 +649,7 @@ impl GovState {
             // figures the merge lowered. No await inside: the guards drop at the section's end.
             let (current, base, granted, floored, generation) = {
                 let cells = self.budget.read(bucket_id);
-                // A spend that cannot be derived is refused at admission; there is nothing to claim.
+                // A spend that cannot be derived is refused at admission: nothing to claim.
                 let Some(current) =
                     figures_with(&caps, unit, &extras, cells.get(bucket_id), window, cost)
                 else {
@@ -966,12 +966,13 @@ impl GovState {
         }
     }
 
-    /// M10 COLD PATH (dark until the switch): admission's half with NO store call. Open, in
-    /// memory, this node's lease on every capped bucket on `key`'s chain for the window `now`
-    /// falls in (a lease of another window or of changed caps restarts as [`Lease::reopened`]
-    /// says; unspent credit it drops is owed back on the tick, FC-r6). A lease opens holding
-    /// nothing: admission ([`FleetCaps::check`]) spends only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding
-    /// no grant refuses rather than overshoots.
+    /// M10 COLD PATH (live since the switch; `RequestAllocation::prepare_fleet_caps` calls it):
+    /// admission's half with NO store call. Open, in memory, this node's lease on every capped
+    /// bucket on `key`'s chain for the window `now` falls in (a lease of another window or of
+    /// changed caps restarts as [`Lease::reopened`] says; unspent credit it drops is owed back on
+    /// the tick, FC-r6). A lease opens holding nothing: admission ([`FleetCaps::check`]) spends
+    /// only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding no
+    /// grant refuses rather than overshoots.
     pub fn open_fleet_leases(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1024,7 +1025,7 @@ impl GovState {
         }
     }
 
-    /// M10 COLD PATH (dark until the switch): THE TICK'S FLEET GRANT RENEWAL. From this node's
+    /// M10 COLD PATH (live since the switch): THE TICK'S FLEET GRANT RENEWAL. From this node's
     /// in-memory spend on each lease it holds for the current window, ask the fleet ledger for what
     /// one more admission charging `fee` needs plus as much again as the node has used (renewing
     /// AHEAD, so admission finds credit already held and makes no store call), and commit every
