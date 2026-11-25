@@ -34,7 +34,6 @@ const UNPRICED: &str = "fleet2-unpriced-lane";
 
 fn limit(metric: LimitMetric, amount: u64) -> LimitCfg {
     LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,

@@ -175,7 +175,6 @@ async fn priced() -> Arc<CostBasis> {
 
 fn limit(metric: LimitMetric, amount: u64, per: LimitWindow) -> LimitCfg {
     LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,
