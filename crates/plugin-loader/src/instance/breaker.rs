@@ -802,6 +802,11 @@ impl SlotTable {
         let until = self.open_until[at].load(Ordering::Acquire);
         (until != 0).then(|| until.saturating_sub(now))
     }
+
+    /// RED STUB (K2): no stopped instance is ever reported yet.
+    pub fn kind_stopped(&self, _kind: KindCode) -> bool {
+        false
+    }
 }
 
 /// A reopen named a kind word no kind answers to.
