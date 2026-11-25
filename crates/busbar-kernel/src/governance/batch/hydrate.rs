@@ -784,8 +784,8 @@ struct Seen {
     tick: u64,
     at_secs: u64,
     /// The cell instance the others went into (its live-admissions handle): a cell made again
-    /// since (a sweep, a group reclaim) is another instance and holds none of them. Dangling when
-    /// no cell was installed.
+    /// since (a sweep, a group reclaim) is another instance and holds none of them.
+    /// `Weak::new()` when no cell was installed (FX-FLEET2: then no cell is "made again").
     cell: std::sync::Weak<LiveAdmissions>,
 }
 
@@ -1322,6 +1322,7 @@ impl GovState {
             }
             self.observed_as_today(&bucket_id, window).await?;
             let mut cell = durable_cell(&bucket_id, plain, dated, window)?;
+            let installed = cell.requests != 0 || !cell.lanes.is_empty();
             reads.buckets.insert(
                 bucket_id.clone(),
                 Tracked {
@@ -1331,11 +1332,17 @@ impl GovState {
                         others: segments(&cell, false)?,
                         tick: 0,
                         at_secs: now,
-                        cell: Arc::downgrade(&cell.live),
+                        // FX-FLEET2: no instance when none is installed, so the cell admission
+                        // makes first is never read as one made again.
+                        cell: if installed {
+                            Arc::downgrade(&cell.live)
+                        } else {
+                            std::sync::Weak::new()
+                        },
                     }),
                 },
             );
-            if cell.requests == 0 && cell.lanes.is_empty() {
+            if !installed {
                 continue;
             }
             cell.last_touch = now;
@@ -1495,7 +1502,8 @@ impl GovState {
     /// node's committed rows too, as hydrate installs them). `Ok(None)`: the cell is on a later
     /// window than `window`. `Ok(Some((changed, cell)))` otherwise, `cell` the instance now
     /// holding the others (dangling: none). All or nothing. A cell made again since `from` (another
-    /// instance) holds none of it and takes the whole of `to`. This node's own correction totals
+    /// instance) holds none of it and takes the whole of `to`, and this node's own committed rows
+    /// of the window it lacks (FX-FLEET2, as hydrate seeds a cell). This node's own correction totals
     /// `own` (in `total` too) are shifted in by [`shift_own_corrections`], the one shift they have.
     fn merge_others(
         &self,
@@ -1511,6 +1519,17 @@ impl GovState {
         let mut cells = self.budget.write(bucket);
         if cells.get(bucket).is_none() {
             if total.is_empty() {
+                if self.fleet.enabled() {
+                    // FX-FLEET2: the store holds nothing for the window and no cell is installed.
+                    // A live lease last measured the others as merged (`from`); they are gone, so
+                    // its base moves by their fall, and it measures "no cell" from here on.
+                    let before = measured(
+                        BudgetCell::fresh(window),
+                        from.map_or(&none, |(from, _)| from),
+                    )?;
+                    self.fleet
+                        .others_merged(bucket, window, Some(&before), None);
+                }
                 return Ok(Some((false, std::sync::Weak::new())));
             }
             let mut cell = BudgetCell::fresh(window);
@@ -1537,7 +1556,7 @@ impl GovState {
                 }
                 let before = measured(BudgetCell::fresh(window), &own_rows)?;
                 self.fleet
-                    .others_merged(bucket, window, Some(&before), &cell);
+                    .others_merged(bucket, window, Some(&before), Some(&cell));
             }
             crate::governance::sharded::put(&mut cells, bucket, cell);
             held.keep();
@@ -1567,15 +1586,47 @@ impl GovState {
         // The others a live lease last measured this bucket-window's cell as holding: `from` as
         // last merged (this window's), whether or not this cell instance still holds it.
         let measured_others = from.map(|(from, _)| from);
+        // FX-FLEET2: a cell MADE AGAIN in this window (a group deleted, its clean cell reclaimed,
+        // and re-created) holds none of this node's own committed rows of the window either: it
+        // is another instance than the installed one `from` went into, or than the one this
+        // node's live fleet lease measures ([`FleetCaps::lost_cell`]: a cell made and lost
+        // between two reads). It is seeded with them, as boot hydrate and the no-cell branch seed
+        // a cell from the store: the rows this node committed (the total less the others, less
+        // its own corrections, which the one shift below brings) less the own counts the cell
+        // already holds (its counts less the own corrections it holds), per segment where that is
+        // above zero. A live fleet lease refuses on a lost cell until this read, so the remade
+        // cell holds no admission of the lease and the seed is exact; without a lease, what the
+        // remade cell admitted and has not yet committed is seeded short by at most that (the soft
+        // budget's own staleness). Counts and flushed watermarks move together: committed rows
+        // are never this node's debt.
+        let installed_elsewhere = from.is_some_and(|(_, instance)| {
+            !std::sync::Weak::ptr_eq(instance, &std::sync::Weak::new())
+                && !std::ptr::eq(instance.as_ptr(), Arc::as_ptr(&live.live))
+        });
+        let remade = installed_elsewhere || self.fleet.lost_cell(bucket, window, live);
+        let seed = if remade {
+            let rows = difference(to, total)?;
+            let committed = difference(own, &rows)?;
+            let holds_own = difference(&own_held(&cell), &segments(&cell, false)?)?;
+            let mut seed = difference(&holds_own, &committed)?;
+            seed.retain(|_, by| *by > 0);
+            seed
+        } else {
+            BTreeMap::new()
+        };
         let from = match from {
             Some((from, _)) if kept => from,
             _ => &none,
         };
         let change = difference(from, to)?;
-        // The others' raises, then this node's own corrections, then the others' falls: a segment
-        // whose others fall while its own corrections rise (or the reverse) never passes through
-        // a count below zero on its way to a total that is not.
+        // The others' raises (and the remade cell's own committed rows), then this node's own
+        // corrections, then the others' falls: a segment whose others fall while its own
+        // corrections rise (or the reverse) never passes through a count below zero on its way
+        // to a total that is not.
         for (segment, by) in change.iter().filter(|(_, by)| **by > 0) {
+            shift(&mut cell, segment, *by)?;
+        }
+        for (segment, by) in &seed {
             shift(&mut cell, segment, *by)?;
         }
         let before = own_held(&cell);
@@ -1586,10 +1637,14 @@ impl GovState {
         if segments(&cell, false)?.values().any(|count| *count < 0) {
             return Err(negative());
         }
-        let changed =
-            !change.is_empty() || before != held.totals || cell.window_start != live.window_start;
-        // SW-FLEET CHANGE 4: a merge that changed nothing moves no lease (and clones no cell).
-        if changed && self.fleet.enabled() {
+        let changed = !change.is_empty()
+            || !seed.is_empty()
+            || before != held.totals
+            || cell.window_start != live.window_start;
+        // SW-FLEET CHANGE 4: a merge that changed nothing moves no lease (and clones no cell). A
+        // remade cell always tells the lease (FX-FLEET2): it measures the cell from here on, and
+        // the others it last measured may have fallen to nothing.
+        if (changed || remade) && self.fleet.enabled() {
             // This node's own corrections are its consumption, never the others' (as in the
             // no-cell branch): the lease is shown the cell before the merge with their change
             // already in it, so only the others' change moves its base.
@@ -1611,8 +1666,11 @@ impl GovState {
                     shown = measured(shown, others)?;
                 }
             }
+            // FX-FLEET2: this node's own committed rows seeded into a remade cell are its
+            // consumption, never the others': shown in the cell before, they never move its base.
+            shown = measured(shown, &seed)?;
             self.fleet
-                .others_merged(bucket, window, Some(&shown), &cell);
+                .others_merged(bucket, window, Some(&shown), Some(&cell));
         }
         let instance = Arc::downgrade(&live.live);
         *live = cell;
