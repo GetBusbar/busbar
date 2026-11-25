@@ -61,6 +61,17 @@ Per-lane fields:
 
 `/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), `dead` (a permanently dead lane, cleared by a restart) and `dead_reason` (`"upstream hard-down"` for a served lane). Check the operator diagnostics to determine whether to fix the provider credential or fund the account. The next successful probe recovers the lane.
 
+`/stats` also carries `plugins`: one record per plugin instance whose breaker has moved since the instance opened, beside the lanes. A caller holding a key sees an empty list (plugin instances are the deployment's topology); a caller with no key sees every one.
+
+| Field | Meaning |
+|---|---|
+| `kind`, `instance` | The plugin kind and the configured instance name. |
+| `state` | `closed`, `probing` (one call may enter as the recovery probe), `open` (calls are refused until it recovers by itself) or `stopped` (integrity evidence; only a restart or a reload that opens the instance again clears it). |
+| `since` | Unix second of the last state change. |
+| `cooldown_until` | Unix second the cooldown ends (0 when none is armed). |
+| `ok`, `err` | Recoveries and faults the instance's breaker counted (a healthy call records nothing). |
+| `last_reason` | Why it last opened or stopped: `fault`, `hung` or `integrity` (empty when it never did). |
+
 ## /metrics
 
 ```
@@ -239,6 +250,8 @@ operator-chosen and not listed.
 | `busbar_plane_judge_rate_limited_total` | counter | none | none | Plane JUDGE lookups refused because a plane instance was past its lookup rate |
 | `busbar_plane_request_duration_seconds` | histogram | `plane`, `ingress_protocol`, `pool` | seconds | End-to-end mounted-plane request duration in seconds, by plane |
 | `busbar_plane_requests_total` | counter | `plane`, `ingress_protocol`, `pool`, `outcome` | none | Total mounted-plane requests, by plane, ingress protocol, pool, and outcome |
+| `busbar_plugin_breaker_state` | gauge | `kind`, `instance` | count | Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time) |
+| `busbar_plugin_breaker_trips_total` | counter | `kind`, `instance` | none | Plugin instance breaker trips (closed to open), by kind and instance (scrape-time) |
 | `busbar_plugin_inspect_cap_refusals_total` | counter | none | none | Plugin inspections refused because the process opened its cap of distinct images for inspection |
 | `busbar_plugin_inspect_slot_held_seconds` | gauge | none | seconds | How long the one plugin inspection slot has been held, in seconds (0 when free) |
 | `busbar_plugin_label_refused_total` | counter | none | none | Plugin-reported metric labels the host refused |

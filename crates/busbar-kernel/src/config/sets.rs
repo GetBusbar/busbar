@@ -114,13 +114,13 @@ pub fn default_trip_mode() -> BreakerTripMode {
     BreakerTripMode::ErrorRate
 }
 
-pub const DEFAULT_BREAKER_WINDOW_SECS: u64 = 30;
+pub const DEFAULT_BREAKER_WINDOW_SECS: u64 = busbar_kernel_breaker::cfg::DEFAULT_WINDOW_SECS;
 
-pub const DEFAULT_BREAKER_THRESHOLD: f64 = 0.5;
+pub const DEFAULT_BREAKER_THRESHOLD: f64 = busbar_kernel_breaker::cfg::DEFAULT_THRESHOLD;
 
-pub const DEFAULT_BREAKER_MIN_REQUESTS: usize = 5;
+pub const DEFAULT_BREAKER_MIN_REQUESTS: usize = busbar_kernel_breaker::cfg::DEFAULT_MIN_REQUESTS;
 
-pub const DEFAULT_BREAKER_CONSECUTIVE_N: u32 = 3;
+pub const DEFAULT_BREAKER_CONSECUTIVE_N: u32 = busbar_kernel_breaker::cfg::DEFAULT_CONSECUTIVE_N;
 
 pub fn default_window_secs() -> u64 {
     DEFAULT_BREAKER_WINDOW_SECS
@@ -163,9 +163,11 @@ impl Default for BreakerCfg {
     }
 }
 
-pub const DEFAULT_BREAKER_BASE_COOLDOWN_SECS: u64 = 15;
+pub const DEFAULT_BREAKER_BASE_COOLDOWN_SECS: u64 =
+    busbar_kernel_breaker::cfg::DEFAULT_BASE_COOLDOWN_SECS;
 
-pub const DEFAULT_BREAKER_MAX_COOLDOWN_SECS: u64 = 120;
+pub const DEFAULT_BREAKER_MAX_COOLDOWN_SECS: u64 =
+    busbar_kernel_breaker::cfg::DEFAULT_MAX_COOLDOWN_SECS;
 
 pub fn default_cooldown() -> u64 {
     DEFAULT_BREAKER_BASE_COOLDOWN_SECS
@@ -173,6 +175,175 @@ pub fn default_cooldown() -> u64 {
 
 pub fn default_max_cooldown() -> u64 {
     DEFAULT_BREAKER_MAX_COOLDOWN_SECS
+}
+
+/// One plugin instance's `plugins.breakers.<instance>` block: a PARTIAL overlay on the instance's
+/// kind default ([`busbar_kernel_breaker::cfg::plugin_cell_cfg`]). Every key is optional, and a key
+/// the block omits is the KIND's default, never the upstream member set's. It takes only the keys a
+/// plugin cell reads: the two cooldowns and the trip count. A plugin's healthy call records nothing,
+/// so its cell always trips on a streak (no `trip.mode`, `window_secs`, `threshold` or
+/// `min_requests`); any other key fails the parse, naming it.
+#[cfg_attr(
+    feature = "openapi-schema",
+    derive(schemars::JsonSchema, serde::Serialize)
+)]
+#[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBreakerCfg {
+    /// The cooldown a trip arms, in seconds (>= 1). Default: 2 for an auth or store instance, 15
+    /// for every other kind.
+    #[serde(default)]
+    pub base_cooldown_secs: Option<u64>,
+    /// The ceiling each failed recovery probe's doubling stops at, in seconds (>= the base).
+    /// Default 120.
+    #[serde(default)]
+    pub max_cooldown_secs: Option<u64>,
+    /// The trip rule: always consecutive faults.
+    #[serde(default)]
+    pub trip: Option<PluginBreakerTripCfg>,
+}
+
+/// The `trip:` of a [`PluginBreakerCfg`]: the count of faults in a row that opens the cell.
+#[cfg_attr(
+    feature = "openapi-schema",
+    derive(schemars::JsonSchema, serde::Serialize)
+)]
+#[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBreakerTripCfg {
+    /// Faults in a row that open the cell (>= 1). Default 3.
+    #[serde(default)]
+    pub consecutive_n: Option<u32>,
+}
+
+/// A plugin instance's cell configuration: its `plugins.breakers.<instance>` block merged over its
+/// kind's default ([`busbar_kernel_breaker::cfg::plugin_cell_cfg`]), field by field. With no block,
+/// or an empty one, it is exactly the kind's default. Judged by
+/// `config_validate::check_plugin_breakers` on this merged value, so an omitted key is judged at
+/// its kind default too.
+#[must_use]
+pub fn plugin_breaker_cfg(
+    kind: busbar_contract::plugin::Kind,
+    block: Option<&PluginBreakerCfg>,
+) -> busbar_kernel_breaker::cfg::BreakerCfg {
+    let mut cfg = busbar_kernel_breaker::cfg::plugin_cell_cfg(kind);
+    let Some(block) = block else {
+        return cfg;
+    };
+    if let Some(base) = block.base_cooldown_secs {
+        cfg.base_cooldown_secs = base;
+    }
+    if let Some(max) = block.max_cooldown_secs {
+        cfg.max_cooldown_secs = max;
+    }
+    if let Some(n) = block.trip.as_ref().and_then(|trip| trip.consecutive_n) {
+        cfg.trip.consecutive_n = n;
+    }
+    cfg
+}
+
+/// Every plugin instance's breaker cell configuration, resolved ONCE where a configuration is
+/// resolved (boot, every apply, `--validate`) and carried on the generation
+/// ([`super::RootCfg::plugin_breakers`]). An instance's cell is built from [`Self::cell_cfg`] when
+/// the instance is built; nothing re-reads the written block after resolve.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PluginBreakers {
+    /// The merged configuration of each instance a `plugins.breakers` block names, by (kind,
+    /// instance name). Each named instance is a configured one (an unknown name is refused).
+    written: std::collections::BTreeMap<
+        (busbar_contract::plugin::Kind, String),
+        busbar_kernel_breaker::cfg::BreakerCfg,
+    >,
+    /// Each resolved block as the operator wrote it, under the same key: what the effective
+    /// read-back shows beside the merged value (`config::readback`).
+    blocks: std::collections::BTreeMap<(busbar_contract::plugin::Kind, String), PluginBreakerCfg>,
+    /// Every `plugins.breakers` block as the operator wrote it, by instance name, placed or not: what
+    /// the composition root's one enumerator of configured plugin instances judges and resolves
+    /// (`config::judge_plugin_breakers`, N3 point 3). The resolve step places only the instances a
+    /// config section names; a transport (no section) is placed by that enumerator alone.
+    as_written: std::collections::BTreeMap<String, PluginBreakerCfg>,
+}
+
+impl PluginBreakers {
+    /// Every `plugins.breakers` block as written, by instance name, whether the resolve step placed
+    /// its instance or not: what the root's one enumerator judges.
+    #[must_use]
+    pub fn as_written(&self) -> &std::collections::BTreeMap<String, PluginBreakerCfg> {
+        &self.as_written
+    }
+
+    /// This resolution, carrying `blocks` as the blocks written.
+    #[must_use]
+    pub(crate) fn with_as_written(
+        mut self,
+        blocks: std::collections::BTreeMap<String, PluginBreakerCfg>,
+    ) -> Self {
+        self.as_written = blocks;
+        self
+    }
+
+    /// Resolve every written block of `breakers` whose instance `instances` names, merged over its
+    /// kind's default. A block naming no configured instance is refused by
+    /// `config_validate::check_plugin_breakers` before a generation is built; it is not carried.
+    #[must_use]
+    pub fn resolve(
+        breakers: &std::collections::BTreeMap<String, PluginBreakerCfg>,
+        instances: &std::collections::BTreeMap<&str, busbar_contract::plugin::Kind>,
+    ) -> Self {
+        let blocks: std::collections::BTreeMap<_, _> = breakers
+            .iter()
+            .filter_map(|(instance, block)| {
+                let kind = *instances.get(instance.as_str())?;
+                Some(((kind, instance.clone()), block.clone()))
+            })
+            .collect();
+        let written = blocks
+            .iter()
+            .map(|((kind, instance), block)| {
+                (
+                    (*kind, instance.clone()),
+                    plugin_breaker_cfg(*kind, Some(block)),
+                )
+            })
+            .collect();
+        Self {
+            written,
+            blocks,
+            as_written: breakers.clone(),
+        }
+    }
+
+    /// Every resolved block: its kind, its instance name, the block as written and the cell
+    /// configuration it resolved to, in (kind, name) order. Read by the effective read-back only.
+    pub fn resolved(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            busbar_contract::plugin::Kind,
+            &str,
+            &PluginBreakerCfg,
+            &busbar_kernel_breaker::cfg::BreakerCfg,
+        ),
+    > + '_ {
+        self.written.iter().filter_map(|((kind, instance), cfg)| {
+            let block = self.blocks.get(&(*kind, instance.clone()))?;
+            Some((*kind, instance.as_str(), block, cfg))
+        })
+    }
+
+    /// The cell configuration of instance `instance` of `kind`: its resolved block, else the kind's
+    /// default (an instance no block names, including one a plugin names itself).
+    #[must_use]
+    pub fn cell_cfg(
+        &self,
+        kind: busbar_contract::plugin::Kind,
+        instance: &str,
+    ) -> busbar_kernel_breaker::cfg::BreakerCfg {
+        self.written
+            .get(&(kind, instance.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| busbar_kernel_breaker::cfg::plugin_cell_cfg(kind))
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
