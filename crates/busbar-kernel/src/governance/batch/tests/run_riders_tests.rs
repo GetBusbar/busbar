@@ -637,13 +637,8 @@ async fn a_final_past_a_cap_is_posted_in_full_and_the_next_create_is_refused() {
     ride(&mut book, &mut money);
     let outcome = money.tick(ids(&[])).await;
     assert_eq!(outcome.end, TickEnd::Applied);
-    let key_of = |member: &str| (member == MEMBER).then(|| Arc::clone(&creator));
-    let spend = GovSpend {
-        gov: &gov,
-        cost: &cost,
-        key_of: &key_of,
-        now: NOW,
-    };
+    // IX-J REVIEW 15:53 CHANGE 2: the view takes the run tail's own cells (no key, no `now`).
+    let spend = GovSpend { gov: &gov };
     // IX-J REVIEW 15:53 BLOCKER (double bill): the admission view is raised with NO tail and NO
     // metering row. Under a held seam capture (production builds tails), telling the committed
     // final to the view builds nothing: the spend is already in the store, once, in the same
