@@ -30,9 +30,9 @@ pub(crate) const STALL_LIMIT: Duration = Duration::from_secs(2);
 /// Read at each judgement: a live interval change applies at once.
 #[must_use]
 pub(crate) fn stall_limit() -> Duration {
-    busbar_kernel::governance::batch::final_flush::commit::stall_limit(Duration::from_millis(
-        busbar_kernel::limits::usage_flush_interval_ms(),
-    ))
+    busbar_kernel::governance::batch::final_flush::commit::stall_limit(
+        busbar_kernel::config::limits::flush_interval(),
+    )
 }
 
 /// Refusals of one (listener, reason) on one core since the last pull.
