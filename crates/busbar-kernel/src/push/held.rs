@@ -252,8 +252,8 @@ enum Ended {
     Failed,
     Refused,
     Expired,
-    /// A stored row that does not open (its MAC fails: rewritten in the store, or sealed by another secret):
-    /// never loaded, never delivered.
+    /// A stored row that does not open (its MAC fails: rewritten in the store, or sealed by another secret; or
+    /// another build's version): never loaded, never delivered.
     Unopened,
 }
 
@@ -854,14 +854,57 @@ fn encode_row(
     Some(Secret::new(out))
 }
 
-/// A stored row, opened with `master` for (`label`, `reference`): `None` when it does not parse or its MAC
-/// (over the whole row) fails. Nothing of it is used before the MAC is verified.
+/// What a stored row's clear prefix states before (and without) it is opened (designer 2A L2'): its version
+/// against this build's, and the expiry it states (`version ‖ expires_at`, the same two fields in every
+/// version). Read to judge a row that does not open, and for nothing else.
+#[derive(Clone, Copy)]
+enum Stated {
+    /// A later build's row: never opened, never deleted by this build.
+    Later,
+    /// This build's version or an earlier one, stating this expiry (UNIX ms).
+    Expires(u64),
+    /// Too short to state a version and an expiry.
+    Unparsed,
+}
+
+fn stated(raw: &[u8]) -> Stated {
+    let Some((&version, rest)) = raw.split_first() else {
+        return Stated::Unparsed;
+    };
+    if version > ROW_VERSION {
+        return Stated::Later;
+    }
+    rest.get(..8)
+        .and_then(|at| <[u8; 8]>::try_from(at).ok())
+        .map_or(Stated::Unparsed, |at| {
+            Stated::Expires(u64::from_be_bytes(at))
+        })
+}
+
+impl Stated {
+    /// Whether a row that did not open here can be live for NO node (designer 2A L2' b): its prefix does not
+    /// parse, or its stated expiry has passed or lies more than [`TTL_MAX_S`] ahead of `now` (no SET states
+    /// one). A later build's row is never judged dead (L2' a); any other row may be another node's (another
+    /// signing secret, an earlier build) and is kept until its stated expiry, at most [`TTL_MAX_S`].
+    fn dead(self, now: u64) -> bool {
+        match self {
+            Self::Later => false,
+            Self::Unparsed => true,
+            Self::Expires(at) => at <= now || at > now.saturating_add(TTL_MAX_S * 1000),
+        }
+    }
+}
+
+/// A stored row, opened with `master` for (`label`, `reference`): `None` when it is not this build's version,
+/// does not parse or its MAC (over the whole row) fails. Nothing of it is used before the MAC is verified.
 fn decode_row(master: &SecureVec, label: &str, reference: [u8; 16], raw: &[u8]) -> Option<Target> {
-    let (&version, mut rest) = raw.split_first()?;
-    if version != ROW_VERSION {
+    let Stated::Expires(expires_at) = stated(raw) else {
+        return None;
+    };
+    if raw.first() != Some(&ROW_VERSION) {
         return None;
     }
-    let expires_at = u64::from_be_bytes(super::take(&mut rest, 8)?.try_into().ok()?);
+    let mut rest = raw.get(9..)?;
     let task = take_text(&mut rest)?;
     let subject = take_text(&mut rest)?;
     let key_id = take_text(&mut rest)?;
@@ -1263,7 +1306,8 @@ impl StorePushQueue {
     }
 
     /// The cold path: (re)load `who`'s held targets from the store, keeping the ones this node holds (their rate
-    /// windows and waiting bodies) and dropping expired rows. Answers how many live targets are held.
+    /// windows and waiting bodies) and dropping expired rows. A row that does not open is never loaded; it is
+    /// deleted only when it can be live for no node (designer 2A L2'). Answers how many live targets are held.
     ///
     /// # Errors
     /// The store could not be read.
@@ -1279,7 +1323,11 @@ impl StorePushQueue {
         let held = table.by_ref.load_full();
         let mut next = HashMap::new();
         let mut expired = Vec::new();
-        let mut unopened = Vec::new();
+        // Rows that did not open: live for no node (deleted), possibly live for another (kept, store order),
+        // and a later build's (kept, counted).
+        let mut dead = Vec::new();
+        let mut kept = Vec::new();
+        let mut later = 0usize;
         let mut cursor = None;
         loop {
             let page = records
@@ -1298,24 +1346,29 @@ impl StorePushQueue {
                     }
                     continue;
                 }
-                let opened = {
+                let (prefix, opened) = {
                     let seal = crate::seal::lend();
-                    decode_row(master, &label, reference, raw.expose(&seal))
+                    let bytes = raw.expose(&seal);
+                    (stated(bytes), decode_row(master, &label, reference, bytes))
                 };
                 match opened {
                     Some(target) if target.live(now) => {
                         next.insert(reference, Arc::new(target));
                     }
                     Some(_) => expired.push(key),
-                    // Designer 2A B1 and L2 (ruled): a row that does not open (its MAC over the whole row fails:
+                    // Designer 2A B1, L2' (binding): a row that does not open (its MAC over the whole row fails:
                     // rewritten in the store, or sealed under another signing secret; or its version is not this
-                    // build's) is refused: counted and reported (rate-limited, with its count), never loaded,
-                    // never delivered, and then deleted on the exact bytes read (a row rewritten since is kept
-                    // for the next refresh to judge). Kept, such rows would be bounded nowhere and re-verified
-                    // by every refresh; deleting one gives a writer of the store nothing he lacks.
+                    // build's) is refused: counted and reported, never loaded, never delivered. Another node may
+                    // open it (rotation in progress, a rolling upgrade), so it is deleted, on the exact bytes
+                    // read, only when it can be live for no node ([`Stated::dead`]); else kept until then. A
+                    // later build's row is never deleted.
                     None => {
                         table.ended(Ended::Unopened, now);
-                        unopened.push((key, raw));
+                        match prefix {
+                            Stated::Later => later += 1,
+                            prefix if prefix.dead(now) => dead.push((key, raw)),
+                            _ => kept.push((key, raw)),
+                        }
                     }
                 }
             }
@@ -1338,8 +1391,15 @@ impl StorePushQueue {
                 tracing::warn!(instance = %who.name, ?denied, "expired push targets were not removed");
             }
         }
-        // One conditional delete per row that did not open, each on the exact bytes it was judged on.
-        for (key, raw) in unopened {
+        // L2' c: no honest population keeps more than PER_INSTANCE unopened rows in one instance; past it the
+        // excess of the kept rows (the last in store order) is deleted. A later build's row is never deleted, but
+        // it is counted against the bound.
+        let excess = (later + kept.len())
+            .saturating_sub(PER_INSTANCE)
+            .min(kept.len());
+        dead.extend(kept.drain(kept.len() - excess..));
+        // One conditional delete per row judged dead, each on the exact bytes it was judged on.
+        for (key, raw) in dead {
             let predicates = vec![Predicate {
                 schema: TARGETS.into(),
                 key: key.clone(),
