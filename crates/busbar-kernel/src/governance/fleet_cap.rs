@@ -239,6 +239,16 @@ impl FleetCaps {
         self.enabled.load(Ordering::Acquire)
     }
 
+    /// Whether this node holds a fleet lease of `bucket` for `window` (FX-SWEEP: a group delete
+    /// keeps the cell such a lease measures). Lock order as admission's: the shard lock, then the leases.
+    pub(crate) fn holds_lease(&self, bucket: &str, window: u64) -> bool {
+        self.enabled()
+            && self
+                .leases()
+                .get(bucket)
+                .is_some_and(|lease| lease.window == window)
+    }
+
     fn leases(&self) -> std::sync::MutexGuard<'_, HashMap<String, Lease>> {
         self.leases.lock().unwrap_or_else(|p| p.into_inner())
     }
