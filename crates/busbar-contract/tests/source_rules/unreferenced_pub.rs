@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! NO PUB ITEM WITHOUT A PRODUCT CALLER (C17): a `pub` free item or inherent method, in the
-//! contract files listed here, whose name no production source (the crates and `dist`, test
+//! contract files listed here, whose name no production source (the crates; `dist` holds only test files, test
 //! paths and `#[cfg(test)]` items left out) mentions anywhere else is dead: only a test names it,
 //! or nobody does. Delete it with its tests. A name that is genuinely wanted without a core
 //! caller goes in `ALLOW` with the reason; the list only shrinks. The other contract files are not
@@ -17,7 +17,7 @@ use crate::walk;
 const SRC: &str = "crates/busbar-contract/src";
 
 /// Production source: the contract and every other core crate.
-const ROOTS: &[&str] = &["crates", "dist"];
+const ROOTS: &[&str] = &["crates"];
 
 /// The contract files whose dead items are gone (or tracked in `ALLOW`).
 const CHECKED: &[&str] = &[

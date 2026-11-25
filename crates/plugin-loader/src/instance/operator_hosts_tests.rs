@@ -427,7 +427,7 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
     let unwritten = |operator: &str, settled: &str| {
         let operator = json::parse_value(operator.as_bytes()).ok();
         let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
-        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
+        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[], &[])
     };
     // Unchanged; the same authority as a URL; moved to another position; or moved out of the declared positions.
     for settled in [
@@ -600,7 +600,7 @@ fn a_settled_bag_may_not_put_a_reference_at_a_fetch_position_the_operator_did_no
     let unwritten = |operator: &str, settled: &str| {
         let operator = json::parse_value(operator.as_bytes()).ok();
         let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
-        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
+        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[], &[])
     };
     assert_eq!(
         unwritten(
@@ -678,4 +678,65 @@ fn a_discovered_endpoint_reaches_a_private_address_only_at_an_authority_the_oper
         ],
     )
     .is_ok());
+}
+
+/// R1-CHECK-ENDPOINTS 3a against the shipped default: a plane's settled bag echoes core's `public_url` (the
+/// operator's own top-level setting, written by core at the plane's D_PUBLIC_URL_PATH) although the plane's own
+/// bag never wrote it. Echoed unchanged at that position it adds no host; anything else still refuses. In the
+/// row-17 form the settle check judges declared `fetch` positions: the three pointers these cases write are
+/// declared `fetch`, so each value is judged.
+fn introduced(operator: &str, settled: &str, core: &[(&str, &str)]) -> Option<String> {
+    let operator = busbar_contract::json::parse_value(operator.as_bytes())
+        .ok()
+        .unwrap();
+    let settled = busbar_contract::json::parse_value(settled.as_bytes())
+        .ok()
+        .unwrap();
+    let paths = fetch(&["/public_url", "/url", "/other"]);
+    settled_unwritten_host(Some(&operator), &settled, &paths, &[], core)
+}
+
+const CORE_URL: (&str, &str) = ("/public_url", "https://busbar.example");
+
+#[test]
+fn a_plane_echoing_core_public_url_at_its_declared_position_adds_no_host() {
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"plane/settings":{"keep":42},"public_url":"https://busbar.example"}"#,
+            &[CORE_URL],
+        ),
+        None,
+        "core's own public_url echoed at the plane's D_PUBLIC_URL_PATH is the operator's value"
+    );
+}
+
+#[test]
+fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"public_url":"https://busbar.example","url":"https://10.0.0.9:5432"}"#,
+            &[CORE_URL],
+        ),
+        Some("/url".to_owned()),
+    );
+    assert_eq!(
+        introduced(
+            r#"{}"#,
+            r#"{"public_url":"https://10.0.0.9:5432"}"#,
+            &[CORE_URL],
+        ),
+        Some("/public_url".to_owned()),
+        "a value at the public_url position that is not core's public_url is judged like any other"
+    );
+    assert_eq!(
+        introduced(
+            r#"{}"#,
+            r#"{"other":"https://busbar.example"}"#,
+            &[CORE_URL]
+        ),
+        Some("/other".to_owned()),
+        "core's public_url passes only at the position core writes it"
+    );
 }

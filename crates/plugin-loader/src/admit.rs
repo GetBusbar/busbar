@@ -19,14 +19,13 @@ use std::sync::{Mutex, OnceLock};
 use busbar_ffi::image::{Admitted as Header, ImageError};
 use busbar_ffi::{LinkedPlugin, Plugin};
 
+use busbar_artifact_metadata::release;
 use busbar_plugin_abi::host_side::driver::Image;
 #[cfg(unix)]
 use busbar_plugin_abi::host_side::driver::LoadedImage;
 use busbar_plugin_abi::stamp::{Stamp, STAMP_OUT_OF_PROCESS};
 use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{
-    contract_of, Additions, EngineVersion, Version, CORE_CONTRACT, ENGINE,
-};
+use busbar_plugin_abi::versions::{contract_of, Additions, EngineVersion, Version, CORE_CONTRACT};
 
 use crate::agree::{Agreed, Claim, Claims};
 use crate::refusal::{Refusal, RefusalCode};
@@ -379,7 +378,9 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
     }
     // The engine range is a statement a plugin author makes about a known bad engine; a stamp that
     // states none carries the whole range (the default is "any"), so this refuses only a stated range.
-    if !(stamp.engine_min <= ENGINE && ENGINE <= stamp.engine_max) {
+    // RC1-VERSION-STRINGS: this engine is compared as the release it reports (a pre-release of 1.6.0 is below
+    // 1.6.0), by the one engine-range comparison.
+    if !release::engine_in_range(stamp.engine_min, stamp.engine_max) {
         return refuse(
             RefusalCode::EngineRange,
             "engine",
@@ -388,7 +389,7 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
                 engine_text(stamp.engine_min),
                 engine_text(stamp.engine_max)
             ),
-            engine_text(ENGINE),
+            release::RELEASE.to_owned(),
         );
     }
     crypto_gate(

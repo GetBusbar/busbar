@@ -52,7 +52,7 @@ use busbar_ports::codec::plane::{
 };
 use busbar_ports::plane::{MemberSetAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
-use super::plane_judge::PlaneJudge;
+use super::plane_judge::{JudgeAllowance, PlaneJudge};
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
 use super::port_services::{MediaHeld, Services};
 use super::port_session::{Answer, Calls, Effects, SessionError, Task, UsageItem, Violation};
@@ -955,6 +955,11 @@ impl<'h> Resolver<'h> {
     pub fn with_books(mut self, books: &'h dyn super::port_serve::Books) -> Self {
         self.books = Some(books);
         self
+    }
+
+    /// The session's books ([`Self::with_books`]), the one place its AUDIT rows are written. `None`: none.
+    pub(super) fn books(&self) -> Option<&'h dyn super::port_serve::Books> {
+        self.books
     }
 
     /// One media row (`crate::media::unit`: opened or refused) on the session's books, and in the trace.
@@ -2439,6 +2444,8 @@ pub struct KernelIntents<R: PluginRecords> {
     /// The client-facing prefix of every ticket this instance mints: its own declared prefix, or core's assignment
     /// (empty: none). A mint never takes a prefix from the plane per call.
     ticket_prefix: Box<str>,
+    /// This instance's own JUDGE lookup allowance and audit window, made here at instance open (no lock).
+    judge_allowance: JudgeAllowance,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2596,6 +2603,7 @@ impl<R: PluginRecords> KernelIntents<R> {
         signals: Arc<dyn SessionSignals>,
         who: Namespace,
     ) -> Self {
+        let judge_allowance = JudgeAllowance::new(&who.name);
         Self {
             records,
             held: None,
@@ -2608,6 +2616,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             admin_routes: Box::default(),
             media_routes: Box::default(),
             ticket_prefix: Box::default(),
+            judge_allowance,
         }
     }
 
@@ -2908,7 +2917,17 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                 .judge
                 .clone()
                 .unwrap_or_else(PlaneJudge::unavailable);
-            judge.judge(dest, class, flags, who.deadline).await
+            judge
+                // The intent's one clock reading (`who.mono_ns`) is the allowance's time: none is read here.
+                .judge_as(
+                    &self.judge_allowance,
+                    who.mono_ns,
+                    dest,
+                    class,
+                    flags,
+                    who.deadline,
+                )
+                .await
         })
     }
 

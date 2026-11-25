@@ -1923,14 +1923,70 @@ fn record_group_version(installed: &Arc<busbar_kernel::state::App>, actor: &str,
     installed.record_version(actor, summary);
 }
 
-pub(crate) async fn get_audit(
+/// `GET /audit`: the presenting principal is the subject of a refused cursor's audit row.
+pub(crate) async fn get_audit_for(
+    principal: Option<axum::Extension<busbar_kernel::auth::AuthPrincipal>>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    get_audit_on(q, &busbar_kernel::audit::auditlog::AUDIT_LOG).await
+    let principal = principal.map_or_else(String::new, |p| p.0.actor_id().to_string());
+    audit_feed(&principal, headers, q).await
 }
 
+#[cfg(test)]
+pub(crate) async fn get_audit(
+    headers: axum::http::HeaderMap,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    audit_feed("", headers, q).await
+}
+
+async fn audit_feed(
+    principal: &str,
+    headers: axum::http::HeaderMap,
+    q: std::collections::HashMap<String, String>,
+) -> Response {
+    // A cursor too long for a URL (more than 2 KB: a fleet of many chains) comes in this header.
+    let header = match headers.get(cursor::CURSOR_HEADER).map(|v| v.to_str()) {
+        None => None,
+        Some(Ok(value)) => Some(value.to_owned()),
+        Some(Err(_)) => {
+            return err_json_cond(
+                &AdminError::Validation("invalid pagination cursor".into()),
+                Cond::MalformedCursor,
+            )
+        }
+    };
+    get_audit_as(
+        principal,
+        q,
+        header.as_deref(),
+        &busbar_kernel::audit::auditlog::AUDIT_LOG,
+    )
+    .await
+}
+
+#[cfg(test)]
 pub(super) async fn get_audit_on(
     q: std::collections::HashMap<String, String>,
+    log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
+) -> Response {
+    get_audit_on_with(q, None, log).await
+}
+
+#[cfg(test)]
+pub(super) async fn get_audit_on_with(
+    q: std::collections::HashMap<String, String>,
+    header_cursor: Option<&str>,
+    log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
+) -> Response {
+    get_audit_as("", q, header_cursor, log).await
+}
+
+async fn get_audit_as(
+    principal: &str,
+    q: std::collections::HashMap<String, String>,
+    header_cursor: Option<&str>,
     log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
 ) -> Response {
     use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError};
@@ -1941,8 +1997,22 @@ pub(super) async fn get_audit_on(
             "action", "resource", "order", "severity", "kind", "instance", "chain",
         ],
     );
-    let w = ok_or_respond!(boxed cursor::window(
+    // The reader scope a feed cursor is tagged for: this read and its filters.
+    let scope = format!("audit.{filter}");
+    // Every cursor this read hands out is a tagged `k2`; where the evidence a position carries
+    // does not fit one, none is minted and the read is refused with its published answer.
+    let mint = |at: &AuditPosition| {
+        at.mint(&scope)
+            .map(|key| cursor::encode_key("audit", &filter, &key))
+            .ok_or_else(cursor::capacity)
+    };
+    let restart_at = |at: &AuditPosition| match mint(at) {
+        Ok(restart) => cursor::expired(restart),
+        Err(refused) => refused,
+    };
+    let w = ok_or_respond!(boxed cursor::window_with(
         &q,
+        header_cursor,
         "audit",
         &filter,
         crate::v1::contract::LIST_LIMIT_DEFAULT
@@ -1977,15 +2047,31 @@ pub(super) async fn get_audit_on(
             _ => return invalid("wait: expected 0..30 seconds"),
         },
     };
+    // One cursor format: a `k1` cursor (from before every `/audit` cursor was a tagged `k2`) is
+    // never read. An ascending walk restarts from the published restart answer; a descending one
+    // restarts without `cursor`.
+    if w.legacy {
+        if descending {
+            return err_json_cond(
+                &AdminError::Validation(
+                    "this `cursor` is from before revision 24; restart the walk without `cursor`"
+                        .into(),
+                ),
+                Cond::MalformedCursor,
+            );
+        }
+        return restart_at(&AuditPosition::walk_start());
+    }
     let after = match &w.after {
         None => None,
-        Some(key) => match AuditPosition::parse(key) {
+        Some(key) => match AuditPosition::parse_in(key, &scope) {
             Some(at) => Some(at),
             None => {
+                AuditPosition::note_refused(key, &scope, principal);
                 return err_json_cond(
                     &AdminError::Validation("invalid pagination cursor".into()),
                     Cond::MalformedCursor,
-                )
+                );
             }
         },
     };
@@ -2021,9 +2107,8 @@ pub(super) async fn get_audit_on(
                     "the audit Store is unavailable".into(),
                 ))
             }
-            Err(AuditReadError::Expired(restart)) => {
-                return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
-            }
+            Err(AuditReadError::Expired(restart)) => return restart_at(&restart),
+            Err(AuditReadError::Unshared) => return cursor::unshared(),
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
             Ok(page) => {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -2038,19 +2123,24 @@ pub(super) async fn get_audit_on(
     };
     // A list ends with a null cursor. A feed always carries one: past the last row served, or, when
     // nothing matched, past everything scanned, so the next read never repeats a row.
-    let next_cursor = if descending {
+    let minted = if descending {
         page.truncated
             .then_some(page.last_position.as_ref())
             .flatten()
-            .map(|at| cursor::encode("audit", &filter, &at.key()))
+            .map(&mint)
+            .transpose()
     } else {
         let past = page
             .last_position
             .clone()
             .or_else(|| page.scanned_to.clone())
             .or_else(|| read.after.clone())
-            .unwrap_or_default();
-        Some(cursor::encode("audit", &filter, &past.key()))
+            .unwrap_or_else(AuditPosition::walk_start);
+        mint(&past).map(Some)
+    };
+    let next_cursor = match minted {
+        Ok(next_cursor) => next_cursor,
+        Err(refused) => return refused,
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
