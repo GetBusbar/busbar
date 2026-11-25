@@ -4005,6 +4005,311 @@ async fn binding_the_book_keeps_key_standing_and_a_slot_assembled_after_it_admit
     println!("{TERMINAL_WITNESS}");
 }
 
+// ----------------------------------------------------------------------------------------------
+// PLACE (PT1, the sustained-load 503): a unit's ADMISSION PLACE (its request's count permits,
+// `RequestLease`) goes back only when its terminal is elected AND its carrier is physically
+// retired (`plane_node/native.rs` `with_native`: `end_flight`). SETTLE-ON-DROP elects the terminal
+// of a dropped settlement; the carrier's half is the connection's: a receipt for every slot that
+// holds the unit's node handle. Before PLACE only the supervisor's own loop sent it, once its
+// driver was done, so a supervisor torn down before that (a panic outside its in-place catch, its
+// task aborted or dropped at a runtime's end) or a slot retired before it left the receipt unsent:
+// the place, and the book entry, were held for ever, and enough of them answer 503 at capacity.
+// The slot is its unit's carrier guard: dropping it sends its receipt once. These cases drive the
+// connection's side as it is (its ingress and slot), never a stand-in receipt.
+
+/// [`settlement_after_head`], keeping the request's original stream owner: the one its unit's
+/// entry holds, and its connection's slot carries.
+async fn settlement_on_its_slot(
+    rig: &Rig,
+    installer: &Installer,
+    token: &str,
+    stream: u64,
+    work: Option<
+        tokio::task::JoinHandle<
+            Result<
+                busbar_kernel::plane_driver::port::NativeServed,
+                busbar_kernel::plane_driver::port::ServeError,
+            >,
+        >,
+    >,
+    cut: tokio_util::sync::CancellationToken,
+) -> (
+    super::data::DataSettlement,
+    Arc<busbar_kernel::inbound::native::StreamOwner>,
+) {
+    let (mut request, owner) = Rig::arrive_classed(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        stream,
+        KEYED,
+        bearer(token),
+    );
+    let owner = Arc::new(owner);
+    let seat = rig.seat_of(&request).clone();
+    let authorization = match verify(&mut request).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("the keyed route refused stream {stream}: {failed:?}"),
+    };
+    let classes = seat.driver.usage_classes();
+    let authorized = request
+        .complete(authorization)
+        .unwrap_or_else(|_| panic!("stream {stream}: the authorization joins its arrival"));
+    let mut allocation =
+        busbar_kernel::auth::native_data::NativeDataAllocation::register(authorized)
+            .unwrap_or_else(|refused| {
+                panic!("stream {stream}: the allocation registers: {refused:?}")
+            })
+            .with_downgrades(Arc::clone(&rig.gov));
+    let (handle, unit, ordinary) = match installer.node.install_native(
+        &mut allocation,
+        Arc::clone(&owner),
+        Arc::clone(&installer.post),
+        &installer.billing,
+        classes,
+    ) {
+        Ok(installed) => installed,
+        Err((error, _)) => panic!("stream {stream}: the unit enters the book: {error:?}"),
+    };
+    let journal = unit.journal.clone();
+    let pending = Arc::new(
+        allocation
+            .into_pending_runtime(&seat, journal, move |_| {
+                drop(unit);
+                unreachable!("no session runs here: the unit is never admitted")
+            })
+            .unwrap_or_else(|_| panic!("stream {stream}: the request's pending authority")),
+    );
+    handle
+        .bind_pending(Arc::clone(&pending))
+        .expect("the unit's entry binds its pending authority");
+    let settlement = super::data::DataSettlement::after_head(
+        pending,
+        installer.billing.clone(),
+        work,
+        cut,
+        handle,
+        ordinary,
+        Arc::clone(&owner),
+    );
+    (settlement, owner)
+}
+
+/// The connection's ingress as its supervisor holds it while a unit's answer is in flight:
+/// one slot, of `stream` and its original `owner`, holding the unit's node handle `node` as the
+/// supervisor is handed it (prepared, or a registration ended); its carrier not reported (the
+/// connection's driver is not done).
+fn ingress_holding(
+    rig: &Rig,
+    stream: u64,
+    owner: &Arc<busbar_kernel::inbound::native::StreamOwner>,
+    node: Option<crate::root::plane_node::NativeNodeHandle>,
+) -> NativeIngress {
+    let mut ingress = NativeIngress::new(
+        rig.connect(),
+        Arc::clone(&rig.budget),
+        AdmissionClass::Data,
+        1024,
+        None,
+        None,
+    );
+    ingress.slots.push(InputSlot {
+        stream,
+        deadline: None,
+        body_started: tokio::time::Instant::now(),
+        body_deadline: Instant::now() + Duration::from_secs(5),
+        pending: None,
+        body: None,
+        owner: Arc::clone(owner),
+        node,
+        carrier_reported: false,
+        refused: None,
+        answered_at_head: false,
+    });
+    ingress
+}
+
+/// While its slot lives (its connection is up) a unit whose end is elected keeps its place: the
+/// carrier may still be writing. The place is held, the entry is in the book.
+async fn held_by_its_carrier(rig: &Rig, installer: &Installer, places: usize) {
+    // The drop's task runs at the test's next await (nothing in it waits).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        installer.node.native_pending(),
+        1,
+        "the unit's entry waits on its carrier while its connection is up"
+    );
+    assert!(
+        rig.budget.places_in_use() > places,
+        "the unit's place is held while its carrier is up"
+    );
+}
+
+/// PLACE, after the head: the unit's end is elected first (its settlement dropped, as by a panic
+/// in its answer caught in place), then the connection's supervisor is torn down before its driver
+/// is done (its future dropped: its ingress and the unit's slot with it). The slot's drop is the
+/// carrier's one receipt: the place goes back once and the unit retires.
+#[tokio::test]
+async fn a_supervisor_torn_down_after_its_units_end_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-after-end").await;
+    let places = rig.budget.places_in_use();
+    let (settlement, owner) = settlement_on_its_slot(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let ingress = ingress_holding(&rig, 1, &owner, settlement.native_node_handle());
+    drop(settlement);
+    held_by_its_carrier(&rig, &installer, places).await;
+    drop(ingress);
+    settled_once(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// PLACE, during the stream: the connection's supervisor is torn down while the unit's session is
+/// still running (its ingress dropped first, then the answer in flight with its settlement, as a
+/// dropped supervisor future drops them). The carrier's receipt comes before the end is elected;
+/// the election then gives the place back, once, and the unit retires.
+#[tokio::test]
+async fn a_supervisor_torn_down_mid_stream_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-mid-stream").await;
+    let places = rig.budget.places_in_use();
+    // The unit's session runs until its unit is cut.
+    let cut = tokio_util::sync::CancellationToken::new();
+    let session_cut = cut.clone();
+    let work = tokio::spawn(async move {
+        session_cut.cancelled().await;
+        Err(busbar_kernel::plane_driver::port::ServeError::Cancelled)
+    });
+    let (settlement, owner) =
+        settlement_on_its_slot(&rig, &installer, &token, 1, Some(work), cut).await;
+    let ingress = ingress_holding(&rig, 1, &owner, settlement.native_node_handle());
+    // A tuple drops in field order: the slot's receipt first, then the settlement's election.
+    drop((ingress, settlement));
+    settled_once(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// PLACE, a panic in the connection's task outside its in-place catch: the unwind drops the
+/// supervisor's state, the unit's slot and its answer's settlement with it. The place goes back
+/// once and the unit retires.
+#[tokio::test]
+async fn a_supervisor_that_panics_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-panic").await;
+    let places = rig.budget.places_in_use();
+    let (settlement, owner) = settlement_on_its_slot(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let ingress = ingress_holding(&rig, 1, &owner, settlement.native_node_handle());
+    let connection = tokio::spawn(async move {
+        let _supervisor = (ingress, settlement);
+        panic!("the connection's task panicked outside its in-place catch");
+    });
+    assert!(
+        connection
+            .await
+            .expect_err("the connection's task panicked")
+            .is_panic(),
+        "the connection's task ended by its panic"
+    );
+    settled_once(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// PLACE, a failed registration: its end elects the unregistered end and fails (here before its
+/// money: the unit was never admitted) and hands its node handle out, which the supervisor puts
+/// in the unit's slot (`HeldNode`) as it stops the connection; then the supervisor is torn down
+/// before its driver is done. The slot's drop is the carrier's one receipt: the place goes back
+/// once and the unit retires.
+#[tokio::test]
+async fn a_supervisor_torn_down_after_a_failed_registration_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-registration").await;
+    let places = rig.budget.places_in_use();
+    let (settlement, owner) = settlement_on_its_slot(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let (failed, handle) = settlement.registration_failed().await;
+    assert!(
+        matches!(failed, Err(InputError::Invalid)),
+        "a registration of a unit never admitted fails before its money: {failed:?}"
+    );
+    let ingress = ingress_holding(&rig, 1, &owner, Some(handle));
+    held_by_its_carrier(&rig, &installer, places).await;
+    drop(ingress);
+    settled_once(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// PLACE, a slot retired while its connection stays up: the unit's answer finished (its delivery
+/// done, so its writer and input lifecycle retired) with its end elected unregistered (its
+/// settlement dropped before a verdict), and the supervisor retires the unit's slot
+/// (`NativeIngress::retire`). That retirement is the carrier's one receipt: the place goes back
+/// once and the unit retires, with the ingress alive.
+#[tokio::test]
+async fn a_slot_retired_before_its_drivers_end_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-retired").await;
+    let places = rig.budget.places_in_use();
+    let (settlement, owner) = settlement_on_its_slot(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let mut ingress = ingress_holding(&rig, 1, &owner, settlement.native_node_handle());
+    drop(settlement);
+    held_by_its_carrier(&rig, &installer, places).await;
+    ingress
+        .retire(&owner)
+        .expect("the supervisor retires the unit's slot");
+    settled_once(&rig, &installer, places).await;
+    drop(ingress);
+    println!("{TERMINAL_WITNESS}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
 //
