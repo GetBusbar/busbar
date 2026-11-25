@@ -163,6 +163,27 @@ fn reported(amount: u64) -> [UnitCount; 1] {
     }]
 }
 
+/// M10 B2b (designer 1A-switch RULING 20:29: the cold path owns it): a held session's accepted
+/// report publishes its delta at once in exactly ONE tail-only Running tail of `unit`, stating
+/// `input` more whole units on every bucket of its chain.
+fn one_running(capture: &crate::governance::batch::seam::Capture, unit: u64, input: u64) {
+    use crate::governance::batch::seam::{Built, TailEvent};
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "one tail per accepted report: {built:?}");
+    let Built { event, tail } = built.into_iter().next().expect("one tail");
+    assert_eq!(event, TailEvent::Running { unit }, "tail-only, its unit's");
+    let tail = tail.expect("the tail was built");
+    let stated = crate::governance::batch::build::unit_counts(&tail);
+    assert!(!stated.is_empty(), "the report's delta on its chain");
+    for (cell, units) in stated {
+        assert_eq!(
+            units,
+            BTreeMap::from([("input".to_string(), i128::from(input) * 1_000_000)]),
+            "the report's delta on {cell:?}"
+        );
+    }
+}
+
 async fn usage(r: &Rig) -> (Count, i64) {
     let u = r
         .gov
@@ -1214,16 +1235,18 @@ async fn a_session_on_a_unit_with_no_money_facts_is_refused() {
 async fn a_session_writes_one_line_of_its_last_cumulative_counts_at_its_end() {
     let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
-    for n in [30, 75, 120] {
+    let capture = crate::governance::batch::seam::capture();
+    for (n, delta) in [(30, 30), (75, 45), (120, 45)] {
         assert_eq!(
             r.money.checkpoint(&ctx(1), &reported(n)),
             Checkpoint::Continue
         );
+        one_running(&capture, 1, delta);
     }
     assert_eq!(
         usage(&r).await.0,
-        Count::from(0u64),
-        "a turn is a checkpoint, never a line"
+        Count::from(120u64),
+        "a turn is no line, but each accepted running report is in the cells at once (B2b)"
     );
     r.money.session_ended(&ctx(1));
     assert_eq!(
@@ -1246,7 +1269,9 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
     for cause in [ReasonCode::ClientGone, ReasonCode::OverBudget] {
         let r = rig(None, 0).await;
         assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+        let capture = crate::governance::batch::seam::capture();
         let _ = r.money.checkpoint(&ctx(1), &reported(90));
+        one_running(&capture, 1, 90);
         r.money.cancelled(
             &ctx(1),
             &CancelBill {
@@ -1261,8 +1286,8 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
         r.money.cancelled(&ctx(1), &bill(cause, 40));
         assert_eq!(
             usage(&r).await.0,
-            Count::from(0u64),
-            "{cause:?}: a side's bill is not the line"
+            Count::from(90u64),
+            "{cause:?}: a side's bill is not the line; the published report is in the cells (B2b)"
         );
         r.money.session_ended(&ctx(1));
         assert_eq!(
@@ -1277,10 +1302,16 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
 async fn an_abandoned_session_is_billed_by_its_cleanup_and_closes() {
     let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+    let capture = crate::governance::batch::seam::capture();
     let _ = r.money.checkpoint(&ctx(1), &reported(55));
+    one_running(&capture, 1, 55);
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
     assert_eq!(r.posted.0.load(Ordering::SeqCst), 1);
-    assert_eq!(usage(&r).await.0, Count::from(0u64));
+    assert_eq!(
+        usage(&r).await.0,
+        Count::from(55u64),
+        "the published report is in the cells at once (B2b)"
+    );
     r.money.session_ended(&ctx(1));
     assert_eq!(usage(&r).await.0, Count::from(55u64));
     assert_eq!(r.money.open_units(), 0);

@@ -267,6 +267,46 @@ fn report(input: u64) -> [UnitCount; 3] {
     ]
 }
 
+/// M10 B2b (designer 1A-switch RULING 20:29: the cold path owns it): what the checkpoint just
+/// taken handed on. A held session's accepted report publishes its delta (`input`, `bytes`: whole
+/// units) in exactly ONE tail-only Running tail, on every bucket of its chain; a request unit
+/// publishes nothing before its end.
+fn published(
+    capture: &crate::governance::batch::seam::Capture,
+    session: bool,
+    input: u64,
+    bytes: u64,
+) {
+    use crate::governance::batch::seam::{Built, TailEvent};
+    let built = capture.take();
+    if !session {
+        assert!(
+            built.is_empty(),
+            "a request unit's report publishes nothing"
+        );
+        return;
+    }
+    assert_eq!(built.len(), 1, "one tail per accepted report: {built:?}");
+    let Built { event, tail } = built.into_iter().next().expect("one tail");
+    assert_eq!(
+        event,
+        TailEvent::Running { unit: 1 },
+        "tail-only, the session's"
+    );
+    let tail = tail.expect("the tail was built");
+    let mut delta = std::collections::BTreeMap::new();
+    for (class, n) in [("input", input), ("bytes", bytes)] {
+        if n != 0 {
+            delta.insert(class.to_string(), i128::from(n) * 1_000_000);
+        }
+    }
+    let stated = crate::governance::batch::build::unit_counts(&tail);
+    assert!(!stated.is_empty(), "the report's delta on its chain");
+    for (cell, units) in stated {
+        assert_eq!(units, delta, "the report's delta on {cell:?}");
+    }
+}
+
 fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
     let r = rig();
 
@@ -307,11 +347,14 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         Some(serving)
     );
 
+    // What each checkpoint hands on (the prior usage above was a tail of its own, not read).
+    let capture = crate::governance::batch::seam::capture();
     assert_eq!(
         r.money.checkpoint(&ctx(), &report(49_987)),
         Checkpoint::Continue,
         "the unrelated, depleted tier-b scope must not cut tier-a"
     );
+    published(&capture, session, 49_987, 3);
     // SESSION-BUDGET-CUT: the checkpoint that dries tier-a's own remaining 49,994 micros cuts a live
     // session; a request unit finishes (W2f), its spend still billed once below.
     assert_eq!(
@@ -323,10 +366,19 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         },
         "tier-a's own remaining 49,994 micros cut a live session (session: {session})"
     );
+    // The cut report was taken: a session publishes it too (input 1 more, bytes unchanged).
+    published(&capture, session, 1, 0);
     assert_eq!(
         counts(&r, A, serving).get("input").copied().unwrap_or(0),
-        if serving == lane { 10_000 } else { 0 },
-        "checkpoints never accrue"
+        match (session, serving == lane) {
+            (false, true) => 10_000,
+            (false, false) => 0,
+            (true, true) => 59_988,
+            (true, false) => 49_988,
+        },
+        "a request unit's checkpoints never accrue; a held session's accepted reports are in the \
+         cells at once (B2b: 49,988 published on the serving lane, beside the prior 10,000 when \
+         it is the same lane)"
     );
     r.money.cancelled(
         &ctx(),
