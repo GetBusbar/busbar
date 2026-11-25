@@ -3449,10 +3449,12 @@ async fn a_failed_session_attachment_records_its_fault_and_cleans_up_once() {
 // its admission place given back and its book entry retired. Before the fix nothing did, and no
 // pulse ever swept the entry (the node pulse only takes entries whose terminal is elected).
 
-/// The answer the cases' settlements are finished with: one answer delivered whole as `dispatch`
-/// delivers it (the one unverified 401 to an anonymous caller on `stream`), and what its delivery
-/// keeps alive. It arrives on a connection of its own, admitted to a budget of its own, so the
-/// rig's budget counts only the cases' own requests.
+/// The answer the cases' settlements are finished with: one answer sent as `dispatch` sends it
+/// (the one unverified 401 to an anonymous caller on `stream`), and what its delivery keeps alive.
+/// It arrives on a connection of its own, admitted to a budget of its own, so the rig's budget
+/// counts only the cases' own requests. Its stand-in carrier takes every piece and then lets its
+/// connection go (its ledger dropped), which the delivery ledger records as the caller gone
+/// (`DeliveryLedger`'s drop: a failed terminal), never `whole`: see [`whole`].
 async fn delivered_answer(
     rig: &Rig,
     stream: u64,
@@ -3520,6 +3522,19 @@ async fn delivered_answer(
         completed,
         (store, service, cores, connection, node, door, budget),
     )
+}
+
+/// The verdict of `answer` had it been delivered whole (`Complete`, its first payload reading
+/// kept): what the cases whose answer went out whole hand their finish. [`delivered_answer`]'s
+/// own verdict is the caller gone, and a finish handed that cuts its unit's session at once and
+/// settles it `Aborted(ClientGone)`, the delivery's verdict.
+fn whole(
+    answer: &busbar_contract::response_delivery::DeliverySnapshot,
+) -> busbar_contract::response_delivery::DeliverySnapshot {
+    busbar_contract::response_delivery::DeliverySnapshot {
+        terminal: Some(busbar_contract::response_delivery::DeliveryTerminal::Complete),
+        ..*answer
+    }
 }
 
 /// One request on the keyed route, authorized by `token`, installed in `installer`'s book with its
@@ -3675,7 +3690,8 @@ async fn settled_once_answered(
 
 /// SETTLE-ON-DROP, the torn-down stream (path p4): after its head, the stream's finish is dropped
 /// while it waits on its unit's session (its connection torn down). The unit's session is let go
-/// (its cut fires), and the unit is settled once, as the cut it is, and retires.
+/// (its cut fires), and the unit is settled once, as the cut it is, and retires. Its answer went
+/// out whole ([`whole`]): a failed verdict would cut the session at once, and nothing would wait.
 #[tokio::test]
 async fn a_stream_torn_down_after_its_head_settles_once_and_retires() {
     if !in_own_process() {
@@ -3696,7 +3712,7 @@ async fn a_stream_torn_down_after_its_head_settles_once_and_retires() {
     let settlement = settlement_after_head(&rig, &installer, &token, 1, Some(work), cut).await;
     let torn = tokio::time::timeout(
         Duration::from_millis(200),
-        settlement.finish(&completed.delivery, &completed.snapshot),
+        settlement.finish(&completed.delivery, &whole(&completed.snapshot)),
     )
     .await;
     assert!(
@@ -3709,8 +3725,9 @@ async fn a_stream_torn_down_after_its_head_settles_once_and_retires() {
 }
 
 /// SETTLE-ON-DROP, an early error of the finish (path p1): the finish returns an error before it
-/// elects the unit's terminal (here the delivery it is handed names no admission of this unit).
-/// The unit is settled once, as the cut it is, on its delivery's verdict, and retires.
+/// elects the unit's terminal (here the verdict it is handed, the answer gone out whole
+/// ([`whole`]), is not the one its delivery's reader holds). The unit is settled once, as the cut
+/// it is, on that verdict, and retires.
 #[tokio::test]
 async fn a_finish_that_fails_before_its_terminal_settles_once_and_retires() {
     if !in_own_process() {
@@ -3731,7 +3748,7 @@ async fn a_finish_that_fails_before_its_terminal_settles_once_and_retires() {
     )
     .await;
     let finished = settlement
-        .finish(&completed.delivery, &completed.snapshot)
+        .finish(&completed.delivery, &whole(&completed.snapshot))
         .await;
     assert!(
         matches!(finished, Err(InputError::Invalid)),
