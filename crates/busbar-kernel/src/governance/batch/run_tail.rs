@@ -1087,14 +1087,20 @@ fn row_value(entry: &RunEntry) -> Vec<u8> {
     }
 }
 
-/// Whether `entry` is a FINAL meeting the run's EXPIRED receipt `seen` (IX-C CHANGE 6).
-fn late_final(entry: &RunEntry, seen: &[u8]) -> bool {
+/// The reason of the run's UNREAD receipt `seen` that `entry`, a FINAL, met (IX-C CHANGE 6: Expired is a
+/// late final; GEMLEAK: Unsent is a final for a run whose create never reached the far end). `None`: `entry`
+/// is no final, or `seen` no unread receipt.
+fn final_met_unread(entry: &RunEntry, seen: &[u8]) -> Option<UnreadReason> {
     let RunEntry::Close(tail) = entry else {
-        return false;
+        return None;
     };
-    tail.receipt.mark == RunMark::Billed
-        && RunReceipt::decode(seen)
-            .is_ok_and(|held| held.mark == RunMark::Unread(UnreadReason::Expired))
+    if tail.receipt.mark != RunMark::Billed {
+        return None;
+    }
+    match RunReceipt::decode(seen).ok()?.mark {
+        RunMark::Unread(reason) => Some(reason),
+        RunMark::Billed => None,
+    }
 }
 
 /// What `entry` would have written, for a correction: the binding's payer, or the receipt and
@@ -1198,10 +1204,19 @@ impl RunBook {
     }
 
     /// A final that met the run's expired receipt (IX-C REVIEW 15:30 CHANGE 6): already applied,
-    /// nothing billed, counted [`RunStats::late`] and coded once with its bill.
+    /// nothing billed, counted [`RunStats::late`] and coded once with its bill. A final that met an
+    /// UNSENT receipt (GEMLEAK, ruled 07:37): already applied, nothing billed, one warning naming Unsent.
     fn late(&mut self, entry: &RunEntry, seen: &[u8]) {
-        if !late_final(entry, seen) {
-            return;
+        match final_met_unread(entry, seen) {
+            Some(UnreadReason::Expired) => {}
+            Some(UnreadReason::Unsent) => {
+                tracing::warn!(
+                    run = %entry.run(),
+                    "a final met the run's Unsent receipt (closed unread: its create never reached the far end): already applied, nothing billed"
+                );
+                return;
+            }
+            Some(UnreadReason::Unreadable) | None => return,
         }
         self.stats.late = self.stats.late.saturating_add(1);
         refused_report(
