@@ -197,6 +197,78 @@ pub const PLUGIN_ERROR_NUMBER_UNDECLARED: Diagnostic = Diagnostic {
     retired: false,
 };
 
+/// R1-CHECK-ENDPOINTS 3a: an open's settled CONFIG answer named a host the operator's own settings for that
+/// instance do not write. The write-back is refused (the instance does not open); the refusal names the
+/// instance and the JSON pointer, never the value. Emitted by the plugin loader's settle, which names no
+/// kernel catalog.
+pub const PLUGIN_SETTLED_HOST_REFUSED: Diagnostic = Diagnostic {
+    code: 6020,
+    class: Class::Plugins,
+    slug: "plugin-settled-host-refused",
+    title: "A plugin's settled configuration names a host or port the operator did not write",
+    severity: Severity::Fatal,
+    summary: "A plugin instance's open answered a settled configuration (the bag busbar writes back to \
+              config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do \
+              not write. The settled bag becomes the operator's bag on the next start, where a host it names \
+              grants the instance private reach, so a plugin could grant itself reach to an address the \
+              operator never chose. Nothing is written back and the instance does not open. A conversion may \
+              rewrite the operator's own host, for example join a host and a port setting into one URL; it \
+              may not introduce a host.",
+    action: "Write the host the instance must reach in its own settings, or report the plugin to its author \
+             with the instance name and the pointer shown: its settled configuration introduced a host.",
+    since: "1.6.0",
+    retired: false,
+};
+
+/// A plane stated a word the plugin interface retired (INTERFACE-MOVE coded refusal): in an answer (the loader
+/// refuses the answer) or in its describe (the image is refused at load). Emitted by the plugin loader, which
+/// names no kernel catalog.
+pub const PLANE_RETIRED_WORD: Diagnostic = Diagnostic {
+    code: 7115,
+    class: Class::Plane,
+    slug: "plane-retired-word",
+    title: "A plane stated a word the plugin interface retired (its answer is refused)",
+    severity: Severity::Actionable,
+    summary: "A plane stated a record number or a value the plugin interface retired in 1.6.0 (the \
+              host-signing intent and its answer, the usage-observation intents and their answers, the \
+              selected-session attempt and estimate records and their fact bits, or a usage source \
+              estimated or floor). A retired number is never read as what it once meant. An answer \
+              stating one is refused as a plane fault, the plane sees only that generic fault, and nothing \
+              in the answer takes effect; a describe stating one is refused at load and the plane does not \
+              open. busbar logs this code with the instance or image name and the retired word, never the \
+              answer's bytes; for answers, on each instance's first refusal and on each power of two of that \
+              instance's count after it, with the count. `busbar_plane_retired_word_refusals_total` counts \
+              every refused answer of this code and of BUSBAR-7116.",
+    action: "Rebuild the plane against this release's plugin interface. A plane that signed with the host \
+             key, kept usage-observation custody, stated attempt usage or prepared estimates, or stated \
+             estimated or floor usage now states usage it read (reported), marks usage it could not read \
+             with the usage-unread record, and states a long run's final usage once with the run-usage \
+             record.",
+    since: "1.6.0",
+    retired: false,
+};
+
+/// A plane WORK_OPEN stated no run lifetime, 0, or past 30 days (INTERFACE-MOVE row 2); the loader refuses the
+/// answer. Emitted by the plugin loader, which names no kernel catalog.
+pub const PLANE_RUN_LIFETIME_INVALID: Diagnostic = Diagnostic {
+    code: 7116,
+    class: Class::Plane,
+    slug: "plane-run-lifetime-invalid",
+    title: "A plane opened work without a valid run lifetime (its answer is refused)",
+    severity: Severity::Actionable,
+    summary: "A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of \
+              30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, \
+              because the run's billing ceiling follows it; core never borrows a number of its own. The \
+              answer is refused as a plane fault and nothing in it takes effect: no work is opened and \
+              nothing is dispatched. busbar logs this code with the instance name on each instance's first \
+              coded refusal and on each power of two of that instance's count after it, with the count; \
+              `busbar_plane_retired_word_refusals_total` counts the refused answer.",
+    action: "Rebuild the plane against this release's plugin interface: its WORK_OPEN states the provider's \
+             retention of the run in whole seconds, from 1 second to 30 days.",
+    since: "1.6.0",
+    retired: false,
+};
+
 /// Usage tap: read_response could not decode a same-protocol 2xx body. Warn-once (latched).
 pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
     code: 5029,

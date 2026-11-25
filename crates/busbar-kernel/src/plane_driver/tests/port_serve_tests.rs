@@ -82,7 +82,11 @@ enum It {
     Unread,
     /// RENDEZVOUS on client exchange 1 with these flags (RV_ACCEPT: the caller's offer).
     Rendezvous(u32),
+<<<<<<< HEAD
     /// ATTEMPT with this verdict (class FC_SERVER, no Retry-After, no reason).
+=======
+    /// ATTEMPT: the plane fails the attempt with this verdict (class FC_SERVER), the walk moves on.
+>>>>>>> 5e7ff8a372
     Attempt(u32),
 }
 
@@ -139,7 +143,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 verdict: *verdict,
                 class: busbar_plugin_abi::plane::FC_SERVER,
                 retry_after_s: 0,
+<<<<<<< HEAD
                 reason: "",
+=======
+                reason: "why",
+>>>>>>> 5e7ff8a372
             },
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
@@ -537,7 +545,7 @@ fn pending_money_refusal_holds_emits_even_without_hooks() {
 
 #[test]
 fn selected_declaration_never_uses_the_ordinary_money_callback() {
-    pending_money_refusal(busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES);
+    pending_money_refusal(busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES);
 }
 
 fn pending_money_refusal(usage_facts: u64) {
@@ -982,6 +990,121 @@ fn a_forwarded_session_is_walked_fed_and_ended_and_the_member_that_served_is_nam
     assert_eq!(ran.member.as_deref(), Some("m1"));
     assert_eq!(ran.attempts, 1);
     assert_eq!(walk.served, ["m1"]);
+}
+
+#[test]
+fn an_ordinary_walks_audit_rows_are_booked_on_the_sessions_books_once_each() {
+    // WALK-TAKE-DROPS-AUDIT: the plane states AUDIT rows on every answer of an ordinary walk (the attempt's
+    // `upstream` answer and its answers to the far end's HEAD, BODY and END). Each goes on the session's books
+    // (the Drive's, the resolver carries none), once, in the order stated.
+    let plane = Plane {
+        upstream: Mutex::new(VecDeque::from([vec![
+            It::UpMethod("POST"),
+            It::UpPath("/p"),
+            It::UpEnd,
+            It::Audit("upstream_stated"),
+        ]])),
+        pieces: Mutex::new(VecDeque::from([
+            vec![It::Respond(200), It::Audit("head_stated")],
+            vec![It::Body(b"hi"), It::Audit("body_stated")],
+            vec![It::End, It::Audit("end_stated")],
+        ])),
+        ..forwarding()
+    };
+    let mut walk = Walk {
+        queue: VecDeque::from([candidate()]),
+        ..Walk::default()
+    };
+    let books = Log::default();
+    let ran = run(&plane, Some(&mut walk), &books).unwrap();
+    assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+    assert_eq!(ran.attempts, 1);
+    assert_eq!(walk.served, ["m1"]);
+    let audits: Vec<String> = books
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with("audit "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        audits,
+        [
+            "audit upstream_stated",
+            "audit head_stated",
+            "audit body_stated",
+            "audit end_stated",
+        ],
+        "every row the walk's answers stated, booked exactly once"
+    );
+}
+
+#[test]
+fn a_failed_over_attempts_audit_rows_are_booked_once_beside_the_serving_attempts() {
+    // WALK-TAKE-DROPS-AUDIT: the first member's attempt fails (ATT_RETRY on the far end's HEAD) and the walk
+    // moves to the second, which serves. The rows the failed attempt's answers stated are booked as much as
+    // the served one's: one each, in the order stated.
+    let plane = Plane {
+        upstream: Mutex::new(VecDeque::from([
+            vec![
+                It::UpMethod("POST"),
+                It::UpPath("/p"),
+                It::UpEnd,
+                It::Audit("first_upstream"),
+            ],
+            vec![
+                It::UpMethod("POST"),
+                It::UpPath("/p"),
+                It::UpEnd,
+                It::Audit("second_upstream"),
+            ],
+        ])),
+        pieces: Mutex::new(VecDeque::from([
+            vec![
+                It::Attempt(busbar_plugin_abi::plane::ATT_RETRY),
+                It::Audit("first_failed"),
+            ],
+            vec![It::Respond(200)],
+            vec![It::Body(b"hi")],
+            vec![It::End, It::Audit("second_end")],
+        ])),
+        ..forwarding()
+    };
+    let mut walk = Walk {
+        queue: VecDeque::from([
+            candidate(),
+            Candidate {
+                upstream: "m2".into(),
+                ..candidate()
+            },
+        ]),
+        ..Walk::default()
+    };
+    let books = Log::default();
+    let ran = run(&plane, Some(&mut walk), &books).unwrap();
+    assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+    assert_eq!(ran.attempts, 2);
+    assert_eq!(walk.failed, 1);
+    assert_eq!(walk.served, ["m2"]);
+    let audits: Vec<String> = books
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with("audit "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        audits,
+        [
+            "audit first_upstream",
+            "audit first_failed",
+            "audit second_upstream",
+            "audit second_end",
+        ],
+        "the failed attempt's rows and the served attempt's, each booked exactly once"
+    );
 }
 
 #[test]

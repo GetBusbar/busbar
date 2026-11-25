@@ -122,3 +122,19 @@ fn the_first_overlapping_pair_is_reported() {
         refused.0
     );
 }
+
+/// Letter case does not separate two claims: `/Metrics` and `/metrics` are one path to an operator,
+/// so two owners never split them.
+#[test]
+fn letter_case_does_not_separate_patterns() {
+    let claims = [
+        claim(ListenerId::Data, GET, "/metrics", "export prom-a"),
+        claim(ListenerId::Data, GET, "/Metrics", "export prom-b"),
+    ];
+    let refused = check_path_claims(&claims).expect_err("case variants overlap");
+    assert!(
+        refused.0.contains("export prom-a") && refused.0.contains("export prom-b"),
+        "{}",
+        refused.0
+    );
+}

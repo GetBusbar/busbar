@@ -376,7 +376,7 @@ pub enum Violation {
     MissingExchange,
     /// A plane whose answers to core-resolved results keep stating more intents, past the round bound.
     IntentStorm,
-    /// A JUDGE outside a `request` or `piece` answer, an egress class past 4, or a flag bit that is not
+    /// A JUDGE outside a `request` or `piece` answer, an egress class past 4 or the operator-infrastructure class (2, BUSBAR-6014), or a flag bit that is not
     /// JUDGE_RESOLVE or JUDGE_REFUSE_PRIVATE (§8.6 round 16: BadRecords).
     BadJudge,
     /// The walk an answer states beside its RV_ACCEPT (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25) is not the session's
@@ -522,7 +522,7 @@ pub struct Answer {
     pub(super) command_channel: bool,
     emitted: bool,
     attempt_usage: Vec<AttemptUsageItem>,
-    attempt_end: Option<busbar_plugin_abi::fallback_usage::AttemptEnd>,
+    attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
     preparation: PreparationFacts,
     resource_echo: Option<ResourceEcho>,
     pub client: Vec<ToClient>,
@@ -547,6 +547,11 @@ pub struct Answer {
     pub later: bool,
     /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
     pub usage: Vec<UsageItem>,
+    /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
+    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). Decoded and kept here; the money's reading of it
+    /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
+    /// is the money doctor's step (money/MET), keyed by these UR_* words.
+    pub usage_unread: Option<u8>,
     pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
@@ -578,12 +583,12 @@ struct AttemptUsageItem {
     class: Box<str>,
     amount: u64,
     scale: u32,
-    source: busbar_plugin_abi::fallback_usage::UsageSource,
+    source: busbar_ports::codec::fallback_wire::UsageSource,
 }
 
 impl AttemptUsageItem {
-    fn borrowed(&self) -> busbar_plugin_abi::fallback_usage::AttemptUsage<'_> {
-        busbar_plugin_abi::fallback_usage::AttemptUsage {
+    fn borrowed(&self) -> busbar_ports::codec::fallback_wire::AttemptUsage<'_> {
+        busbar_ports::codec::fallback_wire::AttemptUsage {
             attempt: self.attempt,
             class: &self.class,
             amount: self.amount,
@@ -1584,6 +1589,7 @@ impl Answer {
                 ));
             }
             PlaneOut::OutputUnread => self.unread = true,
+            PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1591,7 +1597,10 @@ impl Answer {
             PlaneOut::Finish => self.finish = true,
             PlaneOut::UpCarrier { carrier, outbound } => {
                 upstream_placed(origin)?;
-                let at = self.begin_exchange(self.default_exchange);
+                // UP_CARRIER opens upstream exchange 0 (an exchange >= 1 is UP_NEW's), whichever exchange the
+                // piece it answers named: never the piece's own exchange, which may be a client exchange whose
+                // accepted bridge the session holds (a datagram leg dialled there would let that bridge go).
+                let at = self.begin_exchange(0);
                 self.exchanges[at].carrier = carrier;
                 self.exchanges[at].outbound = outbound;
             }
@@ -1771,15 +1780,6 @@ impl Answer {
                     record,
                 });
             }
-            PlaneOut::Sign {
-                check,
-                flags,
-                payload,
-            } => self.intents.push(Intent::Sign {
-                check,
-                flags,
-                payload: self.lent.put(payload),
-            }),
             PlaneOut::Rendezvous {
                 exchange,
                 flags,
@@ -1789,61 +1789,13 @@ impl Answer {
                 flags,
                 description: self.lent.put(description.as_bytes()),
             }),
-            PlaneOut::ObsScope {
-                check,
-                op,
-                scope,
-                require,
-            } => {
-                for rec in require {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    rec.text().map_err(|_| Violation::BadRecords)?;
-                }
-                self.intents.push(Intent::ObsScope {
-                    check,
-                    op,
-                    scope,
-                    require: self.lent.put(require.rest()),
-                });
-            }
-            PlaneOut::Observe {
-                check,
-                state,
-                rated_subject,
-                revision_order,
-                scope,
-                event,
-                component,
-                revision,
-                counts,
-                evidence,
-            } => {
-                for rec in counts {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    let (_, class) = rec
-                        .pod_tail::<UsageRec>()
-                        .map_err(|_| Violation::BadRecords)?;
-                    std::str::from_utf8(class).map_err(|_| Violation::BadRecords)?;
-                }
-                let lent = &mut self.lent;
-                let event = lent.put(event);
-                let component = lent.put(component);
-                let revision = revision.map(|r| lent.put(r));
-                let counts = lent.put(counts.rest());
-                let evidence = evidence.map(|e| lent.put(e));
-                self.intents.push(Intent::Observe {
-                    check,
-                    state,
-                    rated_subject,
-                    revision_order,
-                    scope,
-                    event,
-                    component,
-                    revision,
-                    counts,
-                    evidence,
-                });
-            }
+            // RUN-ONCE: the answer's USAGE rows are moved onto it when the answer is checked
+            // (`port_intents::route_run_usage`).
+            PlaneOut::RunUsage(run) => self.intents.push(Intent::RunUsage {
+                run: self.lent.put(run.run.as_bytes()),
+                evidence: run.evidence,
+                rows: Vec::new(),
+            }),
             PlaneOut::Sight {
                 party,
                 catalog,
@@ -1913,6 +1865,18 @@ impl Answer {
                 {
                     return Err(Violation::BadJudge);
                 }
+                // BUSBAR-6014: the operator-infrastructure class (2) belongs to a target the operator
+                // configured, never to a host a plane names, and it refuses no private address, so a plane's
+                // JUDGE in it would be told "allowed" for one. Refused as the plane's fault, before the host is
+                // asked. Logged at WARN under the published code each time (the session is cut, so a plane
+                // cannot repeat it faster than it can open sessions).
+                if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
+                    crate::diagnostics::diag_warn!(
+                        crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
+                        "a plane asked JUDGE under the operator-infrastructure egress class; refused"
+                    );
+                    return Err(Violation::BadJudge);
+                }
                 self.intents.push(Intent::Judge {
                     check,
                     class,
@@ -1970,6 +1934,9 @@ impl Answer {
                 op,
                 target,
                 reference,
+                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the money
+                // doctor's run ceiling (RUN-ONCE-BILLING D, step IX-*); nothing here reads it yet.
+                lifetime_s: _,
             } => {
                 let target = target.map(|t| self.lent.put(t.as_bytes()));
                 let reference = reference.map(|r| self.lent.put(r.as_bytes()));
@@ -1984,6 +1951,41 @@ impl Answer {
                 ttl_s,
                 recs: self.lent.put(recs.rest()),
             }),
+            // DATA-PUSH-HELD-TARGET: at most one PUSH_TARGET and one held PUSH per answer, core's own rule for every
+            // plane (whatever its adapter checked); a second is the plane's breach.
+            PlaneOut::PushTarget {
+                check,
+                flags,
+                ttl_s,
+                recs,
+            } => {
+                if self
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+                {
+                    return Err(Violation::BadRecords);
+                }
+                self.intents.push(Intent::PushTarget {
+                    check,
+                    flags,
+                    ttl_s,
+                    recs: self.lent.put(recs.rest()),
+                });
+            }
+            // A held push's ttl is core's (its target's and the queue's), never the plane's.
+            PlaneOut::PushHeld { ttl_s: _, recs } => {
+                if self
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushHeld { .. }))
+                {
+                    return Err(Violation::BadRecords);
+                }
+                self.intents.push(Intent::PushHeld {
+                    recs: self.lent.put(recs.rest()),
+                });
+            }
             PlaneOut::Signal { flags, key } => self.intents.push(Intent::Signal {
                 flags,
                 key: self.lent.put(key),
@@ -2158,10 +2160,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 SessionError::NotDriven
             };
             if !data.is_live() {
-                tracing::warn!(
-                    liveness = %data.diag_liveness(),
-                    "DIAG-B9 a DATA plane input's admitted request is no longer live"
-                );
                 return Err(not_driven("the admitted request is no longer live"));
             }
             if data.route() != req.route
@@ -2389,6 +2387,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     /// The selected command callback runs once, after the same request's admission and hooks.
     /// Attempt zero is reserved for this callback: it is not an HTTP preparation ordinal.
+    /// A command has no prepared selected send, so it is the ordinary cohort's: a native DATA unit
+    /// drives it only when the unit carries no resource selection (its money is the ordinary unit
+    /// its pending admission committed), the same rule as the ordinary walk
+    /// ([`super::port_upstream::attempts_driven`]).
     pub(crate) fn command(
         &mut self,
         wants: &super::port_upstream::Wants,
@@ -2396,6 +2398,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         effects: &dyn Effects,
     ) -> Result<Answer, SessionError> {
         let (request, routes) = self.admitted.as_ref().ok_or(SessionError::NotDriven)?;
+        let data = self.data.as_ref().map(|data| data.selected().is_some());
         if self.command_called
             || !request.is_live()
             || !self
@@ -2403,7 +2406,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
             || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
-            || self.data.is_some()
+            || !super::port_upstream::attempts_driven(data, false)
         {
             return Err(SessionError::NotDriven);
         }
@@ -2847,8 +2850,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     pub(crate) fn selected_attempts(&self) -> bool {
         self.declaration.declaration().facts()
-            & (busbar_plugin_abi::plane::FB_ATTEMPT_USAGE
-                | busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES)
+            & (busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE
+                | busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES)
             != 0
     }
 
@@ -2920,11 +2923,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             tracing::warn!(why, "a DATA unit's plane answer is not one it drives");
             SessionError::NotDriven
         };
-        if let Some(data) = self.data.as_ref().filter(|data| !data.is_live()) {
-            tracing::warn!(
-                liveness = %data.diag_liveness(),
-                "DIAG-B9 a DATA unit's admitted request is no longer live when its plane answer arrives"
-            );
+        if self.data.as_ref().is_some_and(|data| !data.is_live()) {
             self.session = None;
             return Err(not_driven("the admitted request is no longer live"));
         }
@@ -3004,12 +3003,27 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Issue { .. }
                         // Already judged by `Once::media` above.
                         | Intent::Rendezvous { .. }
+                        // DATA-PUSH-HELD-TARGET: the held push names a target a verified caller set (its
+                        // reference and task) and nothing else; core resolves it in memory. The SET is
+                        // driven for a verified principal only: the anonymous caller's is refused below
+                        // before it is resolved. A push with its own address is refused below.
+                        | Intent::PushHeld { .. }
+                        | Intent::PushTarget { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
                 // The intent's own shape (its op and flags; its key and value stay in the lent bytes).
                 tracing::warn!(?intent, "a DATA unit's plane answer states this intent");
-                Some("the answer states an intent a DATA unit does not drive")
+                if matches!(intent, Intent::Push { .. }) {
+                    // A push that states its own address, method or headers is a verified caller's only.
+                    crate::diagnostics::diag_warn!(
+                        crate::diagnostics::PUSH_URL_ON_DATA_UNIT,
+                        "a DATA unit's plane stated a push with its own address: refused"
+                    );
+                    Some("the answer states a push with its own address")
+                } else {
+                    Some("the answer states an intent a DATA unit does not drive")
+                }
             } else {
                 None
             };
@@ -3054,6 +3068,22 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     "a DATA unit's caller chain append was refused: the caller has no verified subject"
                 );
                 return Err(SessionError::UnverifiedCallerChain);
+            }
+            // DATA-PUSH-HELD-TARGET (designer 2A B3): a DATA unit's SET requires a verified principal. The
+            // anonymous caller's PUSH_TARGET ends the session here, before anything is resolved: no standing
+            // read, no address resolution, nothing held.
+            if !verified
+                && answer
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+            {
+                self.session = None;
+                // Designer 2A L3: counted, and reported once a window (`plane_push_held_refused`).
+                crate::push::held::anonymous_set_refused();
+                return Err(not_driven(
+                    "the anonymous caller's answer sets a push target",
+                ));
             }
         }
         // A FORWARD walks what its unit was admitted on, and an answer-first session's FORWARD restates the walk its
@@ -3107,25 +3137,26 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .validate_session_class(class)
                 .is_err()
         };
-        let mut session_class_refused =
+        let session_class_refused =
             self.session_class_refused || answer.usage.iter().any(|usage| validate(&usage.class));
-        for intent in &answer.intents {
-            match intent {
-                Intent::Observe { counts, .. } => {
-                    session_class_refused |=
-                        super::port_intents::observed_counts(&answer.lent, *counts)
-                            .any(|(class, _, _)| validate(class));
-                }
-                Intent::ObsScope { require, .. } => {
-                    session_class_refused |=
-                        super::port_intents::required_classes(&answer.lent, *require).any(validate);
-                }
-                _ => {}
-            }
-        }
         if self.once.forwarded && session_class_refused {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
+        // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
+        // source), then moved onto the RUN_USAGE intent, so the session's usage below keeps none of them.
+        if answer
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::RunUsage { .. }))
+        {
+            self.validated_usage(&answer)
+                .inspect_err(|_| self.session = None)?;
+            super::port_intents::route_run_usage(&mut answer).map_err(|violation| {
+                self.session = None;
+                SessionError::Violation(violation)
+            })?;
         }
         let usage = self
             .validated_usage(&answer)

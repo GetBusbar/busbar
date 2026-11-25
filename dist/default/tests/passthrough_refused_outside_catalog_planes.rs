@@ -68,8 +68,16 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 /// The `tools:` deployment of e2e_tools_implicit_upstream.rs (one server naming the operator's MCP entry), with
-/// `section_line` at the section's top and `server_line` in the server's registration.
+/// `section_line` at the section's top and `server_line` in the server's registration. `upstream_credentials` is a
+/// connection key, and a registration naming `provider:` adds only its plane's keys (the catalog entry states the
+/// connection), so a server that states its own mode (`server_line` not empty) writes the same connection inline
+/// (`url:`) instead: the control is then a config core accepts, and only the mode is judged.
 fn tools_validate(tag: &str, section_line: &str, server_line: &str) -> (bool, String) {
+    let connection = if server_line.is_empty() {
+        "      provider: microsoft-learn-mcp\n"
+    } else {
+        "      url: https://learn.microsoft.com/api/mcp\n"
+    };
     const ADMIN_TOKEN_SHA256: &str =
         "fedf2a2125e6a9e22b46439590e96f5d7cfc26d513b398d62102f5bf510f1f66";
     let dir = scratch(tag);
@@ -106,8 +114,7 @@ tools:
   format: 2
 {section_line}  servers:
     learn:
-      provider: microsoft-learn-mcp
-      pin:
+{connection}      pin:
         mechanism: unpinned
 {server_line}"#,
             signing = signing.display(),
@@ -307,7 +314,11 @@ fn an_admin_config_apply_adding_agents_passthrough_is_refused_and_the_generation
     );
 }
 
-/// A 1.5.5 document (no `config_version`) whose flat `agents:` block registers [`AGENT`], its mode `mode`.
+/// A 1.5.5 document (no `config_version`, so boot upgrades it in memory) carrying the documented format-2
+/// `agents:` section of [`agents_section`], [`AGENT`]'s mode `mode`. 1.5.5 shipped no agents plane, so no 1.5.5
+/// release wrote an `agents:` block of its own (a flat, unmarked one is refused by the plane as a shape no release
+/// wrote, whatever its mode): the case is an operator adding the 1.6 section to a document not yet upgraded, and
+/// the migration must neither drop nor convert its `passthrough`.
 fn config_1_5_5(dir: &Path, mode: &str) {
     let signing = common::chat_spend::signing_key(dir);
     std::fs::write(dir.join("providers.yaml"), "{}\n").expect("write providers.yaml");
@@ -318,11 +329,10 @@ fn config_1_5_5(dir: &Path, mode: &str) {
              store: {{ module: memory }}\n\
              auth:\n  chain: [anonymous]\n  signing_key: {{ file: \"{signing}\" }}\n\
              providers: {{}}\n\
-             agents:\n  {AGENT}:\n    url: \"http://127.0.0.1:{port}/a2a\"\n    allow_private: true\n    \
-             pin: {{ mechanism: jws_issuer_key, key: \"{ISSUER_KEY}\" }}\n    upstream_credentials: {mode}\n",
+             {agents}",
             data = common::boot::free_port(),
-            port = common::boot::free_port(),
             signing = signing.display(),
+            agents = agents_section(mode),
         ),
     )
     .expect("write config.yaml");

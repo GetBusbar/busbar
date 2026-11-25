@@ -172,6 +172,73 @@ A hard-down lane is still recoverable: a successful active health probe (or the 
 
 After an auth or billing hard-down, `/stats` shows the lane with `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and `dead_reason: "upstream hard-down"`. The plane's diagnostic is reserved for operators. Fix the credential behind the provider's `api_key` reference for an auth fault or fund the account for a billing fault, and Busbar recovers on the next successful probe.
 
+## Not trusted is not an outage
+
+A destination whose far end is not the one you configured is refused at its TLS handshake, before
+any byte of the request is sent, and the refusal is a hard, stated reason rather than a fault the
+breaker counts. Three triggers raise it:
+
+- `pin_mismatch`: the far end presents a key other than the one pinned for it (`tls.pin_spki`, or a
+  `pin_spki_sha256` in `outbound.tls.destinations`): its key moved from its pin.
+- `name_mismatch`: the far end's certificate chains to a root Busbar trusts for it but does not name
+  the host the destination is written at.
+- `unknown_issuer`: the far end's certificate chains to no root Busbar trusts for the destination
+  (the CA configured for it under `outbound.tls`, or the bundled public roots). This is what a
+  TLS-intercepting proxy with its own CA presents, even on a pinned destination (the chain is checked
+  before the pin), and what a chain whose intermediate the far end does not send looks like.
+
+Any of them may be an interception, so it must never look like an outage, and it never trips the breaker.
+The member is not charged and records no transient failure. It is put on its own self-closing
+**not-trusted hold** instead (reason word `untrusted`): the pool passes it over for the breaker's own
+cooldown (`base_cooldown_secs`, doubling on each repeat up to `max_cooldown_secs`; the defaults where
+no `breaker:` block grades the pool), then one request re-dials it. A re-dial that verifies lifts the
+hold; one refused again holds it again, longer. A wrong certificate so costs one handshake per
+cooldown, not one per request. The hold is never a fault: it trips nothing, counts no error, and a
+pool that has not met the far end dials it on its own (and is held in turn). The walk moves on to
+another member, which may still serve. When every member the walk tried was refused as not trusted,
+or is held out as not trusted, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
+is not trusted", the unit's reason is `untrusted`), with no `Retry-After`, because a retry meets the
+same far end. When the walk also met a member that failed for another reason (it was down or passed over with its breaker
+open, timed out, refused the connection) and none served, the caller gets the ordinary `503` with its usual
+`Retry-After`; the not-trusted member is still audited and counted, and still not charged. Without
+this rule the caller would get a `503` "no upstream is available", and once
+the breaker opened that `503` would hide the cause.
+
+The operator sees:
+
+- one durable audit record per refused handshake, `egress.tls_verification_failed` (diagnostic
+  [BUSBAR-5047](diagnostics.md#egress-tls-verification-failed)), whose resource names the dialled
+  host, the `trigger`, the matched `outbound.tls.destinations` entries, the operator anchors in force
+  and the repeats its one-a-minute limit (per host and trigger) held since the previous record
+  (`suppressed=<n>`);
+- the WARN log line `upstream_untrusted` (log target `busbar::audit`), naming the `member_set`, the
+  `member`, the `trigger` and the handshake's own words in `detail`. It is a log line, not an audit
+  record: the record above is the only durable one;
+- the counter `busbar_upstream_untrusted_total{pool, lane, trigger}` (`pool` is the member-set label
+  word of the plane, the same one `busbar_failovers_total` carries), which is worth alerting on at
+  any increase, plus `busbar_failovers_total{reason="untrusted"}`;
+- the lane's `/stats` `dead_reason` reading `untrusted (<trigger>): <the handshake's words>` while the
+  hold stands, with `usable: false`, `breaker_state: "open"` and the hold's `cooldown_remaining_s`.
+  It clears when a re-dial verifies. `dead` stays `false`, and the reason is never
+  `upstream hard-down`.
+
+Other certificate failures, such as an expired or not-yet-valid certificate or a CA certificate served
+as the leaf, are ordinary connection-security failures of the destination and are handled as
+transient faults. Such a failure still writes its `egress.tls_verification_failed` record, with
+`trigger=other`; a protocol fault or a dropped connection writes none. Revocation is not checked on an
+upstream dial: no CRL or OCSP response is consulted.
+
+The not-trusted class covers the member walks of a plane (upstreams, pools and registrations dialled
+through their member route). A plugin's own outbound connection (a need it opens itself) has no
+member to refuse: a certificate or pin that does not verify fails that connection as an ordinary TLS
+failure, and its evidence is the same `egress.tls_verification_failed` record (BUSBAR-5047), with
+its trigger.
+
+To clear it, confirm the far end really is yours. If the server's key was rotated, write its new
+key into the pin. If the host moved, write the destination at the host its certificate names. If the
+server's certificate is issued by a private CA, list that CA under `outbound.tls.destinations` for the
+host. If none of these changes was expected, treat the event as an interception.
+
 ## Circuit breaker configuration
 
 The breaker is configured per pool with a `breaker:` block: a trip condition (`trip.mode`

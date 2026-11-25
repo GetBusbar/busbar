@@ -17,6 +17,7 @@ fn described() -> Described {
         items: Vec::new(),
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 

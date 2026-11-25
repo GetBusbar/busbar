@@ -14,9 +14,6 @@ pub const MAX_USAGE_LINES: usize = 16;
 /// The maximum payload size in bytes for one [`RecordBytes`](crate::kinds::RecordBytes) value.
 pub const MAX_RECORD_BYTES: usize = 512;
 
-/// The per-connection read cursor ceiling, in bytes, credential slab included.
-pub const MAX_CURSOR_BYTES: usize = 64 * 1024;
-
 /// The most consecutive "need more" answers a session-transport handshake may take.
 pub const MAX_NEEDMORE_FRAMES: usize = 256;
 
@@ -139,42 +136,6 @@ impl<T> fmt::Display for Overflow<T> {
     }
 }
 
-/// Bytes borrowed from the per-unit scratch pad.
-///
-/// The crate-graph section of the design bans the `bytes` crate's reference-counted buffer from
-/// the plugin surface: a plugin that could clone a buffer handle could hold bytes past the unit
-/// that paid for them. Scratch bytes borrow, so they cannot outlive the unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScratchBytes<'u> {
-    bytes: &'u [u8],
-}
-
-impl<'u> ScratchBytes<'u> {
-    /// Wrap a slice the scratch pad handed out.
-    #[must_use]
-    pub const fn new(bytes: &'u [u8]) -> Self {
-        Self { bytes }
-    }
-
-    /// The bytes.
-    #[must_use]
-    pub const fn as_slice(&self) -> &'u [u8] {
-        self.bytes
-    }
-
-    /// How many bytes.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    /// Whether there are no bytes.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-}
-
 /// Bytes owned by a connection slab.
 ///
 /// Frames arrive from a transport and outlive the scratch-pad reset that happens between relayed
@@ -281,56 +242,6 @@ impl AsRef<[u8]> for SlabBytes {
         self.as_slice()
     }
 }
-
-/// The one resource handle a plugin is given.
-pub trait PlaneAlloc: Send + Sync {
-    /// Copy bytes into the allocator.
-    fn alloc_bytes<'a>(&'a self, src: &[u8]) -> Result<ScratchBytes<'a>, PlaneAllocBudget>;
-
-    /// Copy a string into the allocator.
-    fn alloc_str<'a>(&'a self, src: &str) -> Result<&'a str, PlaneAllocBudget>;
-
-    /// Copy a resolved span table into the allocator.
-    fn alloc_spans<'a>(
-        &'a self,
-        src: &[(&'a str, Span)],
-    ) -> Result<&'a [(&'a str, Span)], PlaneAllocBudget>;
-
-    /// How many bytes remain before the next allocation fails.
-    fn remaining(&self) -> usize;
-}
-
-/// The fixed-size allocator said no.
-///
-/// Distinct from [`ReasonCode::ScratchExhausted`](crate::caps::ReasonCode::ScratchExhausted) and
-/// its contract-side twin
-/// [`RefusalReason::ScratchExhausted`](crate::unit::RefusalReason::ScratchExhausted), which were
-/// renamed in 1.6.0 from their prior earlier arena identifier and its matching wire spelling: unlike
-/// this struct, those two are a
-/// closed reason VOCABULARY, but the whole `ReasonCode` wire vocabulary is NEW in 1.6.0 — the
-/// 1.5.5 baseline ledger (`testing/shadow-oracle/golden/1.5.5/ledger.tsv`) and
-/// `testing/shadow-oracle/cells.json` contain none of these codes, so there is no shipped byte to
-/// preserve and the rename is clean. This struct is a plain, never-persisted Rust error type for
-/// the dead [`PlaneAlloc`] trait and carries none of that weight.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlaneAllocBudget {
-    /// How many bytes were asked for.
-    pub wanted: usize,
-    /// How many bytes were left.
-    pub remaining: usize,
-}
-
-impl fmt::Display for PlaneAllocBudget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "fixed allocation exhausted: wanted {} bytes, {} remain",
-            self.wanted, self.remaining
-        )
-    }
-}
-
-impl std::error::Error for PlaneAllocBudget {}
 
 /// One value in a fact map.
 ///

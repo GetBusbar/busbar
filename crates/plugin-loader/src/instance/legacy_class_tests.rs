@@ -19,6 +19,7 @@ fn plane(legacy: bool) -> Described {
         items,
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 

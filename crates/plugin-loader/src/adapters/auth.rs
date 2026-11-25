@@ -598,7 +598,7 @@ const MAX_CARRIERS: usize = 16;
 pub fn decode_carriers(
     describe: Records<'_>,
 ) -> Result<Box<[busbar_ports::auth::DeclaredCarrier]>, RecErr> {
-    use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
+    use busbar_ports::auth::DeclaredCarrier;
     let mut out: Vec<DeclaredCarrier> = Vec::new();
     for rec in describe {
         let rec = rec?;
@@ -606,54 +606,71 @@ pub fn decode_carriers(
             continue;
         }
         let (head, nested) = rec.pod_tail::<abi::CarrierRec>()?;
-        let place = match head.place {
-            abi::CF_HEADER => CarrierPlace::Header,
-            abi::CF_QUERY => CarrierPlace::Query,
-            abi::CF_COOKIE => CarrierPlace::Cookie,
-            _ => return Err(RecErr::Reserved),
-        };
-        if head.flags & !abi::CF_PROOF != 0 {
-            return Err(RecErr::Reserved);
-        }
-        let mut inner = Records::new(nested);
-        let field = match inner.next() {
-            Some(Ok(r)) if r.tag == t::DC_FIELD => r.text()?,
-            Some(Err(e)) => return Err(e),
-            _ => return Err(RecErr::Truncated),
-        };
-        let field_ok =
-            |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
-        if !(1..=128).contains(&field.len()) || !field.bytes().all(field_ok) {
+        let carrier = decode_carrier(&head, &mut Records::new(nested))?;
+        if out.len() == MAX_CARRIERS
+            || out
+                .iter()
+                .any(|c| c.place == carrier.place && c.field == carrier.field)
+        {
             return Err(RecErr::Size);
         }
-        let scheme = match inner.next() {
-            None => None,
-            Some(Ok(r)) if r.tag == t::DC_SCHEME => {
-                let word = r.text()?;
-                let word_ok =
-                    |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-';
-                if !(1..=32).contains(&word.len()) || !word.bytes().all(word_ok) {
-                    return Err(RecErr::Size);
-                }
-                Some(Box::from(word))
-            }
-            Some(Ok(r)) => return Err(RecErr::Unknown(r.tag)),
-            Some(Err(e)) => return Err(e),
-        };
-        if let Some(extra) = inner.next() {
-            return Err(extra.map_or_else(|e| e, |r| RecErr::Unknown(r.tag)));
-        }
-        if out.len() == MAX_CARRIERS || out.iter().any(|c| c.place == place && *c.field == *field) {
-            return Err(RecErr::Size);
-        }
-        out.push(DeclaredCarrier {
-            place,
-            field: Box::from(field),
-            scheme,
-            proof: head.flags & abi::CF_PROOF != 0,
-        });
+        out.push(carrier);
     }
     Ok(out.into())
+}
+
+/// THE AUTH KIND'S CARRIER GRAMMAR, one function: a `CarrierRec` head and the nested records after it,
+/// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`), and
+/// nothing else. Read for an auth image's D_CARRIER and, after its protocol word, for a plane's
+/// D_PROTOCOL_CALLER_CARRIER alike.
+///
+/// # Errors
+/// Any other shape.
+pub fn decode_carrier(
+    head: &abi::CarrierRec,
+    inner: &mut Records<'_>,
+) -> Result<busbar_ports::auth::DeclaredCarrier, RecErr> {
+    use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
+    let place = match head.place {
+        abi::CF_HEADER => CarrierPlace::Header,
+        abi::CF_QUERY => CarrierPlace::Query,
+        abi::CF_COOKIE => CarrierPlace::Cookie,
+        _ => return Err(RecErr::Reserved),
+    };
+    if head.flags & !abi::CF_PROOF != 0 {
+        return Err(RecErr::Reserved);
+    }
+    let field = match inner.next() {
+        Some(Ok(r)) if r.tag == t::DC_FIELD => r.text()?,
+        Some(Err(e)) => return Err(e),
+        _ => return Err(RecErr::Truncated),
+    };
+    let field_ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
+    if !(1..=128).contains(&field.len()) || !field.bytes().all(field_ok) {
+        return Err(RecErr::Size);
+    }
+    let scheme = match inner.next() {
+        None => None,
+        Some(Ok(r)) if r.tag == t::DC_SCHEME => {
+            let word = r.text()?;
+            let word_ok = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-';
+            if !(1..=32).contains(&word.len()) || !word.bytes().all(word_ok) {
+                return Err(RecErr::Size);
+            }
+            Some(Box::from(word))
+        }
+        Some(Ok(r)) => return Err(RecErr::Unknown(r.tag)),
+        Some(Err(e)) => return Err(e),
+    };
+    if let Some(extra) = inner.next() {
+        return Err(extra.map_or_else(|e| e, |r| RecErr::Unknown(r.tag)));
+    }
+    Ok(DeclaredCarrier {
+        place,
+        field: Box::from(field),
+        scheme,
+        proof: head.flags & abi::CF_PROOF != 0,
+    })
 }
 
 /// D_BODY_MAX (auth 3.0): the most body bytes the image's credential covers. At most one, a Pod

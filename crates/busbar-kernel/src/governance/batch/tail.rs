@@ -23,7 +23,8 @@
 //! exact_debt.rs). [`Segment`] is that `UsageSegment` one to one, so a folded (bucket, window)
 //! rebuilds both rows by `SegmentedUsage::deltas` exactly as today. Metering rows are written from
 //! `(MeterIdentity, MeterCounts)` by `metering_chunk` (metering_flush.rs); [`MeterDelta`] is
-//! `MeterCounts` one to one. Metering is never negative today (a refund moves only budget cells).
+//! `MeterCounts` one to one. Metering is never negative today (a refund moves only budget cells);
+//! the one exception is a held session's SIGNED remainder (M10 B2b, `MoneyTail::add_session_meter`).
 //!
 //! Corrections (`POST /admin/adjust`) do NOT share this type: they are admin changes with their own
 //! receipt-deduped candidate (plan step C1). They may reuse [`CellKey`] for their targets.
@@ -227,6 +228,28 @@ impl MeterDelta {
     /// The row as today's accumulator admits it (`MeterCounts::validate` and the role rule of
     /// `try_accrue` in governance/mod.rs), canonical: every class positive, something counted.
     fn check(&self, identity: &MeterIdentity) -> Result<(), TailError> {
+        self.admit(identity, false)
+    }
+
+    /// [`Self::check`] for a row a HELD SESSION'S SIGNED REMAINDER may have made (the doctor's
+    /// ruling allows a negative class there and nowhere else): a class may be negative, and such a
+    /// row then carries no fee evidence; still canonical (no zero class, something counted).
+    fn check_signed(&self, identity: &MeterIdentity) -> Result<(), TailError> {
+        self.admit(identity, true)
+    }
+
+    /// Whether a class is negative: only a held session's signed remainder makes one.
+    fn is_signed(&self) -> bool {
+        self.usage_units.values().any(|n| n.is_negative())
+    }
+
+    /// The same row with every zero class left out (a signed sum can net a class to zero).
+    fn canonical(mut self) -> Self {
+        self.usage_units.retain(|_, n| !n.is_zero());
+        self
+    }
+
+    fn admit(&self, identity: &MeterIdentity, signed: bool) -> Result<(), TailError> {
         if identity.role != self.pricing.as_ref().map(MeteringPricingV1::identity) {
             return Err(TailError::Meter(CountError::Malformed));
         }
@@ -236,8 +259,14 @@ impl MeterDelta {
                 .validate_counts(self.requests, self.requests, has_units)
                 .map_err(TailError::Meter)?;
         }
-        if self.usage_units.values().any(|n| n.is_negative()) {
-            return Err(TailError::Meter(CountError::Negative));
+        if self.is_signed() {
+            if !signed {
+                return Err(TailError::Meter(CountError::Negative));
+            }
+            // A session's remainder carries usage only, never a fee's evidence.
+            if self.pricing.is_some() {
+                return Err(TailError::Meter(CountError::Malformed));
+            }
         }
         if self.usage_units.values().any(|n| n.is_zero()) || self.is_zero() {
             return Err(TailError::Zero);
@@ -327,14 +356,64 @@ impl MoneyTail {
     ) -> Result<(), TailError> {
         check_identity(&identity)?;
         delta.check(&identity)?;
+        self.merge_meter(identity, delta)
+    }
+
+    /// Add one metering row of a HELD SESSION'S SIGNED REMAINDER (designer
+    /// M10-SESSION-END-BELOW-PUBLISHED option 1; the doctor's ruling allows a negative metering
+    /// class here and nowhere else): a class may be negative, it returns what the session's running
+    /// tails published under the same identity. A class that nets to zero leaves the row; a row
+    /// that nets to nothing leaves the tail. A refused add changes nothing.
+    pub fn add_session_meter(
+        &mut self,
+        identity: MeterIdentity,
+        delta: MeterDelta,
+    ) -> Result<(), TailError> {
+        check_identity(&identity)?;
+        delta.check_signed(&identity)?;
+        self.merge_meter(identity, delta)
+    }
+
+    /// Add every cell and metering row of `other` (a tail a unit's end held back until its
+    /// settlement), exactly, all or nothing: a refused add changes nothing.
+    pub fn absorb(&mut self, other: &MoneyTail) -> Result<(), TailError> {
+        let mut sum = self.clone();
+        for (key, delta) in &other.cells {
+            sum.add_cell(key.clone(), *delta)?;
+        }
+        for (identity, delta) in &other.meters {
+            if delta.is_signed() {
+                sum.add_session_meter(identity.clone(), delta.clone())?;
+            } else {
+                sum.add_meter(identity.clone(), delta.clone())?;
+            }
+        }
+        *self = sum;
+        Ok(())
+    }
+
+    /// Sum a checked row into `identity`'s. An ordinary sum is checked as today (never negative);
+    /// a sum a signed row takes part in is checked signed and kept canonical.
+    fn merge_meter(&mut self, identity: MeterIdentity, delta: MeterDelta) -> Result<(), TailError> {
         let row = match self.meters.get(&identity) {
             Some(held) => {
+                let signed = held.is_signed() || delta.is_signed();
                 let sum = held.checked_sum(&delta).map_err(|error| match error {
                     CountError::Overflow => TailError::Overflow,
                     other => TailError::Meter(other),
                 })?;
-                sum.check(&identity)?;
-                sum
+                if signed {
+                    let sum = sum.canonical();
+                    if sum.is_zero() && sum.usage_units.is_empty() && sum.pricing.is_none() {
+                        self.meters.remove(&identity);
+                        return Ok(());
+                    }
+                    sum.check_signed(&identity)?;
+                    sum
+                } else {
+                    sum.check(&identity)?;
+                    sum
+                }
             }
             None => delta,
         };
@@ -461,7 +540,8 @@ impl MoneyTail {
                 usage_units,
             };
             check_identity(&identity)?;
-            delta.check(&identity)?;
+            // The bytes cannot say whose row it is: a held session's signed remainder may be negative.
+            delta.check_signed(&identity)?;
             if tail
                 .meters
                 .last_key_value()

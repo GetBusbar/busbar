@@ -1,6 +1,6 @@
-# The 1.5.5 to 1.6.0 mapping of the wire names of the hook signals, the hook rewrite reply keys, export streams and export fields.
-# kind, name in 1.5.5, name in 1.6.0 (- = removed from core), number in 1.6.0 (stream number, field bit, signal bit, reply key position; - = removed), note.
-# Every row of abi-1.5.5.tsv (signal, stream, field) and every 1.5.5 rewrite reply key (position in the reply, 1.5.5 reply.rs) is here exactly once; nothing is dropped silently.
+# The 1.5.5 to 1.6.0 mapping of the wire names of the hook signals, the hook rewrite reply keys, the hook budget-bucket keys, export streams and export fields.
+# kind, name in 1.5.5, name in 1.6.0 (- = removed from core), number in 1.6.0 (stream number, field bit, signal bit, reply key position, budget-bucket key position; - = removed), note.
+# Every row of abi-1.5.5.tsv (signal, stream, field) and every 1.5.5 rewrite reply key (position in the reply, 1.5.5 reply.rs) and budget-bucket key (position in the bucket, 1.5.5 hooks.rs BudgetBucketState) is here exactly once; nothing is dropped silently.
 # Tests: crates/busbar-contract/tests/abi_1_5_5_wire_mapping.rs. Published in docs/migration-1.6.md and docs/plugin-sdk-migration-1.6.md.
 export-stream	metrics	metrics	0	unchanged
 export-stream	logs	logs	1	unchanged
@@ -63,3 +63,10 @@ hook-signal	routing_policy	routing_policy	7	unchanged
 hook-signal	response_tokens_out	response_units_out	8	renamed
 hook-reply	messages	messages	0	unchanged
 hook-reply	tools	definitions	1	renamed: rewrite reply key; a reply still carrying the old key is refused (parse_rewrite), never ignored
+hook-budget	bucket_id	bucket_id	0	unchanged
+hook-budget	budget_group	budget_group	1	unchanged
+hook-budget	pool	member_set	2	renamed: the budget bucket's member-set scope in the hook routing context (context.budget[]); absent on a group-wide bucket, as in 1.5.5
+hook-budget	spend_micros_at_current_rate	spend_micros_at_current_rate	3	unchanged
+hook-budget	remaining_micros	remaining_micros	4	unchanged
+hook-budget	window_start	window_start	5	unchanged
+hook-budget	budget_period	budget_period	6	unchanged

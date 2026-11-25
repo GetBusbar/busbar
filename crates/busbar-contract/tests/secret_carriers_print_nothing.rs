@@ -3,7 +3,7 @@
 
 //! What a secret-carrying ABI type says when something formats it.
 
-use busbar_contract::UpstreamAddress;
+use busbar_contract::dest::UpstreamAddress;
 
 /// The environment a member-program child is spawned under is the node's credential hand-off: the
 #[test]

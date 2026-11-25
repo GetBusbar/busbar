@@ -1559,19 +1559,24 @@ async fn projection_panic_after_an_accepted_sink_keeps_integrity_and_incomplete_
 #[tokio::test]
 async fn one_event_renders_once_per_distinct_projection() {
     use busbar_contract::export_calls::codes::ExportField;
-    let mut sinks = Vec::new();
-    let mut confirmations = Vec::new();
+    let mut sinks: Vec<PluginSink> = Vec::new();
+    let mut confirmed = None;
     for (module, fields) in [
         ("render-once-a", &[][..]),
         ("render-once-b", &[][..]),
         ("render-once-c", &[ExportField::Outcome][..]),
     ] {
-        let (mut s, confirmed) = opened(module, double().0).await;
+        let (mut s, this) = opened(module, double().0).await;
+        // One node journal for every sink, as the opened exports have it: one event's reads are one commit.
+        match sinks.first() {
+            Some(first) => s.reads = first.reads.clone(),
+            None => confirmed = Some(this),
+        }
         s.projection = Projection::for_test(&[ExportStream::Logs], fields);
         start_one(&s);
         sinks.push(s);
-        confirmations.push(confirmed);
     }
+    let confirmed = confirmed.unwrap();
     let exports = Exports {
         sinks,
         ..Exports::default()
@@ -1589,18 +1594,27 @@ async fn one_event_renders_once_per_distinct_projection() {
         ],
         "one render per distinct projection, in sink order"
     );
-    for confirmed in &confirmations {
-        tokio::time::timeout(std::time::Duration::from_secs(1), confirmed.notified())
-            .await
-            .unwrap();
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), confirmed.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        reads_under(&exports.sinks[0], "render-once"),
+        3,
+        "the event's three reads"
+    );
     for s in &exports.sinks {
-        assert_eq!(
-            reads_under(s, "render-once"),
-            1,
-            "{} queued its own line",
-            s.name
-        );
+        let own = s
+            .reads
+            .as_ref()
+            .unwrap()
+            .recent()
+            .into_iter()
+            .filter(|a| {
+                matches!(&a.body, crate::audit::amend::AmendBody::Access(x)
+                    if x.op_class.as_str() == "render-once" && x.name == *s.module)
+            })
+            .count();
+        assert_eq!(own, 1, "{} queued its own line", s.name);
     }
 
     // The span-aware path keys on the span grant too: a span-taking sink is rendered apart.

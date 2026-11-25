@@ -166,6 +166,7 @@ fn plane(routes: &[u32]) -> Described {
             .collect(),
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 

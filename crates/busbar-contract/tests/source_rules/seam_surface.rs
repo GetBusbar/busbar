@@ -26,7 +26,7 @@ const HOST_SIDE: &[&str] = &[
 ];
 
 /// Core's names for another crate's definitions: re-exports only.
-const HOST_REEXPORTS: &[&str] = &["observe", "rendering"];
+const HOST_REEXPORTS: &[&str] = &["rendering"];
 
 /// Host-side homes of definitions moved out of `abi/`: none. The abi exit gave every moved
 /// definition a plugin-facing home (designer ruling, round 2: a module is sided by use), so the list

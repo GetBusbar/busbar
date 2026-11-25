@@ -456,9 +456,10 @@ pools:
 # independent of this flat card and of each other; see https://getbusbar.com/docs/mcp/ and https://getbusbar.com/docs/a2a/. A plane
 # section with no card of its own bills that plane's traffic at 0 (no refusal).
 
-# ── Store (required) ─────────────────────────────────────────────────────────────────────────────
+# ── Store (optional) ─────────────────────────────────────────────────────────────────────────────
 # Where keys/usage/audit live: `{ module, settings }`. `memory` is the compiled-in RAM store (keys/
-# usage reset on restart). A config with no `store:` block is refused; the first 1.6.0 boot of a 1.5.5
+# usage reset on restart). With no `store:` block nothing is kept past the process and features that keep
+# records are refused by name (BUSBAR-3120); the first 1.6.0 boot of a 1.5.5
 # config inserts `store: { module: memory }`. `memory` is compiled in but is not a default. A non-memory module requires plugins.enabled below; settings
 # are the module's own config, passed through verbatim.
 store:

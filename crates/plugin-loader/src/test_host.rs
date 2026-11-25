@@ -200,6 +200,17 @@ impl NativeStores {
 pub(crate) struct PlainBinder;
 
 impl busbar_ports::binder::ConfigBinder for PlainBinder {
+    fn freeze_network(
+        &self,
+        _instance: u64,
+        endpoints: &[busbar_ports::binder::NetworkEndpoint],
+    ) -> Result<(), busbar_ports::binder::BindError> {
+        if endpoints.is_empty() {
+            Ok(())
+        } else {
+            Err(busbar_ports::binder::BindError::BadNetwork)
+        }
+    }
     fn bind(
         &self,
         _instance: u64,

@@ -614,8 +614,9 @@ fn retained_scope_key_storage_is_bounded_and_preallocated() {
 
 #[test]
 fn native_dynamic_physical_classes_survive_their_declaring_storage_and_reject_new_names() {
-    use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT};
+    use busbar_plugin_abi::plane::UNIT_COUNT;
     use busbar_ports::codec::fallback_usage::Declaration;
+    use busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE;
     use busbar_ports::plane::UsageClass;
 
     let input = format!("tokens.native_input_{}", 41);

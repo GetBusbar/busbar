@@ -196,7 +196,7 @@ impl GovState {
                     // the batch snapshot suggested, so the snapshot is not trusted for this
                     // operation again: it takes the full per-operation read now. The unit stays
                     // failed for this pass either way; a read that fails changes nothing.
-                    if let Err(reread) = self.restore_unit_terminal_receipt(event).await {
+                    if let Err(reread) = self.reread_refused_unit_terminal_receipt(event).await {
                         tracing::debug!(error = %reread,
                             "terminal operation re-read after a refused keep did not restore");
                     }

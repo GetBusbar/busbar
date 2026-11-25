@@ -106,6 +106,28 @@ pub(crate) fn telemetry_keep_counter(
     }
 }
 
+/// One upstream dial refused as not trusted: `busbar_upstream_untrusted_total` under
+/// `(member set, lane, trigger)`, the member set under plane `plane`'s word. Rare by nature (each is a
+/// possible interception), so the series is resolved on each event and no handle is kept.
+#[cold]
+pub(crate) fn telemetry_upstream_untrusted(
+    plane: &str,
+    set_label: &str,
+    lane_label: &str,
+    trigger: &'static str,
+) {
+    let words = crate::telemetry::MetricWords::of_plane(plane);
+    metrics::counter!(
+        crate::snapshot::UPSTREAM_UNTRUSTED_TOTAL,
+        crate::telemetry::stated_labels([
+            (words.member_set, set_label),
+            (Some("lane"), lane_label),
+            (Some("trigger"), trigger)
+        ])
+    )
+    .increment(1);
+}
+
 /// The first unbanked breaker trip for `(set, lane)`: register its counter and keep the handle.
 #[cold]
 pub(crate) fn telemetry_breaker_trip_first(plane: &str, set_label: &str, lane_label: &str) {

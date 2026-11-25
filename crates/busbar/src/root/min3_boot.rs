@@ -37,7 +37,6 @@ use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
 use busbar_kernel::plane_driver::port_intents::{
     DurableDecider, DurableWork, KernelIntents, Namespace,
 };
-use busbar_kernel::plane_driver::port_observations::ObsCustody;
 use busbar_kernel::plane_driver::port_serve::TicketGate;
 use busbar_kernel::plane_driver::port_services::Services;
 use busbar_kernel::plane_driver::port_work::{Binder as WorkBinder, StoreWork};
@@ -93,8 +92,6 @@ struct Shared {
     records: Records,
     push: Arc<StorePushQueue>,
     signals: Arc<SignalRegistry>,
-    /// The observation custody every seat's OBS_SCOPE and OBSERVE run on (units register as requests bill).
-    observations: ObsCustody,
     /// Durable WORK for every seat (rows are scoped by instance name).
     work: Arc<StoreWork>,
     /// The verified principals being served on each plane instance: who a ticket minted now is for. One book
@@ -209,18 +206,16 @@ mod entitle;
 
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
-/// process has none. TICKETS is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
+/// process has none. TICKETS is the ticket store the seat is built with.
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
-/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN has no
-/// production owner at boot yet (no host signing key is built here), so it answers its fail-closed value.
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them.
 /// RENDEZVOUS is each seat's own ([`seat_media`]), set over these by the seat; here it is `None`. The member-set
 /// health reader is the serving kernel's reader of the published App's lanes ([`KernelServices::plane_sets`]);
 /// `None` answers `R_UNSUPPORTED` to every member-set health ask.
 fn plane_services(
-    observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
@@ -230,7 +225,6 @@ fn plane_services(
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
         tickets: Some(tickets),
-        observations: Some(Arc::new(observations.clone())),
         trust,
         connections,
         sets,
@@ -303,7 +297,6 @@ impl Shared {
             records,
             push,
             signals: SignalRegistry::new(),
-            observations: ObsCustody::new(Arc::new(busbar_kernel::store::now_ms)),
             // This generation's own custody, held to the bounds its sections wrote.
             work: Arc::new(
                 StoreWork::new(store, binder, Arc::new(busbar_kernel::store::now_ms))
@@ -534,7 +527,7 @@ fn admit_dropped_images(
     scanned: &super::loader::PluginRegistry,
     admitted: &mut Vec<(Admitted, String)>,
 ) -> Result<(), String> {
-    let policy = super::boot::trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = super::boot::trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|error| format!("plugins.trust is invalid: {error}"))?;
     // Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted
     // and ignored, with one notice per carrier. It is never admitted, and never a refusal of the boot.
@@ -1599,6 +1592,15 @@ fn build(
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
+    // R1-CHECK-ENDPOINTS point 7: a refused private-reach check (BUSBAR-3164) writes one rejected audit row per
+    // instance per window. Installed once per process, before any check runs.
+    busbar_plugin_loader::instance::operator_hosts::set_reach_audit(|instance, module| {
+        busbar_kernel::audit_ring::AUDIT.record_row(
+            busbar_kernel::config_validate::private_reach::private_reach_refused_row(
+                instance, module,
+            ),
+        );
+    });
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // Both boot and --validate build this registry before opening any instance. A named
@@ -2133,17 +2135,12 @@ impl Steps<'_> {
         // An offer is accepted, and a leg dialled, only on a route that declares D_ROUTE_MEDIA (the
         // resolver's re-check).
         .with_media_routes(driver.media_routes())
+        // DATA-PUSH-HELD-TARGET: the held-target table exists only for a plane that declares held push.
+        .with_held_push(driver.held_push())
         .with_services(entitle::install(
             Services {
                 media: seat_media(self.media.as_ref(), spec.name, driver.port()),
-                ..plane_services(
-                    &self.shared.observations,
-                    tickets,
-                    judge,
-                    self.trust.clone(),
-                    connections,
-                    Some(sets),
-                )
+                ..plane_services(tickets, judge, self.trust.clone(), connections, Some(sets))
             },
             services.standing(),
         ));
@@ -3607,7 +3604,14 @@ pub(super) async fn finish_with_store(
     // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
     let push = Arc::new(
         StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
-            .with_binder(Arc::clone(&built.binder)),
+            .with_binder(Arc::clone(&built.binder))
+            // DATA-PUSH-HELD-TARGET: held push targets are sealed under keys derived from the node's signing
+            // secret and run as subjects the serving generation's standing re-check judges; without either no
+            // target is held.
+            .with_custody(
+                core_secrets.signing_key.as_ref().map(|key| key.as_slice()),
+                services.as_ref().and_then(|kernel| kernel.standing()),
+            ),
     );
     let shared = Arc::new(Shared::new(
         records.clone(),
@@ -4368,6 +4372,14 @@ pub(super) async fn finish_with_store(
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
+        // DATA-PUSH-HELD-TARGET (designer 2A B4): the held-target refresh is assembled only for an instance whose
+        // plane declares held push (D_HELD_PUSH); any other seat has no such task, timer or scan.
+        if seat.driver.held_push() {
+            workers.push(busbar_kernel::push::worker::refresh(
+                Arc::clone(&queue),
+                seat.who.clone(),
+            ));
+        }
         workers.push(busbar_kernel::push::worker::run(
             Arc::clone(&queue),
             seat.who.clone(),
@@ -4535,11 +4547,12 @@ pub(crate) mod fixture;
 #[path = "tests/min3_store_kit.rs"]
 pub(crate) mod store_kit;
 
-/// `--validate`'s offline opener (LEDGER S-R38, P077). The configured secret instances whose images are LINKED
-/// (env, file: no network) open as boot's step 2a opens them, and the kernel's secret axis resolves through them
-/// while this lives; each provider's outbound binding whose credential they resolve then opens on that prefix,
-/// so the owning auth image's `open` judges the credential as it does at boot. Nothing serves: every instance
-/// closes, and the axis forgets the prefix, when this drops.
+/// `--validate`'s offline opener (LEDGER S-R38, P077). The configured secret instances whose images the loader
+/// admitted as resolving offline (D_RESOLVES_OFFLINE; env, file: no network) open as boot's step 2a opens
+/// them, and the kernel's secret axis resolves through them while this lives; each provider's outbound
+/// binding whose credential they resolve then opens on that prefix, so the owning auth image's `open`
+/// judges the credential as it does at boot. Nothing serves: every instance closes, and the axis forgets
+/// the prefix, when this drops.
 pub(crate) struct ValidateOpened {
     built: Built,
     prefix: Arc<BootSecrets>,
@@ -4547,7 +4560,7 @@ pub(crate) struct ValidateOpened {
 }
 
 impl ValidateOpened {
-    /// Open the linked secret instances `cfg` configures (its shorthand instances included), in the grammar's
+    /// Open the offline secret instances `cfg` configures (its shorthand instances included), in the grammar's
     /// order, over `images`, and publish their prefix as the kernel's secret axis. Runs on the runtime every
     /// later resolution is dispatched onto.
     ///
@@ -4560,11 +4573,16 @@ impl ValidateOpened {
         guard: Guard,
     ) -> Result<Self, String> {
         let built = build(process, guard, cfg, images)?;
-        let linked = busbar_kernel::preflight::root_rows().linked_images;
         let mut prefix = Arc::clone(&built.secrets);
         let mut secrets = Vec::new();
         for one in configured_secrets(cfg)? {
-            if !linked.iter().any(|image| image.identity == one.identity) {
+            // The loader-admitted fact (D_RESOLVES_OFFLINE, accepted only from a signer allowed to state it), never
+            // the arrival: an image without it may need the network or operator settings, so boot judges it.
+            let offline = built
+                .registry
+                .described(&one.identity)
+                .is_some_and(|described| described.resolves_offline());
+            if !offline {
                 continue;
             }
             let spec = InstanceSpec {
@@ -4797,10 +4815,11 @@ impl ValidateOpened {
     }
 
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
-    /// a linked secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
+    /// an offline secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
     /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
-    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
-    /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
+    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by an
+    /// image the loader did not admit as resolving offline is not opened here (it may reach the network):
+    /// boot judges it.
     pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
@@ -4905,11 +4924,11 @@ impl ValidateOpened {
                 continue;
             }
             // A deferred credential remains deferred, but its owner's settings check above
-            // always runs. Dropped-in secret sources are resolved only at boot.
+            // always runs. A source the loader did not admit as resolving offline is resolved only at boot.
             if !provider
                 .api_key
                 .source_module()
-                .is_some_and(|module| super::native_secrets::NATIVE.linked(module))
+                .is_some_and(|module| super::native_secrets::NATIVE.resolves_offline(module))
                 || unset.iter().any(|name| {
                     !name.is_empty()
                         && described

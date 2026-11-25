@@ -29,6 +29,7 @@ fn described(kind: KindCode, schema: Option<&str>) -> Described {
         items: Vec::new(),
         schema: schema.map(Into::into),
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 

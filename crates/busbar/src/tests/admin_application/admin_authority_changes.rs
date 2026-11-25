@@ -9,8 +9,9 @@
 //! The data request is an unrouted one on the served data listener: the data chain judges the
 //! caller through the same `governed_key` a routed request is admitted by (the role-binding key for
 //! an identity or the anonymous principal, the key as it stands now for a core-signed token), and
-//! answers 404 to a caller it admits, the one 401 to one it does not verify, 403 to a key the
-//! operator disabled.
+//! answers 404 to a caller it admits and the one 401 to one it does not verify. A core-signed token
+//! whose key the operator disabled does not verify (its key no longer stands: 1.5.5's `keys` arm
+//! answered it the one 401, and `GovState::verify_token_authority_for` still does).
 //!
 //! The verbs, by what they change (the closed list is `busbar_core_admin::verb::KernelVerb`):
 //! - role bindings (`POST config/apply`; reload, rollback, `PUT config/settings` and an overlay
@@ -144,9 +145,11 @@ impl Served {
     }
 }
 
-/// The anonymous principal's binding, granting it a key (no grant list: it is only verified).
+/// The anonymous principal's binding, granting it a key. A binding for `anonymous` must name what
+/// it may reach (INB-009, BUSBAR-3114: one naming no scope would grant a caller with no credential
+/// everything), so it names the grant field the sibling admin fixtures name.
 fn anonymous_bound() -> json::Value {
-    json::json!({ "anonymous": { "*": {} } })
+    json::json!({ "anonymous": { "*": { "allowed_pools": ["*"] } } })
 }
 
 /// Role binding edit: the anonymous principal is admitted while `role_bindings.anonymous` binds
@@ -283,8 +286,9 @@ async fn a_key_deleted_through_the_admin_api_is_refused_on_the_next_request() {
     println!("{WITNESS}");
 }
 
-/// `PATCH keys/{id}` `enabled: false`: the very next request is refused as disabled (403), and
-/// re-enabling admits the next one again.
+/// `PATCH keys/{id}` `enabled: false`: the very next request with the key's token is the one 401
+/// (a disabled key's token no longer verifies, as in 1.5.5), and re-enabling admits the next one
+/// again.
 #[tokio::test]
 async fn a_key_disabled_through_the_admin_api_is_refused_on_the_next_request() {
     const CHILD: &str = "BUSBAR_ADMIN_AUTHORITY_DISABLE_CHILD";
@@ -296,8 +300,8 @@ async fn a_key_disabled_through_the_admin_api_is_refused_on_the_next_request() {
     for (enabled, expected, what) in [
         (
             false,
-            403,
-            "the next request with a disabled key is refused as disabled",
+            401,
+            "the next request with a disabled key is the one 401",
         ),
         (true, 404, "the next request after re-enabling is admitted"),
     ] {
@@ -318,16 +322,18 @@ async fn a_key_disabled_through_the_admin_api_is_refused_on_the_next_request() {
 
 /// The publication's exclusive section holds every admission on every core, so it calls no plugin
 /// and waits for no store (`busbar_contract::work_count::quiet`, opened by
-/// `AdmissionGate::exclusive`): a plugin crossing or store round trip inside it panics and is
+/// `AdmissionGate::publishing`): a plugin crossing or store round trip inside it panics and is
 /// recorded. A revocation publish (`config/apply` removing the binding that admits the anonymous
 /// principal) and a full config publish (the boot document again, the binding restored), through
 /// the actual store plugin, each take the section and breach it never.
 #[tokio::test]
 async fn a_config_publish_and_a_revocation_publish_call_no_plugin_and_no_store_under_the_gate() {
-    use busbar_contract::work_count::{quiet_breaches, quiet_sections};
+    use busbar_contract::work_count::{quiet_breaches, quiet_sections_named};
     const CHILD: &str = "BUSBAR_ADMIN_AUTHORITY_QUIET_PUBLICATION_CHILD";
     const WITNESS: &str = "actual root case a_config_publish_and_a_revocation_publish completed";
     isolated!(CHILD, WITNESS);
+    // Only the publication's own section counts: an admission's decision is a quiet section too.
+    let published = || quiet_sections_named(busbar_kernel::state::PUBLICATION_SECTION);
     let served = serve(
         "authority-quiet-publication",
         json::json!(["anonymous"]),
@@ -340,10 +346,10 @@ async fn a_config_publish_and_a_revocation_publish_call_no_plugin_and_no_store_u
         "the bound principal is admitted"
     );
 
-    let opened = quiet_sections();
+    let opened = published();
     served.apply_role_bindings(json::json!({})).await;
     assert!(
-        quiet_sections() > opened,
+        published() > opened,
         "the revocation publish held the admission gate exclusively"
     );
     assert_ne!(
@@ -352,10 +358,10 @@ async fn a_config_publish_and_a_revocation_publish_call_no_plugin_and_no_store_u
         "revoked on the next request"
     );
 
-    let opened = quiet_sections();
+    let opened = published();
     served.apply_role_bindings(anonymous_bound()).await;
     assert!(
-        quiet_sections() > opened,
+        published() > opened,
         "the config publish held the admission gate exclusively"
     );
     assert_eq!(

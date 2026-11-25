@@ -8,12 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
-use busbar_contract::measurement::{UNITS_ESTIMATED, UNITS_FLOOR, UNITS_REPORTED};
+use busbar_contract::measurement::UNITS_REPORTED;
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::UnitKey;
-use busbar_plugin_abi::plane::{
-    UsageRec, AUDIT_APPLIED, AUDIT_REJECTED, SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED,
-};
+use busbar_plugin_abi::plane::{UsageRec, AUDIT_APPLIED, AUDIT_REJECTED, SRC_REPORTED};
 
 use super::{unit_counts, AuditRow, PortMoney};
 use crate::plane_driver::cancel::{CancelBill, Checkpoint, MoneySeam};
@@ -112,8 +110,7 @@ fn a_usage_becomes_a_count_at_its_class_index_and_source() {
     let counted = unit_counts(
         &usage(&[
             ("tokens", 120, 0, SRC_REPORTED),
-            ("requests", 1, 0, SRC_ESTIMATED),
-            ("tokens", 3, 0, SRC_FLOOR),
+            ("requests", 1, 0, SRC_REPORTED),
         ]),
         &classes(),
     );
@@ -122,14 +119,7 @@ fn a_usage_becomes_a_count_at_its_class_index_and_source() {
         .iter()
         .map(|u| (u.class, u.source, u.amount))
         .collect();
-    assert_eq!(
-        got,
-        vec![
-            (1, UNITS_REPORTED, 120),
-            (0, UNITS_ESTIMATED, 1),
-            (1, UNITS_FLOOR, 3)
-        ]
-    );
+    assert_eq!(got, vec![(1, UNITS_REPORTED, 120), (0, UNITS_REPORTED, 1)]);
     assert!(counted.dropped.is_empty());
 }
 
@@ -208,10 +198,8 @@ fn a_cancel_bills_reported_units_only_when_the_far_end_answered_and_a_byte_strea
         far_end_answered: answered,
         streamed,
     };
-    let held = usage(&[
-        ("tokens", 5, 0, SRC_REPORTED),
-        ("requests", 1, 0, SRC_ESTIMATED),
-    ]);
+    // INTERFACE-MOVE row 20 (doctor-authorised): a plane states reported usage only; no estimate is held.
+    let held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
     for (answered, streamed, billed) in [
         (true, true, 1),
         (true, false, 0),
@@ -246,16 +234,14 @@ fn a_cancel_bills_reported_units_only_when_the_far_end_answered_and_a_byte_strea
 #[test]
 fn a_failed_session_bills_its_accepted_usage_once_and_no_cancel() {
     let seam = Arc::new(Seam::default());
-    let held = usage(&[
-        ("tokens", 5, 0, SRC_REPORTED),
-        ("requests", 1, 0, SRC_ESTIMATED),
-    ]);
+    // INTERFACE-MOVE row 20 (doctor-authorised): a plane states reported usage only; no estimate is held.
+    let held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
     money(Arc::clone(&seam), Arc::default()).ended(&ctx(), Ending::Failed, &held, None);
     assert_eq!(*seam.log.lock().unwrap(), vec!["checkpoint", "finished"]);
     assert_eq!(
         *seam.counts.lock().unwrap(),
         vec![vec![(1, UNITS_REPORTED, 5)]],
-        "the reported 5, never the estimate"
+        "the reported 5"
     );
     assert!(seam.bills.lock().unwrap().is_empty(), "no cancel bill");
     let seam = Arc::new(Seam::default());

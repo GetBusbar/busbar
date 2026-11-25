@@ -144,11 +144,12 @@ newer release wrote, and upgrading the node clears it; when every node runs the 
 treat it as tampering.
 
 Fleet cap records are new in 1.6.0: 1.5.5 writes none and reads none. 1.6.0 keeps each unit's
-granted count in the record under the unit's name. A fleet cap record written by a 1.6.0
-pre-release build is not read: its bucket is refused until its window rolls, reported once per
-bucket and window as [BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new
-record. A lifetime (`total`) window never rolls, so a store holding any pre-release fleet cap
-record is refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
+granted count in the record under the unit's name. A fleet cap record that a development build of
+1.6.0 wrote before this release (its first count sits with no unit name) is not read: its bucket is
+refused until its window rolls, reported once per bucket and window as
+[BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new record. A lifetime
+(`total`) window never rolls, so a store holding any fleet cap record from a development build is
+refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
 
 ## Configuration and persistence
 
@@ -207,13 +208,14 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | Retired variable | What 1.6 does with it | Current configuration |
 |---|---|---|
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
-| `BUSBAR_WORKER_THREADS` | ignored | `advanced.worker_threads` |
-| `TOKIO_WORKER_THREADS` | ignored | `advanced.worker_threads` |
+| `BUSBAR_WORKER_THREADS` | chooses the data worker count, as 1.5.5 did: it wins over the key | `advanced.worker_threads` |
+| `TOKIO_WORKER_THREADS` | chooses the data worker count when the key is unset, as 1.5.5 did | `advanced.worker_threads` |
 | `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
-The data worker count is `advanced.worker_threads` (1 to 65,535), as in 1.5.5; the two worker
-variables no longer set it. Without the key, 1.6.0 runs one data worker per CPU core the process
+The data worker count is chosen as in 1.5.5: `BUSBAR_WORKER_THREADS`, then `advanced.worker_threads`
+(1 or more; at most 128 run, as in 1.5.5), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
+and the next source decides. With none of them, 1.6.0 runs one data worker per CPU core the process
 may use (its CPU affinity and container CPU limit).
 
 `BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
@@ -235,14 +237,17 @@ caller that could reach the listener used the configured provider credentials, w
 banner. 1.6.0 never boots an open relay by omission: a configuration written for 1.6.0 with no
 `auth:` block is refused (BUSBAR-8014).
 
-A 1.5.5 configuration is migrated, never refused: the one-time upgrade writes the explicit
-spelling of what 1.5.5 served, `auth: { chain: [anonymous] }` with
+A 1.5.5 configuration is migrated, never refused. 1.5.5 ran an empty data chain as an open relay
+however it was written: no `auth:` block, an `auth:` block with no `chain:` (for example one that
+states only `admin_auth`), a bare `auth.chain:`, or `auth.chain: []`. For each, the one-time
+upgrade writes the explicit spelling of what 1.5.5 served, `auth.chain: [anonymous]` (the rest of
+the `auth:` block is kept as written) with
 `auth.role_bindings.anonymous."*": { allowed_pools: ["*"] }` (every pool, the 1.5.5 reach), and
 reports one BUSBAR-8014 line saying so. The upgraded node still serves callers that present no
 credential. To close it, narrow the binding, or configure a chain
 (`auth: { chain: [keys] }` with virtual keys minted through the admin API).
 
-An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
+In a configuration written for 1.6.0, an empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
 The tools plane refuses to boot behind it.
@@ -637,7 +642,7 @@ them, except the following, which changed. Update log searches and alerts that m
 
 | 1.5.5 line | 1.6.0 line |
 |---|---|
-| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (`advanced.worker_threads`, else one per usable core). |
+| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (`BUSBAR_WORKER_THREADS`, `advanced.worker_threads`, `TOKIO_WORKER_THREADS`, in 1.5.5's order, else one per usable core). |
 | `pool exhaustion policy pool=<pool> on_exhausted=<policy>` | Not said. A pool's exhaustion policy is the setting written in its plane's section of `config.yaml`. |
 | `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
 | `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
@@ -763,6 +768,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `403` with `BUSBAR-4043` for an administratively disabled or revoked key. An admin `PATCH`
   to re-enable a revoked key answers `409` with `BUSBAR-4044`. Deleting the key lets the user
   mint a new one on the next exchange.
+- **The hosted sign-in page at `/auth/token` is no longer byte-identical to 1.5.5.** Its copy button's fallback now removes the temporary element that held your key on every path, including when the browser refuses the copy; status, headers and the sign-in form are unchanged, and the page length grows by 96 bytes.
 - **Admin authentication failures are rate limited.** Repeated failures from a source can
   trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
@@ -825,8 +831,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
 - `advanced.worker_threads` still sets the data worker count, as in 1.5.5, read once at start: the
   upgrade carries a 1.5.5 value unchanged (a `0`, which 1.5.5 ignored, is removed with one report
-  line). 1.6.0 refuses a value outside 1 to 65,535, naming the key and the range (1.5.5 ran a larger
-  value as 128). Without the key, one data worker runs per CPU core the process may use.
+  line). A count above 128, from the key or either variable, runs 128 as in 1.5.5, and 1.6.0 says
+  so once at start; it is not refused. `BUSBAR_WORKER_THREADS` still wins over the key and
+  `TOKIO_WORKER_THREADS` still stands in for an unset key, as in 1.5.5. Without any of them, one
+  data worker runs per CPU core the process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
@@ -958,6 +966,13 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | hook-signal | `response_tokens_out` | `response_units_out` | 8 | renamed |
 | hook-reply | `messages` | `messages` | 0 | unchanged |
 | hook-reply | `tools` | `definitions` | 1 | renamed: rewrite reply key; a reply still carrying the old key is refused, never ignored |
+| hook-budget | `bucket_id` | `bucket_id` | 0 | unchanged |
+| hook-budget | `budget_group` | `budget_group` | 1 | unchanged |
+| hook-budget | `pool` | `member_set` | 2 | renamed: the budget bucket's member-set scope in the hook routing context (`context.budget[]`); absent on a group-wide bucket, as in 1.5.5 |
+| hook-budget | `spend_micros_at_current_rate` | `spend_micros_at_current_rate` | 3 | unchanged |
+| hook-budget | `remaining_micros` | `remaining_micros` | 4 | unchanged |
+| hook-budget | `window_start` | `window_start` | 5 | unchanged |
+| hook-budget | `budget_period` | `budget_period` | 6 | unchanged |
 
 ### Requests and callers
 

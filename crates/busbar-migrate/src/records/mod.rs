@@ -32,8 +32,7 @@ pub mod units;
 
 pub use convert::{scale6, MAX_WHOLE_UNITS};
 pub use evolve::{
-    evolve_with, has_step, initial_cursor, published, Manifest, Publication, RecordStep,
-    CURSOR_KEY, RECORD_FORMAT, RECORD_STEPS,
+    evolve, has_step, initial_cursor, published, Manifest, Publication, CURSOR_KEY, RECORD_FORMAT,
 };
 use legacy_rows::{Fold, Read, ReadKey, Totals};
 use units::LegacyColumns;

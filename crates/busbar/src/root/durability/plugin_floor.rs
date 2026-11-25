@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::plugin_rows::{PluginRows, Trust};
+use busbar_contract::plugin_rows::{PluginRows, Provenance, Trust};
 use busbar_kernel::persistence::plugin_floor::Candidate;
 pub use busbar_kernel::persistence::plugin_floor::{AdmissionProof, PluginFloor};
 #[cfg(test)]
@@ -44,7 +44,7 @@ fn candidate<'a>(
         ),
         // Every trusted publisher (Busbar or configured) is floored; an allow_untrusted row is not.
         trusted: matches!(row.trust, Trust::Trusted { .. }),
-        linked: row.linked,
+        linked: row.provenance == Provenance::Bundled,
         rollback_pinned: pins.get(&row.name) == Some(&row.version),
     }
 }

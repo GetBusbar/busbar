@@ -26,6 +26,7 @@ fn described(schema: Option<&str>, secret_paths: &[&str]) -> Described {
             .collect(),
         schema: schema.map(Into::into),
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 
@@ -118,6 +119,7 @@ fn a_plane_stating_protocols_without_a_provider_schema_walks_registrations() {
             .collect(),
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     };
     let plane_a = plane(&[
         (D_UPSTREAM_PATH, "/servers/*"),

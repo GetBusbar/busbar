@@ -897,6 +897,7 @@ impl PortDriver {
                 classes: Arc::clone(&self.classes),
                 now_s: arrived,
                 deadline,
+                root_term: self.root_term.clone(),
             },
         );
         Box::pin(futures::FutureExt::catch_unwind(
@@ -964,6 +965,13 @@ impl PortDriver {
     fn refusal_auth(&self, route: u32) -> Result<u32, ServeError> {
         let mounted = self.mounted.get(&route).ok_or(ServeError::NoRoute)?;
         Ok(mounted.effective & mounted.effective.wrapping_neg())
+    }
+
+    /// D_HELD_PUSH: the plane's sessions state PUSH_TARGET and the held PUSH (root assembles held push for the
+    /// instance only then: `KernelIntents::with_held_push`, `push::worker::refresh`).
+    #[must_use]
+    pub fn held_push(&self) -> bool {
+        self.port.held_push()
     }
 
     /// D_TICK_S: the period core calls [`tick`](Self::tick) at, if the plane declares one.
@@ -2222,6 +2230,9 @@ struct Serving {
     now_s: u64,
     /// [`ServeIn::deadline`].
     deadline: Option<std::time::Instant>,
+    /// The plane's root term ([`PortDriver::root_term`]): the kind an issued credential binds its
+    /// member under on a scope-none route ([`crate::auth::native_ticket::issued_walk_member`]).
+    root_term: Option<Arc<str>>,
 }
 
 async fn serve_session(
@@ -2253,6 +2264,7 @@ async fn serve_session(
         classes,
         now_s,
         deadline,
+        root_term,
     } = serving;
     // A catalog renders core's list and runs no session: no hook is bound to a listing, so it
     // needs none of what a hook runs under (`NativeDataRoute::hooks_run`).
@@ -2319,7 +2331,11 @@ async fn serve_session(
         ServingAdmission::Credentials(Err(_)) => None,
     }
     .and_then(|resource| {
-        crate::auth::native_ticket::issued_walk_member(resource, &route.record.scope)
+        crate::auth::native_ticket::issued_walk_member(
+            resource,
+            &route.record.scope,
+            root_term.as_deref(),
+        )
     })
     .map(Box::from);
     let effects = ServeEffects {
@@ -2493,6 +2509,9 @@ async fn drive_session(
         None => Resolver::new(intents, None),
     }
     .with_route(route)
+    // A recovery poll (core-built, RQ_RECOVERY) has no caller: a RUN_USAGE it states is checked by
+    // instance alone, against the work reference core polled (INTERFACE-MOVE J1, ruling (d)).
+    .with_recovery((req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0).then_some(req.work))
     .with_credential(effects.data.as_deref(), port)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.

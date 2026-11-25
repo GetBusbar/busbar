@@ -12,30 +12,28 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, IssuedRec, LookupHit, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec, TrustAns,
-    TrustItemState, UsageRec, WorkAns, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED,
-    DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE,
-    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, OBS_ATTACH, OBS_CREATE, OBS_FINAL,
-    OBS_READY, OBS_REFUSED, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_OBSERVED,
-    P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
-    SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES,
-    TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
-    WORK_SETTLED,
+    CommittedRec, IssuedRec, LookupHit, RefusalRec, TrustAns, TrustItemState, WorkAns,
+    DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED,
+    DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER,
+    LK_PREFIX, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_RENDEZVOUS, P_RV_FAILED,
+    P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_ALGORITHM,
+    SIGNED_VERIFIED, TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE,
+    WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
-    DurableDecider, DurableWork, IntentHost, IssueRecord, Looked, Namespace, Resolver, TrustItems,
-    WorkDecider, WorkIntent, WorkOutcome,
+    DurableDecider, DurableWork, IntentHost, IssueRecord, KernelIntents, Looked, Namespace,
+    Resolver, RunCaller, RunStated, RunStatement, RunTail, TrustItems, WorkDecider, WorkIntent,
+    WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
-use crate::plane_driver::port_services::ObservationIn;
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, MediaRule, SessionError, Task, ToClient, Violation,
 };
-use crate::plane_grants::{SignedJws, TicketMint};
+use crate::plane_grants::TicketMint;
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// A held media bridge: writes what the resolver asks of it into the host's call log.
@@ -129,14 +127,8 @@ enum It {
     Leg {
         mirror: &'static str,
     },
-    ObsScope {
-        op: u32,
-        scope: Option<[u8; 32]>,
-    },
-    Observe,
-    Sign {
-        flags: u32,
-    },
+    /// RUN_USAGE naming this run (WK_REF text), evidence digest [5; 32].
+    RunUsage(&'static str),
     /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
     Issue {
         resource: &'static str,
@@ -179,6 +171,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 op: *op,
                 target: *target,
                 reference: None,
+                lifetime_s: None,
             }),
             It::Push { ttl_s, recs } => sink(PlaneOut::Push {
                 ttl_s: *ttl_s,
@@ -239,54 +232,15 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 });
                 sink(PlaneOut::Header("mirror", mirror.as_bytes()));
             }
-            It::ObsScope { op, scope } => {
-                let mut require = Reply::new();
-                require
-                    .put_text(busbar_plugin_abi::plane::tag::OBS_REQUIRE, "tokens")
-                    .unwrap();
-                sink(PlaneOut::ObsScope {
-                    check: 11,
-                    op: *op,
-                    scope: *scope,
-                    require: Records::new(require.as_bytes()),
-                });
-            }
-            It::Observe => {
-                let mut counts = Reply::new();
-                counts
-                    .put_pod_tail(
-                        busbar_plugin_abi::plane::tag::OBS_COUNT,
-                        &UsageRec {
-                            amount: 42,
-                            scale: 3,
-                            source: 1,
-                        },
-                        b"tokens",
-                    )
-                    .unwrap();
-                sink(PlaneOut::Observe {
-                    check: 12,
-                    state: OBS_FINAL,
-                    rated_subject: 0,
-                    revision_order: 7,
-                    scope: [9; 32],
-                    event: b"ev",
-                    component: b"comp",
-                    revision: Some(b"rev"),
-                    counts: Records::new(counts.as_bytes()),
-                    evidence: Some(b"evid"),
-                });
-            }
+            It::RunUsage(run) => sink(PlaneOut::RunUsage(busbar_ports::plane::RunUsage {
+                run,
+                evidence: [5; 32],
+            })),
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
                 party: "example",
                 payload: b"doc",
                 signatures: b"[]",
-            }),
-            It::Sign { flags } => sink(PlaneOut::Sign {
-                check: 6,
-                flags: *flags,
-                payload: b"card",
             }),
             It::Issue { resource, record } => sink(PlaneOut::IssueForResource {
                 check: 9,
@@ -437,7 +391,10 @@ struct Host {
     mirrored: Option<&'static str>,
     /// The routes the host holds a media declaration for (`IntentHost::route_media`); none by default.
     media_routes: Vec<u32>,
-    obs_status: u32,
+    /// What `IntentHost::run_usage` answers; None = the dark default, Refused.
+    run_stated: Option<RunStated>,
+    /// Who stated each RUN_USAGE the host was asked about (`RunStatement::caller`), in order.
+    run_callers: Mutex<Vec<String>>,
     work_identity: Mutex<Vec<u8>>,
     /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
     audited: std::sync::Arc<Mutex<Vec<String>>>,
@@ -527,10 +484,6 @@ impl IntentHost for Host {
         ));
     }
 
-    fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(async move { self.sign_now(payload, detached) })
-    }
-
     fn sight<'a>(
         &'a self,
         party: &'a str,
@@ -570,22 +523,8 @@ impl IntentHost for Host {
         Box::pin(async move { self.rendezvous_accept_now(route, offer) })
     }
 
-    fn obs_scope<'a>(
-        &'a self,
-        identity: &'a [u8],
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: &'a [&'a str],
-    ) -> BoxFut<'a, (u32, Option<[u8; 32]>)> {
-        Box::pin(async move { self.obs_scope_now(identity, op, scope, require) })
-    }
-
-    fn observe<'a>(
-        &'a self,
-        identity: &'a [u8],
-        o: &'a ObservationIn<'a>,
-    ) -> BoxFut<'a, (u32, Vec<u8>)> {
-        Box::pin(async move { self.observe_now(identity, o) })
+    fn run_usage<'a>(&'a self, statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
+        Box::pin(async move { self.run_usage_now(statement) })
     }
 }
 
@@ -714,21 +653,6 @@ impl Host {
         }
     }
 
-    fn sign_now(&self, payload: &[u8], detached: bool) -> Result<SignedJws, u32> {
-        self.note(format!(
-            "sign {} detached={detached}",
-            String::from_utf8_lossy(payload)
-        ));
-        match self.refuse {
-            Some(code) => Err(code),
-            None if detached => Ok(SignedJws::Detached {
-                protected: "PROT".into(),
-                signature: "SIG".into(),
-            }),
-            None => Ok(SignedJws::Compact("h.p.s".into())),
-        }
-    }
-
     fn sight_now(
         &self,
         party: &str,
@@ -796,34 +720,27 @@ impl Host {
         }
     }
 
-    fn obs_scope_now(
-        &self,
-        identity: &[u8],
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: &[&str],
-    ) -> (u32, Option<[u8; 32]>) {
+    fn run_usage_now(&self, statement: &RunStatement<'_>) -> RunStated {
+        let rows: Vec<(&str, u64, u32)> = statement
+            .rows
+            .iter()
+            .map(|row| (&*row.class, row.amount, row.scale))
+            .collect();
         self.note(format!(
-            "obs_scope identity={} op={op} scope={} require={require:?}",
-            String::from_utf8_lossy(identity),
-            scope.is_some()
+            "run_usage run={} evidence={} rows={rows:?}",
+            statement.run,
+            statement.evidence == [5; 32]
         ));
-        (self.obs_status, Some([6; 32]))
-    }
-
-    fn observe_now(&self, identity: &[u8], o: &ObservationIn<'_>) -> (u32, Vec<u8>) {
-        self.note(format!(
-            "observe identity={} scope={} event={} component={} revision={:?} state={} counts={:?} evidence={}",
-            String::from_utf8_lossy(identity),
-            o.scope == [9; 32],
-            String::from_utf8_lossy(o.event),
-            String::from_utf8_lossy(o.component),
-            o.revision.map(|(r, order)| (String::from_utf8_lossy(r).into_owned(), order)),
-            o.state,
-            o.counts,
-            String::from_utf8_lossy(o.evidence)
-        ));
-        (self.obs_status, b"receipt".to_vec())
+        self.run_callers
+            .lock()
+            .unwrap()
+            .push(match statement.caller {
+                RunCaller::Principal(identity) => {
+                    format!("principal {}", String::from_utf8_lossy(identity))
+                }
+                RunCaller::Recovery { polled } => format!("recovery {polled}"),
+            });
+        self.run_stated.unwrap_or(RunStated::Refused)
     }
 }
 
@@ -1708,6 +1625,82 @@ fn judge_with_a_class_past_four_or_an_unknown_flag_is_the_planes_fault_and_asks_
     }
 }
 
+/// Every WARN line's `diag` field, in order (this thread's subscriber only).
+#[derive(Clone, Default)]
+struct DiagWarns(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DiagWarns {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        struct Diag(Option<String>);
+        impl tracing::field::Visit for Diag {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "diag" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        let mut diag = Diag(None);
+        event.record(&mut diag);
+        if let Some(diag) = diag.0 {
+            self.0.lock().unwrap().push(diag);
+        }
+    }
+}
+
+/// The operator-infrastructure class (2) is a property of an operator-configured target, never a plane's
+/// to state: a plane JUDGE in it is refused (BUSBAR-6014) before the host is asked, so a plane is never
+/// told "allowed" for a private address (class 2 does not refuse private literals) and a future intent
+/// that takes a host cannot inherit that answer. Classes 0, 1, 3 and 4 are judged as before.
+#[test]
+fn judge_in_the_operator_infrastructure_class_is_refused_busbar_6014_and_asks_nothing() {
+    use busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let warns = DiagWarns::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warns.clone()));
+    for flags in [0, JUDGE_RESOLVE, JUDGE_REFUSE_PRIVATE] {
+        let script = Script {
+            request: vec![It::Judge {
+                dest: "http://10.0.0.5/",
+                class: EGRESS_OPERATOR_INFRASTRUCTURE,
+                flags,
+            }],
+            ..Script::default()
+        };
+        let host = Host::default();
+        let err = run(&script, &host, None).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Violation(Violation::BadJudge)),
+            "flags {flags}: {err:?}"
+        );
+        assert!(host.seen().is_empty(), "the host is never asked");
+    }
+    assert!(
+        warns.0.lock().unwrap().iter().any(|d| d == "BUSBAR-6014"),
+        "the refusal keeps its published code: {:?}",
+        warns.0.lock().unwrap()
+    );
+    for class in [0, 1, 3, 4] {
+        let script = Script {
+            request: vec![It::Judge {
+                dest: "http://10.0.0.5/",
+                class,
+                flags: 0,
+            }],
+            ..Script::default()
+        };
+        let host = Host {
+            verdict: DEST_INTERNAL,
+            ..Host::default()
+        };
+        run(&script, &host, None).unwrap();
+        assert_eq!(host.seen().len(), 1, "class {class} is still judged");
+    }
+}
+
 #[test]
 fn entitle_and_judge_pieces_follow_the_lookup_piece_in_the_if_order() {
     let script = Script {
@@ -1989,65 +1982,13 @@ fn an_issue_the_ticket_store_refuses_answers_its_generic_code_and_no_credential(
     assert_eq!(issued(&script), (9, R_UNSUPPORTED, 0, Vec::new()));
 }
 
+/// INTERFACE-MOVE row 8 (doctor-authorised change of `sign_answers_...` and of the signed-piece order case):
+/// host signing left the plane interface. An answer's grant and judge results still arrive in the IF order,
+/// and no piece is ever a signing answer (its retired bit, P_SIGNED, is never set).
 #[test]
-fn sign_answers_a_compact_jws_or_the_detached_pieces_or_a_refusal() {
-    let signed = |flags: u32, refuse: Option<u32>| {
-        let script = Script {
-            request: vec![It::Sign { flags }],
-            ..Script::default()
-        };
-        let host = Host {
-            refuse,
-            ..Host::default()
-        };
-        run(&script, &host, None).unwrap();
-        (host.seen(), only_piece(&script, P_SIGNED))
-    };
-    let (seen, bytes) = signed(SIGN_JWS_COMPACT, None);
-    assert_eq!(seen, ["sign card detached=false"]);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::SIGNED);
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!((ans.check, ans.status, tail), (6, 0, &b"h.p.s"[..]));
-
-    let (seen, bytes) = signed(SIGN_JWS_DETACHED, None);
-    assert_eq!(seen, ["sign card detached=true"]);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!(ans.status, 0);
-    let nested: Vec<(u16, String)> = Records::new(tail)
-        .map(|r| {
-            let r = r.unwrap();
-            (r.tag, r.text().unwrap().to_owned())
-        })
-        .collect();
-    assert_eq!(
-        nested,
-        [
-            (
-                busbar_plugin_abi::plane::tag::SG_PROTECTED,
-                "PROT".to_owned()
-            ),
-            (
-                busbar_plugin_abi::plane::tag::SG_SIGNATURE,
-                "SIG".to_owned()
-            )
-        ]
-    );
-
-    let (_, bytes) = signed(SIGN_JWS_COMPACT, Some(R_UNSUPPORTED));
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!((ans.status, tail.len()), (R_UNSUPPORTED, 0));
-}
-
-#[test]
-fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
+fn results_come_in_the_if_order_and_none_is_a_signing_answer() {
     let script = Script {
         request: vec![
-            It::Sign {
-                flags: SIGN_JWS_COMPACT,
-            },
             It::Judge {
                 dest: "example.com",
                 class: 0,
@@ -2059,7 +2000,8 @@ fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_SIGNED]);
+    assert_eq!(kinds, [P_ENTITLE, P_JUDGED]);
+    assert!(kinds.iter().all(|k| k & P_SIGNED == 0));
 }
 
 fn trust_answers(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
@@ -2250,7 +2192,6 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
         record: &[],
     }))
     .is_err());
-    assert!(finish(host.sign(b"x", false)).is_err());
     assert_ne!(host.trust_serves("example", None), DISTRUST_NONE);
     let mut items = TrustItems::default();
     let (verdict, root) = host.trust_state("example", &mut items);
@@ -2562,110 +2503,62 @@ fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
     assert_eq!(resolver.recheck_media_dial(&mirror), refused);
 }
 
-fn observed(bytes: &[u8]) -> Vec<(u16, u32, u32, Vec<u8>)> {
-    Records::new(bytes)
-        .map(|rec| {
-            let rec = rec.unwrap();
-            match rec.tag {
-                busbar_plugin_abi::plane::tag::OBS_SCOPE_ANS => {
-                    let (a, t) = rec.pod_tail::<ObsScopeAns>().unwrap();
-                    (rec.tag, a.check, a.status, t.to_vec())
-                }
-                busbar_plugin_abi::plane::tag::OBS_RECEIPT => {
-                    let (a, t) = rec.pod_tail::<ObsReceipt>().unwrap();
-                    (rec.tag, a.check, a.status, t.to_vec())
-                }
-                other => panic!("unexpected tag {other:#x}"),
-            }
-        })
-        .collect()
-}
-
 #[test]
-fn obs_scope_and_observe_run_as_the_verified_principal_and_answer_in_intent_order_in_one_p_observed(
-) {
+fn a_run_usage_answer_hands_the_run_its_final_usage_and_answers_no_piece() {
     let script = Script {
-        request: vec![
-            It::ObsScope {
-                op: OBS_CREATE,
-                scope: None,
-            },
-            It::Observe,
-        ],
+        request: vec![It::RunUsage("wk-1")],
         ..Script::default()
     };
     let host = Host {
-        obs_status: OBS_READY,
+        run_stated: Some(RunStated::Stated),
         ..Host::default()
     };
-    run_as(&script, &host, b"ID").unwrap();
-    assert_eq!(
-        host.seen(),
-        [
-            "obs_scope identity=ID op=1 scope=false require=[\"tokens\"]",
-            "observe identity=ID scope=true event=ev component=comp revision=Some((\"rev\", 7)) state=2 counts=[(\"tokens\", 42, 3)] evidence=evid"
-        ]
+    let answers = run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(host.seen(), ["run_usage run=wk-1 evidence=true rows=[]"]);
+    assert!(
+        script.got().is_empty(),
+        "fire and record: the stating answer waits on no piece"
     );
-    let bytes = only_piece(&script, P_OBSERVED);
-    assert_eq!(
-        observed(&bytes),
-        [
-            (
-                busbar_plugin_abi::plane::tag::OBS_SCOPE_ANS,
-                11,
-                OBS_READY,
-                vec![6; 32]
-            ),
-            (
-                busbar_plugin_abi::plane::tag::OBS_RECEIPT,
-                12,
-                OBS_READY,
-                b"receipt".to_vec()
-            )
-        ]
+    assert!(
+        answers.iter().all(|answer| answer.usage.is_empty()),
+        "the stating unit keeps none of the run's usage"
     );
 }
 
 #[test]
-fn custody_is_the_verified_principals_so_without_one_it_is_refused_and_the_host_never_asked() {
+fn a_run_usage_the_host_refuses_bills_nothing_and_still_answers_no_piece() {
     let script = Script {
-        request: vec![
-            It::ObsScope {
-                op: OBS_ATTACH,
-                scope: Some([6; 32]),
-            },
-            It::Observe,
-        ],
+        request: vec![It::RunUsage("wk-1")],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let answers = run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(host.seen(), ["run_usage run=wk-1 evidence=true rows=[]"]);
+    assert!(script.got().is_empty());
+    assert!(answers.iter().all(|answer| answer.usage.is_empty()));
+}
+
+#[test]
+fn a_second_run_usage_in_one_answer_cuts_the_session() {
+    let script = Script {
+        request: vec![It::RunUsage("wk-1"), It::RunUsage("wk-2")],
         ..Script::default()
     };
     let host = Host {
-        obs_status: OBS_READY,
+        run_stated: Some(RunStated::Stated),
         ..Host::default()
     };
-    run(&script, &host, None).unwrap();
-    assert!(host.seen().is_empty());
-    let bytes = only_piece(&script, P_OBSERVED);
-    assert_eq!(
-        observed(&bytes),
-        [
-            (
-                busbar_plugin_abi::plane::tag::OBS_SCOPE_ANS,
-                11,
-                OBS_REFUSED,
-                vec![]
-            ),
-            (
-                busbar_plugin_abi::plane::tag::OBS_RECEIPT,
-                12,
-                OBS_REFUSED,
-                vec![]
-            )
-        ]
-    );
+    assert!(matches!(
+        run_as(&script, &host, b"ID"),
+        Err(SessionError::Violation(Violation::BadRecords))
+    ));
+    assert!(host.seen().is_empty(), "nothing is stated to any run");
 }
 
+/// INTERFACE-MOVE row 2: the usage-observation answers left the interface; the other result kinds keep
+/// their IF order (the case that placed P_OBSERVED between them, changed with the move).
 #[test]
-fn p_observed_comes_after_p_committed_and_before_p_work() {
+fn p_committed_comes_before_p_work_and_p_rendezvous() {
     let mut ops = Reply::new();
     ops.put_pod_tail(
         g::REC_PUT,
@@ -2683,7 +2576,7 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
                 op: WORK_OPEN,
                 target: Some("/poll"),
             },
-            It::Observe,
+            It::RunUsage("wk-1"),
             It::Commit {
                 ops: ops.as_bytes().to_vec(),
             },
@@ -2698,29 +2591,25 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
     };
     run_as(&script, &media_host(&[0]), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_COMMITTED, P_OBSERVED, P_WORK, P_RENDEZVOUS]);
+    assert_eq!(kinds, [P_COMMITTED, P_WORK, P_RENDEZVOUS]);
 }
 
 #[test]
-fn a_host_with_no_media_or_observation_service_answers_fail_closed() {
+fn a_host_with_no_media_or_run_tail_answers_fail_closed() {
     let host = Bare;
     assert!(finish(host.rendezvous_accept(1, "offer")).is_err());
     assert_eq!(host.route_media(1), None, "no media declaration: closed");
-    assert_eq!(
-        finish(host.obs_scope(b"ID", OBS_CREATE, None, &[])).0,
-        OBS_REFUSED
-    );
-    let o = ObservationIn {
-        scope: [0; 32],
-        event: b"e",
-        component: b"c",
-        revision: None,
-        state: OBS_FINAL,
-        counts: &[],
-        rated_subject: 0,
-        evidence: b"",
+    let statement = RunStatement {
+        run: "wk-1",
+        evidence: [0; 32],
+        rows: &[],
+        caller: RunCaller::Principal(b"ID"),
     };
-    assert_eq!(finish(host.observe(b"ID", &o)).0, OBS_REFUSED);
+    assert_eq!(
+        finish(host.run_usage(&statement)),
+        RunStated::Refused,
+        "dark until THE SWITCH: no run tail, nothing billed"
+    );
 }
 
 /// A scripted `DurableWork`: what it was asked, and its canned answers.
@@ -3220,4 +3109,333 @@ fn no_screen_answers_a_read_that_could_see_its_held_write() {
         );
         assert!(host.seen().is_empty(), "{:?}", host.seen());
     }
+}
+
+// INTERFACE-MOVE J1 (designer 1A-SWITCH ruling (d), 15:28): a RUN_USAGE carries the unit's verified principal,
+// as WORK does; an anonymous or delegated principal is refused with no lookup; core takes it only for a run its
+// own plugin instance opened, and with a caller only when that caller finds the run (WORK_FIND's predicate); a
+// recovery poll has no caller and is checked by instance alone.
+
+/// Runs the request answer's intents through `resolver`.
+fn resolve_with(
+    script: &Script,
+    resolver: &Resolver<'_>,
+) -> Vec<crate::plane_driver::port_session::Answer> {
+    finish(resolve_in(script, resolver))
+}
+
+/// [`resolve_with`] on the caller's own runtime.
+async fn resolve_in(
+    script: &Script,
+    resolver: &Resolver<'_>,
+) -> Vec<crate::plane_driver::port_session::Answer> {
+    let (mut task, first) = Task::begin(script, &req(), b"", &Quiet).expect("the session opens");
+    let mut answers = Vec::new();
+    task.resolve(first, &mut answers, resolver, &Quiet)
+        .await
+        .expect("the answer resolves");
+    answers
+}
+
+fn states_wk1() -> Script {
+    Script {
+        request: vec![It::RunUsage("wk-1")],
+        ..Script::default()
+    }
+}
+
+fn taking_host() -> Host {
+    Host {
+        run_stated: Some(RunStated::Stated),
+        ..Host::default()
+    }
+}
+
+#[test]
+fn j1_a_verified_callers_run_usage_carries_its_identity_as_work_does() {
+    let host = taking_host();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    resolve_with(&states_wk1(), &resolver);
+    assert_eq!(*host.run_callers.lock().unwrap(), ["principal ID"]);
+}
+
+#[test]
+fn j1_an_anonymous_callers_run_usage_is_refused_and_the_host_is_never_asked() {
+    let host = taking_host();
+    let script = states_wk1();
+    let resolver =
+        Resolver::new(&host, None).with_principal(crate::auth::native_chain::ANONYMOUS, b"ID");
+    let answers = resolve_with(&script, &resolver);
+    assert!(host.seen().is_empty(), "no lookup: {:?}", host.seen());
+    assert!(script.got().is_empty(), "still no piece");
+    assert!(answers.iter().all(|answer| answer.usage.is_empty()));
+}
+
+#[test]
+fn j1_a_delegated_callers_run_usage_is_refused_and_the_host_is_never_asked() {
+    let host = taking_host();
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_delegated(true);
+    resolve_with(&states_wk1(), &resolver);
+    assert!(host.seen().is_empty(), "no lookup: {:?}", host.seen());
+}
+
+#[test]
+fn j1_a_run_usage_with_no_verified_principal_is_refused_and_the_host_is_never_asked() {
+    let host = taking_host();
+    resolve_with(&states_wk1(), &Resolver::new(&host, None));
+    assert!(host.seen().is_empty(), "no lookup: {:?}", host.seen());
+}
+
+#[test]
+fn j1_a_recovery_poll_states_its_run_with_no_caller() {
+    let host = taking_host();
+    // The poll runs as the row's restored principal, but it is no caller's request.
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_recovery(Some("wk-1"));
+    resolve_with(&states_wk1(), &resolver);
+    assert_eq!(*host.run_callers.lock().unwrap(), ["recovery wk-1"]);
+}
+
+/// The durable runs of two plane instances: `widgets-a` opened `wk-1` for the principal `alice-id`; nothing
+/// else exists. Every FIND it is asked is recorded (`instance principal reference`).
+#[derive(Default)]
+struct Runs {
+    asked: Mutex<Vec<String>>,
+}
+
+impl DurableWork for Runs {
+    fn open<'a>(
+        &'a self,
+        _: &'a Caller<'_>,
+        _: &'a [u8],
+        _: &'a str,
+    ) -> BoxFut<'a, Result<Box<str>, u32>> {
+        Box::pin(async { Err(R_UNSUPPORTED) })
+    }
+
+    fn find<'a>(
+        &'a self,
+        plane: &'a Caller<'_>,
+        principal: &'a [u8],
+        reference: &'a str,
+    ) -> BoxFut<'a, Result<(u32, Box<str>), u32>> {
+        self.asked.lock().unwrap().push(format!(
+            "find {} {} {reference}",
+            plane.name,
+            String::from_utf8_lossy(principal)
+        ));
+        let found = plane.name == "widgets-a" && principal == b"alice-id" && reference == "wk-1";
+        let answer = if found {
+            Ok((WORK_LIVE, Box::from("/poll")))
+        } else {
+            Err(R_NOT_FOUND)
+        };
+        Box::pin(async move { answer })
+    }
+
+    fn settle<'a>(
+        &'a self,
+        _: &'a Caller<'_>,
+        _: &'a [u8],
+        _: &'a str,
+    ) -> BoxFut<'a, Result<(), u32>> {
+        Box::pin(async { Err(R_UNSUPPORTED) })
+    }
+
+    fn recoverable<'a>(
+        &'a self,
+        _: &'a Caller<'_>,
+    ) -> BoxFut<'a, Result<Vec<crate::host_services::RecoveryWork>, &'static str>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// A run tail that takes every statement handed to it: `instance run`.
+#[derive(Default)]
+struct Tail {
+    stated: Mutex<Vec<String>>,
+}
+
+impl RunTail for Tail {
+    fn state<'a>(
+        &'a self,
+        who: &'a Namespace,
+        statement: &'a RunStatement<'a>,
+    ) -> BoxFut<'a, RunStated> {
+        self.stated
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", who.name, statement.run));
+        Box::pin(std::future::ready(RunStated::Stated))
+    }
+}
+
+/// The PRODUCTION intent host of the plane instance `name` over a real store, WORK decided by the production
+/// [`DurableDecider`] over `runs`, with `tail` installed as its run tail (none: the dark default).
+async fn production(
+    name: &str,
+    runs: &Arc<Runs>,
+    tail: Option<&Arc<Tail>>,
+) -> KernelIntents<crate::plugin_records::StoreRecords> {
+    let core = crate::real_store::core().await;
+    let host = KernelIntents::new(
+        Arc::new(crate::plugin_records::StoreRecords::new(Arc::clone(&core))),
+        Arc::new(crate::push::StorePushQueue::new(
+            core,
+            Arc::new(crate::retry::Policy::default()),
+        )),
+        crate::channels::signals::SignalRegistry::new(),
+        Namespace {
+            plugin: "plane-widgets".into(),
+            name: name.into(),
+            instance: 1,
+            slot: 0,
+        },
+    )
+    .with_work(Arc::new(DurableDecider::new(
+        Arc::clone(runs) as Arc<dyn DurableWork>,
+        Box::new(|_: &str| false),
+    )));
+    match tail {
+        Some(tail) => host.with_run_tail(Arc::clone(tail) as Arc<dyn RunTail>),
+        None => host,
+    }
+}
+
+fn stated<'a>(run: &'a str, caller: RunCaller<'a>) -> RunStatement<'a> {
+    RunStatement {
+        run,
+        evidence: [5; 32],
+        rows: &[],
+        caller,
+    }
+}
+
+#[test]
+fn j1_the_production_host_takes_a_run_usage_only_from_a_caller_who_finds_its_own_instances_run() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let tail = Arc::new(Tail::default());
+        let a = production("widgets-a", &runs, Some(&tail)).await;
+        let b = production("widgets-b", &runs, Some(&tail)).await;
+        let alice = RunCaller::Principal(b"alice-id");
+        assert_eq!(
+            a.run_usage(&stated("wk-1", alice)).await,
+            RunStated::Stated,
+            "the caller who finds the run, on the instance that opened it"
+        );
+        assert_eq!(
+            a.run_usage(&stated("wk-1", RunCaller::Principal(b"bob-id")))
+                .await,
+            RunStated::Refused,
+            "a caller who cannot find the run"
+        );
+        assert_eq!(
+            b.run_usage(&stated("wk-1", alice)).await,
+            RunStated::Refused,
+            "another plugin instance's run"
+        );
+        assert_eq!(
+            a.run_usage(&stated("wk-2", alice)).await,
+            RunStated::Refused,
+            "no such run"
+        );
+        assert_eq!(*tail.stated.lock().unwrap(), ["widgets-a wk-1"]);
+        assert_eq!(
+            *runs.asked.lock().unwrap(),
+            [
+                "find widgets-a alice-id wk-1",
+                "find widgets-a bob-id wk-1",
+                "find widgets-b alice-id wk-1",
+                "find widgets-a alice-id wk-2",
+            ],
+            "with a caller, WORK_FIND's predicate decides, on the stating instance"
+        );
+    });
+}
+
+#[test]
+fn j1_the_production_host_checks_a_recovery_polls_run_usage_by_instance_alone() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let tail = Arc::new(Tail::default());
+        let a = production("widgets-a", &runs, Some(&tail)).await;
+        assert_eq!(
+            a.run_usage(&stated("wk-1", RunCaller::Recovery { polled: "wk-1" }))
+                .await,
+            RunStated::Stated,
+            "the instance's own polled run"
+        );
+        assert_eq!(
+            a.run_usage(&stated("wk-2", RunCaller::Recovery { polled: "wk-1" }))
+                .await,
+            RunStated::Refused,
+            "a run the poll was not for"
+        );
+        assert_eq!(
+            a.run_usage(&stated("", RunCaller::Recovery { polled: "" }))
+                .await,
+            RunStated::Refused,
+            "no polled run"
+        );
+        assert_eq!(*tail.stated.lock().unwrap(), ["widgets-a wk-1"]);
+        assert!(
+            runs.asked.lock().unwrap().is_empty(),
+            "no caller: no WORK_FIND is asked"
+        );
+    });
+}
+
+#[test]
+fn j1_the_production_host_refuses_anonymous_and_delegated_run_usage_with_no_lookup() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let tail = Arc::new(Tail::default());
+        let a = production("widgets-a", &runs, Some(&tail)).await;
+        let script = states_wk1();
+        let anonymous = Resolver::new(&a, None)
+            .with_principal(crate::auth::native_chain::ANONYMOUS, b"alice-id");
+        resolve_in(&script, &anonymous).await;
+        let delegated = Resolver::new(&a, None)
+            .with_principal("alice", b"alice-id")
+            .with_delegated(true);
+        resolve_in(&script, &delegated).await;
+        resolve_in(&script, &Resolver::new(&a, None)).await;
+        assert!(tail.stated.lock().unwrap().is_empty(), "nothing is billed");
+        assert!(
+            runs.asked.lock().unwrap().is_empty(),
+            "refused with no lookup: {:?}",
+            runs.asked.lock().unwrap()
+        );
+        let alice = Resolver::new(&a, None).with_principal("alice", b"alice-id");
+        resolve_in(&script, &alice).await;
+        assert_eq!(*tail.stated.lock().unwrap(), ["widgets-a wk-1"]);
+        assert_eq!(
+            *runs.asked.lock().unwrap(),
+            ["find widgets-a alice-id wk-1"]
+        );
+    });
+}
+
+#[test]
+fn j1_the_production_host_with_no_run_tail_refuses_every_run_usage_with_no_lookup() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let dark = production("widgets-a", &runs, None).await;
+        assert_eq!(
+            dark.run_usage(&stated("wk-1", RunCaller::Principal(b"alice-id")))
+                .await,
+            RunStated::Refused,
+            "dark until THE SWITCH"
+        );
+        assert_eq!(
+            dark.run_usage(&stated("wk-1", RunCaller::Recovery { polled: "wk-1" }))
+                .await,
+            RunStated::Refused
+        );
+        assert!(runs.asked.lock().unwrap().is_empty());
+    });
 }

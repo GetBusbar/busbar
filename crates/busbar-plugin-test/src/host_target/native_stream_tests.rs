@@ -489,6 +489,16 @@ mod fixture {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
     }
+    /// Row 18: TAKEN, the bytes of the input the fixture consumed.
+    fn taken(out: &mut Out<'_>, n: usize) -> Result<(), Fail> {
+        let value = u32::try_from(n).unwrap_or(u32::MAX);
+        out.put_pod(
+            tt::TAKEN,
+            &busbar_plugin_abi::records::U32Rec { value, _r: 0 },
+        )
+        .map_err(full)
+    }
+
     fn full<T>(_: T) -> Fail {
         Fail::failed(failed::F_LIMIT)
     }
@@ -594,6 +604,8 @@ mod fixture {
             out: &mut Out<'_>,
         ) -> Result<(), Fail> {
             assert!(!s.terminal);
+            // Row 18: the fixture consumes every byte it is given.
+            taken(out, bytes.get().len())?;
             if bytes.get().is_empty() {
                 EOFS.fetch_add(1, Ordering::SeqCst);
                 s.terminal = true;
@@ -661,6 +673,7 @@ mod fixture {
         }
         fn timer(&self, h: &Host, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
             assert!(!s.terminal);
+            taken(out, 0)?;
             TIMERS.fetch_add(1, Ordering::SeqCst);
             if s.mode == 2 {
                 return wake(out, h);

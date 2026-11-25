@@ -76,6 +76,28 @@ static OUT_OF_PROCESS: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
     { secret::ENTRIES },
 >(&TABLE, &STAMP_OOP, Str::EMPTY);
 
+/// The core fingerprint every image built against the 64-byte call record carries (core 2.0 before move
+/// row 14 appended the pair mask; ci/abi.pin's `mechanism` line at origin/dev f617b038dc).
+const CORE_FP_CALL_64: u64 = 0x4e55_7875_4a73_faf0;
+/// The fixture's stamp as an image built against that layout writes it: everything the engine's own,
+/// but `core_layout` (stamp offset 48) is the 64-byte record's fingerprint.
+static STAMP_CALL_64: busbar_ffi::StampBytes = {
+    let mut stamp = emit(&spec(false, "host"));
+    let old = CORE_FP_CALL_64.to_le_bytes();
+    let mut i = 0;
+    while i < old.len() {
+        stamp.0[48 + i] = old[i];
+        i += 1;
+    }
+    stamp
+};
+/// The same image built against the 64-byte call record.
+static CALL_64: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
+    secret::Shim<Fx>,
+    secret::Marker,
+    { secret::ENTRIES },
+>(&TABLE, &STAMP_CALL_64, Str::EMPTY);
+
 const STUB: CryptoFacts = CryptoFacts {
     external_plugins: false,
     backend: "stub",
@@ -543,6 +565,37 @@ fn another_core_first_number_is_refused_before_the_kind_is_read() {
 }
 
 #[test]
+fn an_image_built_against_the_call_record_without_the_pair_mask_is_refused_by_fingerprint() {
+    // Move row 14 (FFI-ARGS-PAIRS-UNSOUND): the 72-byte record moves CORE_FP, so the 64-byte layout's
+    // fingerprint is no longer this engine's.
+    assert_ne!(
+        CORE_CONTRACT.wire, CORE_FP_CALL_64,
+        "the pair mask moved the core fingerprint"
+    );
+    // Refused at admission, from the stamp alone: no `Admitted` exists, so no entry of the image (not
+    // even describe, which runs only on an admitted header) is ever called with a 72-byte record it
+    // would read as 64.
+    let refusal = admit_linked(&CALL_64).expect_err("an image of the 64-byte call record");
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "core_layout")
+    );
+    assert!(refusal.have.starts_with("core "), "{}", refusal.have);
+    assert!(
+        refusal.want.ends_with("unreleased or altered contract"),
+        "{}",
+        refusal.want
+    );
+    assert_eq!(refusal.plugin.as_deref(), Some(NAME));
+    // The same through the stamp check alone.
+    let refusal = refused(|s| s.core_layout = CORE_FP_CALL_64);
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "core_layout")
+    );
+}
+
+#[test]
 fn an_altered_fingerprint_is_refused_for_the_kind_and_for_the_core() {
     let refusal = refused(|s| s.layout ^= 1);
     assert_eq!(
@@ -557,6 +610,137 @@ fn an_altered_fingerprint_is_refused_for_the_kind_and_for_the_core() {
         (RefusalCode::Layout, "core_layout")
     );
     assert!(refusal.have.starts_with("core "));
+}
+
+// ---- row 24 (B, C): the kind revision an image was built against, judged once at load ----
+
+/// The SDK writes the kind revision this crate speaks into every stamp.
+#[test]
+fn the_stamp_states_the_kind_revision_it_was_built_against() {
+    assert_eq!(
+        own_stamp().kind_revision,
+        busbar_plugin_abi::secret::REVISION
+    );
+    assert_eq!(
+        own_stamp().kind_revision,
+        busbar_plugin_abi::versions::revision_of(KindCode::Secret)
+    );
+}
+
+#[test]
+fn an_image_revision_above_the_engines_is_refused_at_load_naming_both() {
+    let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
+    let refusal = refused(|s| s.kind_revision = engine + 1);
+    assert_eq!(refusal.code, RefusalCode::KindAbi);
+    assert_eq!(refusal.field, "kind_revision");
+    assert_eq!(
+        refusal.have,
+        format!("built for secret revision {}", engine + 1)
+    );
+    assert_eq!(
+        refusal.want,
+        format!(
+            "this engine speaks secret revision {engine}: upgrade the engine or use the plugin's build for secret revision {engine}"
+        )
+    );
+    assert_eq!(refusal.plugin.as_deref(), Some(NAME));
+}
+
+/// Equal kind fingerprint, lower revision: admitted, and its per-image set holds no item added after
+/// the revision it was built against. Every kind is at revision 1 with floor 1 today, so the lower
+/// revision is shown on the loader's revision half with an engine at 3 (floor 1); the real stamp at the
+/// engine's own revision and fingerprint is admitted.
+#[test]
+fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
+    use busbar_plugin_abi::versions::{Absent, Added};
+    const TABLE: &[Added] = &[
+        Added {
+            tag: 0x0300,
+            since: 2,
+            absent: Absent::NotStated,
+        },
+        Added {
+            tag: 0x0301,
+            since: 3,
+            absent: Absent::NotStated,
+        },
+    ];
+    let stamp = own_stamp();
+    let have = claims(&stamp, KindCode::Secret).of_kind;
+    const BASE: &[u16] = busbar_plugin_abi::secret::tag::LIST;
+    let set =
+        crate::agree::revised("secret", have, 2, 1, 3, BASE, TABLE).expect("2 is within 1..=3");
+    assert!(set.knows(0x0300) && !set.knows(0x0301));
+    assert!(crate::agree::revised("secret", have, 4, 1, 3, BASE, TABLE).is_err());
+    let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
+    assert_eq!(stamp.kind_revision, engine);
+    assert_eq!(stamp.layout, busbar_plugin_abi::secret::FP);
+    assert!(agreed(&stamp, &CryptoFacts::FACADE).is_ok());
+    let admitted = admit_linked(&REGISTERED).expect("admits");
+    assert!(admitted.additions().is_empty(), "nothing is ADDED today");
+    assert_eq!(
+        admitted.additions(),
+        busbar_plugin_abi::versions::additions_of(KindCode::Secret, engine)
+    );
+}
+
+/// d2A binding (c): below the kind's minimum revision (1.6.0: 1) an image is refused at load, coded.
+#[test]
+fn an_image_revision_below_the_kinds_floor_is_refused_at_load() {
+    let floor = busbar_plugin_abi::versions::min_revision_of(KindCode::Secret);
+    assert_eq!(floor, 1);
+    let refusal = refused(|s| s.kind_revision = floor - 1);
+    assert_eq!(refusal.code, RefusalCode::KindAbi);
+    assert_eq!(refusal.field, "kind_revision");
+    assert_eq!(
+        refusal.have,
+        format!("built for secret revision {}", floor - 1)
+    );
+    assert_eq!(
+        refusal.want,
+        format!(
+            "this engine admits secret revision {floor} and above: rebuild the plugin against secret revision {floor} or later"
+        )
+    );
+}
+
+/// d2A binding (a): the revision is a field of the stamp itself, read from the stamp's own bytes by the
+/// same scan that reads the fingerprints (the bytes whose sha256 the signed manifest names, and which the
+/// packer compares whole with the header's), never a separate unverified field.
+#[cfg(unix)]
+#[test]
+fn the_revision_is_read_from_the_verified_stamp_bytes() {
+    let mut bytes = emit(&spec(false, "host")).0;
+    let read = scan::check(&bytes).expect("the emitted stamp scans");
+    assert_eq!(read.kind_revision, busbar_plugin_abi::secret::REVISION);
+    bytes[64..68].copy_from_slice(&(busbar_plugin_abi::secret::REVISION + 1).to_le_bytes());
+    let read = scan::check(&bytes).expect("a stated revision is structurally valid");
+    assert_eq!(read.kind_revision, busbar_plugin_abi::secret::REVISION + 1);
+    assert_eq!(
+        stamp_bytes(&read),
+        bytes,
+        "the revision is part of the stamp's bytes"
+    );
+    let refusal = agreed(&read, &CryptoFacts::FACADE).expect_err("above the engine's revision");
+    assert_eq!(refusal.field, "kind_revision");
+}
+
+/// d2A binding (d): what core sends an image is fixed by assembly at load. The set is taken once at
+/// admission and kept; nothing re-reads the stamp's revision later (a changed stamp after admission does
+/// not change the set), and the set's questions take no revision (no per-call revision compare).
+#[test]
+fn the_per_image_set_is_fixed_at_admission() {
+    let mut admitted = admit_linked(&REGISTERED).expect("admits");
+    let at_load = admitted.additions();
+    admitted.stamp.kind_revision = u32::MAX;
+    assert_eq!(
+        admitted.additions(),
+        at_load,
+        "assembled once, never re-derived"
+    );
+    let knows: fn(&busbar_plugin_abi::versions::Additions, u16) -> bool =
+        busbar_plugin_abi::versions::Additions::knows;
+    assert!(knows(&at_load, 0x0100));
 }
 
 /// The dev form of a stamp: this build's own stamp names the unreleased version at the label (no

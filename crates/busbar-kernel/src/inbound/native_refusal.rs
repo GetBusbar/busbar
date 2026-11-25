@@ -85,7 +85,7 @@ impl DataPreparation {
 impl Drop for DataPreparation {
     fn drop(&mut self) {
         if self.armed {
-            self.binding.state.cancel("the data preparation dropped");
+            self.binding.state.cancel();
         }
     }
 }
@@ -186,7 +186,7 @@ fn counted_denial(
 }
 impl Drop for PhysicalRefusal {
     fn drop(&mut self) {
-        self.binding.state.cancel("the physical refusal dropped");
+        self.binding.state.cancel();
     }
 }
 
@@ -428,7 +428,7 @@ impl PhysicalUpgrade {
 }
 impl Drop for PhysicalUpgrade {
     fn drop(&mut self) {
-        self.binding.state.cancel("the physical upgrade dropped");
+        self.binding.state.cancel();
     }
 }
 

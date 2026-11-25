@@ -1,30 +1,17 @@
 # Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93; less the three perf caps that moved to the non-gating perf-caps job (ci/perf-cap-tests.txt): 90.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
-busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
-busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::attach_is_idempotent
-busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::detach_observable
-busbar-default::bin/busbar::distribution::admin_application_admin_named_map_scope::test_admin_v1_named_map_rejects_an_under_scoped_caller
 busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
-busbar-default::bin/busbar::distribution::admin_configuration_health::test_admin_v1_config_apply_body_swaps_and_carries_health
 busbar-default::bin/busbar::distribution::admin_effect_authority::actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt
-busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_4
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
 busbar-default::e2e_live_dialects::gemini_budget_cut_renders_go_away_and_settles_the_report
 busbar-default::e2e_live_dialects::realtime_budget_cut_renders_quota_and_settles_the_report
 busbar-default::e2e_live_dialects::twilio_budget_cut_closes_the_leg_and_settles_the_provider_report
-busbar-default::e2e_open_body_hmac::marked_caller_message_resets_without_a_terminator_or_end_stream
-busbar-default::e2e_open_body_hmac::queued_and_live_frames_then_a_signed_terminator_and_end_stream
 busbar-default::e2e_open_body_hmac::refused_member_replays_the_opening_from_the_next_members_seed
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_503_is_retried_at_most_three_attempts_in_all
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_refused_delivery_is_not_retried
 busbar-default::e2e_push_delivery::e2e_push_delivery_an_agents_push_is_one_post_to_the_callers_webhook
-busbar-default::e2e_realtime_ticket::a_placed_call_reaches_the_provider_with_the_deployments_key_and_never_the_ticket
 busbar-default::e2e_xdialect::e2e_xdialect_a2a
-busbar-default::e2e_xdialect::e2e_xdialect_decisions
 busbar-default::e2e_xdialect::e2e_xdialect_llm
 busbar-default::e2e_xdialect::e2e_xdialect_mcp
 busbar-default::e2e_xdialect::e2e_xdialect_streaming
-busbar-default::mcp_stdio_serve::a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it
-busbar-default::one_path::verify_every_plane
-busbar-default::secret_source_scan::every_linked_door_plane_is_driven

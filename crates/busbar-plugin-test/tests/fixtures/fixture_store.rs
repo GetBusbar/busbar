@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{self as facade, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{Hash, Host, HostExt};
+use busbar_plugin_abi::host::{Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::kinds::store::plumbing::{
     self as slot, CommitErr, CommitSlot, Cond, Judgement, SlotRow, Verdict,
 };
@@ -847,7 +847,7 @@ impl Open for FixtureStore {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.facts(wire::F_BLOCKING_FILE)
+        d.facts(wire::F_BLOCKING_FILE | wire::FB_ATOMIC_COMMIT)
             .schema(SETTINGS_SCHEMA)
             .max_out(OUT_MAX);
     }
@@ -866,7 +866,8 @@ impl Store for FixtureStore {
         let done = cand.with(|bytes| {
             // The candidate's fingerprint: the digest of exactly what core sent. A retry of the same candidate is
             // the same bytes, so an equal sequence with an equal fingerprint replays its recorded verdict.
-            let digest = h.digest(Hash::Sha256, bytes)?;
+            let mut digest = Digest::empty();
+            h.digest_into(Hash::Sha256, bytes, &mut digest)?;
             let fp = <[u8; 32]>::try_from(digest.as_slice()).map_err(|_| {
                 Fail::failed_because(failed::F_INTERNAL, "the host's SHA-256 is not 32 bytes")
             })?;

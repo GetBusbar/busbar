@@ -41,6 +41,7 @@ use crate::plugin_records::RecordsDenied;
 use crate::retry::{PortError, Retry, RetryPolicy, RetrySite};
 
 mod fetch;
+pub mod held;
 pub mod outcome;
 pub mod trust;
 pub mod worker;
@@ -120,6 +121,8 @@ pub struct StorePushQueue {
     /// Each configured name's delivery worker, by scope label: the one an enqueue wakes. Held weakly, so a
     /// worker that ends takes its entry's value with it.
     wakers: Mutex<HashMap<String, Weak<Notify>>>,
+    /// The held push targets (DATA-PUSH-HELD-TARGET, [`held`]).
+    held: held::Custody,
 }
 
 impl StorePushQueue {
@@ -142,6 +145,7 @@ impl StorePushQueue {
             policy,
             binder: None,
             wakers: Mutex::new(HashMap::new()),
+            held: held::Custody::new(),
         }
     }
 
@@ -270,6 +274,13 @@ fn envelope(
     out.extend_from_slice(&expires_at.to_be_bytes());
     out.extend_from_slice(&next_at.to_be_bytes());
     out.extend_from_slice(&attempt.to_be_bytes());
+    put_roots(&mut out, pinned);
+    out.extend_from_slice(recs);
+    Secret::new(out)
+}
+
+/// A row's roots field (module docs), appended to `out`: the stored form [`roots`] reads.
+fn put_roots(out: &mut Vec<u8>, pinned: Option<&TrustAnchor>) {
     match pinned {
         None => out.push(0),
         Some(anchor) => {
@@ -284,8 +295,6 @@ fn envelope(
             }
         }
     }
-    out.extend_from_slice(recs);
-    Secret::new(out)
 }
 
 /// Split `n` bytes off the front of `bytes`.
@@ -455,15 +464,27 @@ impl StorePushQueue {
         let shared = self.ttl_now().await?;
         let mut round = Round::default();
         let mut handled = 0;
+        // Held pushes the DATA path took in memory join the durable queue first, in batched writes. Only an
+        // instance whose plane declares held push has a table (made at assembly); any other drains nothing.
+        let table = self.held_existing(who);
+        if let Some(table) = &table {
+            self.drain_held(who, table).await?;
+        }
         for row in self.rows(who).await? {
+            // A held row is counted on its table when it leaves, never one audit row or plane outcome per delivery.
+            let held = held::is_held(&row.recs);
             if handled == ROUND {
                 break;
             }
             if !live(row.expires_at, shared) {
                 handled += 1;
                 if self.remove(&records, &row).await? {
-                    round.dropped.push(Dropped::Expired);
-                    round.finish(&row, PUSH_EXPIRED);
+                    if held {
+                        self.held_ended(table.as_deref(), PUSH_EXPIRED);
+                    } else {
+                        round.dropped.push(Dropped::Expired);
+                        round.finish(&row, PUSH_EXPIRED);
+                    }
                 }
                 continue;
             }
@@ -471,14 +492,24 @@ impl StorePushQueue {
                 continue;
             }
             handled += 1;
-            match sink
-                .deliver_pinned(who, &row.recs, row.pinned.as_ref())
-                .await
-            {
+            let attempted = match (held, table.as_deref()) {
+                (true, Some(table)) => self.deliver_held(who, table, sink, &row.recs).await,
+                // A held row of an instance that holds no targets now: its target is gone.
+                (true, None) => Err(held::gone()),
+                (false, _) => {
+                    sink.deliver_pinned(who, &row.recs, row.pinned.as_ref())
+                        .await
+                }
+            };
+            match attempted {
                 Ok(()) => {
                     if self.remove(&records, &row).await? {
                         round.delivered += 1;
-                        round.finish(&row, PUSH_DELIVERED);
+                        if held {
+                            self.held_ended(table.as_deref(), PUSH_DELIVERED);
+                        } else {
+                            round.finish(&row, PUSH_DELIVERED);
+                        }
                     }
                 }
                 Err(err) => {
@@ -491,8 +522,12 @@ impl StorePushQueue {
                                 } else {
                                     (Dropped::Refused, PUSH_REFUSED)
                                 };
-                                round.dropped.push(dropped);
-                                round.finish(&row, outcome);
+                                if held {
+                                    self.held_ended(table.as_deref(), outcome);
+                                } else {
+                                    round.dropped.push(dropped);
+                                    round.finish(&row, outcome);
+                                }
                             }
                         }
                         Retry::After(wait) => {
@@ -556,3 +591,6 @@ mod fetch_tests;
 
 #[cfg(test)]
 mod worker_tests;
+
+#[cfg(test)]
+mod held_tests;

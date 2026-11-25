@@ -295,7 +295,7 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
             // CRYPTO-SEAM §2.4, ENT-AUDIT-A8 §2.1 (#287): the backend NAME and its module identity, verbatim.
             println!(
                 "busbar {} (crypto: {}; module: {})",
-                env!("CARGO_PKG_VERSION"),
+                busbar_contract::release::RELEASE,
                 busbar_contract::crypto::BACKEND,
                 busbar_contract::crypto::module_version()
             );
@@ -309,7 +309,7 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
         }
         Some(OPTION_GENERATE_SIGNING_KEY) => Some(generate_signing_key_command()),
         Some(OPTION_HELP | OPTION_HELP_SHORT) => {
-            print!("{}", render_help(env!("CARGO_PKG_VERSION")));
+            print!("{}", render_help(busbar_contract::release::RELEASE));
             Some(EXIT_SUCCESS)
         }
         _ => None,
@@ -785,6 +785,24 @@ pub(crate) async fn validate_config_command() -> i32 {
         config_path.display(),
         providers_path.display(),
     );
+    // R1-CHECK-ENDPOINTS points 1 and 4 (INTERFACE-MOVE row 17): per instance, which endpoint setting grants
+    // private reach to which host, and what was left to the open.
+    for note in busbar_plugin_loader::instance::operator_hosts::take_reach_notes() {
+        use busbar_plugin_loader::instance::operator_hosts::Reach;
+        let host = match &note.reach {
+            Reach::Host(host) => Some(&**host),
+            Reach::NotJudged => None,
+        };
+        println!(
+            "  {}",
+            config_validate::private_reach::private_reach_line(
+                &note.instance,
+                &note.module,
+                &note.setting,
+                host
+            )
+        );
+    }
     if loaded.deploy.plugins.enabled {
         println!(
             "  plugins:   enabled — {} validated, {} skipped (untrusted) in '{}'",
@@ -963,17 +981,18 @@ fn list_plugins_command() -> i32 {
     if let Some(refusal) = crate::root::boot::start_refusal() {
         println!("process start: {refusal}");
     }
-    let policy = match crate::root::boot::trust_policy(&plugins_cfg, env!("CARGO_PKG_VERSION")) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!(
-                "[error] {}",
-                diagnostics::CLI_LIST_PLUGINS_TRUST_INVALID
-                    .coded(format_args!("plugins.trust is invalid: {e}"))
-            );
-            return EXIT_FAILURE;
-        }
-    };
+    let policy =
+        match crate::root::boot::trust_policy(&plugins_cfg, busbar_contract::release::RELEASE) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "[error] {}",
+                    diagnostics::CLI_LIST_PLUGINS_TRUST_INVALID
+                        .coded(format_args!("plugins.trust is invalid: {e}"))
+                );
+                return EXIT_FAILURE;
+            }
+        };
     let dir = std::path::PathBuf::from(&plugins_cfg.dir);
     println!(
         "plugins dir: {} (plugins.enabled: {})",

@@ -34,8 +34,8 @@ pub mod kind {
 }
 
 /// The mechanism's version, stamped in every legacy door. v1.5.5 called it `TRANSPORT_VERSION`.
-/// The number is [`crate::versions::MECHANISM`]: the v1.5.5 value plus one.
-pub const MECHANISM_VERSION: u32 = crate::versions::MECHANISM.raw();
+/// The number is [`busbar_artifact_metadata::versions::MECHANISM`]: the v1.5.5 value plus one.
+pub const MECHANISM_VERSION: u32 = busbar_artifact_metadata::versions::MECHANISM.raw();
 
 /// The seven kinds, as the number a legacy door carries in `kind`. Read off the wire with
 /// [`KindCode::from_raw`]: an unknown number is a refused load, never a guess.
@@ -104,13 +104,13 @@ impl KindCode {
     #[must_use]
     pub const fn abi_version(self) -> u32 {
         match self {
-            KindCode::Store => crate::versions::STORE.raw(),
-            KindCode::Secret => crate::versions::SECRET.raw(),
-            KindCode::Auth => crate::versions::AUTH.raw(),
-            KindCode::Hook => crate::versions::HOOK.raw(),
-            KindCode::Export => crate::versions::EXPORT.raw(),
-            KindCode::Plane => crate::versions::PLANE.raw(),
-            KindCode::Transport => crate::versions::TRANSPORT.raw(),
+            KindCode::Store => busbar_artifact_metadata::versions::STORE.raw(),
+            KindCode::Secret => busbar_artifact_metadata::versions::SECRET.raw(),
+            KindCode::Auth => busbar_artifact_metadata::versions::AUTH.raw(),
+            KindCode::Hook => busbar_artifact_metadata::versions::HOOK.raw(),
+            KindCode::Export => busbar_artifact_metadata::versions::EXPORT.raw(),
+            KindCode::Plane => busbar_artifact_metadata::versions::PLANE.raw(),
+            KindCode::Transport => busbar_artifact_metadata::versions::TRANSPORT.raw(),
         }
     }
 }
@@ -135,7 +135,5 @@ pub enum Outcome {
     Refused = 4,
 }
 
-/// A payload format: opaque octets.
-pub const BLOB_OCTETS: u32 = 3;
 /// A payload format: one JSON document.
 pub use busbar_artifact_metadata::BLOB_JSON;

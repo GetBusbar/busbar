@@ -1013,6 +1013,27 @@ impl super::GovState {
         self.restore_unit_terminal_selection(initial, selected)
     }
 
+    /// R0 condition 3: the full per-operation read of a terminal operation whose keep was just
+    /// refused (or could not decide). The refused keep leaves its own Intent pending in the book
+    /// (`RecoveryBook::admit` staged it), which `unit_terminal_receipt_in_custody` counts as
+    /// custody, so `restore_unit_terminal_receipt` would skip the read. Only a selection the book
+    /// already holds skips it here; otherwise the full replay decides, exactly as
+    /// `restore_unit_terminal_receipt` would without the staged candidate.
+    pub(crate) async fn reread_refused_unit_terminal_receipt(
+        &self,
+        initial: &RecoveryEvent,
+    ) -> super::RecordStoreResult<()> {
+        if self.recovery_event(initial.operation_id).is_some() {
+            return Ok(());
+        }
+        let selected = self
+            .replay_unit_terminal_selections()
+            .await?
+            .into_iter()
+            .find(|selection| selection.initial.operation_id == initial.operation_id);
+        self.restore_unit_terminal_selection(initial, selected)
+    }
+
     /// R0 (SETTLE-THROUGHPUT): `restore_unit_terminal_receipt` for a live terminal operation this
     /// process sealed, read from the flush batch's snapshot instead of a replay of its own. R0b:
     /// the snapshot is a keyed read of the batch's own operations' heads, taken once, on the

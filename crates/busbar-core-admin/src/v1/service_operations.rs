@@ -246,7 +246,7 @@ impl AdminService {
             _ => None,
         };
         Ok(InfoView {
-            version: env!("CARGO_PKG_VERSION"),
+            version: busbar_contract::release::RELEASE,
             api_revision: crate::v1::contract::ADMIN_API_REVISION,
             build: BuildInfo {
                 auth_modules: auth_modules_compiled_in(),
@@ -763,32 +763,13 @@ impl AdminService {
                 view.configuration = Some(crate::v1::plugin_configuration::configuration(
                     row.as_ref().map_or(view.r#type, |row| row.kind.as_str()),
                     declaration.as_ref(),
-                    if row.as_ref().is_some_and(|row| row.linked) {
-                        "linked_statement"
-                    } else {
-                        "loaded_manifest"
-                    },
+                    row.as_ref()
+                        .map_or(busbar_contract::plugin_rows::Provenance::Directory, |row| {
+                            row.provenance
+                        })
+                        .configuration_source(),
                     row.is_some() && self.app.plugin_admission.is_some(),
                 ));
-            }
-            if view.loader != "compiled-in" {
-                continue;
-            }
-            if let Some(row) = self
-                .app
-                .plugin_registry
-                .resolve(&view.name)
-                .filter(|row| row.linked)
-            {
-                let projected = linked_plugin_view(row, view.r#type);
-                view.has_schema = projected.has_schema;
-                view.schema_url = projected.schema_url;
-                view.schema_error = projected.schema_error;
-                view.version = projected.version;
-                view.interface_version = projected.interface_version;
-                view.publisher = projected.publisher;
-                view.trust = projected.trust;
-                view.valid = projected.valid;
             }
         }
         Ok(Page::single(plugins))

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-K10: entitlements, tickets, host signing and replay claims (IF §12.11). Core holds no signed-ingress
+//! W1-K10: entitlements, tickets and replay claims (IF §12.11). Core holds no signed-ingress
 //! verifier (D6): a signed route is verified by its bound auth instance.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use busbar_contract::crypto::{LocalSigner, Signer};
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::types::KindCode;
@@ -233,37 +230,4 @@ async fn a_ticket_record_is_read_not_taken_unless_once() {
         t.admit(&who, "aud", &once, NOW + 1).await.err(),
         Some(TicketDenied::Replayed)
     );
-}
-
-// ---- SIGN ----
-
-#[tokio::test]
-async fn host_signer_makes_compact_and_detached_jws() {
-    let local = LocalSigner::from_seed(&[3u8; 32]).unwrap();
-    let kid = local.public_key().key_id.to_string();
-    let signer = CoreJwsSigner::new(Arc::new(local));
-    let who = caller("plane-x", "p");
-    let SignedJws::Compact(compact) = signer.sign_jws(&who, b"{\"a\":1}", false).await.unwrap()
-    else {
-        panic!("compact asked");
-    };
-    let parts: Vec<&str> = compact.split('.').collect();
-    assert_eq!(parts.len(), 3);
-    let header = URL_SAFE_NO_PAD.decode(parts[0]).unwrap();
-    assert_eq!(
-        String::from_utf8(header).unwrap(),
-        format!(r#"{{"alg":"EdDSA","kid":"{kid}"}}"#)
-    );
-    assert_eq!(URL_SAFE_NO_PAD.decode(parts[1]).unwrap(), b"{\"a\":1}");
-    assert_eq!(URL_SAFE_NO_PAD.decode(parts[2]).unwrap().len(), 64);
-    let SignedJws::Detached {
-        protected,
-        signature,
-    } = signer.sign_jws(&who, b"{\"a\":1}", true).await.unwrap()
-    else {
-        panic!("detached asked");
-    };
-    assert_eq!(&*protected, parts[0]);
-    // Ed25519 is deterministic: the detached signature is the compact one.
-    assert_eq!(&*signature, parts[2]);
 }

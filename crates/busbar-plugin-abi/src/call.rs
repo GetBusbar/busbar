@@ -3,7 +3,7 @@
 
 //! The positional codec of the one call shape (core 2.0, interface revision C.3).
 //!
-//! Every method of every kind crosses as one `Call { session, mono_ns, head, texts, blobs }`. A method's
+//! Every method of every kind crosses as one `Call { session, mono_ns, head, texts, blobs, pairs }`. A method's
 //! typed arguments map onto the three positional fields by one rule, applied to its arguments in
 //! declaration order (a view argument contributes its fields in their declaration order):
 //!
@@ -13,7 +13,7 @@
 //! | `u64` | `head`, 8 bytes little-endian, at the next multiple of 8 |
 //! | `Str` | the next position of `texts` |
 //! | `Bytes` (sync), `ChainBytes` (async) | the next position of `blobs` |
-//! | `Slice<Pair>` | the next position of `blobs`: one blob lending the pair array (`Bytes::of_pairs`) |
+//! | `Slice<Pair>` | the next position of `blobs`: one blob lending the pair array (`Bytes::of_pairs`), marked a pair list in the call's pair mask (`Call::pairs_at`) |
 //! | `Slice<Bytes>` (last argument only) | every remaining position of `blobs` |
 //!
 //! The reader takes what it knows from the front of each field and never looks further, so a number
@@ -165,6 +165,9 @@ pub struct Packer<'a> {
     text_len: usize,
     blobs: [Bytes<'a>; BLOBS_MAX],
     blob_len: usize,
+    /// The pair list lent at each blob position, if that position is one: the call marks exactly these
+    /// (FFI-ARGS-PAIRS-UNSOUND), decided here from the argument's type, never guessed by the reader.
+    lists: [Option<&'a [Pair<'a>]>; BLOBS_MAX],
     /// A field did not fit: nothing after it is taken and the call crosses empty, which a reader that
     /// knows any field answers with FAULT. The limits are checked per kind by `kind!`'s layout test.
     overflow: bool,
@@ -185,6 +188,7 @@ impl<'a> Packer<'a> {
             text_len: 0,
             blobs: [Bytes::EMPTY; BLOBS_MAX],
             blob_len: 0,
+            lists: [None; BLOBS_MAX],
             overflow: false,
         }
     }
@@ -216,6 +220,13 @@ impl<'a> Packer<'a> {
             _ => self.overflow = true,
         }
     }
+    /// A pair list at the next blob position, marked as one.
+    fn pair_list(&mut self, list: &'a [Pair<'a>]) {
+        if let Some(slot) = self.lists.get_mut(self.blob_len) {
+            *slot = Some(list);
+        }
+        self.blob(Bytes::of_pairs(list));
+    }
     /// Whether every field fit (the layout test of each kind asserts it for its largest call).
     pub const fn fits(&self) -> bool {
         !self.overflow
@@ -232,7 +243,13 @@ impl<'a> Packer<'a> {
         let head = self.head.get(..self.head_len).unwrap_or(&[]);
         let texts = self.texts.get(..self.text_len).unwrap_or(&[]);
         let blobs = self.blobs.get(..self.blob_len).unwrap_or(&[]);
-        f(&Call::new(mono_ns, head, texts, blobs))
+        let mut call = Call::new(mono_ns, head, texts, blobs);
+        for (at, list) in self.lists.iter().enumerate() {
+            if let Some(list) = *list {
+                call = call.pairs_at(at, list);
+            }
+        }
+        f(&call)
     }
 }
 
@@ -263,7 +280,7 @@ impl<'a> Put<'a> for Bytes<'a> {
 }
 impl<'a> Put<'a> for Slice<'a, Pair<'a>> {
     fn put(self, w: &mut Packer<'a>) {
-        w.blob(Bytes::of_pairs(self.get()));
+        w.pair_list(self.get());
     }
 }
 impl<'a> Put<'a> for Slice<'a, Bytes<'a>> {
@@ -323,6 +340,28 @@ mod tests {
         }
         assert!(!w.fits());
         w.with(0, |call| assert!(call.blobs().is_empty()));
+    }
+
+    /// FFI-ARGS-PAIRS-UNSOUND: the packer marks exactly the positions it filled from a `Slice<Pair>`;
+    /// a byte argument, even one the pair list's size, is never marked.
+    #[test]
+    fn the_packer_marks_exactly_its_pair_lists() {
+        let pairs = [Pair {
+            name: Str::new("accept"),
+            value: Bytes::new(b"*/*"),
+        }];
+        let spaces = [b' '; 32];
+        let mut w = Packer::new();
+        Bytes::new(&spaces).put(&mut w);
+        Slice::new(&pairs).put(&mut w);
+        Bytes::new(b"body").put(&mut w);
+        assert!(w.fits());
+        w.with(0, |call| {
+            assert_eq!(call.blobs().len(), 3);
+            assert_eq!(call.pair_mask(), 0b010);
+        });
+        assert_eq!(Packer::new().counts(), (0, 0, 0));
+        Packer::new().with(0, |call| assert_eq!(call.pair_mask(), 0));
     }
 
     #[test]

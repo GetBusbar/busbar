@@ -169,7 +169,10 @@ fn supports_attempt_usage(
         described.facts,
     )
     .map_err(|error| format!("selected policy image description: {}", error.0))?;
-    Ok(described.facts & p::FB_ATTEMPT_USAGE != 0 && !plane.attempt_classes.is_empty())
+    Ok(
+        described.facts & busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE != 0
+            && !plane.attempt_classes.is_empty(),
+    )
 }
 
 #[cfg(test)]

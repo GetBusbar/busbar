@@ -111,6 +111,16 @@ fn route_line_and_route_recovery_rules() {
     // WORK in an `end` answer is BadRecords; in `request` and `piece` answers it is an intent.
     let mut target = Reply::new();
     target.put_text(t::WK_TARGET, "/poll?id=1").unwrap();
+    // INTERFACE-MOVE row 2: a WORK_OPEN states its run lifetime (1 second to 30 days).
+    target
+        .put_pod(
+            t::WK_LIFETIME,
+            &busbar_plugin_abi::records::U32Rec {
+                value: 3_600,
+                _r: 0,
+            },
+        )
+        .unwrap();
     let mut work = Reply::new();
     let rec = p::WorkRec {
         check: 1,
