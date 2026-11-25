@@ -16,8 +16,8 @@ const MAX_PLUGIN_HEADERS: usize = 64;
 const PLUGIN_REQUEST_HEADERS_TRUNCATED_MARKER: &str = "x-busbar-headers-truncated";
 
 /// The exact paths core itself serves. Core reserves no protocol path: a plane's routes (its member
-/// catalog included) are the plane's own declarations, and a plugin route that lands on a path a
-/// plane already mounted is refused when the listener's routes are mounted together.
+/// catalog included) are the plane's own declarations, and a plugin route on a path a seated
+/// plane mounts is refused when the generation is assembled ([`build_route_table_beside`]).
 fn reserved_exact_paths() -> [&'static str; 6] {
     [
         "/healthz",
@@ -129,7 +129,17 @@ pub struct PluginRouteTable {
 
 impl PluginRouteTable {
     /// Replace the unpublished candidate's export declarations with its actual opened routes.
-    pub fn with_export_routes(&self, mut declarations: Vec<RouteDecl>) -> Result<Self, String> {
+    pub fn with_export_routes(&self, declarations: Vec<RouteDecl>) -> Result<Self, String> {
+        self.with_export_routes_beside(declarations, &[])
+    }
+
+    /// [`Self::with_export_routes`] beside the routes the seated plane instances mount
+    /// ([`plane_routes`]): the one path-claim rule judges them in one claim space.
+    pub fn with_export_routes_beside(
+        &self,
+        mut declarations: Vec<RouteDecl>,
+        planes: &[PlaneRoute<'_>],
+    ) -> Result<Self, String> {
         if declarations
             .iter()
             .any(|route| route.kind != RouteKind::Export)
@@ -157,7 +167,7 @@ impl PluginRouteTable {
                 });
             }
         }
-        build_route_table(declarations)
+        build_route_table_beside(declarations, planes)
     }
 
     /// Add this (prior) generation's boot-lifetime routes to a rebuilt generation's declarations:
@@ -331,15 +341,17 @@ fn confine(
 ) -> Result<(), String> {
     let unclaimable =
         |detail: String| crate::diagnostics::coded::config_path_unclaimable(detail).to_string();
+    // The path as a refusal shows it: bounded and escaped ([`shown`]).
+    let shown_path = shown(path);
     if let Err(why) = crate::path_claims::claim_form(path) {
         return Err(unclaimable(format!(
-            "plugin {owner:?} cannot register {path:?} — {why}"
+            "plugin {owner:?} cannot register \"{shown_path}\" — {why}"
         )));
     }
     let folded = path.to_ascii_lowercase();
     if folded == "/api" || folded.starts_with("/api/") {
         return Err(unclaimable(format!(
-            "plugin {owner:?} cannot register {path} — the /api/* admin surface is reserved"
+            "plugin {owner:?} cannot register {shown_path} — the /api/* admin surface is reserved"
         )));
     }
 
@@ -348,7 +360,7 @@ fn confine(
         || crate::auth::delegate::claims_delegate_path(&folded)
     {
         return Err(unclaimable(format!(
-            "plugin {owner:?} cannot register {path} — it is a reserved core route"
+            "plugin {owner:?} cannot register {shown_path} — it is a reserved core route"
         )));
     }
 
@@ -362,7 +374,7 @@ fn confine(
     if kind == RouteKind::Export && scrape {
         if path.contains('{') {
             return Err(unclaimable(format!(
-                "plugin {owner:?} cannot register {path} — a parameter or catch-all is claimable \
+                "plugin {owner:?} cannot register {shown_path} — a parameter or catch-all is claimable \
                  only under {root}/*, the prefix the instance owns alone"
             )));
         }
@@ -371,14 +383,14 @@ fn confine(
             .any(|ns| folded == *ns || folded.starts_with(&format!("{ns}/")));
         if namespaced {
             return Err(unclaimable(format!(
-                "plugin {owner:?} cannot register {path} — /hooks/* and /exports/* are the \
+                "plugin {owner:?} cannot register {shown_path} — /hooks/* and /exports/* are the \
                  namespaces of hook and export instances"
             )));
         }
         return Ok(());
     }
     Err(unclaimable(format!(
-        "{noun} plugin {owner:?} cannot register {path} — {noun} routes are confined to \
+        "{noun} plugin {owner:?} cannot register {shown_path} — {noun} routes are confined to \
          {root}/*"
     )))
 }
@@ -413,11 +425,163 @@ fn kind_noun(kind: RouteKind) -> &'static str {
     }
 }
 
+/// The most route claims one instance (a plugin instance or a plane instance) may make in one
+/// generation: the overlap rule compares every pair of claims, so one more is refused before any
+/// pair is compared.
+pub const MAX_CLAIMS_PER_INSTANCE: usize = 256;
+
+/// The most characters of a pattern a refusal shows.
+const SHOWN_PATTERN_CHARS: usize = 120;
+
+/// A route pattern as a refusal shows it: its first [`SHOWN_PATTERN_CHARS`] characters, escaped as
+/// `{:?}` escapes them (a quote, a backslash or a control character is written as its escape),
+/// without the surrounding quotes, and `…` when it was cut. A refusal never prints a declared
+/// pattern raw or unbounded.
+fn shown(pattern: &str) -> String {
+    let cut: String = pattern.chars().take(SHOWN_PATTERN_CHARS).collect();
+    let escaped = format!("{cut:?}");
+    let inner = &escaped[1..escaped.len() - 1];
+    if cut.len() < pattern.len() {
+        format!("{inner}…")
+    } else {
+        inner.to_owned()
+    }
+}
+
+/// The method bits a plugin route is served for, so its claim carries what is served: a GET route
+/// is served for HEAD too ([`route_method_of`]).
+fn served_bits(method: &RouteMethod) -> u32 {
+    let bit = busbar_contract::route::method_bit(method.as_str());
+    if *method == RouteMethod::Get {
+        bit | busbar_contract::route::method_bit("HEAD")
+    } else {
+        bit
+    }
+}
+
+/// A plane route's method bits as the verbs an operator reads (`GET|POST`).
+fn plane_verbs(methods: u32) -> String {
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+        .into_iter()
+        .filter(|verb| methods & busbar_contract::route::method_bit(verb) != 0)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// One route a seated plane instance mounts on the data listeners (a data or upgrade route), as the
+/// one path-claim rule reads it beside the plugin routes.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaneRoute<'a> {
+    /// The plane instance.
+    pub instance: &'a str,
+    /// The route pattern as the plane declared it.
+    pub pattern: &'a str,
+    /// The route's method bits (`RouteRec.methods`).
+    pub methods: u32,
+}
+
+/// Every route `seats` mount on the data listeners (each seat's data and upgrade routes), in seat
+/// order: the plane claims [`build_route_table_beside`] judges beside the plugin routes.
+#[must_use]
+pub fn plane_routes(seats: &[crate::plane_driver::port::PortSeat]) -> Vec<PlaneRoute<'_>> {
+    seats
+        .iter()
+        .flat_map(|seat| {
+            let routes = seat.driver.routes();
+            routes
+                .data
+                .iter()
+                .chain(&routes.upgrade)
+                .map(move |route| PlaneRoute {
+                    instance: &seat.instance,
+                    pattern: &*route.pattern,
+                    methods: route.methods,
+                })
+        })
+        .collect()
+}
+
+/// The routes a plane image's describe states that core mounts on the data listeners (its data and
+/// upgrade routes: every route that is not `ROUTE_ADMIN`, `ROUTE_LINE` or `ROUTE_RECOVERY`, as
+/// `plane_driver::port_routes::plan` sorts them), as claims of `instance`: the same claims
+/// [`plane_routes`] reads from a seat once the plane is open.
+#[must_use]
+pub fn described_plane_routes<'a>(
+    instance: &'a str,
+    routes: &'a [busbar_ports::plane::RouteInfo],
+) -> Vec<PlaneRoute<'a>> {
+    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY};
+    routes
+        .iter()
+        .filter(|route| route.flags & (ROUTE_ADMIN | ROUTE_LINE | ROUTE_RECOVERY) == 0)
+        .map(|route| PlaneRoute {
+            instance,
+            pattern: &*route.pattern,
+            methods: route.methods,
+        })
+        .collect()
+}
+
+/// The admitted plane images' data-listener routes, `(instance, pattern, methods)`, as the stage
+/// that prepares the images publishes them ([`publish_described_plane_routes`]).
+static DESCRIBED_PLANE_ROUTES: std::sync::RwLock<Vec<(Box<str>, Box<str>, u32)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Publish every admitted plane image's described data-listener routes ([`described_plane_routes`]),
+/// replacing any set published before: the plane claims the configuration check judges beside the
+/// plugin routes ([`build_route_table_beside_described`]), before any plane is open.
+pub fn publish_described_plane_routes(routes: &[PlaneRoute<'_>]) {
+    *DESCRIBED_PLANE_ROUTES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = routes
+        .iter()
+        .map(|route| {
+            (
+                Box::from(route.instance),
+                Box::from(route.pattern),
+                route.methods,
+            )
+        })
+        .collect();
+}
+
+/// [`build_route_table`] beside the published described plane routes: the configuration check
+/// (boot preflight and `--validate`) judges the claims the boot judges with the seated planes
+/// (`export::plugin::assemble_routes`), so the check and the boot agree. Only the instances
+/// `seated` names are judged: the planes the candidate configuration seats. An admitted image the
+/// configuration does not seat mounts nothing, so its routes claim nothing and refuse nothing.
+pub fn build_route_table_beside_described(
+    decls: Vec<RouteDecl>,
+    seated: &dyn Fn(&str) -> bool,
+) -> Result<PluginRouteTable, String> {
+    let described = DESCRIBED_PLANE_ROUTES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let planes: Vec<PlaneRoute<'_>> = described
+        .iter()
+        .filter(|(instance, _, _)| seated(&**instance))
+        .map(|(instance, pattern, methods)| PlaneRoute {
+            instance: &**instance,
+            pattern: &**pattern,
+            methods: *methods,
+        })
+        .collect();
+    build_route_table_beside(decls, &planes)
+}
+
 /// Judge every declaration by the one path-claim rule ([`confine`] for placement, then
 /// [`crate::path_claims::first_overlap`] across all of them), then index them. Called once per
 /// configuration generation at assembly (`appbuild`, boot preflight, and the opened export routes of
 /// `export::assemble_routes`), before any listener mounts the table.
 pub fn build_route_table(decls: Vec<RouteDecl>) -> Result<PluginRouteTable, String> {
+    build_route_table_beside(decls, &[])
+}
+
+/// [`build_route_table`] beside the routes the seated plane instances mount.
+pub fn build_route_table_beside(
+    decls: Vec<RouteDecl>,
+    planes: &[PlaneRoute<'_>],
+) -> Result<PluginRouteTable, String> {
     let core = core_mounted_paths();
     let mut persistent = std::collections::HashSet::new();
     for decl in &decls {
@@ -432,34 +596,116 @@ pub fn build_route_table(decls: Vec<RouteDecl>) -> Result<PluginRouteTable, Stri
             persistent.insert(decl.route.path.clone());
         }
     }
+    // Every claimant's pattern passes the one form check: a plane's as a plugin's ([`confine`]).
+    for route in planes {
+        if let Err(why) = crate::path_claims::claim_form(route.pattern) {
+            return Err(
+                crate::diagnostics::coded::config_path_unclaimable(format_args!(
+                    "plane instance {:?} cannot claim \"{}\" — {why}",
+                    route.instance,
+                    shown(route.pattern)
+                ))
+                .to_string(),
+            );
+        }
+    }
     // The table is one map both listeners read (dispatch is by path and method), so every plugin
-    // claim is judged in one claim space, whichever listener mounts it.
-    let overlap = crate::path_claims::first_overlap(
-        &decls
-            .iter()
-            .map(|decl| crate::path_claims::PathClaim {
+    // claim is judged in one claim space, whichever listener mounts it; the seated planes' data and
+    // upgrade routes are mounted on the data listeners beside it, so they are claims in it too.
+    let owners: Vec<String> = planes
+        .iter()
+        .map(|route| format!("plane instance {:?}", route.instance))
+        .chain(decls.iter().map(|decl| {
+            format!(
+                "{} instance {:?}",
+                kind_noun(decl.kind),
+                decl.source_instance
+            )
+        }))
+        .collect();
+    let claims: Vec<_> = planes
+        .iter()
+        .map(|route| (route.methods, route.pattern))
+        .chain(
+            decls
+                .iter()
+                .map(|decl| (served_bits(&decl.route.method), decl.route.path.as_str())),
+        )
+        .zip(&owners)
+        .map(
+            |((methods, pattern), owner)| crate::path_claims::PathClaim {
                 listener: crate::path_claims::ListenerId::Data,
-                methods: busbar_contract::route::method_bit(decl.route.method.as_str()),
-                pattern: &decl.route.path,
-                owner: &decl.source_instance,
-            })
-            .collect::<Vec<_>>(),
-    );
-    if let Some((first, second)) = overlap {
-        let (first, second) = (&decls[first], &decls[second]);
+                methods,
+                pattern,
+                owner,
+            },
+        )
+        .collect();
+    // A free path: the scrape sink's literal route outside the prefix it owns alone ([`confine`]),
+    // served on the data listener, where the plane routes it could take requests from are mounted.
+    let kinds: Vec<crate::path_claims::Claimant> = planes
+        .iter()
+        .map(|_| crate::path_claims::Claimant::Plane)
+        .chain(decls.iter().map(|decl| {
+            let root = format!("/exports/{}", decl.owner);
+            crate::path_claims::Claimant::Plugin {
+                free: decl.scrape
+                    && decl.route.auth != RouteAuth::Admin
+                    && decl.route.path != root
+                    && !decl.route.path.starts_with(&format!("{root}/")),
+            }
+        }))
+        .collect();
+    // One instance's claims are bounded before any pair is compared (the overlap rule is pairwise).
+    let mut made: HashMap<&str, usize> = HashMap::new();
+    for owner in &owners {
+        let count = made.entry(owner.as_str()).or_default();
+        *count += 1;
+        if *count > MAX_CLAIMS_PER_INSTANCE {
+            return Err(
+                crate::diagnostics::coded::config_path_unclaimable(format_args!(
+                    "{owner} makes more than {MAX_CLAIMS_PER_INSTANCE} route claims — an instance \
+                     makes at most {MAX_CLAIMS_PER_INSTANCE}"
+                ))
+                .to_string(),
+            );
+        }
+    }
+    // A claim that names no method core knows meets no other claim's methods: it would pass the
+    // overlap rule unjudged, so it is unclaimable.
+    let known = busbar_contract::route::METHOD_ANY;
+    if let Some(at) = claims
+        .iter()
+        .position(|claim| claim.methods == 0 || claim.methods & !known != 0)
+    {
+        return Err(
+            crate::diagnostics::coded::config_path_unclaimable(format_args!(
+                "{} cannot claim {} — its route names a method core does not know",
+                owners[at],
+                shown(claims[at].pattern)
+            ))
+            .to_string(),
+        );
+    }
+    if let Some((first, second)) =
+        crate::path_claims::first_overlap(&claims, &|at: usize| kinds[at])
+    {
+        let method = match second.checked_sub(planes.len()) {
+            Some(at) => decls[at].route.method.as_str().to_string(),
+            None => plane_verbs(claims[second].methods),
+        };
+        // Both patterns are named: the first claim's too when it is written differently (another
+        // parameter name or letter case, a catch-all beside a parameter, a namespace it sits in).
+        let first_owner = if claims[first].pattern == claims[second].pattern {
+            owners[first].clone()
+        } else {
+            format!("{} ({})", owners[first], shown(claims[first].pattern))
+        };
         return Err(crate::diagnostics::coded::config_path_claim_overlap(
-            format_args!(
-                "{} instance {:?}",
-                kind_noun(second.kind),
-                second.source_instance
-            ),
-            second.route.method.as_str(),
-            &second.route.path,
-            format_args!(
-                "{} instance {:?}",
-                kind_noun(first.kind),
-                first.source_instance
-            ),
+            &owners[second],
+            method,
+            shown(claims[second].pattern),
+            &first_owner,
         )
         .to_string());
     }

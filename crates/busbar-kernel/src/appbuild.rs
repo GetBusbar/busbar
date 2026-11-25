@@ -2721,7 +2721,12 @@ async fn build_app_native(
     if let Some(prior) = prior {
         prior.plugin_routes.retain_persistent(&mut route_decls);
     }
-    let plugin_routes = std::sync::Arc::new(crate::plugin_routes::build_route_table(route_decls)?);
+    // The seats this generation serves are the prior generation's (a first build has none yet: its
+    // seats are judged with its opened export routes, `export::plugin::assemble_routes`).
+    let plugin_routes = std::sync::Arc::new(crate::plugin_routes::build_route_table_beside(
+        route_decls,
+        &crate::plugin_routes::plane_routes(prior.map_or(&[][..], |app| &*app.port_seats)),
+    )?);
 
     let boot_route_paths = prior.map_or_else(
         || std::sync::Arc::new(plugin_routes.paths()),

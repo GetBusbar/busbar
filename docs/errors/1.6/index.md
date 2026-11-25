@@ -141,7 +141,7 @@ The thousands digit is the area.
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
 | [BUSBAR-3173](/docs/1.6/errors/BUSBAR-3173/) | A gate hook fails open under the default 1 ms deadline | 1.6.0 |
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
-| [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
+| [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two route claims overlap on one path | 1.6.0 |
 | [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
 | [BUSBAR-3177](/docs/1.6/errors/BUSBAR-3177/) | Hosted login unserved: a redirect provider names no authorization endpoint | 1.6.0 |
 | [BUSBAR-3178](/docs/1.6/errors/BUSBAR-3178/) | Hosted login refused: the provider's plugin cannot serve it | 1.6.0 |

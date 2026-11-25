@@ -405,9 +405,9 @@ diagnostics! {
         example "calls:\n  hooks: [screen]\n  routes:\n    \"2\": { media: { listen: 127.0.0.1 } }",
         detail "plane instance `calls` route 2 takes media sessions (`calls.routes.2.media.listen`) and hooks reach its walks; a walk after a media session's answer cannot be shown to hooks, so remove the route's media listen address or the hooks that reach the plane instance";
 
-    /// S-PATH-CLAIMS: two plugin route declarations of one generation claim one path and method (the one path-claim rule, `path_claims::first_overlap`, at assembly). Refused before any listener mounts.
+    /// S-PATH-CLAIMS: two route claims of one generation (two plugin instances, one instance's own routes, or a plugin and a plane instance) overlap on one path (the one path-claim rule, `path_claims::first_overlap`, at assembly). Refused before any listener mounts.
     CONFIG_PATH_CLAIM_OVERLAP = 3175, Config, Fatal, "config-path-claim-overlap", "1.6.0", false,
-        "Two plugin instances claim one route path",
+        "Two route claims overlap on one path",
         "Every plugin route (an export instance's scope or route, a hook's route) is judged when the configuration is assembled, before any listener mounts it. Two declarations overlap when they name one method on one path, the path compared with parameter names dropped (`{id}` and `{name}` are one parameter) and letter case ignored. The plugin route table is one table that both listeners read, so an operator route and a data route on one path and method overlap too. Two owners of one route would leave one of them silently unserved or make the mount fail, so the configuration is refused and nothing is mounted.",
         "Keep one of the two instances the message names, or move one of the routes to another path. A hook's routes sit under `/hooks/<instance>/` and an export's under `/exports/<instance>/`; only the scrape sink claims a free path such as `/metrics`."
         => config_path_claim_overlap(second, method, path, first) "{second} cannot claim {method} {path}: {first} already claims it, and a path and method are served by one owner (patterns that differ only in a parameter's name or in letter case are one path)",
