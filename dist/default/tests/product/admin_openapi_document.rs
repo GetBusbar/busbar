@@ -260,8 +260,8 @@ fn served_openapi_equals_committed_file() {
         panic!(
             "dist/default/openapi.json differs from the generator with this image's planes seated \
              (compared as parsed JSON, keys sorted).\n{}{}{}generated document written to {written}; \
-             copy it over dist/default/openapi.json to fix (then raise ADMIN_API_REVISION as \
-             busbar-core-admin's api_revision test prints).",
+             copy it over dist/default/openapi.json to fix (then edit the unreleased row's digest \
+             as busbar-core-admin's api_revision test prints; ADMIN_API_REVISION does not move).",
             show("in the generated document but not the committed file", &missing),
             show("in the committed file but not the generated document", &extra),
             show("present in both with different values", &changed),

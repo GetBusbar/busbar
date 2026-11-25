@@ -5586,7 +5586,7 @@
         "description": "`GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API\nrevision it serves and the compiled-in build proof. Every admin credential reads it, so it names\nno topology and no process-local counter: node lease rows are the `core/process` view `nodes`,\ncounts come from `/kinds`, and the `/kinds` ETag is the discovery revision.",
         "properties": {
           "api_revision": {
-            "description": "The revision of the admin API document this engine serves: a small integer raised by one\nwhenever the document changes shape (an operation, parameter, header, schema member, type\nor enum value is added; the API is frozen against removals and renames). A client that\nneeds something added at revision N checks `api_revision >= N`; an engine that omits this\nmember predates revision 1. Description-only changes do not move it.",
+            "description": "The revision of the admin API document this engine serves: a small integer, raised by one\nin a release whose document changes shape (an operation, parameter, header, schema member,\ntype or enum value is added; the API is frozen against removals and renames) and never\nmoved between builds of one release. A client that\nneeds something added at revision N checks `api_revision >= N`; an engine that omits this\nmember predates revision 1. Description-only changes do not move it.",
             "format": "uint32",
             "minimum": 1,
             "type": "integer"
