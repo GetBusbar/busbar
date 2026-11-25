@@ -1703,3 +1703,144 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
         Count::parse("-0.000001").unwrap()
     );
 }
+
+type UsageReadHook =
+    std::sync::Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+
+/// The actual store, except that every read of a usage row first runs a hook: a view that
+/// nobody can confirm because it moves each time it is read.
+struct ChurningBackend {
+    inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    on_usage_read: std::sync::Mutex<Option<UsageReadHook>>,
+}
+impl busbar_contract::persistence::PersistenceBackend for ChurningBackend {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            let hook = self.on_usage_read.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                if request
+                    .addresses
+                    .iter()
+                    .any(|address| address.key.first() == Some(&b'U'))
+                {
+                    hook().await;
+                }
+            }
+            self.inner.read(request).await
+        })
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+    fn commit(
+        &self,
+        prepared: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.inner.commit(prepared, key)
+    }
+}
+
+#[tokio::test]
+async fn a_capacity_refusal_on_rows_that_change_on_every_re_read_answers_the_retryable_conflict() {
+    use busbar_contract::records::LaneTokensDelta;
+    let backend = crate::real_store::native_backend().await;
+    let writer = crate::real_store::core_over(backend.clone()).await;
+    // Finish initial publication so the second facade over the same backend is not fenced.
+    let initial = writer.first_start().unwrap();
+    assert_eq!(
+        initial.freeze(Vec::new()).await.unwrap(),
+        crate::persistence::startup::Progress::Advanced
+    );
+    assert_eq!(
+        initial.publish().await.unwrap(),
+        crate::persistence::startup::Progress::Advanced
+    );
+    let churning = Arc::new(ChurningBackend {
+        inner: backend,
+        on_usage_read: std::sync::Mutex::new(None),
+    });
+    let core = crate::real_store::core_over(churning.clone()).await;
+    let gov = GovState::new_with_core(core.clone(), None, None)
+        .await
+        .unwrap();
+    let key = key("vk_correction_rejudge_bound", None);
+    core.identity().put_key(&key).await.unwrap();
+    let cm = model(&[]);
+    let now = crate::store::now();
+    let first = RawRateEra::entry(0, EntryId([7; 12]));
+    let second = RawRateEra::entry(0, EntryId([8; 12]));
+    gov.record_usage_served_in_era(
+        &cm,
+        &key,
+        "",
+        MODEL,
+        None,
+        &toks(INITIAL_INPUT, 0),
+        now,
+        first,
+    );
+    metered_entry(core.as_ref(), &key, first, now).await;
+    metered_entry(core.as_ref(), &key, second, now).await;
+    // Without the churn this is the real Unplaced refusal (see the sibling-era test above).
+    let delta = delta();
+    let mut adj = correction(&key, &delta, now);
+    adj.entry_era = 0;
+    adj.entry_id = second.entry_id;
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let moved = UsageDelta {
+        lanes: vec![LaneTokensDelta {
+            scale: 0,
+            lane: "churn".into(),
+            usage_units: BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), 1)]),
+        }],
+        ..Default::default()
+    };
+    let hook: UsageReadHook = {
+        let reads = reads.clone();
+        let id = key.id.clone();
+        Arc::new(move || {
+            let (reads, writer, id, moved) =
+                (reads.clone(), writer.clone(), id.clone(), moved.clone());
+            Box::pin(async move {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                writer.ledger().add_usage(&id, 0, &moved).await.unwrap();
+                // Let the bound's timer run even while the loop under test never ends.
+                tokio::task::yield_now().await;
+            })
+        })
+    };
+    *churning.on_usage_read.lock().unwrap() = Some(hook);
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        gov.adjust_usage_async(&cm, &adj),
+    )
+    .await
+    .expect("the re-judge of a moving view must end at its bound, not loop");
+    assert!(reads.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    match outcome {
+        Err(error) => assert!(
+            error.to_string().contains("usage correction unresolved"),
+            "the retryable conflict, got {error}"
+        ),
+        Ok(answer) => panic!(
+            "a view nobody could confirm must not be answered with a final refusal: {answer:?}"
+        ),
+    }
+}
