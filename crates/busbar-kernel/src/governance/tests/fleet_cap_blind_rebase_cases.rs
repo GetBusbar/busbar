@@ -250,8 +250,8 @@ async fn a_blind_lease_on_a_total_window_clears_once_the_floored_re_read_lands()
 /// re-base gives the forfeited grant back to the ledger FLOORED at what the window counts (the
 /// cell as read at the re-base, or the store's figures if higher): the record keeps everything
 /// counted, and the floored claim is granted the room the cap has left, as 1.5.5's single node
-/// admitted up to its cap off its own cell. RED on dev 755e39fce8: the record still counts the
-/// whole forfeited room, the floored claim is answered exhausted, and A admits nothing.
+/// admitted up to its cap off its own cell. It proves the record no longer counts the whole
+/// forfeited room: the floored claim is granted what the cap has left, and A admits up to the cap.
 #[tokio::test]
 async fn a_blind_lease_on_a_fleet_of_one_forfeits_no_room_the_window_has_not_counted() {
     let store = crate::real_store::core().await;
