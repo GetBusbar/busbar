@@ -1876,3 +1876,74 @@ fn a_credential_attempt_debug_prints_no_submitted_value_and_no_state() {
         assert!(printed.contains(shown), "Debug names {shown:?}: {printed}");
     }
 }
+
+/// 2B-features 19:10 C6: ONE RULE FOR THE THREE DOORS. A credential submission from a source busbar
+/// cannot tell (behind an ingress with no `trusted_proxies`) is charged to the one shared bucket,
+/// as an unknown source's begin and callback are, so one such client cannot spend the node's
+/// submission ceiling.
+#[test]
+fn a_credential_submission_from_an_unknown_source_is_charged_to_the_shared_bucket() {
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    let guard = LoginGuard::with_sink(no_audit);
+    guard.configure(policy);
+    let unknown = ClientSource::Unknown(UnknownSource::UnconfiguredProxy);
+    let admitted = (0..10)
+        .filter(|_| {
+            guard
+                .credential_submit_admitted("r6-unknown", unknown, T0)
+                .is_ok()
+        })
+        .count();
+    assert_eq!(
+        admitted, 2,
+        "an unknown source's submissions share the one bucket's budget"
+    );
+}
+
+/// 2B-features 19:02 R2: an account lockout's row is latched per account and spends no shared
+/// count: thirty made-up usernames locked in a minute never hide a real account's lockout row.
+#[test]
+fn thirty_made_up_lockouts_a_minute_never_hide_a_real_accounts_lockout_row() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    let store = runtime.block_on(store());
+    let guard = LoginGuard::with_sink(capture_unhidden);
+    let door = Fake::answering(reject());
+    let minute = T0 - T0 % 60;
+    let mut next_source = 0u32;
+    let mut on = |user: &str| {
+        next_source += 1;
+        let mut a = attempt(user, "203.0.113.1");
+        a.method = "r6-r2-lockouts".into();
+        a.source = ClientSource::Known(std::net::IpAddr::V4((0x0f00_0000 + next_source).into()));
+        a
+    };
+    let users: Vec<String> = (0..30)
+        .map(|i| format!("made-up-{i}"))
+        .chain(["the-real-one".to_owned()])
+        .collect();
+    runtime.block_on(async {
+        for user in &users {
+            for _ in 0..3 {
+                assert_eq!(
+                    run(&guard, Some(&store), &door, on(user), minute).await,
+                    CredentialVerdict::Declined
+                );
+            }
+            let verdict = run(&guard, Some(&store), &door, on(user), minute + 1).await;
+            assert!(
+                matches!(verdict, CredentialVerdict::Throttled { .. }),
+                "{user}: the fourth failure is throttled: {verdict:?}"
+            );
+        }
+    });
+    let rows = throttle_rows_of("r6-r2-lockouts");
+    assert_eq!(
+        rows.len(),
+        users.len(),
+        "every lockout's row is written, the real account's after thirty made-up ones: {rows:?}"
+    );
+}
