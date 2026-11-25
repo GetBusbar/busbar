@@ -53,8 +53,13 @@
 //! batch, and a second close of a run already riding is judged against it, never boarded beside
 //! it (one candidate never names a row twice). Every refusal is coded BUSBAR-8035 once.
 //!
-//! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold
-//! and MW's writer), so the dark code needs no `dead_code` escape.
+//! PRODUCTION CALLERS (RUN-ONCE-WIRE): the node's money book (root `durability::money_tails`,
+//! `TailBook`) owns the [`RunBook`] beside MW's writer and drives it every tick: the run inbox
+//! ([`RunOp`]: a create's binding pushed by `StoreWork::open_billed_run`, a final pushed by the
+//! node's run sink `MoneyRuns`) applied with [`RunBook::apply`], the finals resolved with
+//! [`RunBook::resolve_with`] (the binding read beside the tick, [`read_bindings`]), and the entries
+//! boarded, told back and settled through `run_riders`. The items are `pub` on the lib seam because
+//! that caller is in the root crate.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,10 +84,12 @@ use crate::persistence::keys;
 pub const RUN_MONEY: NamespaceId = NamespaceId(*b"busbar.moneyrun1");
 const BINDING_TAG: u8 = b'B';
 const RECEIPT_TAG: u8 = b'R';
-/// Version 2: the binding carries its run's ceiling (IX-C REVIEW 15:30 CHANGE 2). No version-1 row was
-/// ever written outside tests (dark until the switch). RUN-ONCE-WIRE edits the version-2 layout in
-/// place (the payer's group, provider and window kinds; VERSIONS-ARE-155-PLUS-ONE): no production
-/// row has ever been written.
+/// Version 2: the binding carries its run's ceiling (IX-C REVIEW 15:30 CHANGE 2). Before RUN-ONCE-WIRE
+/// nothing in production wrote a binding row (no production caller): version 1 was written by tests
+/// only, and RUN-ONCE-WIRE edited the version-2 layout in place (the payer's group, provider and
+/// window kinds; VERSIONS-ARE-155-PLUS-ONE) before any production write. From RUN-ONCE-WIRE on the
+/// node's money book writes version-2 rows in production, so a later layout change is a new
+/// version, never an edit in place.
 const BINDING_VERSION: u8 = 2;
 const RECEIPT_VERSION: u8 = 1;
 /// version | mark | reason | digest 32 | evidence 32 | node be8.
