@@ -65,3 +65,32 @@ fn an_adopted_lease_is_the_instances_and_its_returning_call_closes_it() {
         "the instance's stuck call returning closes it at once, as for any instance"
     );
 }
+
+/// Designer 2A-sec-B M7: a hang on a slot the image still owns is not an instance's: it writes no `plugin.health`
+/// row and counts no trip (the registry's check refuses the open; no row before adopt).
+#[test]
+fn an_image_owned_hang_writes_no_health_row_and_counts_no_trip() {
+    set_health_sink(super::health_sink_tests::test_sink);
+    let table = Arc::new(SlotTable::new());
+    let lease = table.alloc(record(KindCode::Hook, "m7-image-hang"), &[100_000; 64]);
+    lease.own_by_image();
+    let (_, epoch) = table.watch_view(lease.slot(), ENTRY_OPEN);
+    table.hung(
+        lease.slot(),
+        epoch,
+        ENTRY_OPEN,
+        200,
+        &crate::watchdog::Holder::UNKNOWN,
+    );
+    assert!(!lease.is_live(), "the hang still refuses the open");
+    assert_eq!(
+        super::health_sink_tests::reports_for("m7-image-hang"),
+        Vec::new(),
+        "no plugin.health row for a slot no instance holds"
+    );
+    let view = table.breaker(lease.slot()).expect("leased");
+    assert_eq!(
+        view.trips, 0,
+        "no trip counted for something that is not an instance"
+    );
+}

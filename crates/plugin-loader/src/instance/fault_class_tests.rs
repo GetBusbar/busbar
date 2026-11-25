@@ -119,12 +119,13 @@ fn a_panic_fails_only_its_call() {
         FaultReason::AwaitedForeign,
         FaultReason::NeedNotAllowed(4),
         FaultReason::OnceRule,
+        // Designer 2A-sec-B M8: never built by production code; a stale read is the plugin's caught panic.
+        FaultReason::StaleHandle,
     ] {
         assert!(!integrity(class), "{class:?} is a transient fault");
     }
     for class in [
         FaultReason::BadToken,
-        FaultReason::StaleHandle,
         FaultReason::BadInstance,
         // A session TOKEN in an answer that may not carry one: a forged context.
         FaultReason::UnknownTag(busbar_plugin_abi::records::tag::TOKEN),
