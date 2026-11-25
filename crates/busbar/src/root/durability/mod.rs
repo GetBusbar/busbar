@@ -79,6 +79,16 @@ pub(crate) fn records_pulse() -> &'static tokio::sync::Notify {
     &PULSE
 }
 
+/// PULSED WHEN THE MONEY WRITER RAISES ITS COMMITTED WATERMARK (`seam::mark_committed`): the
+/// money join of a native unit money held at its join may hold now, so the node's upkeep
+/// re-examines those units at once (LOADSMOKE-2), not on its next 1 s tick. A pulse wakes only
+/// the upkeep waiting at that moment; the next commit pulses again.
+pub(crate) fn money_pulse() -> &'static tokio::sync::Notify {
+    static PULSE: std::sync::LazyLock<tokio::sync::Notify> =
+        std::sync::LazyLock::new(tokio::sync::Notify::new);
+    &PULSE
+}
+
 /// The accepted journal configuration. Persistence is always owned by the configured Store.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct DurabilityConfig {
