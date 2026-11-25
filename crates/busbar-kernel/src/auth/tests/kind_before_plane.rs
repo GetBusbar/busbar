@@ -42,7 +42,7 @@ fn binding(grants: &[(&str, &[&str])]) -> RoleBindingCfg {
                 )
             })
             .collect(),
-        allow_caller_credential: Vec::new(),
+        caller_credential_sets: Vec::new(),
     }
 }
 
@@ -570,7 +570,7 @@ fn caller_source_routes() -> Arc<RequestRoutes> {
 /// A binding that grants only `allow_caller_credential` (no `allowed_<root term>` list).
 fn caller_grant(sets: &[&str]) -> RoleBindingCfg {
     RoleBindingCfg {
-        allow_caller_credential: sets.iter().map(|set| (*set).to_owned()).collect(),
+        caller_credential_sets: sets.iter().map(|set| (*set).to_owned()).collect(),
         ..binding(&[])
     }
 }
