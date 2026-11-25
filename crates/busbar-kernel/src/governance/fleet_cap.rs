@@ -303,26 +303,31 @@ impl GovState {
     }
 
     /// CONFIG APPLY (FC-r5), off the request path: the publication of a generation whose cost
-    /// scheme is `cost` ([`crate::state::AppHandle`]'s `finish_apply`, once per publication)
-    /// restarts every lease this node holds on a bucket the scheme caps under a different cap list
-    /// than the lease serves, in the lease's own window, as [`Lease::reopened`] says: each metric
-    /// keeps its base, a changed or restored one no more grant than its node consumed, and the
-    /// restarted lease's next claim reads the fleet's floor. So a node IDLE on the bucket through
-    /// a cap's removal and restoration restarts at both changes, as a busy one does on its next
-    /// request, and never spends credit granted before the removal against a cap other nodes'
-    /// uncapped work has since used. A bucket the scheme no longer caps, or no longer has, keeps
-    /// its lease as it is: nothing claims or judges it until it is capped again, and every node's
-    /// base then still counts what it consumed meanwhile.
+    /// scheme is `cost` restarts every lease this node holds on a bucket the scheme caps under a
+    /// different cap list than the lease serves, in the lease's own window, as [`Lease::reopened`]
+    /// says: each metric keeps its base, a changed or restored one no more grant than its node
+    /// consumed, and the restarted lease's next claim reads the fleet's floor. So a node IDLE on
+    /// the bucket through a cap's removal and restoration restarts at both changes, as a busy one
+    /// does on its next request, and never spends credit granted before the removal against a cap
+    /// other nodes' uncapped work has since used.
     ///
-    /// The claim lock is held throughout, so no top-up's claim is in flight across a restart; a
-    /// tick's renewal answer in flight is adopted only by the generation of the lease it was asked
-    /// for ([`adopt`]). Lock order as on the request path: a bucket's cells are read before the
-    /// leases are locked, never under them. No clock read and no store call.
-    pub(crate) async fn apply_fleet_cap_lists(&self, cost: &crate::cost::CostBasis) {
+    /// A bucket the scheme no longer has keeps its lease as it is. A present bucket is always
+    /// capped (every windowed limit sets a cap on the bucket it makes, `cost.rs` `project_groups`),
+    /// so "every cap removed" is "the bucket is gone": no key's chain charges it and no node's work
+    /// reaches its cell meanwhile. When it returns under the same caps, each node's base still
+    /// counts what it consumed and every grant is still bounded by the one record, so the credit
+    /// the lease kept stays within the cap (FC-r5 B1); under other caps it restarts here.
+    ///
+    /// Run INSIDE the publication ([`crate::state::AppHandle`]'s `swap_with_commit`, before the
+    /// App is stored), synchronously: no caller can drop it between the store and the restart. A
+    /// top-up's claim in flight across a restart, and a tick's renewal answer, are adopted only by
+    /// the generation of the lease they were asked for. Lock order as on the request path: a
+    /// bucket's cells are read before the leases are locked, never under them. No clock read, no
+    /// await and no store call.
+    pub(crate) fn apply_fleet_cap_lists(&self, cost: &crate::cost::CostBasis) {
         if !self.fleet.enabled() || self.fleet.leases().is_empty() {
             return;
         }
-        let _claiming = self.fleet.claiming.lock().await;
         for group in cost.groups() {
             for capped in &group.buckets {
                 let bucket = crate::cost::ChainBucket {
@@ -451,17 +456,38 @@ impl GovState {
             let Some(current) = current else {
                 continue;
             };
-            let (base, granted, floored) = {
+            let (base, granted, floored, generation) = {
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
-                let (base, granted, floored, exhausted, refused) = match leases.get_mut(bucket_id) {
-                    Some(lease) => {
-                        if !lease.serves(window, caps, unit, &extras) {
-                            // A new window, or a changed cap list: the lease restarts. In the
-                            // same window each metric keeps its base, a count by its unit's name,
-                            // and its grant up to what the new cap allows ([`Lease::reopened`]).
-                            *lease = lease.reopened(
+                let (base, granted, floored, exhausted, refused, generation) =
+                    match leases.get_mut(bucket_id) {
+                        Some(lease) => {
+                            if !lease.serves(window, caps, unit, &extras) {
+                                // A new window, or a changed cap list: the lease restarts.
+                                // In the same window each metric keeps its base, a count by
+                                // its unit's name, and its grant up to what the new cap
+                                // allows ([`Lease::reopened`]).
+                                *lease = lease.reopened(
+                                    window,
+                                    bucket.window,
+                                    caps,
+                                    unit,
+                                    extras.clone(),
+                                    current.clone(),
+                                );
+                            }
+                            (
+                                lease.base.clone(),
+                                lease.granted.clone(),
+                                lease.floored,
+                                lease.exhausted,
+                                lease.refused,
+                                lease.generation,
+                            )
+                        }
+                        None => {
+                            let lease = Lease::open_with(
                                 window,
                                 bucket.window,
                                 caps,
@@ -469,39 +495,22 @@ impl GovState {
                                 extras.clone(),
                                 current.clone(),
                             );
+                            let opened = (
+                                lease.base.clone(),
+                                lease.granted.clone(),
+                                lease.floored,
+                                lease.exhausted,
+                                lease.refused,
+                                lease.generation,
+                            );
+                            leases.insert(bucket_id.to_owned(), lease);
+                            opened
                         }
-                        (
-                            lease.base.clone(),
-                            lease.granted.clone(),
-                            lease.floored,
-                            lease.exhausted,
-                            lease.refused,
-                        )
-                    }
-                    None => {
-                        let lease = Lease::open_with(
-                            window,
-                            bucket.window,
-                            caps,
-                            unit,
-                            extras.clone(),
-                            current.clone(),
-                        );
-                        let opened = (
-                            lease.base.clone(),
-                            lease.granted.clone(),
-                            lease.floored,
-                            lease.exhausted,
-                            lease.refused,
-                        );
-                        leases.insert(bucket_id.to_owned(), lease);
-                        opened
-                    }
-                };
+                    };
                 if exhausted || refused {
                     continue;
                 }
-                (base, granted, floored)
+                (base, granted, floored, generation)
             };
             let used = mask(&caps, &extras, &current.less(&base));
             let need_total = demand(&caps, &extras, &used, fee);
@@ -538,11 +547,12 @@ impl GovState {
                     &floor,
                 )
                 .await;
+            // The answer goes to the lease it was asked for: a publication may have restarted it
+            // meanwhile, even back to the same cap list ([`GovState::apply_fleet_cap_lists`]).
             let mut leases = self.fleet.leases();
-            let Some(lease) = leases
-                .get_mut(bucket_id)
-                .filter(|lease| lease.serves(window, caps, unit, &extras))
-            else {
+            let Some(lease) = leases.get_mut(bucket_id).filter(|lease| {
+                lease.generation == generation && lease.serves(window, caps, unit, &extras)
+            }) else {
                 continue;
             };
             match claimed {
