@@ -1656,6 +1656,183 @@ async fn a_session_its_plane_reported_is_cut_and_keeps_its_per_session_fee() {
     );
 }
 
+/// R12-FILED (e2e_realtime_ticket :418 "usage never filed", CI 40821): the session fee a cut call
+/// keeps is filed where `/admin/usage` reads spend, not only in the budget book. The day's metering
+/// rows carry the kept `per_session` on the plane's fee lane (lane `""`, provider the plane: the
+/// row the usage page prices at the plane's fee), so the usage page states spend equal to the fee,
+/// as the budget book does.
+#[tokio::test]
+async fn a_cut_sessions_kept_per_session_fee_is_metered_on_its_planes_fee_lane() {
+    use busbar_contract::plane::PER_SESSION;
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees};
+    let fees = crate::config::PlaneFeesMap::from([(
+        "sp".to_string(),
+        PlaneFees {
+            per_request: 0,
+            per_session: 1,
+        },
+    )]);
+    let cost = Arc::new(cost_model(Some(1), 0).with_plane_fees(&fees));
+    let pool = plane_fee_lane("sp");
+    let key = key();
+    let store = crate::real_store::core().await;
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
+    let gov = Arc::new(
+        GovState::new_with_core(store, None, None)
+            .await
+            .expect("gov"),
+    );
+    let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
+    let grant = gov
+        .try_admit(&cost, &key, &pool, NOW)
+        .expect("a fee that fits the budget exactly is admitted");
+    money.open_admitted(
+        UnitKey::new(1),
+        UnitMoney {
+            key: key.clone(),
+            cost: cost.clone(),
+            member_set: pool.clone(),
+            lane: "m".into(),
+            classes: Arc::from(vec![
+                "input".to_string(),
+                "output".to_string(),
+                PER_SESSION.to_string(),
+            ]),
+            arrived: NOW,
+            fee: plane_fees(),
+            charge: Default::default(),
+        },
+        Arc::new(grant),
+    );
+    assert_eq!(money.session_opened(&ctx(1)), Ok(()));
+    assert_eq!(
+        money.checkpoint(&ctx(1), &[fee_reported(1)]),
+        Checkpoint::Cut,
+        "the session opened on a budget its fee dried: the report of it cuts"
+    );
+    money.session_ended(&ctx(1));
+    money.settle_end(UnitKey::new(1), 201);
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        1,
+        "the budget book keeps the fee"
+    );
+
+    cold.commit().await;
+    let rows = gov
+        .metering_for_async(crate::governance::metering_bucket(NOW))
+        .await
+        .expect("metering read");
+    let filed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.provider == "sp" && row.lane.is_empty())
+        .map(|row| metered(row, PER_SESSION))
+        .collect();
+    assert_eq!(
+        filed,
+        vec![1_000_000],
+        "the kept session fee is metered once, on the plane's fee lane: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .filter(|row| !(row.provider == "sp" && row.lane.is_empty()))
+            .all(|row| metered(row, PER_SESSION) == 0),
+        "the fee is never a usage class of the session's own lane: {rows:?}"
+    );
+}
+
+/// R12-FILED (reviewer 1 CHANGE c2): "kept" is decided ONCE per admission, so the kept session fee
+/// is metered once, however many of the admission's participants report it. The owner and a child
+/// sharing its admission both report `per_session` 1: the admission charged one session fee and
+/// keeps one, and the plane's fee lane carries exactly one `per_session`, not one per unit end.
+/// Executor: `#[tokio::test]` (a current-thread tokio runtime with its reactor: the real store and
+/// the cold commit run on it), never a bare `block_on`.
+#[tokio::test]
+async fn an_owner_and_a_child_both_keeping_per_session_meter_it_once() {
+    use busbar_contract::plane::PER_SESSION;
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees};
+    let fees = crate::config::PlaneFeesMap::from([(
+        "sp".to_string(),
+        PlaneFees {
+            per_request: 0,
+            per_session: 1,
+        },
+    )]);
+    let cost = Arc::new(cost_model(None, 0).with_plane_fees(&fees));
+    let pool = plane_fee_lane("sp");
+    let key = key();
+    let store = crate::real_store::core().await;
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
+    let gov = Arc::new(
+        GovState::new_with_core(store, None, None)
+            .await
+            .expect("gov"),
+    );
+    let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
+    let grant = gov
+        .try_admit(&cost, &key, &pool, NOW)
+        .expect("an unbudgeted admission is admitted");
+    let classes: Arc<[String]> = Arc::from(vec![
+        "input".to_string(),
+        "output".to_string(),
+        PER_SESSION.to_string(),
+    ]);
+    money.open_admitted(
+        UnitKey::new(1),
+        UnitMoney {
+            key: key.clone(),
+            cost: cost.clone(),
+            member_set: pool.clone(),
+            lane: "m".into(),
+            classes: classes.clone(),
+            arrived: NOW,
+            fee: plane_fees(),
+            charge: Default::default(),
+        },
+        Arc::new(grant),
+    );
+    let parent = money
+        .parent_money(UnitKey::new(1), &key)
+        .expect("live admitted parent");
+    money
+        .open_child(
+            &parent,
+            UnitKey::new(2),
+            "m".into(),
+            classes.clone(),
+            plane_fees(),
+        )
+        .expect("a child shares the owner's admission");
+    drop(parent);
+    for unit in [1, 2] {
+        let _ = money.checkpoint(&ctx(unit), &[fee_reported(1)]);
+    }
+    // The owner ends first; the child, ending last, is the admission's last participant.
+    money.settle_end(UnitKey::new(1), 200);
+    money.settle_end(UnitKey::new(2), 200);
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        1,
+        "the admission charged one session fee and keeps it"
+    );
+
+    cold.commit().await;
+    let rows = gov
+        .metering_for_async(crate::governance::metering_bucket(NOW))
+        .await
+        .expect("metering read");
+    let filed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.provider == "sp" && row.lane.is_empty())
+        .map(|row| metered(row, PER_SESSION))
+        .collect();
+    assert_eq!(
+        filed,
+        vec![1_000_000],
+        "the one kept session fee is metered once, not once per participant: {rows:?}"
+    );
+}
+
 #[tokio::test]
 async fn red_a_book_with_no_signing_key_lends_every_principal_its_own_reference() {
     let node = async |material: Option<[u8; 32]>| {
