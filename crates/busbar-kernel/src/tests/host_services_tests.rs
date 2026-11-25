@@ -281,6 +281,50 @@ fn records_list_merges_queued_writes_in_key_order_after_the_cursor() {
     assert_eq!(list(None, 1).bytes, b"a1s");
 }
 
+/// Aikido 1074606970: `records.list` reads the store only as far as its answer needs. A page of
+/// one record over a namespace of many asks the store for the first page alone, never the whole
+/// namespace copied in before `limit` is applied; and the answer is the one the whole read gave.
+#[test]
+fn records_list_reads_only_the_pages_its_answer_needs() {
+    let r = rig();
+    let me = caller("inst");
+    // The rig's store answers two rows a page: twenty records are ten pages.
+    for n in 0..20 {
+        put(&r.store, &format!("k{n:02}"), "s");
+    }
+    let list = |after: Option<&str>, limit| {
+        r.backend.scans.store(0, Ordering::SeqCst);
+        let s = run(|l| {
+            r.s.records_list(
+                &me,
+                RecordsList {
+                    kind: "approval".into(),
+                    prefix: Vec::new(),
+                    after: after.map(|a| a.as_bytes().to_vec()),
+                    limit,
+                },
+                l,
+            )
+        });
+        (s.bytes, r.backend.scans.load(Ordering::SeqCst))
+    };
+    assert_eq!(
+        list(None, 1),
+        (b"k00s".to_vec(), 1),
+        "one record is the first page, never all ten"
+    );
+    assert_eq!(list(None, 3), (b"k00sk01sk02s".to_vec(), 2));
+    // Past a cursor the pages before it are walked, but none past the answer.
+    assert_eq!(list(Some("k09"), 1), (b"k10s".to_vec(), 6));
+    // A queued tombstone over a stored row is read past, and the answer is still `limit` long.
+    queue(r.s.pending(), "inst", "approval", b"k00", Vec::new());
+    assert_eq!(list(None, 1).0, b"k01s");
+    // The whole namespace is still listed whole when that is what was asked.
+    let (all, scans) = list(None, 0);
+    assert_eq!(all.len(), 19 * 4);
+    assert_eq!(scans, 10);
+}
+
 #[test]
 fn a_queued_tombstone_hides_the_stored_record_from_get_and_list() {
     let r = rig();
