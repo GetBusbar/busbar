@@ -57,6 +57,8 @@ pub struct Backend {
     /// Seconds the store's clock moves on after each read has observed it (0 = still): the time a
     /// commit waits between the read it judged and its own submission.
     pub advance_after_read: AtomicU64,
+    /// How many scan pages were asked of the store.
+    pub scans: AtomicU64,
 }
 impl Default for Backend {
     fn default() -> Self {
@@ -72,6 +74,7 @@ impl Default for Backend {
             now: AtomicU64::new(10),
             clock_reads: AtomicU64::new(0),
             advance_after_read: AtomicU64::new(0),
+            scans: AtomicU64::new(0),
         }
     }
 }
@@ -165,6 +168,7 @@ impl PersistenceBackend for Backend {
     }
     fn scan(&self, request: Arc<Scan>) -> Call<'_, busbar_contract::persistence::Page> {
         Box::pin(async move {
+            self.scans.fetch_add(1, Ordering::SeqCst);
             if self.fail_next_scan.swap(false, Ordering::SeqCst) {
                 return Err(Failure::Unavailable);
             }
