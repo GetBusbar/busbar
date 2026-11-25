@@ -907,7 +907,10 @@ impl AdmitGrant {
     /// THE ADMISSION SETTLED: its `concurrent` slots and its governed admission place are free
     /// from now. Called only by the money owner once the admission's last unit (the unit and every
     /// child sharing its grant) is settled, never earlier: a slot freed before settlement would
-    /// let the group run over its cap. Once only: a second call, or the drop after it, gives
+    /// let the group run over its cap. R10-LEASE (designer 1A FLEET-FIRST-LEASE (iii)): the owner
+    /// (plane driver `FeeParticipation`) calls it once the end's tail has closed and been handed
+    /// (`batch::seam::after_handed`), so the place the drain's Settle wait counts falls only after
+    /// the unit's last tail is handed. Once only: a second call, or the drop after it, gives
     /// nothing back.
     pub(crate) fn settled(&self) {
         if !self.freed.swap(true, Ordering::AcqRel) {

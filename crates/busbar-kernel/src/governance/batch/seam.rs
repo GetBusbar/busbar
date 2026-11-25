@@ -55,6 +55,41 @@ pub struct Built {
 struct Open {
     event: TailEvent,
     tail: Result<MoneyTail, TailError>,
+    /// What runs once this tail is handed on ([`after_handed`]), in the order deferred.
+    after: Vec<Box<dyn FnOnce()>>,
+}
+
+/// R10-LEASE (designer 1A FLEET-FIRST-LEASE (iii)): run `then` once the tail open on this thread
+/// (the unit end, or the admission's [`grouped`] scope) has closed and been handed on; at once
+/// when none is open. The plane driver's last fee participant defers its admission's
+/// `AdmitGrant::settled` here, so the admission keeps its governed place (the drain's Settle
+/// wait) until the unit's tail is handed: the final pass never starts ahead of the last tail.
+/// A tail held back rather than handed ([`UnitEnd::hold`]) passes what it deferred to the tail
+/// open beneath it (run when THAT one is handed), or runs it at once when there is none.
+pub fn after_handed(then: impl FnOnce() + 'static) {
+    defer(vec![Box::new(then)]);
+}
+
+/// `after` joins the tail open on this thread, or runs now when none is open.
+fn defer(after: Vec<Box<dyn FnOnce()>>) {
+    if after.is_empty() {
+        return;
+    }
+    let now = OPEN.with(|open| match open.borrow_mut().last_mut() {
+        Some(top) => {
+            top.after.extend(after);
+            None
+        }
+        None => Some(after),
+    });
+    run(now.unwrap_or_default());
+}
+
+/// Run what a handed tail deferred, outside every borrow of this thread's open tails.
+fn run(after: Vec<Box<dyn FnOnce()>>) {
+    for then in after {
+        then();
+    }
 }
 
 thread_local! {
@@ -241,8 +276,10 @@ impl UnitEnd {
             return None;
         }
         self.open = false;
-        let closed = OPEN.with(|held| held.borrow_mut().pop())?;
-        match closed.tail {
+        let Open { tail, after, .. } = OPEN.with(|held| held.borrow_mut().pop())?;
+        // Not handed: what it deferred waits for the tail beneath it (or runs now, none open).
+        defer(after);
+        match tail {
             Ok(tail) if tail.is_empty() => None,
             other => Some(other),
         }
@@ -275,6 +312,7 @@ fn open(event: TailEvent) -> UnitEnd {
         held.borrow_mut().push(Open {
             event,
             tail: Ok(MoneyTail::new()),
+            after: Vec::new(),
         });
     });
     UnitEnd {
@@ -290,13 +328,9 @@ impl Drop for UnitEnd {
         }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
-            finish(
-                Built {
-                    event: closed.event,
-                    tail: closed.tail,
-                },
-                self.kept,
-            );
+            let Open { event, tail, after } = closed;
+            finish(Built { event, tail }, self.kept);
+            run(after);
         }
     }
 }
@@ -321,6 +355,7 @@ pub fn grouped() -> Grouped {
             held.push(Open {
                 event: TailEvent::Alone,
                 tail: Ok(MoneyTail::new()),
+                after: Vec::new(),
             });
             true
         } else {
@@ -337,13 +372,9 @@ impl Drop for Grouped {
         }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
-            finish(
-                Built {
-                    event: closed.event,
-                    tail: closed.tail,
-                },
-                false,
-            );
+            let Open { event, tail, after } = closed;
+            finish(Built { event, tail }, false);
+            run(after);
         }
     }
 }
