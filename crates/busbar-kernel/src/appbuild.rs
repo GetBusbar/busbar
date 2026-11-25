@@ -2174,6 +2174,8 @@ async fn build_app_native(
             )
         })
         .unwrap_or_default();
+    // Removing it is refused as a restart finding (j1), before any of the candidate opens.
+    config::operator_file::operator_credential_not_removed(&operator_change)?;
     // The operator file-policy reference (§3.6.1): a disk read sets it on the candidate; every
     // other build carries the running generation's unchanged.
     let operator_file_defs = cfg

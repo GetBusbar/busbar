@@ -237,11 +237,11 @@ async fn serving_with(
 
 /// THE OPERATOR CREDENTIAL FOLLOWS A RELOAD (owner's rule Q4-RELOAD-CRED, 25 Nov 2026, replacing
 /// the 18 Nov ruling that bound it at process start), the fixture of its tests: a reload whose
-/// operator credential differs from the running one's (its settings digest changed, the definition
-/// removed, or one added where start had none) is applied, its admin chain installed over the new
-/// definitions, and exactly one `auth.operator.accepted` row names the definition and the change,
-/// revealing nothing of either credential. A reload that leaves the binding byte-identical is
-/// applied as before and writes no such row.
+/// operator credential differs from the running one's (its settings digest changed, or one added
+/// where start had none) is applied, its admin chain installed over the new definitions, and once
+/// it goes live one `auth.operator.accepted` row per changed definition names it and the change,
+/// revealing nothing of either credential. A reload that removes it is refused (j1). A reload that
+/// leaves the binding byte-identical is applied as before and writes no such row.
 struct OperatorReload {
     operator: &'static str,
     rules: Arc<dyn busbar_kernel::appbuild::RootRules>,
@@ -576,13 +576,13 @@ async fn a_reload_that_removes_the_operator_credential_is_refused_and_the_runnin
     );
 }
 
-/// Q4-RELOAD-CRED, the other two changes a reload can make to the operator credential: adding one
-/// where the process started with none, and removing the one it started with. Each is applied (the
-/// admin listener judges by the reloaded definitions) and writes exactly one operator row naming
-/// the definition and what changed, never the credential.
+/// Q4-RELOAD-CRED, the other change a reload may make to the operator credential: adding one where
+/// the process started with none. It is applied (the admin listener judges by the reloaded
+/// definition) and writes exactly one operator row naming the definition and `added`, never the
+/// credential. (Removing it is refused: j1,
+/// `a_reload_that_removes_the_operator_credential_is_refused_and_the_running_one_stays`.)
 #[tokio::test]
-async fn a_reload_that_adds_or_removes_the_operator_credential_applies_it_and_writes_one_row_each()
-{
+async fn a_reload_that_adds_the_operator_credential_applies_it_and_writes_one_row() {
     let test = OperatorReload::new();
     let rules = &test.rules;
     let unset = serving_with(|| test.deployment(None), rules).await;
@@ -601,28 +601,6 @@ async fn a_reload_that_adds_or_removes_the_operator_credential_applies_it_and_wr
     let rows = reload_rows();
     assert_eq!(rows.len(), 1, "one row for the added credential: {rows:?}");
     assert!(rows[0].ends_with("#added"), "{rows:?}");
-
-    let removed = reload_serving(|| test.deployment(None), &added.app, rules)
-        .await
-        .unwrap_or_else(|refusal| {
-            panic!("a reload that removes the credential applies: {refusal}")
-        });
-    assert!(
-        !busbar_kernel::auth::admin_door_admits(
-            &admin_door(Arc::clone(&removed.app), Some(TOKEN_B)).await,
-            "GET",
-            INFO
-        ),
-        "the removed credential admits no one once the reload applied"
-    );
-    go_live(&added.app, &removed.app).await;
-    let rows = reload_rows();
-    assert_eq!(
-        rows.len(),
-        2,
-        "one more row for the removed credential: {rows:?}"
-    );
-    assert!(rows[1].ends_with("#removed"), "{rows:?}");
     for row in &rows {
         no_credential_in(row);
     }

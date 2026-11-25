@@ -4620,6 +4620,8 @@ pub enum OperatorAudit {
     RefusedAmbiguous,
     /// A row whose Statement does not read.
     RefusedUnreadable,
+    /// A reload that would remove an operator definition (a restart removes it).
+    RefusedRemoved,
     /// An operator-backed definition held anywhere but config.yaml.
     RefusedFilePolicy,
     /// A 1.5 `token:` on the operator credential.
@@ -4654,6 +4656,7 @@ impl OperatorAudit {
             Self::RefusedThirdParty => "third_party",
             Self::RefusedAmbiguous => "ambiguous",
             Self::RefusedUnreadable => "unreadable",
+            Self::RefusedRemoved => "removed",
             Self::RefusedFilePolicy => "file_policy",
             Self::RefusedToken => "token",
         }
