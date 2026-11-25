@@ -656,3 +656,47 @@ fn a_resolve_with_no_plane_read_refuses_a_caller_credential_grant() {
 // ---- rules 1-4 at the three doors (designer 2A-sec T4) ----
 #[path = "caller_source_door_tests.rs"]
 mod door_tests;
+
+/// AB1 (designer 2A-sec-B 16:20): every word a plane's describe can make a scope kind of is judged against the
+/// reserved grant kind, from the ONE place the kinds are declared: a route's resource kinds too (they become
+/// scope kinds of the plane's root term). A plane selecting `caller_credential` as a resource kind is refused, and
+/// the word is never declared as a plane's kind whatever reached the declaration.
+#[test]
+fn ab1_a_plane_selecting_the_caller_credential_kind_is_refused_and_declares_nothing_of_it() {
+    use crate::auth::route_record::wire::{
+        AdmissionItem, CALLERS_DISTINCT, MONEY_UNIT, SCOPE_SELECTED,
+    };
+    use busbar_ports::plane::{route_who::PRINCIPAL, RouteInfo};
+    let route = || RouteInfo {
+        route: 1,
+        methods: 1,
+        flags: 0,
+        auth: PRINCIPAL,
+        pattern: "/ab1".into(),
+        cred_header: None,
+        resource_kinds: vec![Box::<str>::from(CALLER_CREDENTIAL_KIND)].into(),
+    };
+    let admission = || AdmissionItem {
+        route: 1,
+        scope: SCOPE_SELECTED,
+        money: MONEY_UNIT,
+        callers: CALLERS_DISTINCT,
+        walk_kind: "",
+    };
+    let kinds = crate::plane_driver::port_routes::described_kinds(&[route()], &[admission()], &[]);
+    let kinds: Vec<&str> = kinds.iter().map(|kind| &**kind).collect();
+    assert!(
+        reserved_kind_refusal("ab1-plane", &kinds).is_some_and(|t| t.contains("BUSBAR-3186")),
+        "a resource kind is a scope kind: {kinds:?}"
+    );
+    crate::plane_driver::port_routes::declare_described_kinds(
+        Some("ab1term"),
+        &[route()],
+        &[admission()],
+        &[],
+    );
+    assert!(
+        !crate::plane_driver::port_routes::kind_stated(CALLER_CREDENTIAL_KIND),
+        "core's grant kind is never declared as a plane's"
+    );
+}
