@@ -763,8 +763,12 @@ fn price_open_units(
                         written.join(", ")
                     ));
                 }
+                // Designer 1A review 21:51 r3: a unit left unpriced is a price-required class a
+                // present card leaves unpriced, which boot refuses (INTERFACE-MOVE row 10).
                 None => report.push(format!(
-                    "rate_card.{lane}.units: {} left unpriced: {source} is not an exact rate",
+                    "rate_card.{lane}.units: {} left unpriced: {source} is not an exact rate; \
+                     boot refuses this rate card (BUSBAR-3118, a price-required class left \
+                     unpriced) until each is priced",
                     written.join(", ")
                 )),
             }
