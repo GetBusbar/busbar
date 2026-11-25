@@ -347,9 +347,11 @@ async fn phase_b_a_caller_source_401_is_the_callers_fault_never_a_member_hard_do
     far.judged(&t, FAULT_HARD);
     drop(far);
     let observed = rig.book.observed.lock().unwrap().clone();
-    assert!(
-        observed.is_empty(),
-        "the caller's own rejected key records nothing against the member: {observed:?}"
+    // T6 (ruled 16:19): the one no-op reading `record_reading` always reports, nothing charged.
+    assert_eq!(
+        observed,
+        vec![(DestinationId::new(1), Outcome::RecordNothing)],
+        "the caller's own rejected key records nothing against the member"
     );
 
     let control = rig_control_401().await;
