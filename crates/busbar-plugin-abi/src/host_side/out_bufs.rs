@@ -243,16 +243,18 @@ impl RawWrite for HostOut {
     }
     /// Growth (§10.1): the smallest class that fits `len + need` (or an exact zeroed block above 16 MiB), the
     /// written bytes copied over, the old block zeroed over what was written and released to its own class.
-    /// Never `reserve`/`realloc` (I11). Over max_out: Full, nothing changed. An empty handle has no room.
+    /// Never `reserve`/`realloc` (I11). Over max_out: Full, nothing changed, whatever the block holds (max_out is
+    /// checked first: a block grown to a class larger than max_out gives no room past it). An empty handle has no
+    /// room.
     fn room(&mut self, need: usize) -> Result<(), Full> {
         let queues = self.queues();
         let held = self.buf.as_mut().ok_or(Full)?;
         let want = held.len.checked_add(need).ok_or(Full)?;
-        if want <= held.cap() {
-            return Ok(());
-        }
         if want > held.max_out {
             return Err(Full);
+        }
+        if want <= held.cap() {
+            return Ok(());
         }
         let mut grown = queues.take(want, held.max_out);
         if let (Some(dst), Some(src)) = (grown.buf.get_mut(..held.len), held.buf.get(..held.len)) {
