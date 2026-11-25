@@ -555,6 +555,11 @@ pub fn dial_on<'a>(
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
 pub trait IntentHost: Send + Sync {
+    /// This plane instance's refused-FORWARD count and report window (MC3), a field of the instance's own intents.
+    /// `None` (the default): the host keeps none, and a session run against it logs each refusal.
+    fn walk_refusals(&self) -> Option<&super::port_session::WalkRefusals> {
+        None
+    }
     /// LOOKUP in the scope the resolver chose. `flags` carries `LK_PREFIX` and `LK_CHAIN` (for `LK_CHAIN` the key
     /// is the chain key followed by the 8-byte `after`). The hits, and a chain's state, are read into `looked`,
     /// which the caller hands in cleared; on an error the caller discards whatever was read.
@@ -900,6 +905,13 @@ struct Principal<'h> {
 }
 
 impl<'h> Resolver<'h> {
+    /// The plane instance's refused-FORWARD count and window, from the host the session is resolved against.
+    #[must_use]
+    pub fn walk_refusals(&self) -> Option<&'h super::port_session::WalkRefusals> {
+        let host: &'h dyn IntentHost = self.host;
+        host.walk_refusals()
+    }
+
     #[must_use]
     pub fn new(host: &'h dyn IntentHost, subject: Option<[u8; 32]>) -> Self {
         Self {
@@ -2516,6 +2528,9 @@ pub struct KernelIntents<R: PluginRecords> {
     ticket_prefix: Box<str>,
     /// This instance's own JUDGE lookup allowance and audit window, made here at instance open (no lock).
     judge_allowance: JudgeAllowance,
+    /// This instance's refused-FORWARD count and report window (MC3, `forward_walk_refused`): atomics, made here at
+    /// instance open, dropped with the instance.
+    walk_refusals: super::port_session::WalkRefusals,
     /// Where a checked RUN_USAGE goes ([`Self::with_run_tail`]). None (the default, and every production host
     /// until THE SWITCH): every statement is refused, with no lookup.
     run_tail: Option<Arc<dyn RunTail>>,
@@ -2690,6 +2705,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             media_routes: Box::default(),
             ticket_prefix: Box::default(),
             judge_allowance,
+            walk_refusals: super::port_session::WalkRefusals::new(),
             run_tail: None,
         }
     }
@@ -2826,6 +2842,9 @@ impl<R: PluginRecords> KernelIntents<R> {
 }
 
 impl<R: PluginRecords> IntentHost for KernelIntents<R> {
+    fn walk_refusals(&self) -> Option<&super::port_session::WalkRefusals> {
+        Some(&self.walk_refusals)
+    }
     fn lookup<'a>(
         &'a self,
         scope: Scope,
