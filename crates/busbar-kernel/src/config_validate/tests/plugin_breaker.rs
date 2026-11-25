@@ -269,3 +269,32 @@ fn a_block_naming_an_instance_configured_under_two_kinds_is_refused() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(resolved.cell_cfg(Kind::Auth, "corp").base_cooldown_secs, 4);
 }
+
+/// Designer 2A-sec-B K7: the faults in a row that open a plugin cell are bounded like its cooldown. A count no plugin
+/// ever reaches is a breaker that never opens, by configuration: at `PLUGIN_CONSECUTIVE_CEILING` it is accepted,
+/// above it refused under the same code, naming the kind and the instance.
+#[test]
+fn a_plugin_trip_count_is_bounded() {
+    use busbar_kernel_breaker::cfg::PLUGIN_CONSECUTIVE_CEILING;
+    assert_eq!(PLUGIN_CONSECUTIVE_CEILING, 100);
+    let instances = BTreeMap::from([("corp", Kind::Hook)]);
+    let mut errors = Vec::new();
+    check_plugin_breakers(
+        &breakers("breakers:\n  corp: { trip: { consecutive_n: 100 } }\n"),
+        &instances,
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "the ceiling is accepted: {errors:?}");
+    let mut errors = Vec::new();
+    check_plugin_breakers(
+        &breakers("breakers:\n  corp: { trip: { consecutive_n: 101 } }\n"),
+        &instances,
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("hook plugin 'corp' breaker trip.consecutive_n")
+            && errors[0].contains("100"),
+        "{errors:?}"
+    );
+}
