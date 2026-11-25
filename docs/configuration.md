@@ -1243,6 +1243,24 @@ plugin's own documentation.
 
 ---
 
+### `audit`
+
+The `audit:` block tunes the audit notary, the task that signs a stamp over the newest audit line
+(`crates/busbar-kernel/src/config/sections.rs:1205-1214`). It is boot-time, and a 1.5.5
+configuration does not set it. The block accepts exactly the keys below; any other key refuses the
+configuration.
+
+| Key | Type | Default | Values | Meaning |
+| --- | --- | --- | --- | --- |
+| `seal_every` | integer, milliseconds | `1` | whole number from `1` to `1000`, written with no unit | How often the notary signs a stamp over the newest audit line. One stamp vouches for every line before it. Each stamp carries the interval that signed it (`Stamp.every`, `crates/busbar-kernel-audit/src/stamp.rs:79`). The notary-stall alert fires when no stamp has been written for ten intervals, at least one second (`crates/busbar/src/root/durability/notary.rs:260-262`). `0`, `1001`, a negative number, a string such as `"1ms"` and a fraction are refused. |
+
+```yaml
+audit:
+  seal_every: 1
+```
+
+---
+
 ### `providers`
 
 The connection library: one entry per upstream, for every plane. Its keys, its two reference forms, its credentials and its consent keys are documented once, in [The connection library (`providers:`)](#the-connection-library-providers); the keys a deployment entry states are in [Deployment entry](#deployment-entry-providers-in-configyaml).
