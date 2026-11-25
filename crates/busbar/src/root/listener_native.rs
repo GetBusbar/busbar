@@ -1038,3 +1038,8 @@ mod auth_tests;
 #[cfg(test)]
 #[path = "tests/listener_native_framed.rs"]
 mod framed_tests;
+
+/// CUSTODY-NEVER-RETURNS: an ordinary request gives its usage custody back, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/listener_native_custody.rs"]
+mod custody_tests;
