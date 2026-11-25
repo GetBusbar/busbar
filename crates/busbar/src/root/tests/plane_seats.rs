@@ -304,6 +304,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         registration_auth: BTreeMap::new(),
         caller_grants: None,
         journal: Arc::default(),
+        samples_head_times: false,
     }
 }
 
@@ -673,6 +674,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         0,
         &Arc::default(),
         0,
+        false,
     )
     .unwrap();
     let held = egress
@@ -966,6 +968,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         0,
         &Arc::default(),
         0,
+        false,
     )
     .expect("the egress composes");
     let declared = table.declared.lock().unwrap().clone();
@@ -1049,6 +1052,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             0,
             &Arc::default(),
             0,
+            false,
         )
         .expect("the egress composes")
         .error_body_max
@@ -1113,6 +1117,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         0,
         &Arc::default(),
         0,
+        false,
     )
     .unwrap();
     let lane = set.member_sets[direct.as_str()].members()[0].destination;
@@ -1194,6 +1199,7 @@ async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
         0,
         &Arc::default(),
         facts,
+        false,
     )
     .unwrap();
     let lane = set.member_sets[direct.as_str()].members()[0].destination;
@@ -2652,6 +2658,7 @@ mod breaker_across_applies {
             0,
             &Arc::default(),
             0,
+            false,
         )
         .expect("the generation's egress composes")
     }

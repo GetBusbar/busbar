@@ -190,6 +190,9 @@ pub(crate) struct SeatShared {
     /// The generation's one dispatch journal every seat's walk records its dials in, bound to the
     /// generation's end post once that exists.
     pub(crate) journal: Arc<SeatJournal>,
+    /// Whether this generation's configuration holds a hook declaring the p95 head time
+    /// (`candidate_latency_p95_ms`): only then does an answer write its route's p95 ring.
+    pub(crate) samples_head_times: bool,
 }
 
 /// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
@@ -1722,6 +1725,8 @@ fn breaker_routes(
 /// the same value the listener bounds the seat's upgraded sessions by.
 /// `journal`: the generation's dial journal ([`SeatJournal`]), shared by every seat it composes.
 /// `facts`: the plane's describe fact bits (its breaker posture, [`breaker_policy`]).
+/// `samples_head_times`: whether the generation holds a hook declaring the p95 head time
+/// ([`SeatShared::samples_head_times`]).
 fn egress_of(
     instance: &str,
     owner: InstanceId,
@@ -1733,6 +1738,7 @@ fn egress_of(
     stated_ceiling_secs: u64,
     journal: &Arc<SeatJournal>,
     facts: u64,
+    samples_head_times: bool,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &seat.members {
         (table.declare)(owner, member.need, &upstream_need(&member.url), None, None)
@@ -1810,7 +1816,8 @@ fn egress_of(
                 .map(|catalog| catalog.budgets.clone())
                 .unwrap_or_default(),
         )
-        .map_err(|why| format!("plane `{instance}`: {why}"))?;
+        .map_err(|why| format!("plane `{instance}`: {why}"))?
+        .sampling_head_times(samples_head_times);
     // `/stats` reads each lane through the instance's retained breaker by this generation's names,
     // and the admin rows its capped members' free slots by the catalog's slots the walk takes.
     let no_slots = BTreeMap::new();
@@ -2165,6 +2172,7 @@ pub(crate) fn compose(
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
                 &shared.journal,
                 port.facts(),
+                shared.samples_head_times,
             )?;
             let walk = PortEgress::new(
                 Arc::new(egress),

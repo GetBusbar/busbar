@@ -635,7 +635,7 @@ impl Breaker for Book {
     }
     fn record_head_time(&self, d: DestinationId, micros: u64) {
         let head = Arc::clone(self.heads.lock().unwrap().entry(d).or_default());
-        head.record(micros);
+        head.record(micros, true);
     }
     fn head_time_ms(&self, d: DestinationId) -> Option<f64> {
         self.heads.lock().unwrap().get(&d)?.average_ms()
