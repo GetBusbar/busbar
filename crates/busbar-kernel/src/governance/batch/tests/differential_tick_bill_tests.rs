@@ -40,6 +40,7 @@
 //! card; the dated era keeps its own cohort and metering row.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,7 +65,15 @@ use crate::plane_driver::{EndPost, FeeRefund, MoneySeam, PlaneMoney, UnitEnd, Un
 use crate::registry::Generation;
 use crate::teller::{Ended, UnitCtx};
 
-const NOW: u64 = 1_700_000_000;
+/// TODAY, read once per test process from the real clock (designer 1A SW-DIFF2 CHANGE 2): the
+/// tick's boot purge prunes usage windows past the horizon by the REAL clock, so a fixed date in the
+/// past would let process 2's purge delete process 1's rows and the test go red for the wrong
+/// reason. Every run of the binary shares the one value, so the writer-alone run and the tick run
+/// charge the same windows.
+fn now() -> u64 {
+    static NOW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *NOW.get_or_init(crate::store::now)
+}
 const LANE: &str = "widget-lane";
 const PROVIDER: &str = "widget-works";
 const GROUP: &str = "widgets";
@@ -93,11 +102,9 @@ const SECOND_UNITS: u64 = 101;
 const FIRST_NODE: u64 = 1;
 const SECOND_NODE: u64 = 2;
 const THIRD_NODE: u64 = 3;
-/// The dated rate era of unit 5: an exact rate entry in force from one second before NOW.
-const DATED_FROM_MS: u64 = NOW * 1_000 - 1_000;
-
+/// The dated rate era of unit 5: an exact rate entry in force from one second before now.
 fn dated_era() -> RawRateEra {
-    RawRateEra::entry(DATED_FROM_MS, EntryId([9; 12]))
+    RawRateEra::entry(now() * 1_000 - 1_000, EntryId([9; 12]))
 }
 
 fn limit(metric: LimitMetric, amount: u64) -> LimitCfg {
@@ -218,7 +225,7 @@ impl Process {
     /// `None`: the admission was refused. Answers the (bucket, window) cells the charge reached
     /// and its era.
     fn open(&self, unit: u64) -> Option<(BTreeSet<(String, u64)>, RawRateEra)> {
-        let grant = self.gov.try_admit(&self.cost, &self.key, "", NOW).ok()?;
+        let grant = self.gov.try_admit(&self.cost, &self.key, "", now()).ok()?;
         let charge = grant.charge().clone();
         self.money.open_admitted(
             UnitKey::new(unit),
@@ -228,7 +235,7 @@ impl Process {
                 member_set: String::new(),
                 lane: LANE.into(),
                 classes: Arc::from(vec![WIDGETS.to_string(), GADGETS.to_string()]),
-                arrived: NOW,
+                arrived: now(),
                 fee: FeeRefund::CallerStatus,
                 charge: Default::default(),
             },
@@ -303,7 +310,7 @@ fn first_process(p: &Process) -> Charged {
             LANE,
             Some(PROVIDER),
             &BTreeMap::from([(WIDGETS.to_owned(), count("0.25"))]),
-            NOW,
+            now(),
             dated_era(),
         )
         .expect("served in the dated era");
@@ -391,21 +398,44 @@ async fn persist(
         return;
     }
     let (stop, stopped) = tokio::sync::broadcast::channel::<()>(1);
+    // The tick's own hook (the core watch's rider slot) counts its interval passes (designer 1A
+    // SW-DIFF2 CHANGE 1: no real-clock wait stands for a pass). The loop calls it at the start of
+    // every interval pass, before that pass's flushes, so its Nth call proves N - 1 whole passes ran.
+    let entered = Arc::new(AtomicU64::new(0));
+    let pass = Arc::new(tokio::sync::Notify::new());
+    let hook: crate::core_watch::Tick = {
+        let (entered, pass) = (Arc::clone(&entered), Arc::clone(&pass));
+        Box::new(move || {
+            entered.fetch_add(1, Ordering::SeqCst);
+            pass.notify_one();
+        })
+    };
     let mut tick = std::pin::pin!(crate::governance::run_budget_flusher(
         Arc::clone(&p.gov),
         stopped,
         None,
         None,
-        None,
+        Some(hook),
     ));
-    // Three and a half of the tick's own intervals (`usage_flush_interval_ms`, read as the loop
-    // reads it): the loop runs every flush it runs at least three times.
+    // Drive the tick until its fourth pass begins: passes one to three ran every flush the loop
+    // runs. The deadline only stops a hung tick; it never stands for a pass.
     let interval = Duration::from_millis(crate::limits::usage_flush_interval_ms());
+    let three_passes = async {
+        while entered.load(Ordering::SeqCst) < 4 {
+            tokio::select! {
+                () = &mut tick => panic!("the tick ran until it was stopped, yet it ended"),
+                () = pass.notified() => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60).max(interval * 40), three_passes)
+        .await
+        .expect("the tick's interval passes run");
+    let whole = entered.load(Ordering::SeqCst).saturating_sub(1);
     assert!(
-        tokio::time::timeout(interval * 3 + interval / 2, &mut tick)
-            .await
-            .is_err(),
-        "the tick runs until it is stopped"
+        whole >= 3,
+        "at least three whole interval passes of the tick ran before the writer, counted through \
+         its hook: {whole}"
     );
     commit(store, node, cold.take()).await;
     stop.send(()).expect("the tick listens for its stop");
@@ -484,7 +514,7 @@ async fn bill(store: &Arc<CoreStore>, buckets: &BTreeSet<(String, u64)>) -> Bill
         bill.row(bucket, *window, "plain", &totals.plain);
         bill.row(bucket, *window, "dated", &totals.dated);
     }
-    let rows = metering_totals(store, metering_bucket(NOW))
+    let rows = metering_totals(store, metering_bucket(now()))
         .await
         .expect("the day's metering reads");
     for row in rows {
@@ -585,7 +615,7 @@ async fn run(how: Persist, against: Option<&Run>) -> Run {
     let second = restart(&backend, &first).await;
     let p = Process::over(&second, &cost, &key).await;
     p.gov
-        .hydrate_node_budgets(&cost, SECOND_NODE, NOW)
+        .hydrate_node_budgets(&cost, SECOND_NODE, now())
         .await
         .expect("the restarted process hydrates as a fresh node");
     let admitted = second_process(&p);
@@ -604,11 +634,11 @@ async fn run(how: Persist, against: Option<&Run>) -> Run {
     let gov = GovState::new_with_core(Arc::clone(&third), None, None)
         .await
         .expect("native Store constructs");
-    gov.hydrate_node_budgets(&cost, THIRD_NODE, NOW)
+    gov.hydrate_node_budgets(&cost, THIRD_NODE, now())
         .await
         .expect("a process boots on the bill");
     let priced = gov
-        .budget_state(&cost, &key, NOW)
+        .budget_state(&cost, &key, now())
         .into_iter()
         .filter(|state| state.unit.is_none() && state.bucket_id.starts_with("group:"))
         .map(|state| {
@@ -634,8 +664,8 @@ async fn run(how: Persist, against: Option<&Run>) -> Run {
 /// THE WHOLE PINNED BILL (module doc), derived from the traffic. Every bucket the admissions
 /// charged holds the same counts.
 fn pinned(run: &Run) -> Bill {
-    let admitted = BudgetEra::at(run.era, NOW);
-    let dated = BudgetEra::at(dated_era(), NOW);
+    let admitted = BudgetEra::at(run.era, now());
+    let dated = BudgetEra::at(dated_era(), now());
     let mut cells = BTreeMap::new();
     for (bucket, window) in &run.buckets {
         let mut put = |row: &'static str, lane: &str, counter: &str, n: i128| {
