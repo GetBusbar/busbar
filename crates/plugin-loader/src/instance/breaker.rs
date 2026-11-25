@@ -208,6 +208,30 @@ impl SlotTable {
         }
     }
 
+    /// The breaker configuration each running lease of `(kind, name)` is judged by, read from the leased
+    /// instance's own cell (not the source a new lease reads, [`Self::breaker_cfg`]): one per lease. What proves an
+    /// installed `plugins.breakers` block reached the running instance (designer 2A-sec N2). A slot the image
+    /// still owns holds no instance. Cold: takes the table's mutex.
+    pub fn running_breaker_cfgs(&self, kind: KindCode, name: &str) -> Vec<BreakerCfg> {
+        let cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = cold.1;
+        let mut out = Vec::new();
+        for slot in 0..next {
+            let Some(e) = self.entry(slot) else { continue };
+            if e.image.load(Ordering::Relaxed) {
+                continue;
+            }
+            let (Some(rec), Some(breaker)) = (e.record.load_full(), e.breaker.load_full()) else {
+                continue;
+            };
+            if rec.kind == kind && &*rec.name == name {
+                out.push(BreakerCfg::clone(&breaker.cfg.load()));
+            }
+        }
+        drop(cold);
+        out
+    }
+
     /// The breaker a new lease of `(kind, name)` is built with: from `own` when the leasing registry carries
     /// its generation's own source ([`super::Registry::set_breaker_cfgs`]), else the installed one.
     pub(crate) fn new_breaker(

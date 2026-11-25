@@ -817,3 +817,128 @@ async fn test_admin_v1_config_apply_refused_after_the_breaker_judge_leaves_the_b
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// PLUGIN-FAULT-POLICY N3 point 5, designer 2A-sec N2: the value read back is the value that RUNS. A node booted
+/// with `plugins.breakers` blocks for the Store (a bootstrap kind, leased before the serving generation), the
+/// operator's identity provider (a serving-walk kind) and a dropped-in transport: each leased instance's OWN cell
+/// (not the source a new lease reads) is judged by its block after boot; an apply that changes the three blocks is
+/// published and each running instance's cell is judged by the new block, the instances the apply did not re-lease
+/// included.
+#[tokio::test]
+async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_apply() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_3110CE11B007";
+    const WITNESS: &str = "actual root case test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_apply completed";
+    isolated!(CHILD, WITNESS);
+    use busbar_plugin_abi::types::KindCode;
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_apply-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let transport = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "transport",
+        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let plugin_document = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let store = busbar_kernel::appbuild::STORE_INSTANCE;
+    // One block per instance: the Store, the operator's identity provider, the transport.
+    let plugins_with = |base: [u64; 3]| {
+        let mut plugins = plugin_document.clone();
+        plugins["breakers"] = json::json!({});
+        plugins["breakers"][store] = json::json!({ "base_cooldown_secs": base[0] });
+        plugins["breakers"][operator] = json::json!({ "base_cooldown_secs": base[1] });
+        plugins["breakers"][transport.as_str()] = json::json!({ "base_cooldown_secs": base[2] });
+        plugins
+    };
+    let mut document = json::json!({
+        "providers": {},
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
+        "store": { "module": module, "settings": settings },
+        "plugins": plugins_with([5, 6, 7]),
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let auth = document["auth"].clone();
+    let identity_providers = document["identity-providers"].clone();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let slots = std::sync::Arc::clone(
+        crate::root::min3_boot::fixture::resources()
+            .expect("the test process's resources")
+            .slots(),
+    );
+    // Each leased instance's own cell, never the source a new lease reads.
+    let running = |kind: KindCode, name: &str| {
+        let cells = slots.running_breaker_cfgs(kind, name);
+        assert!(!cells.is_empty(), "{kind:?} `{name}` is leased");
+        cells
+            .iter()
+            .map(|cfg| cfg.base_cooldown_secs)
+            .collect::<Vec<_>>()
+    };
+    let instances = [
+        (KindCode::Store, store),
+        (KindCode::Auth, operator),
+        (KindCode::Transport, transport.as_str()),
+    ];
+    for ((kind, name), base) in instances.iter().zip([5, 6, 7]) {
+        let cells = running(*kind, *name);
+        assert!(
+            cells.iter().all(|&secs| secs == base),
+            "after boot, {kind:?} `{name}` runs its block ({base} s): {cells:?}"
+        );
+    }
+
+    let config = json::json!({
+        "providers": {},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
+        "auth": auth,
+        "identity-providers": identity_providers,
+        "store": {"module": module, "settings": settings},
+        "plugins": plugins_with([8, 9, 10]),
+    });
+    let applied = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/admin/config/apply"))
+        .header("authorization", "Bearer admintok")
+        .header("content-type", "application/json")
+        .body(json::json!({"config": config, "providers": {}}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = applied.status().as_u16();
+    let body = applied.text().await.unwrap();
+    assert_eq!(status, 200, "the changed blocks apply: {body}");
+    for ((kind, name), base) in instances.iter().zip([8, 9, 10]) {
+        let cells = running(*kind, *name);
+        assert!(
+            cells.iter().all(|&secs| secs == base),
+            "after the apply, {kind:?} `{name}` runs its changed block ({base} s): {cells:?}"
+        );
+    }
+
+    handle.abort();
+    println!("{WITNESS}");
+}
