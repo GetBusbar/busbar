@@ -88,6 +88,9 @@ pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSp
         book.rode(id, rode);
     }
     if unposted > 0 {
+        // IX-J REVIEW 15:53 CHANGE 4: counted on a metric, not only logged.
+        metrics::counter!(crate::snapshot::RUN_SPEND_UNPOSTED_TOTAL)
+            .increment(u64::try_from(unposted).unwrap_or(u64::MAX));
         tracing::warn!(
             unposted,
             "committed run cells this node's admission view did not take: a bucket with no cell here (the cold read installs its whole committed total, own rows included, when it first holds it), a cell already on a later window (that window caps nothing now), or a count that does not fit; the cold read never merges own rows into a held cell"

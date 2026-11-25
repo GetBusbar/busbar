@@ -343,6 +343,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed",
     ),
     row(
+        RUN_SPEND_UNPOSTED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket",
+    ),
+    row(
         RATE_CARD_ALARMS_TOTAL,
         Counter,
         &[],

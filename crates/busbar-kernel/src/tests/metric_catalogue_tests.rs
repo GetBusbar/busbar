@@ -109,6 +109,7 @@ busbar_request_phase_observations_dropped_total counter [reason] - -\n\
 busbar_requests_total counter [ingress_protocol,outcome,pool] - plane_carried\n\
 busbar_route_policy_rejections_total counter [policy,pool,status] - plane_carried\n\
 busbar_route_policy_selections_total counter [policy,pool] - plane_carried\n\
+busbar_run_spend_unposted_total counter [] - -\n\
 busbar_store_slots gauge [state] - -\n\
 busbar_tap_notifications_dropped_total counter [] - plane_carried\n\
 busbar_telemetry_overflow_replays_total counter [] - -\n\

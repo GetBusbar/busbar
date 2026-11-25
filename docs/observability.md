@@ -1,3 +1,4 @@
+| `busbar_run_spend_unposted_total` | counter | none | none | Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket |
 # Health, metrics, and observability
 
 Busbar exposes separate liveness and readiness probes, per-lane topology, and Prometheus metrics. This page documents each, plus the signals worth alerting on.

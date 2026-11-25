@@ -459,6 +459,10 @@ pub const PASSTHROUGH_REFUSED_TOTAL: &str = "busbar_passthrough_refused_total";
 
 pub const METERING_PENDING_COALESCED_TOTAL: &str = "busbar_metering_pending_coalesced_total";
 
+/// IX-J (money shift 4): committed run-final cells the node's admission view did not take
+/// (`governance::batch::run_riders::ended`).
+pub const RUN_SPEND_UNPOSTED_TOTAL: &str = "busbar_run_spend_unposted_total";
+
 pub const PLUGIN_REQUEST_HEADERS_TRUNCATED_TOTAL: &str =
     "busbar_plugin_request_headers_truncated_total";
 
