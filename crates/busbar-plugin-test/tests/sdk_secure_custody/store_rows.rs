@@ -17,6 +17,9 @@ enum Outcome {
 /// Observe the borrowed tail without making another payload copy or retaining a response buffer.
 struct RowObserver(Outcome);
 impl Writer for RowObserver {
+    fn put_records(&mut self, _: &busbar_plugin_abi::records::Reply) -> Result<(), Full> {
+        unreachable!()
+    }
     fn put_parts(&mut self, _: u16, _: &[&[u8]]) -> Result<(), Full> {
         unreachable!()
     }
