@@ -7646,3 +7646,85 @@ async fn the_hooks_see_each_members_free_slots_and_an_uncapped_member_the_ceilin
         "the slot is free again once the attempt is done"
     );
 }
+
+/// The opt-in candidate signals `signals` name, as a hook declaring them states them.
+fn declaring(signals: &[crate::hooks::Signal]) -> crate::hooks::RequestedSignals {
+    let mut all = crate::hooks::RequestedSignals::default();
+    for signal in signals {
+        all.insert(*signal);
+    }
+    all
+}
+
+/// N1 (MEMBER-SIGNALS, ruling 2A CHANGE 3): the three opt-in candidate signals the hook ABI
+/// promises (busbar-plugin-abi kinds/hook.rs C_HAS_ERROR_RATE, C_HAS_BREAKER, C_HAS_LATENCY_P95;
+/// #459, UD-07) are read for a hook that declared them, from the walk's breaker: the member's
+/// breaker state, its recent error rate, and its p95 time to an answer head. A hook that declared
+/// none is shown none of them, and a member with no sample shows none.
+#[tokio::test]
+async fn the_opt_in_signals_are_read_for_a_hook_that_declared_them_and_only_then() {
+    use crate::hooks::Signal;
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    // m1's breaker holds it open: the walk takes m0.
+    r.book
+        .cooldown
+        .lock()
+        .unwrap()
+        .insert(DestinationId::new(2), u64::MAX);
+    let t = token();
+    let far = r.egress.unit(route());
+    assert_eq!(picked_name(far.member(&t, 1).await).as_str(), "m0");
+    assert!(far.send(&t, request()).await);
+    read_out(&far, &t).await;
+    drop(far);
+
+    let undeclared = shown(&r.egress.unit(route()), &t).expect("the walk shows its members");
+    for c in &undeclared {
+        assert_eq!(
+            (c.breaker_state, c.error_rate, c.latency_p95_ms),
+            (None, None, None),
+            "no hook declared them: {c:?}"
+        );
+    }
+
+    let all = declaring(&[
+        Signal::CandidateBreakerState,
+        Signal::CandidateErrorRate,
+        Signal::CandidateLatencyP95Ms,
+    ]);
+    let declared = shown_for(&r.egress.unit(route()), &t, all).expect("the walk shows its members");
+    let (m0, m1) = (&declared[0], &declared[1]);
+    assert_eq!(m0.breaker_state, Some("closed"), "{m0:?}");
+    assert_eq!(
+        m0.error_rate,
+        Some(0.0),
+        "one success in its window: {m0:?}"
+    );
+    assert!(
+        m0.latency_p95_ms.is_some_and(|ms| ms >= 1),
+        "its one answer is its p95, in whole milliseconds rounded up: {m0:?}"
+    );
+    assert_eq!(m1.breaker_state, Some("open"), "{m1:?}");
+    assert_eq!(m1.error_rate, None, "no outcome in its window: {m1:?}");
+    assert_eq!(m1.latency_p95_ms, None, "it never answered: {m1:?}");
+
+    let breaker_only = shown_for(
+        &r.egress.unit(route()),
+        &t,
+        declaring(&[Signal::CandidateBreakerState]),
+    )
+    .expect("the walk shows its members");
+    assert_eq!(breaker_only[0].breaker_state, Some("closed"));
+    assert_eq!(
+        (breaker_only[0].error_rate, breaker_only[0].latency_p95_ms),
+        (None, None),
+        "only what was declared is read"
+    );
+}
