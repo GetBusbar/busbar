@@ -2486,7 +2486,7 @@ This setting does not decide how money is recorded. Spend and request counts fol
 `advanced.usage_flush_interval_ms` below in both modes. On a normal shutdown the flusher makes one
 last flush when shutdown begins.
 
-**When the flusher cannot commit** (store down, disk full) for longer than 2 seconds, new
+**When the flusher cannot commit** (store down, disk full) for longer than the stall limit (the larger of 2 seconds and three flush intervals), new
 billable requests are refused with the "durability unavailable" refusal, and `BUSBAR-2060` is
 logged once. Service resumes by itself after the next good commit. See
 [operations.md](operations.md#audit-flusher-stall).
@@ -2511,8 +2511,9 @@ widens the loss window.
 
 **What can be lost:** on a crash (kill -9, power loss) up to this many milliseconds of accrued
 spend and request counts while the store commits. While it cannot commit, billable requests are
-refused only once the flusher has been unable to commit for 2 seconds, so a crash during such a
-stall can lose up to this interval plus 2 seconds of answered requests' spend, request counts and
+refused only once the flusher has been unable to commit for the stall limit, the larger of
+2 seconds and three times this interval (`BUSBAR-2060`), so a crash during such a stall can lose
+up to this interval plus the stall limit of answered requests' spend, request counts and
 audit lines, and those of requests admitted before the refusal began that finish after
 it. A graceful shutdown flushes fully. The code refuses values above
 946,080,000,000 ms (30 years). The shortest interval is 1 ms: the writer waits on the runtime's
