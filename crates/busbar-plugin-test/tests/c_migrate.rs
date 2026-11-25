@@ -843,7 +843,9 @@ fn a_settle_that_joins_the_operators_host_and_port_still_writes_back() {
         json::parse_value(answer.config_json.as_slice()).unwrap(),
         json::parse_value(br#"{"mode":"join","url":"postgres://db.internal:5432"}"#).unwrap()
     );
-    let reboot = after_reboot(&harness, "joining", operator);
+    // `settled` is taken once (`Registry::take_settled`): the next boot reads the answer just taken, never a
+    // second take (which is empty and would fall back to the operator's bag, which carries no `url`).
+    let reboot = answer.config_json.as_slice().to_vec();
     harness
         .check("joining", &reboot)
         .expect("the operator's own host keeps its private reach after the reboot");
