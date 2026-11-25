@@ -26,17 +26,6 @@ mod native_audit_group_atomic;
 mod native_audit_group_lane;
 
 pub(crate) mod boot_jobs;
-mod unit_checkpoint;
-mod unit_checkpoint_audit;
-mod usage_recovery;
-pub(crate) use unit_checkpoint::unit_checkpoint_sink;
-#[cfg(test)]
-pub(crate) use unit_checkpoint_audit::RunningAudit;
-// The capture side borrows its own mirror (`plane_node::SelectedIdentityFacts`); outside this
-// module only the tests name the owned record, as they do `RunningAudit`.
-#[cfg(test)]
-pub(crate) use unit_checkpoint_audit::{CapturedDelegate, SelectedAuditIdentity};
-pub(crate) use usage_recovery::usage_recovery_sink;
 
 mod store_identity;
 pub(crate) use store_identity::{host_identity, take_node};
@@ -59,6 +48,7 @@ mod audit_page;
 
 pub(crate) mod audit_services;
 pub(crate) mod core_audit;
+pub(crate) mod money_tails;
 pub(crate) mod notary;
 pub(crate) mod predecessor;
 pub(crate) mod response_intent;
@@ -117,10 +107,6 @@ pub struct Durability {
     page_index: Arc<audit_page::PageIndex>,
 
     resumed: bool,
-
-    /// Where a sealed terminal unit's audit line is noted for its checkpoint removal
-    /// (SHUTDOWN-HANG F1a). Weak: governance owns the checkpoint sink, which holds this book.
-    pub audit_hints: Option<std::sync::Weak<busbar_kernel::governance::GovState>>,
 
     /// THE NOTARY'S HEAD FEED (SEALING-FIX §3.2): every staged line is published here under this
     /// book's lock, so the notary reads the head without taking it.
@@ -486,6 +472,9 @@ pub struct NodeBook {
     pub verb_store: crate::root::kernel::VerbStoreHandle,
     /// The signer threads and the notary (SEALING-FIX §3.3); `None` on a keyless book.
     pub audit: Option<Arc<audit_services::AuditServices>>,
+    /// THE SWITCH: the cold-read state boot hydrate returned (`None` once main took it for
+    /// [`run_cold_reads`], and on a test book).
+    pub cold_reads: Option<busbar_kernel::governance::batch::ColdReads>,
 }
 impl NodeBook {
     #[cfg(test)]
@@ -520,7 +509,62 @@ pub(crate) async fn node_book(
         node_lease: None,
         verb_store: None,
         audit: None,
+        cold_reads: None,
     })
+}
+
+/// THE SWITCH (point 1 (f)): the per-tick cold read of other nodes' spend (soft budgets), on the
+/// control runtime: each tick is ONE `cold_read_tick` (at most one facade read per tracked bucket
+/// that is due), every `advanced.usage_flush_interval_ms` (read on each wait, as the governance
+/// tick does). No listener or data worker calls it, so nothing on a request touches the store.
+/// Near-cap is not used as a trigger here (`near_cap` false): a bucket nobody touched is still
+/// read every `ColdReadPolicy::refresh_ticks` ticks, which bounds how stale others' spend can be.
+/// Ends on shutdown; the cold read carries no money of this node's, so ending it loses nothing.
+///
+/// Each tick first tracks every bucket budgeted since boot (a new group or key:
+/// `GovState::track_budgeted`, against the cost scheme of the generation `app` serves while it
+/// serves this governance), so such a bucket is read fleet-wide from that tick, not per node until
+/// a restart (designer 1A-SWITCH bar 2).
+pub(crate) async fn run_cold_reads(
+    governance: Arc<busbar_kernel::governance::GovState>,
+    mut reads: busbar_kernel::governance::batch::ColdReads,
+    app: Arc<busbar_kernel::state::AppHandle>,
+    mut shutdown: tokio::sync::broadcast::Receiver<()>,
+) {
+    let policy = busbar_kernel::governance::batch::ColdReadPolicy::default();
+    loop {
+        let interval =
+            std::time::Duration::from_millis(busbar_kernel::limits::usage_flush_interval_ms());
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs());
+                {
+                    let snapshot = app.load();
+                    if snapshot
+                        .governance
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &governance))
+                    {
+                        governance.track_budgeted(&mut reads, &snapshot.cost);
+                    }
+                }
+                let tick = governance
+                    .cold_read_tick(&mut reads, policy, |_, _| false, now)
+                    .await;
+                if !tick.failed.is_empty() {
+                    tracing::debug!(
+                        read = tick.read,
+                        merged = tick.merged,
+                        failed = tick.failed.len(),
+                        "cold read tick: some buckets retried next tick"
+                    );
+                }
+            }
+            _ = shutdown.recv() => break,
+        }
+    }
 }
 
 pub(crate) async fn build_on_store(
@@ -550,7 +594,6 @@ pub(crate) async fn build_on_store(
         amendments_through: None,
         history_budget,
         resumed: true,
-        audit_hints: None,
         head: Arc::new(HeadFeed::default()),
         boot_records: Vec::new(),
     };

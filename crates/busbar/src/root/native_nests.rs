@@ -221,8 +221,12 @@ impl NativeNests {
         let Some(billing) = &snapshot.served.billing else {
             return NestReply::Unserved(PARENT_ADMISSION);
         };
+        // The child's ONE clock reading: the money gate judges at its monotonic reading (the gate
+        // reads no clock of its own), and its wall seconds date the child's serve below.
+        let at = busbar_kernel::store::Stamp::now();
         // A child unit opens only while its node's journal can record its money.
-        if let Some(Err(_)) = snapshot.post.node().map(|node| node.money_gate()) {
+        let admitted = crate::root::plane_node::Node::money_instant(at.mono_ns);
+        if let Some(Err(_)) = snapshot.post.node().map(|node| node.money_gate(admitted)) {
             return NestReply::Unserved(MONEY_UNRECORDABLE);
         }
         let request = frame.request.clone();
@@ -316,7 +320,7 @@ impl NativeNests {
             ),
             creds,
             audience: seat.audience.as_deref().unwrap_or_default(),
-            now_s: busbar_kernel::store::now(),
+            now_s: at.wall_ns / 1_000_000_000,
             unit: Some(unit),
             upstream: match &bound {
                 Some((walk, _)) => Some(Arc::clone(walk)),

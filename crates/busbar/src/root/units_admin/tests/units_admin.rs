@@ -2068,14 +2068,17 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         busbar_contract::test_units::UNIT_INPUT.to_string(),
         1_000u64,
     )]);
+    // THE COLD COMMIT (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by FX-B8):
+    // the usage's tail is committed by a fresh node's real money writer, and the row is read
+    // through the one reader (the shared row has no writer since the switch).
+    let mut node = crate::cold_commit::ColdNode::open(&core, 1).await;
     gov.record_usage(&app.cost, &key, "", &lane, &input, now);
-    gov.flush_budgets().await;
+    assert!(node.commit().await > 0, "the usage left in a money tail");
 
-    let stored = core
-        .ledger()
-        .get_usage(&key.id, 0)
+    let stored = busbar_kernel::governance::batch::bucket_totals(&core, &key.id, 0)
         .await
-        .expect("the row reads");
+        .expect("the row reads")
+        .plain;
     assert_eq!(
         stored.lanes.len(),
         1,
@@ -2141,7 +2144,7 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
             .expect("governance builds"),
     );
     restarted
-        .hydrate_budgets_async(&app.cost, now)
+        .hydrate_node_budgets(&app.cost, 9_001, now)
         .await
         .expect("the boot hydrates");
     assert_eq!(

@@ -182,7 +182,6 @@ fn card(lanes: &[(&str, u64)], budget_cents: Option<u64>) -> Arc<CostBasis> {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount,

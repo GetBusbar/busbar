@@ -215,30 +215,6 @@ fn budget_day_tags_roundtrip_and_unknown_days_keep_the_legacy_wire() {
 }
 
 #[test]
-fn metering_chunk_preserves_full_count_range() {
-    let n = Count::from_micros(i128::MAX);
-    let key = (
-        "key".into(),
-        0,
-        "model".into(),
-        "provider".into(),
-        1,
-        String::new(),
-        String::new(),
-    );
-    let counts = MeterCounts {
-        requests: 1,
-        usage_units: std::collections::BTreeMap::from([("widgets".to_string(), n)]),
-        ..Default::default()
-    };
-    let (first, rest) = super::metering_flush::metering_chunk(&key.into(), &counts);
-    assert_eq!(first.scale, COUNT_SCALE);
-    assert_eq!(first.usage_units["widgets"], i128::MAX);
-    assert_eq!(first.requests, 1);
-    assert!(rest.is_zero());
-}
-
-#[test]
 fn durable_usage_hydration_preserves_full_range_and_refuses_negative_totals() {
     use std::collections::BTreeMap;
     for raw in [i128::MAX, -1] {

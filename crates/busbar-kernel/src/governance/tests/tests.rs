@@ -208,9 +208,6 @@ impl LimitsGuard {
     }
 }
 
-#[path = "ordinary_flush_unknown_cases.rs"]
-mod ordinary_flush_unknown_cases;
-
 #[path = "group_limit_removed_keys_cases.rs"]
 mod group_limit_removed_keys_cases;
 
@@ -267,7 +264,6 @@ fn budget_group_cfg(cap: i64, period: &str, parent: Option<&str>) -> crate::conf
         parent: parent.map(String::from),
         enabled: true,
         limits: vec![LimitCfg {
-            selected: None,
             of: None,
             metric: LimitMetric::Budget,
             amount: u64::try_from(cap).unwrap_or(0),
@@ -321,16 +317,15 @@ fn tt(n: u64) -> std::collections::BTreeMap<String, u64> {
     m
 }
 
+/// A bucket-window's reserved-unit tokens, read through the one reader (FX-B8: the shared row has
+/// no writer since the switch; a test's spend is in its cold node's rows).
 async fn ledger_tokens(
-    store: &crate::persistence::facade::CoreStore,
+    store: &Arc<crate::persistence::facade::CoreStore>,
     bucket: &str,
     window: u64,
 ) -> u64 {
-    store
-        .ledger()
-        .get_usage(bucket, window)
+    cold_commit::stored(store, bucket, window)
         .await
-        .unwrap()
         .total_whole_tokens_for_test(|class| {
             busbar_contract::test_units::RESERVED_UNITS.contains(&class)
         })
@@ -360,6 +355,10 @@ async fn test_concurrent_govstate_admission_respects_cap() {
         .await
     }
     .unwrap();
+    let core = store.clone().core();
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): each admission's
+    // charge enters a tail when its grant drops, so the grants come back to this thread.
+    let mut node = cold_commit::ColdNode::open(&core, 1).await;
     let at = 1_700_000_000u64;
     let mut handles = Vec::new();
     for _ in 0..20 {
@@ -367,32 +366,36 @@ async fn test_concurrent_govstate_admission_respects_cap() {
         let cost = cost.clone();
         let key = key.clone();
         handles.push(tokio::spawn(async move {
-            gov.try_admit(&cost, &key, "", at).is_ok()
+            gov.try_admit(&cost, &key, "", at).ok()
         }));
     }
     let mut admitted = 0u32;
+    let mut grants = Vec::new();
     for h in handles {
-        if h.await.unwrap() {
+        if let Some(grant) = h.await.unwrap() {
             admitted += 1;
+            grants.push(grant);
         }
     }
+    drop(grants);
     assert_eq!(
         admitted, 5,
         "exactly 5 of 20 concurrent GovState admissions fit under a 5c group cap at 1c/request"
     );
 
-    gov.flush_budgets().await;
     assert_eq!(
-        store.ledger().get_usage(&key.id, 0).await.unwrap().requests,
+        node.commit().await,
+        5,
+        "one charge tail per admitted request"
+    );
+    assert_eq!(
+        cold_commit::stored(&core, &key.id, 0).await.requests,
         5,
         "exactly 5 requests ledgered on the key bucket - no overshoot"
     );
     assert_eq!(
-        store
-            .ledger()
-            .get_usage("group:team@total", 0)
+        cold_commit::stored(&core, "group:team@total", 0)
             .await
-            .unwrap()
             .requests,
         5,
         "and 5 on the group's total-window bucket (the capped one)"
@@ -580,6 +583,8 @@ async fn test_record_metering_from_ir_usage_and_flat() {
     let gov = GovState::new_with_core(store.core(), None, None)
         .await
         .unwrap();
+    // THE COLD COMMIT (FX-B8; was `flush_metering`, a no-op since the switch).
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
     let now = 1_700_000_500;
     let usage = busbar_contract::billing::TokenUsage {
         input: 11,
@@ -590,7 +595,7 @@ async fn test_record_metering_from_ir_usage_and_flat() {
     };
     gov.record_metering("vk_m", "model-z", "acme", Some(&usage), now);
     gov.record_metering("vk_m", "model-z", "acme", None, now);
-    gov.flush_metering().await;
+    assert!(node.commit().await >= 1, "the metering left in money tails");
     let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
@@ -1118,20 +1123,25 @@ async fn test_two_node_flush_is_additive_no_lost_update() {
         .await
         .unwrap();
     let cost = flat_cost(10);
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): each node's money
+    // writer commits the tails its own appliers built, as its own rows.
+    let core = store.clone().core();
+    let mut writer_a = cold_commit::ColdNode::open(&core, 1).await;
+    let mut writer_b = cold_commit::ColdNode::open(&core, 2).await;
 
     for _ in 0..3 {
         assert!(node_a.try_admit(&cost, &k, "", 1_700_000_000).is_ok());
     }
     node_a.record_usage(&cost, &k, "", "gpt-5", &tt(100), 1_700_000_000);
+    assert!(writer_a.commit().await >= 4, "node A's charges and usage");
     for _ in 0..2 {
         assert!(node_b.try_admit(&cost, &k, "", 1_700_000_000).is_ok());
     }
     node_b.record_usage(&cost, &k, "", "gpt-5", &tt(40), 1_700_000_000);
     node_b.record_usage(&cost, &k, "", "haiku", &tt(7), 1_700_000_000);
-    node_a.flush_budgets().await;
-    node_b.flush_budgets().await;
+    assert!(writer_b.commit().await >= 4, "node B's charges and usage");
 
-    let u = store.ledger().get_usage("k_fleet", 0).await.unwrap();
+    let u = cold_commit::stored(&core, "k_fleet", 0).await;
     assert_eq!(
         u.requests, 5,
         "the durable record is the FLEET SUM (3 + 2), not last-writer-wins"
@@ -1147,23 +1157,15 @@ async fn test_two_node_flush_is_additive_no_lost_update() {
         "a model only one node used still lands"
     );
 
-    node_a.flush_budgets().await;
-    node_b.flush_budgets().await;
-    let u = store.ledger().get_usage("k_fleet", 0).await.unwrap();
+    assert_eq!(writer_a.commit().await, 0, "an idle tick commits no tail");
+    assert_eq!(writer_b.commit().await, 0, "an idle tick commits no tail");
+    let u = cold_commit::stored(&core, "k_fleet", 0).await;
     assert_eq!(u.requests, 5, "an idle re-flush adds nothing");
     assert_eq!(u.tokens_for_whole_test("gpt-5").unwrap(), 140);
 
     assert!(node_a.try_admit(&cost, &k, "", 1_700_000_000).is_ok());
-    node_a.flush_budgets().await;
-    assert_eq!(
-        store
-            .ledger()
-            .get_usage("k_fleet", 0)
-            .await
-            .unwrap()
-            .requests,
-        6
-    );
+    writer_a.commit().await;
+    assert_eq!(cold_commit::stored(&core, "k_fleet", 0).await.requests, 6);
 }
 
 #[tokio::test]
@@ -1175,17 +1177,23 @@ async fn test_additive_flush_carries_refund_deltas() {
         .await
         .unwrap();
     let cost = flat_cost(10);
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch).
+    let core = store.clone().core();
+    let mut node = cold_commit::ColdNode::open(&core, 1).await;
 
     assert!(gov.try_admit(&cost, &k, "", 1_700_000_000).is_ok());
     let second = gov.try_admit(&cost, &k, "", 1_700_000_000).expect("admits");
-    gov.flush_budgets().await;
-    let u = store.ledger().get_usage("k_refund", 0).await.unwrap();
+    // The live grant's charge enters a tail as its unit's end reports it.
+    second.end_charge_in_tail();
+    node.commit().await;
+    let u = cold_commit::stored(&core, "k_refund", 0).await;
     assert_eq!(u.requests, 2);
     assert_eq!(u.billable_requests, 2);
 
     gov.refund_charge(second.charge());
-    gov.flush_budgets().await;
-    let u = store.ledger().get_usage("k_refund", 0).await.unwrap();
+    drop(second);
+    node.commit().await;
+    let u = cold_commit::stored(&core, "k_refund", 0).await;
     assert_eq!(
         u.requests, 2,
         "the ADMISSION count is never refunded (the requests-limit truth)"
@@ -1259,26 +1267,6 @@ async fn test_metering_accumulator_is_bounded_and_lossless_under_sustained_store
         "no cache-write tokens lost to the cap"
     );
 
-    let flushed = gov.flush_metering().await;
-    assert_eq!(
-        flushed, 0,
-        "the store is down, so nothing persisted this tick"
-    );
-    let (len_flush, sum_flush) = gov.pending_metering_totals();
-    assert!(
-        len_flush <= MAX_PENDING_METERING + GOV_SHARDS,
-        "the failed-flush re-queue stays bounded rather than growing unbounded: {len_flush}"
-    );
-    assert_eq!(
-        sum_flush.requests, n64,
-        "retry preserves every request across the failed flush (nothing dropped, nothing doubled)"
-    );
-    assert_eq!(
-        sum_flush.usage_units["input"].whole_for_test(),
-        n64 * 3,
-        "no billable input tokens lost across the failed flush"
-    );
-
     let rendered = crate::snapshot::snapshot().expect("the actual recorder is installed");
     let coalesced = rendered
         .iter()
@@ -1345,132 +1333,15 @@ async fn test_sharded_metering_accrual_is_exactly_once_under_concurrency() {
         "output tokens summed exactly once"
     );
 
-    let flushed = gov.flush_metering().await;
-    assert!(flushed > 0, "the flush wrote the drained cells");
-    let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
-    let store_reqs: u64 = rows.iter().map(|r| r.requests).sum();
-    assert_eq!(
-        store_reqs, total,
-        "flush drained every shard exactly once — the store total equals the sum of accruals"
+    // THE SWITCH (C3; FX-B8 deleted the no-op `flush_metering`): the pending counts are a memory
+    // mirror whose money left in tails as accrued; the release lets every shard go once.
+    assert!(
+        gov.release_tailed_metering() > 0,
+        "the release let the accrued cells go"
     );
     let (len_after, sum_after) = gov.pending_metering_totals();
-    assert_eq!(len_after, 0, "drain emptied every shard");
+    assert_eq!(len_after, 0, "the release emptied every shard");
     assert_eq!(sum_after.requests, 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_sharded_metering_no_loss_with_a_concurrent_flusher() {
-    let store = crate::real_store::core().await;
-    let gov = Arc::new(
-        GovState::new_with_core(store.clone().core(), None, None)
-            .await
-            .unwrap(),
-    );
-
-    let now = busbar_kernel::store::now();
-    let threads = 8u64;
-    let per_thread = 10_000u64;
-
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let flusher = {
-        let gov = gov.clone();
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            started.send(()).unwrap();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                gov.flush_metering().await;
-                tokio::task::yield_now().await;
-            }
-        })
-    };
-
-    ready.await.unwrap();
-    let mut handles = Vec::new();
-    for t in 0..threads {
-        let gov = gov.clone();
-        handles.push(std::thread::spawn(move || {
-            let usage = busbar_contract::billing::TokenUsage {
-                input: 1,
-                ..Default::default()
-            };
-            for i in 0..per_thread {
-                let k = format!("k{}", (t * 13 + i) % 200);
-                gov.record_metering(&k, "m", "p", Some(&usage), now);
-            }
-        }));
-    }
-    for h in handles {
-        h.join().unwrap();
-    }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    flusher.await.unwrap();
-    gov.flush_metering().await;
-
-    let total = threads * per_thread;
-    let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
-    let store_reqs: u64 = rows.iter().map(|r| r.requests).sum();
-    let (_, pending) = gov.pending_metering_totals();
-    assert_eq!(
-        store_reqs + pending.requests,
-        total,
-        "no accrual was lost or double-counted across a flush running concurrently with accrual \
-         (store {store_reqs} + pending {} == {total})",
-        pending.requests
-    );
-    assert_eq!(
-        store_reqs, total,
-        "the final drain flushed everything, so the store alone holds the full sum"
-    );
-}
-
-#[tokio::test]
-async fn test_failed_flush_retries_the_unacked_delta() {
-    let store = Arc::new(FlakyStore::new().await);
-    store.set_down(true);
-    let k = sample_key("k_flaky", "h_flaky");
-    store.inner.identity().put_key(&k).await.unwrap();
-    let gov = GovState::new_with_core(store.clone().core(), None, None)
-        .await
-        .unwrap();
-    let cost = flat_cost(10);
-
-    assert!(gov.try_admit(&cost, &k, "", 1_700_000_000).is_ok());
-    gov.flush_budgets().await;
-    assert_eq!(
-        store
-            .inner
-            .ledger()
-            .get_usage("k_flaky", 0)
-            .await
-            .unwrap()
-            .requests,
-        0
-    );
-
-    store.set_down(false);
-    gov.flush_budgets().await;
-    assert_eq!(
-        store
-            .inner
-            .ledger()
-            .get_usage("k_flaky", 0)
-            .await
-            .unwrap()
-            .requests,
-        1
-    );
-    gov.flush_budgets().await;
-    assert_eq!(
-        store
-            .inner
-            .ledger()
-            .get_usage("k_flaky", 0)
-            .await
-            .unwrap()
-            .requests,
-        1
-    );
 }
 
 #[tokio::test]
@@ -1479,6 +1350,8 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
     let gov = GovState::new_with_core(store.clone().core(), None, None)
         .await
         .unwrap();
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch).
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let k = {
         let k = sample_key("k1", "h1");
         store.identity().put_key(&k).await.unwrap();
@@ -1486,8 +1359,8 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
     };
     let cost = card_cost("gpt-5", 500_000);
     gov.record_usage(&cost, &k, "", "gpt-5", &tt(2000), 1_700_000_000);
-    gov.flush_budgets().await;
-    let ledger = store.ledger().get_usage("k1", 0).await.unwrap();
+    node.commit().await;
+    let ledger = cold_commit::stored(&store, "k1", 0).await;
     assert_eq!(ledger.tokens_for_whole_test("gpt-5").unwrap(), 2000);
     let u = gov
         .usage_for_async(&cost, "k1", 1_700_000_000)
@@ -1572,10 +1445,12 @@ async fn test_ledger_windows_are_isolated_across_days() {
     let w2 = budget_window(WINDOW_DAY, day2);
     assert_ne!(w1, w2);
 
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch).
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     gov.record_usage(&cost, &k, "", "m", &tt(500), day1);
-    gov.flush_budgets().await;
+    node.commit().await;
     gov.record_usage(&cost, &k, "", "m", &tt(500), day2);
-    gov.flush_budgets().await;
+    node.commit().await;
     assert_eq!(
         ledger_tokens(&store, "group:g@day", w1).await,
         500,
@@ -1596,6 +1471,9 @@ async fn test_record_usage_write_behind_under_runtime() {
     let gov = GovState::new_with_core(store.clone().core(), None, None)
         .await
         .unwrap();
+    // THE COLD COMMIT (FX-B8, BLOCKER 8; was `flush_budgets`, a no-op since the switch that answered
+    // 0): the node's money writer commits the usage's tail as its own rows.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let k = {
         let k = sample_key("k1", "h1");
         store.identity().put_key(&k).await.unwrap();
@@ -1604,12 +1482,12 @@ async fn test_record_usage_write_behind_under_runtime() {
     let cost = card_cost("gpt-5", 500_000);
     gov.record_usage(&cost, &k, "", "gpt-5", &tt(2000), 1_700_000_000);
     assert_eq!(
-        store.ledger().get_usage("k1", 0).await.unwrap(),
+        cold_commit::stored(&store, "k1", 0).await,
         UsageLedger::default(),
-        "write-behind: the durable ledger is untouched until a flush"
+        "write-behind: the durable ledger is untouched until the money writer commits"
     );
-    assert_eq!(gov.flush_budgets().await, 1, "one dirty cell flushed");
-    let u = store.ledger().get_usage("k1", 0).await.unwrap();
+    assert_eq!(node.commit().await, 1, "one usage tail committed");
+    let u = cold_commit::stored(&store, "k1", 0).await;
     assert_eq!(
         u.tokens_for_whole_test("gpt-5").unwrap(),
         2000,
@@ -1646,7 +1524,6 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 parent: None,
                 enabled: true,
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric: LimitMetric::Requests,
                     amount: 0,
@@ -1676,7 +1553,6 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 enabled: true,
                 limits: vec![
                     LimitCfg {
-                        selected: None,
                         of: None,
                         metric: LimitMetric::Requests,
                         amount: 4,
@@ -1687,7 +1563,6 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                         on_exhaustion: None,
                     },
                     LimitCfg {
-                        selected: None,
                         of: None,
                         metric: LimitMetric::Unit("tokens"),
                         amount: 100_000,
@@ -1737,7 +1612,6 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
 
     let seeded = |window_start: u64, requests: u64, dirty: bool| BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start,
@@ -1751,12 +1625,9 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty,
+        dirtied: 0,
+        live: Default::default(),
         last_touch: now,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     {
@@ -1816,7 +1687,6 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
 
     let seeded = |window_start: u64, last_touch: u64| BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start,
@@ -1830,12 +1700,9 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty: false,
+        dirtied: 0,
+        live: Default::default(),
         last_touch,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     {
@@ -1930,8 +1797,6 @@ async fn the_writer_tick_sweeps_a_quiet_shard() {
             cell(budget_window(WINDOW_MONTH, now), false),
         );
     }
-    let _ = gov.budget.take_flags();
-
     gov.sweep_budgets(&flat_cost(0), now);
 
     let map = gov.budget.read("quiet-shard");
@@ -1944,12 +1809,6 @@ async fn the_writer_tick_sweeps_a_quiet_shard() {
         "a cell holding unwritten counts is kept"
     );
     assert!(map.contains_key("current"), "a current window is kept");
-    drop(map);
-    assert_eq!(
-        gov.budget.take_flags(),
-        0,
-        "the sweep flags no shard for the flush"
-    );
 }
 
 #[tokio::test]
@@ -1961,25 +1820,29 @@ async fn test_admission_charge_write_behind_under_runtime() {
         .await
         .unwrap();
     let cost = group_cost(30, &[("team", 1000, "total", None)]);
+    // THE COLD COMMIT (FX-B8, BLOCKER 8; was `flush_budgets`, a no-op since the switch that answered
+    // 0): the admission's charge is ONE tail (key and group cells), committed as this node's rows.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
 
     assert!(gov.try_admit(&cost, &k, "", 1_700_000_000).is_ok());
     assert_eq!(
-        store.ledger().get_usage("k1", 0).await.unwrap().requests,
+        cold_commit::stored(&store, "k1", 0).await.requests,
         0,
-        "write-behind: durable ledger untouched until a flush"
+        "write-behind: durable ledger untouched until the money writer commits"
     );
-    assert_eq!(gov.flush_budgets().await, 2, "key + group cells flushed");
     assert_eq!(
-        store.ledger().get_usage("k1", 0).await.unwrap().requests,
+        node.commit().await,
         1,
-        "the request-count delta lands durably after the flush"
+        "one admission's charge is one tail over the key + group cells"
     );
     assert_eq!(
-        store
-            .ledger()
-            .get_usage("group:team@total", 0)
+        cold_commit::stored(&store, "k1", 0).await.requests,
+        1,
+        "the request-count delta lands durably after the commit"
+    );
+    assert_eq!(
+        cold_commit::stored(&store, "group:team@total", 0)
             .await
-            .unwrap()
             .requests,
         1,
         "the group's window bucket flushed too"
@@ -2420,6 +2283,8 @@ async fn test_chain_enforcement_rejects_naming_the_blocking_group() {
     k.group = Some("bob".to_string());
     store.identity().put_key(&k).await.unwrap();
     let at = 1_700_000_000u64;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch).
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
 
     let zero = group_cost(10, &[("broke", 0, "month", None)]);
     let mut kb = sample_key("vk_broke", "h_broke");
@@ -2461,34 +2326,23 @@ async fn test_chain_enforcement_rejects_naming_the_blocking_group() {
         } => assert_eq!(group, "bob"),
         other => panic!("expected bob's month budget to block, got {other:?}"),
     }
-    gov.flush_budgets().await;
+    node.commit().await;
     assert_eq!(
-        store
-            .ledger()
-            .get_usage("vk_bob", 0)
-            .await
-            .unwrap()
-            .requests,
+        cold_commit::stored(&store, "vk_bob", 0).await.requests,
         2,
         "key attribution bucket charged (and only for the ADMITTED requests)"
     );
     let month_window = budget_window(WINDOW_MONTH, at);
     assert_eq!(
-        store
-            .ledger()
-            .get_usage("group:bob@month", month_window)
+        cold_commit::stored(&store, "group:bob@month", month_window)
             .await
-            .unwrap()
             .requests,
         2,
         "group bucket charged in ITS OWN (month) window"
     );
     assert_eq!(
-        store
-            .ledger()
-            .get_usage("group:growth@month", month_window)
+        cold_commit::stored(&store, "group:growth@month", month_window)
             .await
-            .unwrap()
             .requests,
         2,
         "the whole ancestor chain is charged atomically"
@@ -2728,6 +2582,8 @@ async fn test_missing_group_fails_closed() {
     k.group = Some("ghost".to_string());
     store.identity().put_key(&k).await.unwrap();
     let at = 1_700_000_000u64;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch).
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
 
     assert_eq!(
         gov.try_admit(&cost, &k, "", at).unwrap_err(),
@@ -2736,7 +2592,7 @@ async fn test_missing_group_fails_closed() {
     );
 
     gov.record_usage(&cost, &k, "", "m", &tt(7), at);
-    gov.flush_budgets().await;
+    node.commit().await;
     assert_eq!(
         ledger_tokens(&store, "vk_g", 0).await,
         7,
@@ -2752,6 +2608,9 @@ async fn test_hydrate_budgets_restores_group_buckets() {
     k.group = Some("team".to_string());
     store.identity().put_key(&k).await.unwrap();
     let at = 1_700_000_000u64;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): the first process
+    // is journal node 1; the restart hydrates as fresh node 2 (`hydrate_node_budgets`).
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
 
     {
         let gov = GovState::new_with_core(store.clone().core(), None, None)
@@ -2759,13 +2618,13 @@ async fn test_hydrate_budgets_restores_group_buckets() {
             .unwrap();
 
         gov.record_usage(&card(), &k, "", "m", &tt(2_500), at);
-        gov.flush_budgets().await;
+        node.commit().await;
     }
 
     let gov2 = GovState::new_with_core(store.clone().core(), None, None)
         .await
         .unwrap();
-    gov2.hydrate_budgets_async(&card(), at)
+    gov2.hydrate_node_budgets(&card(), 2, at)
         .await
         .expect("hydrate");
     match gov2.try_admit(&card(), &k, "", at).unwrap_err() {
@@ -2804,12 +2663,13 @@ async fn test_hydrate_budgets_propagates_store_error() {
         .await
         .unwrap();
     store.usage_read_down.store(true, Ordering::SeqCst);
-    let err = gov
-        .hydrate_budgets_async(&crate::cost::CostBasis::flat(1), 0)
+    // ColdReads has no Debug, so `expect_err` cannot print the Ok arm: match it instead.
+    let Err(err) = gov
+        .hydrate_node_budgets(&crate::cost::CostBasis::flat(1), 1, 0)
         .await
-        .expect_err(
-            "a store get_usage error must PROPAGATE (fail boot), not reset budgets to zero",
-        );
+    else {
+        panic!("a store get_usage error must PROPAGATE (fail boot), not reset budgets to zero");
+    };
     assert!(
         err.to_string().contains("Unavailable"),
         "the store error must surface verbatim; got: {err}"
@@ -2825,12 +2685,15 @@ async fn hydrate_budgets_never_writes_a_read_only_store_boots_like_a_writable_on
     let writable = mem.clone();
     writable.identity().put_key(&k).await.unwrap();
     let at = 1_700_000_000u64;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): journal node 1
+    // commits on the writable store; the read-only boot hydrates as fresh node 2.
+    let mut node = cold_commit::ColdNode::open(&writable.core(), 1).await;
     {
         let gov = GovState::new_with_core(writable.core(), None, None)
             .await
             .unwrap();
         gov.record_usage(&card(), &k, "", "m", &tt(2_500), at);
-        gov.flush_budgets().await;
+        node.commit().await;
     }
 
     mem.readonly.store(true, Ordering::SeqCst);
@@ -2838,9 +2701,9 @@ async fn hydrate_budgets_never_writes_a_read_only_store_boots_like_a_writable_on
     let gov2 = GovState::new_with_core(ro.core(), None, None)
         .await
         .unwrap();
-    gov2.hydrate_budgets_async(&card(), at)
+    gov2.hydrate_node_budgets(&card(), 2, at)
         .await
-        .expect("hydrate_budgets must succeed against a read-only store: it never writes");
+        .expect("hydrate_node_budgets must succeed against a read-only store: it never writes");
     match gov2.try_admit(&card(), &k, "", at).unwrap_err() {
         LimitBlocked::Limit {
             group,
@@ -2877,7 +2740,7 @@ async fn test_hydrate_budgets_trusts_billable_requests_even_when_it_looks_like_a
     let gov = GovState::new_with_core(store.core(), None, None)
         .await
         .unwrap();
-    gov.hydrate_budgets_async(&flat_cost(1), 0)
+    gov.hydrate_node_budgets(&flat_cost(1), 1, 0)
         .await
         .expect("hydrate");
     {
@@ -2913,7 +2776,7 @@ async fn test_hydrate_budgets_trusts_billable_requests_even_when_it_looks_like_a
     let gov2 = GovState::new_with_core(store2.core(), None, None)
         .await
         .unwrap();
-    gov2.hydrate_budgets_async(&flat_cost(1), 0)
+    gov2.hydrate_node_budgets(&flat_cost(1), 1, 0)
         .await
         .expect("hydrate");
     let cell2_billable = gov2
@@ -3524,7 +3387,6 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
 
     let all_time = |requests: u64, dirty: bool, last_touch: u64| BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -3538,12 +3400,9 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty,
+        dirtied: 0,
+        live: Default::default(),
         last_touch,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     {
@@ -3622,7 +3481,9 @@ async fn test_hydrated_cells_survive_the_first_sweep() {
         .await
         .unwrap();
     let now = 1_700_000_040u64;
-    gov.hydrate_budgets_async(&flat_cost(1), now).await.unwrap();
+    gov.hydrate_node_budgets(&flat_cost(1), 1, now)
+        .await
+        .unwrap();
     assert_eq!(
         gov.budget
             .read("restored")
@@ -3648,84 +3509,6 @@ async fn test_hydrated_cells_survive_the_first_sweep() {
 
 mod metering_fanout {
     use super::*;
-    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-    async fn metering_write_fanout_is_bounded_at_one() {
-        let store = std::sync::Arc::new(FlakyStore::new().await);
-        let gov = std::sync::Arc::new(
-            GovState::new_with_core(store.clone().core(), None, None)
-                .await
-                .unwrap(),
-        );
-        let now = 1_700_100_000u64;
-        let n = 8usize;
-        let mut handles = Vec::new();
-        for i in 0..n {
-            let gov = gov.clone();
-            handles.push(tokio::spawn(async move {
-                let usage = busbar_contract::billing::TokenUsage {
-                    input: 1,
-                    output: 1,
-                    ..Default::default()
-                };
-                gov.record_metering(&format!("vk_{i}"), "m", "p", Some(&usage), now);
-            }));
-        }
-        for h in handles {
-            h.await.unwrap();
-        }
-        let flushed = gov.flush_metering().await;
-        assert_eq!(
-            flushed, n,
-            "every distinct key's delta was written on the one flush"
-        );
-        assert!(
-            store.meter_high_water.load(Ordering::SeqCst) <= 1,
-            "add_metering must never see more than one call in flight (observed {})",
-            store.meter_high_water.load(Ordering::SeqCst)
-        );
-        assert_eq!(
-            store.meter_calls.load(Ordering::SeqCst),
-            n,
-            "one add_metering call per distinct key, all eventually accounted"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_store_error_requeues_without_double_counting() {
-        let store = std::sync::Arc::new(FlakyStore::new().await);
-        store.meter_fail_n.store(1, Ordering::SeqCst);
-        let gov = GovState::new_with_core(store.clone().core(), None, None)
-            .await
-            .unwrap();
-        let now = 1_700_200_000u64;
-        let usage = busbar_contract::billing::TokenUsage {
-            input: 10,
-            output: 5,
-            ..Default::default()
-        };
-        gov.record_metering("vk_err", "m", "p", Some(&usage), now);
-
-        let n1 = gov.flush_metering().await;
-        assert_eq!(n1, 0, "the failed flush wrote nothing");
-        let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
-        assert!(rows.is_empty(), "a failed flush must not partially land");
-
-        let n2 = gov.flush_metering().await;
-        assert_eq!(n2, 1, "the requeued entry flushes on the next tick");
-        let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (metered_whole_for_test(&rows[0], "input"), rows[0].requests),
-            (10, 1),
-            "the full delta landed exactly once, not zero and not twice"
-        );
-
-        let n3 = gov.flush_metering().await;
-        assert_eq!(
-            n3, 0,
-            "a third flush writes nothing — the entry is gone, not duplicated"
-        );
-    }
 
     #[tokio::test]
     async fn flush_metering_skips_a_genuinely_all_zero_entry() {
@@ -3746,8 +3529,8 @@ mod metering_fanout {
 
         gov.pending_metering.accrue(key, MeterCounts::default());
 
-        let flushed = gov.flush_metering().await;
-        assert_eq!(flushed, 0, "an all-zero entry must not count as flushed");
+        // FX-B8: no metering flush exists (C3); an accrual straight into the pending map builds no
+        // tail, so the one reader holds no row of it.
         let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
         assert!(
             rows.is_empty(),
@@ -3757,24 +3540,21 @@ mod metering_fanout {
 
     #[tokio::test]
     async fn a_failed_flush_keeps_each_pinned_groups_units_through_retry() {
-        let store = Arc::new(FlakyStore::new().await);
-        store.meter_fail_n.store(1, Ordering::SeqCst);
+        let store = crate::real_store::core().await;
         let gov = GovState::new_with_core(store.core(), None, None)
             .await
             .unwrap();
+        // THE COLD COMMIT (FX-B8; was `flush_metering`, a no-op since the switch): each served
+        // unit's metering, under the group pinned when it was served, rides its own tail.
+        let mut node = cold_commit::ColdNode::open(&store, 1).await;
         let cost = plane_fee_cost(1_000);
         let mut key = sample_key("same-key", "h");
         let units = [("search_units".to_owned(), 3)].into();
         key.group = Some("first".into());
         gov.record_usage_served(&cost, &key, "", "m", Some("p"), &units, AT);
-        assert_eq!(
-            gov.flush_metering().await,
-            0,
-            "first write fails without committing"
-        );
         key.group = Some("second".into());
         gov.record_usage_served(&cost, &key, "", "m", Some("p"), &units, AT);
-        assert_eq!(gov.flush_metering().await, 2);
+        assert_eq!(node.commit().await, 2, "one tail per served unit");
         let counts: std::collections::BTreeMap<_, _> = gov
             .metering_for_async(metering_bucket(AT))
             .await
@@ -3790,11 +3570,7 @@ mod metering_fanout {
             })
             .collect();
         assert_eq!(counts, [("first".into(), 3), ("second".into(), 3)].into());
-        assert_eq!(
-            gov.flush_metering().await,
-            0,
-            "retry commits each count once"
-        );
+        assert_eq!(node.commit().await, 0, "each count commits once");
     }
 }
 
@@ -4523,8 +4299,14 @@ fn scans_fail_after_the_tombstone(faults: &NativeIdentityFaults, gov: &Arc<GovSt
     let gov = Arc::downgrade(gov);
     let id = id.to_owned();
     *faults.scans_fail_after_commit_when.lock().unwrap() = Some(Box::new(move || {
-        gov.upgrade()
-            .is_some_and(|gov| gov.budget_bucket_deleting(&id))
+        // `budget_bucket_deleting` went with the flights (D3); its set is read directly. Nothing
+        // inserts into it since UNWIRE (the deletion hold lost its caller), so this never holds.
+        gov.upgrade().is_some_and(|gov| {
+            gov.deleting_budget_buckets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&id)
+        })
     }));
     faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
 }
@@ -4712,7 +4494,6 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
 
     let idle = || BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4726,12 +4507,9 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty: false,
+        dirtied: 0,
+        live: Default::default(),
         last_touch: now - max_window - 1,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
     {
         let mut map = gov.budget.write("survivor3");
@@ -4781,7 +4559,6 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
     let now = 1_700_000_040u64;
     let cell = BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4795,12 +4572,9 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty: false,
+        dirtied: 0,
+        live: Default::default(),
         last_touch: now,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     for id in [
@@ -4854,7 +4628,6 @@ async fn test_reclaim_group_cells_drops_the_per_group_concurrent_gauge() {
     let concurrent_group = || crate::config::GroupCfg {
         enabled: true,
         limits: vec![LimitCfg {
-            selected: None,
             of: None,
             metric: LimitMetric::Concurrent,
             amount: 4,
@@ -4942,7 +4715,6 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
 
     let idle = || BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4956,12 +4728,9 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty: false,
+        dirtied: 0,
+        live: Default::default(),
         last_touch: now - max_window - 1,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
     {
         let mut map = gov.budget.write("survivor-delim");
@@ -4997,7 +4766,6 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
     let now = 1_700_000_040u64;
     let cell = BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -5011,12 +4779,9 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
         rolled: Vec::new(),
         rolled_eras: Vec::new(),
         dirty: false,
+        dirtied: 0,
+        live: Default::default(),
         last_touch: now,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
     for (id, owner) in [
         ("group:user:alice@total", "user:alice"),
@@ -5362,80 +5127,6 @@ async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
             "poolA".to_string()
         )]),
         "the changed pools must be persisted on the surviving binding"
-    );
-}
-
-#[tokio::test]
-async fn flush_metering_failure_warns_once_per_tick_not_per_key() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-    #[derive(Clone, Default)]
-    struct MeteringWarnings(Arc<std::sync::Mutex<Vec<String>>>);
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for MeteringWarnings {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if *event.metadata().level() != tracing::Level::WARN {
-                return;
-            }
-            struct Fields(String);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    use std::fmt::Write as _;
-                    write!(&mut self.0, "{}={value:?} ", field.name()).unwrap();
-                }
-            }
-            let mut fields = Fields(String::new());
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
-        }
-    }
-
-    let store = Arc::new(FlakyStore::new().await);
-    store.meter_down.store(true, Ordering::SeqCst);
-    let gov = GovState::new_with_core(store.core(), None, None)
-        .await
-        .unwrap();
-    let now = 1_700_000_500;
-
-    for k in ["vk_a", "vk_b", "vk_c", "vk_d", "vk_e"] {
-        gov.record_metering(k, "model-x", "prov", None, now);
-    }
-
-    let cap = MeteringWarnings::default();
-    let subscriber = tracing_subscriber::registry().with(cap.clone());
-    let flushed = {
-        use tracing::instrument::WithSubscriber;
-        gov.flush_metering().with_subscriber(subscriber).await
-    };
-
-    let messages = cap.0.lock().unwrap().clone();
-    assert_eq!(flushed, 0, "every key failed to persist");
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| message.contains("metering flush:"))
-            .count(),
-        1,
-        "exactly ONE aggregate warn per tick, not one per failed key: {:?}",
-        messages
-    );
-
-    assert!(
-        messages.iter().any(|message| message.contains("failed=5")),
-        "the aggregate warn reports the failed-key count: {:?}",
-        messages
-    );
-
-    assert_eq!(
-        gov.flush_metering().await,
-        0,
-        "the deltas are retained and retried, still failing while the store is down"
     );
 }
 
@@ -5923,6 +5614,9 @@ async fn spend(gov: &GovState, cost: &crate::cost::CostBasis) -> i64 {
 async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the_pools_plane() {
     use busbar_kernel_ledger::cost::{plane_fee_lane, PER_REQUEST};
     let (store, gov, k) = team_gov().await;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): node 1 commits, the
+    // restart hydrates as fresh node 2.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let cost = plane_fee_cost(1_000);
     for _ in 0..2 {
         assert!(gov.try_admit(&cost, &k, "", AT).is_ok(), "a pools request");
@@ -5954,8 +5648,8 @@ async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the
         "a fee unit is not a token"
     );
 
-    gov.flush_budgets().await;
-    let ledger = store.ledger().get_usage("k1", 0).await.unwrap();
+    node.commit().await;
+    let ledger = cold_commit::stored(&store, "k1", 0).await;
     assert_eq!(
         ledger.billable_requests, 2,
         "the flat fee base is the pools plane's"
@@ -5973,7 +5667,7 @@ async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the
     let restarted = GovState::new_with_core(store.core(), None, None)
         .await
         .unwrap();
-    restarted.hydrate_budgets_async(&cost, AT).await.unwrap();
+    restarted.hydrate_node_budgets(&cost, 2, AT).await.unwrap();
     assert_eq!(spend(&restarted, &cost).await, 19);
     assert_eq!(
         restarted
@@ -6007,6 +5701,8 @@ async fn a_planes_session_fee_charges_one_per_session() {
 #[tokio::test]
 async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
     let (store, gov, k) = team_gov().await;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch).
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let cost = plane_fee_cost(1_000);
     let tp = plane_pool("tp", "srv_read");
     let mut charged = Vec::new();
@@ -6022,8 +5718,13 @@ async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
         13,
         "one `tp` fee back, the pools fees kept"
     );
-    gov.flush_budgets().await;
-    let ledger = store.ledger().get_usage("k1", 0).await.unwrap();
+    // The live grants' charges enter their tails as their units' ends report them.
+    for (pools, tp) in &charged {
+        pools.end_charge_in_tail();
+        tp.end_charge_in_tail();
+    }
+    node.commit().await;
+    let ledger = cold_commit::stored(&store, "k1", 0).await;
     assert_eq!(
         ledger.billable_requests, 2,
         "the flat fee base is untouched"
@@ -6083,6 +5784,9 @@ async fn the_fee_refund_primitive_returns_one_session_fee_unit() {
 async fn the_metering_row_carries_every_class_the_budget_book_holds() {
     use busbar_kernel_ledger::cost::{plane_fee_lane, PER_SESSION};
     let (store, gov, k) = team_gov().await;
+    // THE COLD COMMIT (FX-B8; was `flush_metering`, a no-op since the switch): the tails commit
+    // as node 1's rows and the one reader (`metering_for_async`) reads them.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let cost = plane_fee_cost(1_000);
     let map = |pairs: &[(&str, u64)]| -> std::collections::BTreeMap<String, u64> {
         pairs.iter().map(|(c, n)| (c.to_string(), *n)).collect()
@@ -6113,12 +5817,8 @@ async fn the_metering_row_carries_every_class_the_budget_book_holds() {
         &map(&[("input", 7), ("search_units", 4)]),
         AT,
     );
-    gov.flush_metering().await;
-    let rows = store
-        .ledger()
-        .list_metering(metering_bucket(AT))
-        .await
-        .unwrap();
+    node.commit().await;
+    let rows = gov.metering_for_async(metering_bucket(AT)).await.unwrap();
     let row = |model: &str, provider: &str| {
         rows.iter()
             .find(|r| r.key_id == k.id && r.lane == model && r.provider == provider)
@@ -6154,6 +5854,9 @@ async fn the_metering_row_carries_every_class_the_budget_book_holds() {
 #[tokio::test]
 async fn a_served_units_open_class_lands_on_its_providers_row() {
     let (store, gov, k) = team_gov().await;
+    // THE COLD COMMIT (FX-B8; was `flush_metering`, a no-op since the switch): the tails commit
+    // as node 1's rows and the one reader (`metering_for_async`) reads them.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let cost = plane_fee_cost(1_000);
     let units: std::collections::BTreeMap<String, u64> = [
         ("input".to_string(), 18),
@@ -6164,12 +5867,8 @@ async fn a_served_units_open_class_lands_on_its_providers_row() {
     .collect();
     gov.record_usage_served(&cost, &k, "", "m", Some("p"), &units, AT);
     gov.record_lane_metering_for_key(&k, "m", Some("p"), &units, AT);
-    gov.flush_metering().await;
-    let rows = store
-        .ledger()
-        .list_metering(metering_bucket(AT))
-        .await
-        .unwrap();
+    node.commit().await;
+    let rows = gov.metering_for_async(metering_bucket(AT)).await.unwrap();
     let mine: Vec<_> = rows.iter().filter(|r| r.key_id == k.id).collect();
     assert_eq!(
         mine.iter()
@@ -6572,16 +6271,18 @@ async fn a_usage_window_past_the_horizon_is_purged_from_the_durable_store() {
 #[tokio::test]
 async fn metering_open_units_keep_the_pinned_keys_historical_group() {
     let (store, gov, mut key) = team_gov().await;
+    // THE COLD COMMIT (FX-B8; was `flush_metering`, a no-op since the switch): the tails commit
+    // as node 1's rows and the one reader (`metering_for_async`) reads them.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let cost = plane_fee_cost(1_000);
     let units = [("search_units".to_owned(), 3)].into();
     for group in [Some("team"), Some("later"), None, Some("team")] {
         key.group = group.map(str::to_owned);
         gov.record_usage_served(&cost, &key, "", "m", Some("p"), &units, AT);
     }
-    gov.flush_metering().await;
-    let counts: std::collections::BTreeMap<_, _> = store
-        .ledger()
-        .list_metering(metering_bucket(AT))
+    node.commit().await;
+    let counts: std::collections::BTreeMap<_, _> = gov
+        .metering_for_async(metering_bucket(AT))
         .await
         .unwrap()
         .into_iter()
@@ -6705,8 +6406,8 @@ fn exhausted_unit(
     era: RawRateEra,
     arrived: u64,
     id: u8,
-) -> super::unit_checkpoint::UnitCheckpoint {
-    super::unit_checkpoint::UnitCheckpoint {
+) -> super::selected::UnitCheckpoint {
+    super::selected::UnitCheckpoint {
         id: [id; 16],
         revision: 0,
         unit: u64::from(id),
@@ -6719,18 +6420,16 @@ fn exhausted_unit(
         era_entry: era.entry_id.map(|entry| entry.0),
         budget_by_arrival_day: true,
         units: std::collections::BTreeMap::new(),
-        targets: vec![super::unit_checkpoint::UnitTarget {
+        targets: vec![super::selected::UnitTarget {
             bucket: key.id.clone(),
             window: 0,
             group: None,
         }],
         metered: true,
         ended: false,
-        terminal: None,
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 
@@ -6745,8 +6444,17 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
     let cost = card_cost(A04C_CARD_LANE, 500_000);
     let at = 1_700_000_000u64;
     let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
-    gov.apply_unit_checkpoint_live(&exhausted_unit(&key, grant.charge().raw_era(), at, 1))
-        .expect("an exhausted unit's checkpoint applies");
+    let unit = exhausted_unit(&key, grant.charge().raw_era(), at, 1);
+    gov.accrue_count_targets_then(
+        &unit.targets,
+        &unit.lane,
+        unit.budget_era(),
+        &unit.units,
+        unit.arrived,
+        || Ok(()),
+        || {},
+    )
+    .expect("an exhausted unit's terminal counts apply");
 
     let usage = gov
         .viewed_bucket_usage_async(&cost, &key.id, crate::governance::WINDOW_TOTAL, true, at)
@@ -6779,123 +6487,78 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
     ));
 }
 
+/// An exhausted unit's terminal touches its admitted cell and adds no lane row. Its custody
+/// assertions went with the unit checkpoint book (DEL6 D2); BASE's "durable unit custody owns the
+/// exhausted unit" is ported to the cold path (FX-B8, BLOCKER 9): the admission's charge and the
+/// terminal's touch leave in money tails, the node's money writer commits them, and a restarted
+/// process (a fresh journal node through the production `hydrate_node_budgets`) reads the same
+/// one admission at the fee and no lane row. BASE's second case (an open correction branch) is
+/// retired with `CorrectionBranch` (FX-B8, BLOCKER 1: never set in production).
 #[tokio::test]
-async fn exhausted_terminal_checkpoint_records_custody() {
-    for (id, correction_open) in [(1u8, false), (2u8, true)] {
-        let store = crate::real_store::core().await;
-        let gov = GovState::new_with_core(store.clone().core(), None, None)
-            .await
-            .unwrap();
-        gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
-            .await
-            .unwrap();
-        let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
-        fixture
-            .audit
-            .refuse_sign
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let sink = fixture.sink;
-        gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
-        let key = sample_key(&format!("vk_a04c_terminal_{id}"), "a04c-terminal");
-        store.identity().put_key(&key).await.unwrap();
-        let cost = card_cost(A04C_CARD_LANE, 500_000);
-        let at = 1_700_000_000u64;
-        let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
-        if correction_open {
-            let mut cells = gov.budget.write(&key.id);
-            let cell = cells.get_mut(key.id.as_str()).expect("the admitted cell");
-            let mut accepted = cell.clone();
-            accepted.correction = None;
-            cell.correction = Some(Box::new(CorrectionBranch {
-                op_id: crate::door::op_id(),
-                window: 0,
-                accepted,
-            }));
-        }
-        let snapshot = exhausted_unit(&key, grant.charge().raw_era(), at + 1, id);
-        assert!(
-            gov.finish_unit_checkpoint(snapshot.clone()),
-            "durable unit custody owns the exhausted unit"
-        );
-
-        let cell = gov
-            .budget
-            .read(&key.id)
-            .get(key.id.as_str())
-            .cloned()
-            .expect("the admitted cell");
-        assert_eq!(cell.requests, 1);
-        assert_eq!(cell.last_touch, snapshot.arrived);
-        assert!(cell.lanes.iter().all(|m| !m.lane.is_empty()));
-        if correction_open {
-            let branch = cell.correction.as_ref().expect("correction stays open");
-            assert!(branch.accepted.lanes.iter().all(|m| !m.lane.is_empty()));
-        }
-        assert!(gov.unit_checkpoint_pending(&snapshot.id));
-        assert!(
-            !gov.unresolved_unit_target(&key.id, 0),
-            "terminal hot accounting succeeded, so custody is not marked recovered"
-        );
-        assert!(gov.flush_unit_checkpoints().await.is_err());
-        assert!(gov.unit_checkpoint_pending(&snapshot.id));
-        assert!(fixture
-            .audit
-            .attempted
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|held| held.id == snapshot.id && held.ended));
-    }
-}
-
-/// WHO: the money driver in drain mode, told to stop while a unit pass is running.
-/// DOES: (SHUTDOWN-HANG 8.7) the halt is read before each batch of 128: the batch in flight runs
-/// to its end (no dropped write), no new batch starts, and the units not reached stay in custody.
-/// WHY: the final budget and metering flushes must not starve behind a unit backlog, and a write
-/// already started must never be cut.
-#[tokio::test]
-async fn flusher_observes_halt_between_batches() {
+async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store.clone().core(), None, None)
         .await
         .unwrap();
-    gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
-        .await
-        .unwrap();
-    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
-    let sink = fixture.sink;
-    gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
-    let key = sample_key("vk_sh_batches", "sh-batches");
-    for id in 1..=200u8 {
-        gov.stage_unit_checkpoint(exhausted_unit(
-            &key,
-            RawRateEra::legacy(0),
-            1_700_000_000,
-            id,
-        ));
-    }
-    let persisted = || {
-        fixture
-            .audit
-            .signed
-            .load(std::sync::atomic::Ordering::SeqCst)
-    };
-    gov.flush_unit_checkpoints_until(&|| persisted() > 0)
-        .await
-        .unwrap();
-    assert_eq!(
-        persisted(),
-        128,
-        "exactly the batch in flight completes, and no batch starts after the halt"
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
+    let key = sample_key("vk_a04c_terminal_1", "a04c-terminal");
+    store.identity().put_key(&key).await.unwrap();
+    let cost = card_cost(A04C_CARD_LANE, 500_000);
+    let at = 1_700_000_000u64;
+    let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
+    let snapshot = exhausted_unit(&key, grant.charge().raw_era(), at + 1, 1);
+    gov.accrue_count_targets_then(
+        &snapshot.targets,
+        &snapshot.lane,
+        snapshot.budget_era(),
+        &snapshot.units,
+        snapshot.arrived,
+        || Ok(()),
+        || {},
+    )
+    .expect("the exhausted unit's terminal applies");
+
+    let cell = gov
+        .budget
+        .read(&key.id)
+        .get(key.id.as_str())
+        .cloned()
+        .expect("the admitted cell");
+    assert_eq!(cell.requests, 1);
+    assert_eq!(cell.last_touch, snapshot.arrived);
+    assert!(cell.lanes.iter().all(|m| !m.lane.is_empty()));
+
+    // THE DURABLE MONEY: the admission ends (its charge's one tail) and the node commits.
+    drop(grant);
+    assert!(
+        node.commit().await >= 1,
+        "the exhausted unit's money left in a tail"
     );
-    assert!((1..=200u8).all(|id| gov.unit_checkpoint_pending(&[id; 16])));
-    assert_eq!(sink.replay().await.unwrap().len(), 128);
-    gov.flush_unit_checkpoints().await.unwrap();
-    assert_eq!(sink.replay().await.unwrap().len(), 200);
+    let stored = cold_commit::stored(&store, &key.id, 0).await;
     assert_eq!(
-        persisted(),
-        200,
-        "the units not reached are persisted next pass"
+        (stored.requests, stored.billable_requests),
+        (1, 1),
+        "the durable row holds the one admission at the fee"
+    );
+    assert!(
+        stored.lanes.iter().all(|m| !m.lane.is_empty()),
+        "no lane row is stored for a unit no lane served: {stored:?}"
+    );
+    let restarted = GovState::new_with_core(store.clone().core(), None, None)
+        .await
+        .unwrap();
+    restarted
+        .hydrate_node_budgets(&cost, 2, at)
+        .await
+        .expect("the restart hydrates as a fresh node");
+    let usage = restarted
+        .viewed_bucket_usage_async(&cost, &key.id, crate::governance::WINDOW_TOTAL, true, at)
+        .await
+        .expect("the restarted node reads the key's money");
+    assert_eq!(
+        (usage.requests, usage.spend_cents),
+        (1, 0),
+        "after a restart the exhausted unit is still one admission at the fee, no lane traffic"
     );
 }
 

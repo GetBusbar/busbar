@@ -3,10 +3,10 @@
 
 //! CUSTODY-NEVER-RETURNS (PT1 triage, FINDING SUSTAINED-LOAD-a6bf788039): under sustained load the
 //! gateway answered 503 "usage custody is at capacity" with only 2 requests in flight. One count
-//! decides that answer: the terminal backlog of governed admission (`AdmissionGate::terminal`, the
-//! `ended` entries of the unit checkpoint book). `AdmissionGate::enter` refuses once the backlog
-//! reaches `MAX_PENDING_CHECKPOINTS` (20,000). If each ordinary request (served 200, delivered
-//! whole) left one entry behind, the cap would be reached after 20,000 requests at any settle rate.
+//! decided that answer: the terminal backlog of governed admission
+//! (`AdmissionGate::terminal`), which `AdmissionGate::enter` refused at a cap of 20,000 until
+//! DEL6 D2 deleted the cap with the unit checkpoint book. The backlog is still counted: if each ordinary request (served 200, delivered
+//! whole) left one entry behind, custody would never return.
 //!
 //! This test checks the ordinary path on the real native listener fixture: the application Store,
 //! its money book, the linked llm plane, and the production budget flusher and node pulse running
@@ -21,7 +21,7 @@
 
 use std::time::Duration;
 
-use busbar_kernel::governance::drain::{AdmissionGate, MAX_PENDING_CHECKPOINTS};
+use busbar_kernel::governance::drain::AdmissionGate;
 
 use crate::native_listener_fixture::{
     plane_deployment, with_native_fixture, NativeFixture, ScriptedUpstream, CHAT_ANSWER, POOL,
@@ -115,9 +115,8 @@ async fn call(client: &reqwest::Client, addr: std::net::SocketAddr) -> (u16, Str
 fn served(what: &str, (status, body): &(u16, String), gate: &AdmissionGate) {
     assert!(
         !body.contains("custody is at capacity"),
-        "{what}: answered {status} usage custody at capacity, backlog {} of {}: {body}",
-        gate.terminal(),
-        gate.cap()
+        "{what}: answered {status} usage custody at capacity, backlog {}: {body}",
+        gate.terminal()
     );
     assert_eq!(*status, 200, "{what} is served: {body}");
 }
@@ -135,11 +134,6 @@ async fn ordinary_requests_give_their_usage_custody_back_and_never_reach_the_cap
             .clone()
             .expect("the App governs its money on the application Store");
         let gate = std::sync::Arc::clone(governance.admissions());
-        assert_eq!(
-            gate.cap(),
-            MAX_PENDING_CHECKPOINTS,
-            "the production terminal-backlog cap"
-        );
         assert_eq!(held(&fixture, &gate), NOTHING, "a fresh gateway holds nothing");
 
         // One at a time. The unit is installed on the node before its answer, so `installed == 0`

@@ -17,14 +17,16 @@ use crate::persistence::{
     fences::scan_guard,
     keys, partition,
 };
+#[cfg(test)]
+use busbar_contract::records::dedupe::Dedupe;
 use busbar_contract::{
     persistence::{
         Address, Candidate, Decision, ExpectedValue, Failure, Mutation, NamespaceId, Predicate,
         PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
     },
     records::{
-        correction, dedupe::Dedupe, MeteringDelta, MeteringRow, OpId, RecordStoreError,
-        RecordStoreResult, UsageDelta, UsageLedger,
+        correction, MeteringDelta, MeteringRow, OpId, RecordStoreError, RecordStoreResult,
+        UsageDelta, UsageLedger,
     },
     Secret,
 };
@@ -165,6 +167,70 @@ fn receipt_address(op: OpId) -> Result<Address> {
         &[&LOGICAL_RECEIPTS.0, &op.0],
     )
 }
+// M10 step C2 (`off_path::governance::correction_rows`): the shared rows' formats, for the one
+// three-source reader and the correction rows' candidate. Additive; the usage row helpers serve the reader (dark), the rest is test-only until the SWITCH.
+
+/// The shared usage row's address (the frozen base after the switch).
+pub(crate) fn usage_row_address(bucket: &str, window: u64) -> RecordStoreResult<Address> {
+    usage_address(bucket, window).map_err(Into::into)
+}
+/// A shared usage row decoded as `Ledger::get_usage` reads it (scale 6).
+pub(crate) fn decode_usage_row(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<UsageLedger> {
+    let read = || -> Result<UsageLedger> {
+        let mut row: UsageLedger = decode(bytes)?;
+        UsageLedger::normalize_scale6(&mut row)?;
+        Ok(row)
+    };
+    read().map_err(Into::into)
+}
+/// The shared metering rows' partition of one UTC day (the metering reader pins its generation).
+pub(crate) fn metering_partition(day: u64) -> NamespaceId {
+    time_namespace(METERING, day)
+}
+/// Test-only: the Put of a shared usage row at its address, in the bytes `put_usage` stores
+/// (a mover's candidate writes the base and the node rows together).
+#[cfg(test)]
+pub(crate) fn usage_row_put(
+    bucket: &str,
+    window: u64,
+    row: &UsageLedger,
+) -> RecordStoreResult<Mutation> {
+    let put = || -> Result<Mutation> {
+        Ok(Mutation::Put {
+            address: usage_address(bucket, window)?,
+            value: Secret::new(encode(row)?),
+        })
+    };
+    put().map_err(Into::into)
+}
+/// Test-only: the Put of a shared metering row of UTC day `day` at its address.
+#[cfg(test)]
+pub(crate) fn metering_row_put(day: u64, row: &MeteringRow) -> RecordStoreResult<Mutation> {
+    let put = || -> Result<Mutation> {
+        Ok(Mutation::Put {
+            address: meter_address(day, row)?,
+            value: Secret::new(encode(row)?),
+        })
+    };
+    put().map_err(Into::into)
+}
+/// The logical receipt's address of `op` (`busbar.logical1`).
+pub(crate) fn receipt_row_address(op: OpId) -> RecordStoreResult<Address> {
+    receipt_address(op).map_err(Into::into)
+}
+/// A logical receipt's stored bytes.
+pub(crate) fn receipt_row(digest: [u8; 32], result: u8) -> RecordStoreResult<Secret<Vec<u8>>> {
+    Ok(Secret::new(encode(&Receipt { digest, result })?))
+}
+/// The intent digest a stored logical receipt holds.
+pub(crate) fn receipt_digest(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<[u8; 32]> {
+    let found: Receipt = decode(bytes)?;
+    if found.result > 1 {
+        return Err(corrupt().into());
+    }
+    Ok(found.digest)
+}
+
 fn index_address(family: NamespaceId, time: u64) -> Result<Address> {
     address(family, b'P', &[&time.to_be_bytes()])
 }
@@ -508,6 +574,8 @@ enum Change<'a> {
     Put(&'a str, u64, &'a UsageLedger),
     Usage(&'a [(&'a str, u64, UsageDelta)]),
     Meter(&'a [MeteringDelta]),
+    // Only `apply_usage_correction` (test-only since the switch) builds one.
+    #[cfg(test)]
     Correction(&'a correction::Request),
 }
 impl Change<'_> {
@@ -516,6 +584,7 @@ impl Change<'_> {
             Self::Put(..) => 1,
             Self::Usage(cells) => cells.len(),
             Self::Meter(deltas) => deltas.len(),
+            #[cfg(test)]
             Self::Correction(request) => request.usage.len().checked_add(1).ok_or_else(corrupt)?,
         };
         let mut addresses = Vec::new();
@@ -539,6 +608,7 @@ impl Change<'_> {
                     addresses.push(index_address(METERING, delta.bucket)?);
                 }
             }
+            #[cfg(test)]
             Self::Correction(request) => {
                 addresses.push(super::identity::key_address(&request.key_id)?);
                 for change in &request.usage {
@@ -556,6 +626,7 @@ impl Change<'_> {
 impl Ledger<'_> {
     /// Read-only canonical decision proof. Absence is only an observation; the
     /// recovery owner must independently fence the original writer first.
+    #[cfg(test)]
     pub(crate) async fn recovery_receipt(
         &self,
         op: OpId,
@@ -606,62 +677,6 @@ impl Ledger<'_> {
                 expected: value.map_or(ExpectedValue::Absent, ExpectedValue::Exact),
             },
         ))
-    }
-    /// RESOLVE-EVIDENCE: each named ledger cell's address and whether it holds a row, usage cells
-    /// first, then metering cells, in order. A raw operation writes every cell it names in one CAS, and a row
-    /// is deleted only by the dated-usage horizon prune, so an absent cell that prune cannot have
-    /// reached proves the operation never applied. A present cell proves nothing either way:
-    /// cells are aggregates every writer adds to, with no per-operation mark.
-    pub(crate) async fn recovery_cells_present(
-        &self,
-        usage: &[(&str, u64)],
-        metering: &[MeteringDelta],
-    ) -> RecordStoreResult<Vec<(Address, bool)>> {
-        let addresses = || -> Result<Vec<Address>> {
-            let mut addresses = Vec::new();
-            addresses
-                .try_reserve_exact(usage.len().saturating_add(metering.len()))
-                .map_err(|_| invalid("ledger read allocation exhausted"))?;
-            for (bucket, window) in usage {
-                addresses.push(usage_address(bucket, *window)?);
-            }
-            for delta in metering {
-                let mut delta = delta.clone();
-                delta.normalize_scale6()?;
-                addresses.push(meter_address(delta.bucket, &empty_meter(&delta))?);
-            }
-            Ok(addresses)
-        };
-        let addresses = addresses().map_err(RecordStoreError::from)?;
-        if addresses.is_empty() {
-            return Ok(Vec::new());
-        }
-        let count = addresses.len();
-        let result = self
-            .store
-            .backend()
-            .read(Arc::new(Read {
-                dataset: self.store.info().dataset,
-                addresses: addresses.clone(),
-                time: None,
-            }))
-            .await
-            .map_err(Error::from)
-            .map_err(RecordStoreError::from)?;
-        let ReadResult::Values {
-            observed_at,
-            values,
-        } = result
-        else {
-            return Err(RecordStoreError("unexpected ledger cell read".into()));
-        };
-        if observed_at.authority != self.store.info().clock_authority || values.len() != count {
-            return Err(RecordStoreError("invalid ledger cell observation".into()));
-        }
-        Ok(addresses
-            .into_iter()
-            .zip(values.iter().map(Option::is_some))
-            .collect())
     }
     async fn change(
         &self,
@@ -778,6 +793,7 @@ impl Ledger<'_> {
                 }
                 0
             }
+            #[cfg(test)]
             Change::Correction(request) => {
                 let request = busbar_contract::records::correction::normalized(request)?;
                 let key_at = super::identity::key_address(&request.key_id)?;
@@ -881,6 +897,7 @@ impl Ledger<'_> {
             .map_err(Into::into)
     }
     /// Read aggregate and provenance rows from one coherent backend observation.
+    #[cfg(test)]
     pub async fn get_usage_pair(
         &self,
         bucket: &str,
@@ -917,6 +934,7 @@ impl Ledger<'_> {
             .await
             .map(|_| ())
     }
+    #[cfg(test)]
     pub async fn add_usage_batch_deduped(
         &self,
         op: OpId,
@@ -934,6 +952,7 @@ impl Ledger<'_> {
             .await
             .map(|_| ())
     }
+    #[cfg(test)]
     pub async fn add_metering_batch_deduped(
         &self,
         op: OpId,
@@ -946,6 +965,7 @@ impl Ledger<'_> {
         .await
         .map(|_| ())
     }
+    #[cfg(test)]
     pub async fn apply_usage_correction(
         &self,
         request: &correction::Request,

@@ -22,7 +22,7 @@ use busbar_plugin_abi::plane::{
 };
 use busbar_ports::plane::core_carrier;
 
-use super::{is_request_of, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
+use super::{request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
 use crate::plane_driver::far_end::{dial_admitted, UnitRoute};
 use crate::plane_driver::port_session::{finish, UpExchange};
 use crate::plane_driver::port_upstream::{
@@ -537,81 +537,6 @@ fn request_of_allocates_nothing_for_a_waived_scoped_exchange() {
     let allocated = crate::ThreadAllocated::bytes();
     assert!(request.is_some());
     assert_eq!(allocated, 0, "request_of allocated {allocated} bytes");
-}
-
-#[test]
-fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
-    for outbound in [OUTBOUND_NONE, 0] {
-        let rich = UpExchange {
-            outbound,
-            scope: Some("tenant-1".into()),
-            ..exchange()
-        };
-        let built = request_of(&"lane:a".into(), &"pool".into(), 3, rich.clone()).unwrap();
-        // The old form: build a whole request from the parts and compare it.
-        let agrees = |request: &OutboundRequest| {
-            is_request_of(request, "lane:a", "pool", &rich)
-                == (request_of(
-                    &"lane:a".into(),
-                    &"pool".into(),
-                    request.attempt_no,
-                    rich.clone(),
-                )
-                .as_ref()
-                    == Some(request))
-        };
-        assert!(is_request_of(&built, "lane:a", "pool", &rich));
-        assert!(agrees(&built));
-        // One difference in each of the other fields.
-        let mut differs: Vec<OutboundRequest> = Vec::new();
-        for edit in [
-            (|r: &mut OutboundRequest| r.member = format!("{}x", r.member).as_str().into())
-                as fn(&mut OutboundRequest),
-            |r| r.member_set = format!("{}x", r.member_set).as_str().into(),
-            |r| r.verb.push(b'x'),
-            |r| r.target.push(b'x'),
-            |r| r.fields.push((b"x".to_vec(), b"y".to_vec())),
-            |r| {
-                r.fields.pop();
-            },
-            |r| r.fields[0].1.push(b'x'),
-            |r| r.body.push(b'x'),
-            |r| r.need = 1,
-            |r| r.text = true,
-            |r| r.scope = None,
-            |r| r.scope.get_or_insert_with(Vec::new).push(b'x'),
-            |r| r.no_member_auth = !r.no_member_auth,
-            // A marker field a request carries in its head is not the exchange's typed fact.
-            |r| {
-                r.fields
-                    .push((NO_MEMBER_AUTH_FIELD.as_bytes().to_vec(), b"1".to_vec()))
-            },
-        ] {
-            let mut other = built.clone();
-            edit(&mut other);
-            differs.push(other);
-        }
-        // The attempt number is taken from the request itself, so it always matches.
-        let mut later = built.clone();
-        later.attempt_no += 1;
-        assert!(is_request_of(&later, "lane:a", "pool", &rich));
-        assert!(agrees(&later));
-        for other in &differs {
-            assert!(!is_request_of(other, "lane:a", "pool", &rich), "{other:?}");
-            assert!(agrees(other));
-        }
-        // Carrier and missing parts: nothing is built, nothing matches.
-        let grpc = UpExchange {
-            carrier: core_carrier::FRAMED_MESSAGES,
-            ..rich.clone()
-        };
-        assert!(!is_request_of(&built, "lane:a", "pool", &grpc));
-        let no_path = UpExchange {
-            path: None,
-            ..rich.clone()
-        };
-        assert!(!is_request_of(&built, "lane:a", "pool", &no_path));
-    }
 }
 
 #[test]

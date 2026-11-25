@@ -32,7 +32,6 @@ async fn gov() -> GovState {
 
 fn cost() -> CostBasis {
     let limits = vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: 1_000_000,

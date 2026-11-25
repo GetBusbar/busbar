@@ -15,7 +15,7 @@ use crate::versions::{CORE, CORE_MINOR, ENGINE_ANY_MAX, ENGINE_ANY_MIN, EngineVe
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct Stamp {
     pub magic: [u8; 16],           //   0  b"BUSBAR\0PLUGSTAMP"
-    pub format: u32,               //  16  3 (scan refuses formats 1 and 2)
+    pub format: u32,               //  16  1 (STAMP_FORMAT; scan refuses the dev formats 2 and 3)
     pub size: u32,                 //  20  272
     pub kind: u32,                 //  24  KindCode
     pub kind_abi: u32,             //  28  the kind contract's first number (versions::<KIND>)
@@ -482,7 +482,16 @@ mod tests {
         assert_eq!(u64_at(48), crate::fp::CORE_FP);
         assert_eq!(u32_at(56), 0, "the kind's second number");
         assert_eq!(u32_at(60), CORE_MINOR, "the core's second number");
-        assert_eq!(u64_at(64), 0, "returned to reserve");
+        assert_eq!(
+            u32_at(64),
+            crate::versions::revision_of(KindCode::Secret),
+            "row 24: the kind interface revision the image was built against"
+        );
+        assert_eq!(
+            u32_at(68),
+            0,
+            "the rest of the old word, returned to reserve"
+        );
         assert_eq!(&bytes[88..88 + 17], b"busbar-secret-env");
         assert!(bytes[88 + 17..152].iter().all(|&b| b == 0), "NUL-padded");
         assert_eq!(&bytes[152..152 + 14], b"1.6.0-rc.1+abc");
@@ -505,6 +514,11 @@ mod tests {
         assert_eq!(stamp.engine_max, ENGINE_ANY_MAX, "any engine by default");
         assert_eq!((stamp.kind_abi, stamp.kind_minor), (3, 0));
         assert_eq!((stamp.core_abi, stamp.core_minor), (CORE, CORE_MINOR));
+        assert_eq!(
+            stamp.kind_revision,
+            crate::versions::revision_of(KindCode::Secret)
+        );
+        assert_eq!(stamp._reserved2, [0; 4]);
         assert_eq!(stamp.flags & !STAMP_FLAGS_KNOWN, 0);
     }
 

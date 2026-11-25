@@ -15,9 +15,6 @@ mod admission_gate;
 /// The publication section's quiet name (`work_count::quiet_sections_named` counts it).
 pub use admission_gate::PUBLICATION_SECTION;
 mod bound_keys;
-mod selected_rates;
-pub use selected_rates::SelectedRateAdmission;
-pub(crate) use selected_rates::{SelectedCommitRejected, SelectedRateRejected};
 
 /// `Clone` is the config-apply enabler: cloning an `App` shares the live-state `Arc`s (store, auth,
 /// governance — the things that must SURVIVE a config change) and deep-copies the
@@ -291,14 +288,6 @@ pub struct App {
     /// every apply/reload while `governance` (the token ledger) survives the swap - which is what
     /// makes a rate-card correction reprice every past and future derived figure on the next read.
     pub cost: std::sync::Arc<crate::cost::CostBasis>,
-    /// Current immutable selected-resource rules. Native candidate publication installs this
-    /// alongside its CostBasis; absence never authorizes a selected attempt.
-    pub selected_policy: Option<Arc<crate::governance::selected_policy::SelectedPolicy>>,
-    pub(crate) selected_predecessor:
-        Option<Arc<crate::governance::selected_policy::SelectedPolicy>>,
-    pending_selected_policy: Option<
-        Arc<std::sync::Mutex<Option<crate::governance::selected_policy::PendingSelectedPolicy>>>,
-    >,
     /// THIS CANDIDATE'S TRUST ADMISSIONS (TRUST-RELOAD-STAGE): read and judged while it was prepared, put in the
     /// one trust book every generation shares only at its publication ([`AppHandle`]'s swap, after its last
     /// refusal), so a candidate refused at any step leaves the book as it was. Committed once; a copy of a
@@ -535,88 +524,15 @@ impl App {
             .is_some_and(|limits| limits.wait_for_commit)
     }
 
-    /// Actual predecessor captured by appbuild; never an earlier App or policy history.
-    pub fn selected_predecessor(
-        &self,
-    ) -> Option<&crate::governance::selected_policy::SelectedPolicy> {
-        self.selected_predecessor.as_deref()
-    }
-
-    pub fn prepare_selected_policy(
-        &mut self,
-        pending: crate::governance::selected_policy::PendingSelectedPolicy,
-    ) -> Result<(), String> {
-        if self.prepared_generation().is_none()
-            || self.pending_selected_policy.is_some()
-            || !pending.matches_candidate(&self.cost, self.selected_predecessor())
-        {
-            return Err("selected policy does not belong to this reserved candidate".into());
-        }
-        self.selected_policy = None;
-        self.pending_selected_policy = Some(Arc::new(std::sync::Mutex::new(Some(pending))));
-        Ok(())
-    }
-
     /// A group-only change on this unpublished copy of the current App (admin group create,
     /// replace, delete; mint auto-provisioning): the groups and the CostBasis are replaced
-    /// together, and a current selected policy is re-prepared for the new CostBasis against its
-    /// unchanged actual targets. AppHandle's publication gate activates it as it activates a
-    /// reload's, so no App is ever published with a policy compiled for other cost rules.
+    /// together, so no App is ever published with cost rules built for other groups.
     pub fn replace_groups(
         &mut self,
         groups: std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Result<(), Vec<String>> {
-        if self.pending_selected_policy.is_some() || self.selected_predecessor.is_some() {
-            return Err(vec![
-                "a group change applies only to the published App, not a prepared candidate".into(),
-            ]);
-        }
-        let cost = Arc::new(self.cost.with_groups(&groups));
-        if let Some(current) = self.selected_policy.clone() {
-            let pending = current.regroup(&groups, Arc::clone(&cost))?;
-            self.selected_policy = None;
-            self.selected_predecessor = Some(current);
-            self.pending_selected_policy = Some(Arc::new(std::sync::Mutex::new(Some(pending))));
-        }
-        self.cost = cost;
+        self.cost = Arc::new(self.cost.with_groups(&groups));
         self.groups_registry = groups;
-        Ok(())
-    }
-
-    fn check_selected_preparation(&self, prior: &App) -> Result<(), String> {
-        match &self.pending_selected_policy {
-            Some(pending) => {
-                let pending = pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pending.as_ref().is_none_or(|pending| {
-                    !pending.matches_candidate(&self.cost, prior.selected_policy.as_deref())
-                }) {
-                    return Err("selected policy candidate has a stale predecessor or cost".into());
-                }
-                let same_governance = match (&self.governance, &prior.governance) {
-                    (Some(next), Some(current)) => Arc::ptr_eq(next, current),
-                    _ => false,
-                };
-                if !same_governance {
-                    return Err(
-                        "selected policy candidate requires the original shared governor".into(),
-                    );
-                }
-            }
-            None if self.selected_predecessor.is_some() => {
-                return Err("selected policy candidate has no prepared replacement".into());
-            }
-            None => {
-                if self
-                    .selected_policy
-                    .as_ref()
-                    .is_some_and(|policy| !policy.matches_cost(&self.cost))
-                {
-                    return Err("selected policy no longer matches the candidate cost rules".into());
-                }
-            }
-        }
         Ok(())
     }
 
@@ -796,9 +712,6 @@ impl App {
             governance,
             secret_resolver,
             cost,
-            selected_policy: None,
-            selected_predecessor: None,
-            pending_selected_policy: None,
             staged_trust: None,
             staged_request_budgets: None,
             plugins_dir,
@@ -1055,7 +968,7 @@ pub struct AppHandle {
     /// ([`Self::admit_current`]); the gate itself writes nothing shared for it (nor does a
     /// hit in the role-binding key table `authorize` reads, `state::bound_keys`); a
     /// publication opens its exclusive
-    /// section while it writes the next generation's process-wide effects (selected policy, limits,
+    /// section while it writes the next generation's process-wide effects (limits,
     /// generation cell, request budgets, trust admissions) and stores the App
     /// ([`Self::swap_with_commit`]). A decision that overlapped a section is judged again, so each
     /// decision is judged under exactly one generation, all of whose effects are in place.
@@ -1389,7 +1302,6 @@ impl AppHandle {
         };
 
         let prior = self.load();
-        next.check_selected_preparation(&prior)?;
         if let Some(held) = next
             .publication_generation
             .as_ref()
@@ -1410,49 +1322,11 @@ impl AppHandle {
         }
 
         let confirmed = confirm()?;
-        // Copy App fields before the admission gate. Root dispatchers own no App, so the
-        // final Arc below retains the identical complete native owners without a history.
-        // The copy publishes this same generation: it shares the caller's refresh report, so the
-        // candidate the caller answers from reads what the published App observed.
-        let selected_candidate = next.pending_selected_policy.as_ref().map(|_| {
-            let mut candidate = (*next).clone();
-            candidate.plane_refresh = next.plane_refresh.share();
-            candidate
-        });
         // Candidate work and callbacks above finish before the short admission boundary.
         // Final policy either observes the prior App and retains it, or observes this swap: the
         // section is open, so a decision overlapping the effects below is judged again, and none
         // begins until the App is stored.
         let admission = self.admission.publishing();
-        let next = if let Some(mut candidate) = selected_candidate {
-            let governance = prior
-                .governance
-                .as_ref()
-                .ok_or("selected policy publication has no shared governor")?;
-            let minute = governance
-                .selected_rates()
-                .activation_minute()
-                .map_err(|_| "selected policy activation clock is unavailable")?;
-            let previous = prior.selected_policy.as_deref();
-            let revision = previous
-                .map_or(Some(1), |policy| policy.revision().checked_add(1))
-                .ok_or("selected policy revision exhausted")?;
-            candidate.check_selected_preparation(&prior)?;
-            let pending = candidate
-                .pending_selected_policy
-                .take()
-                .ok_or("selected policy preparation is absent")?
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .ok_or("selected policy preparation was already consumed")?;
-            candidate.selected_policy =
-                Some(Arc::new(pending.activate(previous, revision, minute)?));
-            candidate.selected_predecessor = None;
-            Arc::new(candidate)
-        } else {
-            next
-        };
         // From the first process-wide effect until the App is stored, the publication is half
         // done. A panic in between leaves `torn` raised, so no admission is judged on a generation
         // whose effects are partly written (the next completed publication lowers it).
@@ -1531,7 +1405,6 @@ impl AppHandle {
     pub(crate) fn check_candidate_generation(&self, next: &App) -> Result<(), String> {
         self.check_config_publication()?;
         next.root_rules.check_publication(next)?;
-        next.check_selected_preparation(&self.load())?;
         if let Some(held) = next
             .publication_generation
             .as_ref()
