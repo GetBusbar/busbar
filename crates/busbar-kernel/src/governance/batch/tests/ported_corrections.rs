@@ -39,6 +39,7 @@ use crate::governance::state::ledger_adjust::{
 use crate::governance::{cohort_lane, era_bucket, metering_bucket, BudgetEra, MeteringRow};
 use crate::off_path::governance::correction_candidate::{
     apply_correction_candidate, Commit, CorrectionCandidate, CorrectionCells, CorrectionOutcome,
+    REDRIVES,
 };
 use crate::off_path::governance::ledger::adjustment_slot;
 use busbar_contract::count::{Count, COUNT_SCALE};
@@ -265,8 +266,9 @@ struct NodeRows {
     node: &'static str,
     race: Mutex<Option<Race>>,
     commits: AtomicUsize,
-    /// Apply the next commit and lose its reply (an error after the effect).
-    lose_reply: std::sync::atomic::AtomicBool,
+    /// How many of the next commits answer an error AFTER the book has answered them (their
+    /// effect, if any, kept): a lost reply, of an applied commit or of a refused one alike.
+    lost_replies: AtomicUsize,
 }
 
 impl NodeRows {
@@ -276,7 +278,7 @@ impl NodeRows {
             node,
             race: Mutex::new(None),
             commits: AtomicUsize::new(0),
-            lose_reply: std::sync::atomic::AtomicBool::new(false),
+            lost_replies: AtomicUsize::new(0),
         }
     }
     fn racing(
@@ -318,9 +320,13 @@ impl CorrectionCells for NodeRows {
             race(&mut *held);
         }
         let committed = held.commit(self.node, candidate)?;
-        if committed == Commit::Applied && self.lose_reply.swap(false, Ordering::SeqCst) {
+        if self
+            .lost_replies
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
             return Err(RecordStoreError::fixed(
-                "the commit applied; its reply was lost",
+                "the commit was answered; its reply was lost",
             ));
         }
         Ok(committed)
@@ -429,7 +435,11 @@ async fn a_future_epoch_is_refused_for_both_signs_and_every_row_is_unchanged() {
         )
         .await;
         assert!(
-            matches!(outcome, Ok(Err(AdjustRefused::FutureEpoch { at, .. })) if at == future),
+            matches!(
+                outcome,
+                Ok(Err(AdjustRefused::FutureEpoch { at, now: judged }))
+                    if at == future && judged < future
+            ),
             "change {change}: {outcome:?}"
         );
         assert_eq!(facts(&shared), before, "change {change}: no fact changed");
@@ -520,15 +530,72 @@ async fn counts_above_i64_stay_exact_through_a_correction() {
     );
 }
 
-/// ledger_correction_tests:7: a correction whose result leaves the count range is refused whole.
+/// [`legacy_book`] with a SECOND class: `gadgets` accrued by node `a` beside the widgets (the same
+/// row), `metered_gadgets` in today's metering row, and one admitted, billable request on the
+/// row's fee dimension. A correction moving both classes can then be refused WHOLE or not: the
+/// source's candidates (ledger_correction_tests:7, :22) paired a valid part with the invalid one.
+fn two_class_book(
+    widgets: i128,
+    gadgets: i128,
+    metered_widgets: i128,
+    metered_gadgets: i128,
+    now: u64,
+) -> Shared {
+    let shared = legacy_book(widgets, metered_widgets, now);
+    {
+        let mut b = book(&shared);
+        b.put("a", &at(KEY, 0), LANE, GADGETS, gadgets);
+        b.put_fee("a", &at(KEY, 0), 1, 1);
+        for row in b
+            .metering
+            .get_mut(&metering_bucket(now))
+            .into_iter()
+            .flatten()
+        {
+            row.usage_units.insert(GADGETS.to_owned(), metered_gadgets);
+        }
+    }
+    shared
+}
+
+/// The source's "refused whole" needs a part that is valid ON ITS OWN in the same state: the
+/// gadgets debit of `delta`'s pair, run alone over a fresh copy of the same book, applies.
+async fn the_valid_part_alone_applies(shared: Shared, op: OpId, now: u64) {
+    let alone = changes(&[(GADGETS, units(-1))]);
+    let outcome = correct(
+        &NodeRows::new(&shared, "b"),
+        op,
+        &legacy(&alone, now),
+        &own(),
+    )
+    .await;
+    assert!(
+        matches!(outcome, Ok(Ok(CorrectionOutcome::Applied(_)))),
+        "the gadgets debit alone is valid: {outcome:?}"
+    );
+    assert_eq!(
+        book(&shared).count(&at(KEY, 0), LANE, GADGETS),
+        units(4),
+        "the gadgets debit alone moves its count"
+    );
+}
+
+/// ledger_correction_tests:7: a correction whose result leaves the count range is refused WHOLE.
+/// Its candidate pairs a valid part (a debit of 1 gadget of the 5 held, metered 10) with the
+/// overflowing one (+2 micro-widgets on a count at i128::MAX - 1), the gadgets first in class
+/// order, as the source paired a valid request with the overflowing unit: nothing of either is
+/// written, no commit is even sent, and the fee dimension is untouched. The gadgets debit alone,
+/// over the same state, applies (so the whole-refusal is not trivial).
 #[tokio::test]
 async fn an_overflowing_correction_is_refused_whole_and_writes_nothing() {
     let now = crate::store::now();
-    let shared = legacy_book(i128::MAX - 1, i128::MAX - 1, now);
+    let fixture = || two_class_book(i128::MAX - 1, units(5), i128::MAX - 1, units(10), now);
+    let shared = fixture();
     let before = facts(&shared);
-    let delta = changes(&[(WIDGETS, 2)]);
+    let delta = changes(&[(GADGETS, units(-1)), (WIDGETS, 2)]);
+    let cells = NodeRows::new(&shared, "b");
     let outcome = correct(
-        &NodeRows::new(&shared, "b"),
+        &cells,
         OpId::from_parts(31, 4),
         &legacy(&delta, now),
         &own(),
@@ -539,6 +606,21 @@ async fn an_overflowing_correction_is_refused_whole_and_writes_nothing() {
         "an overflowing correction is never applied: {outcome:?}"
     );
     assert_eq!(facts(&shared), before, "nothing written");
+    assert_eq!(
+        cells.commits.load(Ordering::SeqCst),
+        0,
+        "refused before any commit: not even the valid gadgets part is sent"
+    );
+    {
+        let b = book(&shared);
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, GADGETS),
+            units(5),
+            "the valid part is not applied"
+        );
+        assert_eq!(b.fee_total(&at(KEY, 0)), (1, 1), "no request moved");
+    }
+    the_valid_part_alone_applies(fixture(), OpId::from_parts(31, 11), now).await;
 }
 
 /// unit_checkpoint_laneless:191: a correction leaves no unnamed-lane row.
@@ -768,15 +850,21 @@ async fn successive_dated_debits_never_use_one_historical_cover_twice() {
 }
 
 /// ledger_correction_tests:22 (the refund floor): a correction that would take a count below zero
-/// is refused whole (the variant `Exceeds`), and nothing is written.
+/// is refused WHOLE (the variant `Exceeds`). Its candidate pairs a valid part (a debit of 1 gadget
+/// of the 5 held) with the one below the floor (2 widgets of the 1 held), the gadgets first in
+/// class order, as the source paired a valid request refund with the unit below zero: nothing of
+/// either is written, no commit is sent, and the fee dimension is untouched. The gadgets debit
+/// alone, over the same state, applies (so the whole-refusal is not trivial).
 #[tokio::test]
 async fn a_correction_below_zero_is_refused_whole_and_writes_nothing() {
     let now = crate::store::now();
-    let shared = legacy_book(units(1), units(10), now);
+    let fixture = || two_class_book(units(1), units(5), units(10), units(10), now);
+    let shared = fixture();
     let before = facts(&shared);
-    let delta = changes(&[(WIDGETS, units(-2))]);
+    let delta = changes(&[(GADGETS, units(-1)), (WIDGETS, units(-2))]);
+    let cells = NodeRows::new(&shared, "b");
     let outcome = correct(
-        &NodeRows::new(&shared, "b"),
+        &cells,
         OpId::from_parts(33, 1),
         &legacy(&delta, now),
         &own(),
@@ -787,7 +875,22 @@ async fn a_correction_below_zero_is_refused_whole_and_writes_nothing() {
         "{outcome:?}"
     );
     assert_eq!(facts(&shared), before, "nothing written");
-    assert_eq!(book(&shared).count(&at(KEY, 0), LANE, WIDGETS), units(1));
+    assert_eq!(
+        cells.commits.load(Ordering::SeqCst),
+        0,
+        "refused before any commit: not even the valid gadgets part is sent"
+    );
+    {
+        let b = book(&shared);
+        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(1));
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, GADGETS),
+            units(5),
+            "the valid part is not applied"
+        );
+        assert_eq!(b.fee_total(&at(KEY, 0)), (1, 1), "no request moved");
+    }
+    the_valid_part_alone_applies(fixture(), OpId::from_parts(33, 11), now).await;
 }
 
 /// Two same-timestamp entries' counts on node `a`: `widgets_a` under entry `a`, `widgets_b` under
@@ -882,50 +985,76 @@ async fn an_independent_entry_s_refund_posts_while_only_the_matching_entry_s_neg
 }
 
 /// ledger_correction_cases:1092: a correction that LANDED is not applied again by a restarted
-/// process retrying the same operation, and the foreign basis written since (another node's new
-/// usage) is kept: the receipt answers AlreadyApplied.
+/// process retrying the same operation, and the foreign basis written since is kept. The first
+/// process's commit applies and EVERY reply of it is lost (the send and each of its [`REDRIVES`]
+/// redrives of the identical candidate), so it answers an unknown outcome; then it dies. Another
+/// node lands new usage, the restarted process (new cells) retries the operation: the receipt
+/// answers AlreadyApplied and the restart sends NO commit (the source's "reboot never resubmits
+/// the conditional request": one backend correction call in all). The restarted node's own later
+/// usage adds on top.
 #[tokio::test]
 async fn a_landed_correction_retried_after_a_restart_keeps_the_foreign_basis_and_applies_once() {
     let now = crate::store::now();
     let shared = legacy_book(units(10), units(10), now);
     let op = OpId::from_parts(33, 4);
     let delta = changes(&[(WIDGETS, units(-4))]);
-    let first = correct(
-        &NodeRows::new(&shared, "b"),
-        op,
-        &legacy(&delta, now),
-        &own(),
-    )
-    .await;
+    let dying = NodeRows::new(&shared, "b");
+    dying.lost_replies.store(REDRIVES + 1, Ordering::SeqCst);
+    let first = correct(&dying, op, &legacy(&delta, now), &own()).await;
     assert!(
-        matches!(first, Ok(Ok(CorrectionOutcome::Applied(_)))),
-        "{first:?}"
+        first.is_err(),
+        "every reply was lost: the first process cannot know the outcome: {first:?}"
     );
+    assert_eq!(
+        dying.commits.load(Ordering::SeqCst),
+        REDRIVES + 1,
+        "the send and its redrives, all of the identical candidate"
+    );
+    {
+        let b = book(&shared);
+        assert_eq!(
+            b.applied, 1,
+            "the first send applied; the redrives found its receipt"
+        );
+        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(6));
+    }
+    drop(dying);
     // Another node lands new usage; then the restarted process (new cells) retries the operation.
     book(&shared).put("c", &at(KEY, 0), LANE, WIDGETS, units(5));
-    let retried = correct(
-        &NodeRows::new(&shared, "b"),
-        op,
-        &legacy(&delta, now),
-        &own(),
-    )
-    .await;
+    let restarted = NodeRows::new(&shared, "b");
+    let retried = correct(&restarted, op, &legacy(&delta, now), &own()).await;
     assert!(
         matches!(retried, Ok(Ok(CorrectionOutcome::AlreadyApplied))),
         "{retried:?}"
     );
+    assert_eq!(
+        restarted.commits.load(Ordering::SeqCst),
+        0,
+        "the restart never resubmits the request"
+    );
+    // The restarted node's own later usage.
+    book(&shared).put("b", &at(KEY, 0), LANE, WIDGETS, units(2));
     let book = book(&shared);
     assert_eq!(book.applied, 1, "applied once");
+    assert_eq!(book.receipts.len(), 1);
     assert_eq!(
         book.count(&at(KEY, 0), LANE, WIDGETS),
-        units(10 - 4 + 5),
-        "the correction once, the foreign usage kept"
+        units(10 - 4 + 5 + 2),
+        "the correction once, the foreign usage and the later usage kept"
     );
     assert_eq!(book.node_count("c", &at(KEY, 0), LANE, WIDGETS), units(5));
+    assert_eq!(
+        book.node_count("b", &at(KEY, 0), LANE, WIDGETS),
+        units(-4 + 2),
+        "the correcting node's row: the correction once, then its own usage"
+    );
 }
 
-/// ledger_correction_cases:1186: the commit applies and its reply is lost; the retry of the same
-/// operation finds its receipt and applies nothing more (no second effect, no replay of rows).
+/// ledger_correction_cases:1186: the commit applies and its reply is lost. The cold path redrives
+/// the IDENTICAL candidate within the call; the redrive is refused (the receipt is present) and
+/// the receipt names this intent, so the call answers Applied, once (two sends, one effect). A
+/// retry of the same operation then finds the receipt and sends nothing at all (the source's
+/// "the definitive backend decision is retained": no backend replay, one effect).
 #[tokio::test]
 async fn a_correction_whose_reply_is_lost_is_found_by_its_receipt_and_applies_once() {
     let now = crate::store::now();
@@ -933,14 +1062,27 @@ async fn a_correction_whose_reply_is_lost_is_found_by_its_receipt_and_applies_on
     let op = OpId::from_parts(33, 5);
     let delta = changes(&[(WIDGETS, units(-3))]);
     let cells = NodeRows::new(&shared, "b");
-    cells.lose_reply.store(true, Ordering::SeqCst);
+    cells.lost_replies.store(1, Ordering::SeqCst);
     let lost = correct(&cells, op, &legacy(&delta, now), &own()).await;
-    assert!(lost.is_err(), "the reply was lost: {lost:?}");
-    assert_eq!(book(&shared).applied, 1, "it applied");
+    assert!(
+        matches!(lost, Ok(Ok(CorrectionOutcome::Applied(_)))),
+        "the lost reply is resolved by the redrive and the receipt: {lost:?}"
+    );
+    assert_eq!(
+        cells.commits.load(Ordering::SeqCst),
+        2,
+        "the send whose reply was lost, and one redrive"
+    );
+    assert_eq!(book(&shared).applied, 1, "it applied once");
     let retried = correct(&cells, op, &legacy(&delta, now), &own()).await;
     assert!(
         matches!(retried, Ok(Ok(CorrectionOutcome::AlreadyApplied))),
         "{retried:?}"
+    );
+    assert_eq!(
+        cells.commits.load(Ordering::SeqCst),
+        2,
+        "the retry sends nothing: no backend replay"
     );
     let book = book(&shared);
     assert_eq!(book.applied, 1, "applied once");
