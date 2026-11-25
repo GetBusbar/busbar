@@ -1507,6 +1507,22 @@ fn a_client_that_went_away_stops_the_reading() {
     assert!(seen.lock().unwrap().is_empty(), "no chunk was read");
 }
 
+/// The attempt walk's DATA guard is exactly as narrow as it must be: a session with no native DATA
+/// unit runs the walk; a DATA unit with a resource selection is not walked (the borrowed sender
+/// never runs a selection); a DATA unit with no selection (its route selects nothing) runs it.
+/// Ported from `a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names` (its
+/// selected-cohort half went with the selected-session path, DEL-SELECTED step 2).
+#[test]
+fn a_data_unit_runs_the_attempt_walk_only_without_a_selection() {
+    use super::attempts_driven;
+    assert!(attempts_driven(None));
+    assert!(
+        !attempts_driven(Some(true)),
+        "a selection never runs the borrowed sender"
+    );
+    assert!(attempts_driven(Some(false)));
+}
+
 /// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.
 #[test]
 fn the_sighting_want_is_read_only_as_a_stated_one() {

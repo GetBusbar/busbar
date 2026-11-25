@@ -1136,6 +1136,15 @@ fn routed(effects: &dyn Effects, member: Option<&str>) {
     }
 }
 
+/// Whether a session's attempt walk may run. `data` is `None` for a session with no native DATA
+/// unit, else whether that unit carries a resource selection. The borrowed sender cannot own a
+/// selection's transport reservation, so a DATA unit with a selection is not walked; a DATA unit
+/// with no selection (its route selects nothing) runs the ordinary walk: its money is the ordinary
+/// unit its pending admission committed.
+pub(crate) fn attempts_driven(data: Option<bool>) -> bool {
+    data != Some(true)
+}
+
 /// The attempt walk of one forwarded session (§8.6, §12.3). `resolver` is the session's own: the intents the
 /// plane states while it reads a reply are resolved in the caller's scope, as its other answers' are.
 pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
@@ -1148,10 +1157,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     resolver: &Resolver<'_>,
     effects: &dyn Effects,
 ) -> Result<Attempted, SessionError> {
-    // A native DATA unit whose route selects resources is not walked: the borrowed sender cannot own a
-    // selection's transport reservation. A DATA unit with no selection runs the ordinary walk, its money
-    // the ordinary unit its pending admission committed.
-    if task.data().is_some_and(|data| data.selected().is_some()) {
+    if !attempts_driven(task.data().map(|data| data.selected().is_some())) {
         return Err(SessionError::NotDriven);
     }
     // An upgrade request's session (its client side takes messages, §12.27): from its first attempt on the
