@@ -1,0 +1,17 @@
+# A 1.5.5 deployment that opened its data plane with an explicit empty chain, as 1.5.5's own Docker
+# default did (`auth.chain: []`, "open data-plane relay"). 1.5.5 read an empty chain as the open
+# front door (its `AuthCfg.chain` is `#[serde(default)]`) and served every caller. The first 1.6
+# boot upgrades it to the one open form, `auth.chain: [anonymous]` with the binding that keeps the
+# 1.5.5 reach and one BUSBAR-8014 line (designer 2A, YAML-3.0-MOVE r3: MATCH). The same chain in a
+# 1.6 document is refused. Driven by tests/mig_155_shapes.rs ({DATA_PORT} is the test's port).
+listen: 127.0.0.1:{DATA_PORT}
+store:
+  module: memory
+auth:
+  chain: []
+providers:
+  open:
+    api_key: none
+models:
+  gpt-4o-mini:
+    provider: open
