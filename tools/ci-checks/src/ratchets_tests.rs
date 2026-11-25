@@ -4,7 +4,12 @@
 //! Tests of the nightly ratchets: each one's decision is a pure function of its facts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use super::fleet_pins::{
+    engine_urls, first_error, plugin_pins, plugin_repo, render_patch, run_fleet, Compiled, Fleet,
+    PluginPin, PIN_MANIFEST,
+};
 
 use super::binary_size::{
     compare, crate_of, decode, elf_arch, family_key, fn_name, parse_insn, parse_table, Arch, Insn,
@@ -728,4 +733,339 @@ fn the_engines_own_locks_carry_their_fork_pins() {
     }
     let findings = fork_findings(&files, &mut Holds).expect("reads");
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+// ---- fleet-compile ---------------------------------------------------------------------------------
+
+const LLM: &str = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm";
+const LLM_REV: &str = "1eca3f67df27f8ea80f13cc185a375bef4518619";
+const RANKING: &str = "https://github.com/GetBusbar/busbar-hook-ranking";
+const RANKING_REV: &str = "e2456140ec76ab702376cfdab44179d81086032c";
+
+#[test]
+fn plugin_repositories_are_named_from_their_urls() {
+    assert_eq!(plugin_repo(LLM), Some("busbar-plane-llm"));
+    assert_eq!(
+        plugin_repo(&format!("{RANKING}.git/")),
+        Some("busbar-hook-ranking")
+    );
+    assert_eq!(
+        plugin_repo("https://github.com/getbusbar/busbar-x"),
+        Some("busbar-x")
+    );
+    assert_eq!(
+        plugin_repo("https://github.com/GetBusbar/busbar"),
+        None,
+        "the engine"
+    );
+    assert_eq!(plugin_repo("https://github.com/GetBusbar/busbar-"), None);
+    assert_eq!(plugin_repo("https://github.com/MattJackson/busbar-x"), None);
+}
+
+fn pins_manifest(llm_rev_again: &str) -> String {
+    format!(
+        "[package]\nname = \"busbar-default\"\n\n[dependencies]\n\
+busbar-plane-models = {{ git = \"{LLM}\", rev = \"{LLM_REV}\" }}\n\
+busbar-contract = {{ git = \"https://github.com/GetBusbar/busbar\", rev = \"abc\" }}\n\
+serde = \"1\"\n\n\
+[target.'cfg(unix)'.dependencies]\n\
+busbar-hook-ranking = {{ git = \"{RANKING}\", rev = \"{RANKING_REV}\" }}\n\n\
+[workspace.dependencies]\n\
+busbar-plane-models-plugin = {{ git = \"{LLM}\", rev = \"{llm_rev_again}\" }}\n\
+renamed = {{ package = \"busbar-plane-tools\", git = \"{LLM}\", rev = \"{LLM_REV}\" }}\n"
+    )
+}
+
+#[test]
+fn the_engines_plugin_pins_are_read_from_every_dependency_table() {
+    let (pins, findings) = plugin_pins(&pins_manifest(LLM_REV)).expect("parses");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(
+        pins,
+        vec![
+            PluginPin {
+                repo: "busbar-hook-ranking".to_owned(),
+                url: RANKING.to_owned(),
+                rev: RANKING_REV.to_owned(),
+                crates: vec!["busbar-hook-ranking".to_owned()],
+            },
+            PluginPin {
+                repo: "busbar-plane-llm".to_owned(),
+                url: LLM.to_owned(),
+                rev: LLM_REV.to_owned(),
+                crates: vec![
+                    "busbar-plane-models".to_owned(),
+                    "busbar-plane-models-plugin".to_owned(),
+                    "busbar-plane-tools".to_owned(),
+                ],
+            },
+        ]
+    );
+}
+
+#[test]
+fn one_repository_pinned_at_two_revs_is_a_finding() {
+    let other = "2222222222222222222222222222222222222222";
+    let (pins, findings) = plugin_pins(&pins_manifest(other)).expect("parses");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].contains("busbar-plane-llm") && findings[0].contains(other),
+        "{}",
+        findings[0]
+    );
+    assert_eq!(
+        pins.iter()
+            .filter(|pin| pin.repo == "busbar-plane-llm")
+            .count(),
+        2,
+        "both revs are still checked"
+    );
+}
+
+#[test]
+fn a_manifest_pinning_no_plugin_is_refused() {
+    let none = "[package]\nname = \"x\"\n\n[dependencies]\nserde = \"1\"\n\
+busbar-contract = { git = \"https://github.com/GetBusbar/busbar\", rev = \"abc\" }\n";
+    assert!(plugin_pins(none).is_err());
+    assert!(plugin_pins("[dependencies\n").is_err());
+}
+
+#[test]
+fn the_distribution_pins_its_plugins_at_one_rev_each() {
+    let text = std::fs::read_to_string(crate::repo_root().join(PIN_MANIFEST)).expect("manifest");
+    let (pins, findings) = plugin_pins(&text).expect("parses");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(pins.len() >= 10, "{} pins", pins.len());
+    assert!(pins.iter().any(|pin| pin.repo == "busbar-plane-llm"
+        && pin.crates.iter().any(|name| name == "busbar-plane-models")));
+}
+
+#[test]
+fn the_engine_urls_a_plugin_names_are_patched() {
+    let manifest = "[dependencies]\n\
+a = { git = \"https://github.com/GetBusbar/busbar.git\", rev = \"x\" }\n\
+b = { git = \"https://git.getbusbar.dev/getbusbar/busbar/\", rev = \"x\" }\n\
+c = { git = \"https://github.com/GetBusbar/busbar-plugin-x\", rev = \"x\" }\n\
+[patch.'https://github.com/GetBusbar/busbar']\n";
+    let urls: Vec<String> = engine_urls([manifest].into_iter()).into_iter().collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://git.getbusbar.dev/getbusbar/busbar".to_owned(),
+            "https://github.com/GetBusbar/busbar".to_owned(),
+        ]
+    );
+    let defaults: Vec<String> = engine_urls(["[package]\n"].into_iter())
+        .into_iter()
+        .collect();
+    assert_eq!(
+        defaults,
+        vec![
+            "https://git.getbusbar.dev/GetBusbar/busbar".to_owned(),
+            "https://github.com/GetBusbar/busbar".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_patch_points_every_engine_crate_at_its_directory() {
+    let urls: BTreeSet<String> = ["https://github.com/GetBusbar/busbar".to_owned()]
+        .into_iter()
+        .collect();
+    let crates = vec![
+        (
+            "busbar-plugin-abi".to_owned(),
+            PathBuf::from("/builds/busbar/crates/busbar-plugin-abi"),
+        ),
+        (
+            "busbar-plugin-test".to_owned(),
+            PathBuf::from("/builds/bus\"bar/crates/busbar-plugin-test"),
+        ),
+    ];
+    assert_eq!(
+        render_patch(&urls, &crates),
+        "[patch.\"https://github.com/GetBusbar/busbar\"]\n\
+\"busbar-plugin-abi\" = { path = \"/builds/busbar/crates/busbar-plugin-abi\" }\n\
+\"busbar-plugin-test\" = { path = \"/builds/bus\\\"bar/crates/busbar-plugin-test\" }\n\n"
+    );
+}
+
+#[test]
+fn the_first_compiler_error_is_reported() {
+    let cases = [
+        (
+            "\u{1b}[1m\u{1b}[31merror[E0308]\u{1b}[0m: mismatched types\nerror: could not compile `x`\n",
+            "error[E0308]: mismatched types",
+        ),
+        (
+            "   Compiling x v0.1.0\nsrc/lib.rs:3:5: error[E0425]: cannot find value `y`\n",
+            "src/lib.rs:3:5: error[E0425]: cannot find value `y`",
+        ),
+        (
+            "error: could not compile `x` (lib)\nerror: failed to select a version for `busbar-plugin-abi`\n",
+            "error: failed to select a version for `busbar-plugin-abi`",
+        ),
+        ("warning: unused\n   Finished\n\n", "Finished"),
+        ("", "no output"),
+    ];
+    for (log, want) in cases {
+        assert_eq!(first_error(log), want, "{log:?}");
+    }
+    assert!(
+        first_error(&format!("error: {}", "x".repeat(400)))
+            .chars()
+            .count()
+            <= 300
+    );
+}
+
+/// The fan-out's side effects as data.
+#[derive(Default)]
+struct FakeFleet {
+    unreachable: Vec<&'static str>,
+    check_hits: Vec<(&'static str, &'static str, &'static str)>,
+    check_errors: Vec<(&'static str, &'static str)>,
+    failing: Vec<&'static str>,
+    compile_errors: Vec<&'static str>,
+    compiled: Vec<String>,
+    done: Vec<String>,
+}
+
+fn named(list: &[&str], repo: &str) -> bool {
+    list.iter().any(|name| *name == repo)
+}
+
+fn repo_of(dir: &Path) -> String {
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+impl Fleet for FakeFleet {
+    fn checkout(&mut self, pin: &PluginPin) -> Result<PathBuf, String> {
+        if named(&self.unreachable, &pin.repo) {
+            return Err("fatal: could not read from remote repository".to_owned());
+        }
+        Ok(PathBuf::from("/work/src").join(&pin.repo))
+    }
+
+    fn check(&mut self, check: &str, dir: &Path) -> crate::Outcome {
+        let repo = repo_of(dir);
+        if self
+            .check_errors
+            .iter()
+            .any(|(r, c)| *r == repo && *c == check)
+        {
+            return Err("cargo metadata failed".to_owned());
+        }
+        Ok(self
+            .check_hits
+            .iter()
+            .filter(|(r, c, _)| *r == repo && *c == check)
+            .map(|(_, _, hit)| (*hit).to_owned())
+            .collect())
+    }
+
+    fn compile(&mut self, pin: &PluginPin, _dir: &Path) -> Result<Compiled, String> {
+        self.compiled.push(pin.repo.clone());
+        if named(&self.compile_errors, &pin.repo) {
+            return Err("cargo: not found".to_owned());
+        }
+        if named(&self.failing, &pin.repo) {
+            return Ok(Compiled::Failed(
+                "error[E0061]: this function takes 2 arguments but 1 argument was supplied"
+                    .to_owned(),
+            ));
+        }
+        Ok(Compiled::Clean)
+    }
+
+    fn done(&mut self, dir: &Path) {
+        self.done.push(repo_of(dir));
+    }
+}
+
+fn pin(repo: &str) -> PluginPin {
+    PluginPin {
+        repo: repo.to_owned(),
+        url: format!("https://git.getbusbar.dev/GetBusbar/{repo}"),
+        rev: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        crates: vec![repo.to_owned()],
+    }
+}
+
+/// The decision table: (case, the fleet's facts, finding prefixes in order, rows' results).
+#[test]
+fn the_fleet_fails_per_plugin_and_goes_on() {
+    let pins = vec![pin("busbar-a"), pin("busbar-b")];
+    let cases: Vec<(&str, FakeFleet, Vec<&str>, Vec<&str>)> = vec![
+        ("every plugin clean", FakeFleet::default(), vec![], vec!["OK", "OK"]),
+        (
+            "a plugin does not type-check",
+            FakeFleet {
+                failing: vec!["busbar-a"],
+                ..FakeFleet::default()
+            },
+            vec!["fleet-compile: busbar-a@0123456789ab: does not type-check against this engine: error[E0061]"],
+            vec!["FAIL", "OK"],
+        ),
+        (
+            "a plugin cannot be fetched",
+            FakeFleet {
+                unreachable: vec!["busbar-b"],
+                ..FakeFleet::default()
+            },
+            vec!["fleet-compile: busbar-b@0123456789ab: checkout of https://git.getbusbar.dev/GetBusbar/busbar-b at"],
+            vec!["OK", "FAIL"],
+        ),
+        (
+            "a plugin check finds something",
+            FakeFleet {
+                check_hits: vec![("busbar-a", "plugin-rules", "Cargo.toml: a vendored tree")],
+                ..FakeFleet::default()
+            },
+            vec!["fleet-compile: busbar-a@0123456789ab: plugin-rules: Cargo.toml: a vendored tree"],
+            vec!["FAIL", "OK"],
+        ),
+        (
+            "a plugin check cannot run",
+            FakeFleet {
+                check_errors: vec![("busbar-b", "no-host-link")],
+                ..FakeFleet::default()
+            },
+            vec!["fleet-compile: busbar-b@0123456789ab: no-host-link could not run: cargo metadata failed"],
+            vec!["OK", "FAIL"],
+        ),
+        (
+            "cargo cannot run",
+            FakeFleet {
+                compile_errors: vec!["busbar-a"],
+                ..FakeFleet::default()
+            },
+            vec!["fleet-compile: busbar-a@0123456789ab: cargo check could not run: cargo: not found"],
+            vec!["FAIL", "OK"],
+        ),
+    ];
+    for (case, mut fleet, want, results) in cases {
+        let (findings, rows) = run_fleet(&pins, &mut fleet);
+        assert_eq!(findings.len(), want.len(), "{case}: {findings:?}");
+        for (finding, want) in findings.iter().zip(&want) {
+            assert!(
+                finding.starts_with(want),
+                "{case}: `{finding}` is not `{want}...`"
+            );
+        }
+        let got: Vec<&str> = rows.iter().map(|row| row.2).collect();
+        assert_eq!(got, results, "{case}");
+        assert_eq!(rows[0].0, "busbar-a", "{case}");
+        // Every plugin that checked out was compiled and dropped: a failure never stops the fan-out.
+        let fetched: Vec<String> = pins
+            .iter()
+            .filter(|pin| !named(&fleet.unreachable, &pin.repo))
+            .map(|pin| pin.repo.clone())
+            .collect();
+        assert_eq!(fleet.compiled, fetched, "{case}");
+        assert_eq!(fleet.done, fetched, "{case}");
+    }
 }
