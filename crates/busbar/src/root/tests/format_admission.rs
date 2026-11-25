@@ -758,7 +758,7 @@ fn a_current_store_with_pre_release_custody_is_refused_by_the_boot_book_before_a
         let admitted = core.clone();
         crate::root::test_plugins::bind_operator();
         let deploy = busbar_kernel::config::deploy_from_deserializer(
-            serde_json::json!({
+            &busbar_contract::json::json!({
                 "providers": {},
                 "store": { "module": crate::root::test_plugins::linked_store_module() },
                 "auth": crate::root::test_plugins::operator_auth(),
