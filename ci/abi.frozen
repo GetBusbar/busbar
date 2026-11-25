@@ -1,22 +1,22 @@
-mechanism 2 0x0000000000000000
+mechanism 2 0xefab66ec2c66df71
 mechanism.minor 0
-store 3 0x0000000000000000
-secret 2 0x0000000000000000
-auth 3 0x0000000000000000
-hook 2 0x0000000000000000
-export 3 0x0000000000000000
-plane 1 0x0000000000000000
-transport 1 0x0000000000000000
-store.added revision=1 floor=1 minor=0 0x0000000000000000
-secret.added revision=1 floor=1 minor=0 0x0000000000000000
-auth.added revision=1 floor=1 minor=0 0x0000000000000000
-hook.added revision=1 floor=1 minor=0 0x0000000000000000
-export.added revision=1 floor=1 minor=0 0x0000000000000000
-plane.added revision=1 floor=1 minor=0 0x0000000000000000
-transport.added revision=1 floor=1 minor=0 0x0000000000000000
-vocab.head1 0x0000000000000000
-vocab.identity1 0x0000000000000000
-vocab.conversation1 0x0000000000000000
-vocab.net1 0x0000000000000000
-vocab.route1 0x0000000000000000
+store 3 0xddc6251dd3dfeede
+secret 2 0xc9bc1d134bc2ce7d
+auth 3 0x9cf9715060756e94
+hook 2 0xc4966c09f816d5c5
+export 3 0x52e687b60664ad34
+plane 1 0x160accb142d73b95
+transport 1 0x552b969fa6d77a50
+store.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+secret.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+auth.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+hook.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+export.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+plane.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+transport.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+vocab.head1 0x652781409cd85482
+vocab.identity1 0xad134fa6322b3d8f
+vocab.conversation1 0xd5891e225234b11a
+vocab.net1 0xc8e7225a0c3fb944
+vocab.route1 0xc08802e6de589e22
 rustc 1.98.0
