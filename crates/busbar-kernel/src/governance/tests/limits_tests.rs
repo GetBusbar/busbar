@@ -2636,6 +2636,7 @@ async fn a_refused_nested_child_does_not_release_its_running_parents_request_cou
     let now = 1_700_000_000;
     let admit = || Admit {
         lane: PortSeat::instance_lane("widgets"),
+        fee_units: busbar_kernel_ledger::cost::FeeUnits::NONE,
         classes: Arc::from(vec!["widgets".to_string()]),
         key: Arc::clone(&k),
         cost: Arc::clone(&cost),
@@ -2726,6 +2727,7 @@ impl NestRig {
         self.billing
             .open(crate::plane_driver::port_billing::Admit {
                 lane: crate::plane_driver::port::PortSeat::instance_lane("widgets"),
+                fee_units: busbar_kernel_ledger::cost::FeeUnits::NONE,
                 classes: std::sync::Arc::from(vec!["widgets".to_string()]),
                 key: std::sync::Arc::clone(&self.key),
                 cost: std::sync::Arc::clone(&self.cost),
