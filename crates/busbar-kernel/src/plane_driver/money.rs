@@ -15,7 +15,7 @@ use busbar_contract::{Count, UnitKey};
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::AuditSink as _;
 use crate::cost::CostBasis;
-use crate::governance::unit_checkpoint::AuditFacts;
+use crate::governance::selected::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
 use crate::teller::{Ended, UnitCtx};
 
@@ -494,7 +494,7 @@ struct FeeAccount {
     money: Arc<UnitMoney>,
     state: Mutex<FeeState>,
     /// Where the final fee result is published (read by the native ordinary terminal without participating).
-    completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
+    completion: Arc<crate::governance::selected::partitions::SelectedFeeCompletion>,
     /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
     /// owner and every child or reservation sharing it) has settled: the same step that settles
     /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold;
@@ -534,7 +534,7 @@ impl FeeParticipation {
 
 impl Drop for FeeParticipation {
     fn drop(&mut self) {
-        use crate::governance::unit_checkpoint::partitions::FeeResult;
+        use crate::governance::selected::partitions::FeeResult;
         // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the charge, the owed
         // release and the refund the last participant applies below ride the unit end open here,
         // or, with none open (a reservation or a child ending last outside a unit end), ONE tail

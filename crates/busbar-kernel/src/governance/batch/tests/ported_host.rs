@@ -31,15 +31,14 @@
 //! writer's own: an uncertain batch is retained and re-driven identical, and a restart resends
 //! nothing.
 //!
-//! PATH NOTE for D5: `UnitTarget` and `UnitCheckpoint` move from governance::unit_checkpoint to
-//! governance::selected.
+//! `UnitTarget` and `UnitCheckpoint` live in governance::selected since D5.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ported_support::*;
 use crate::governance::batch::seam::{self, Built};
 use crate::governance::batch::{unit_counts, MeterDelta, MoneyTail};
-use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
+use crate::governance::selected::{UnitCheckpoint, UnitTarget};
 use crate::governance::{metering_bucket, MeterCounts, MeterIdentity};
 use crate::host_measurement::{
     MeasurementBinding, MeasurementContext, MeasurementEvidence, MeasurementRuntime, Refusal,
@@ -530,7 +529,6 @@ async fn a_system_measurement_never_lands_on_a_user_budget() {
             targets: Vec::new(),
             metered: false,
             ended: false,
-            terminal: None,
             audit: None,
             measurement: Some(system_evidence(*kind)),
             unread: None,

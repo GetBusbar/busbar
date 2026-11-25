@@ -7,7 +7,7 @@
 
 use busbar_contract::json;
 
-use crate::governance::unit_checkpoint::UnitCheckpoint;
+use crate::governance::selected::UnitCheckpoint;
 
 /// A selected checkpoint as a pre-release build stored it (the bytes the selected suite pinned
 /// at a3456db589), up to its partitions.

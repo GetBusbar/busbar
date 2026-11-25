@@ -6679,8 +6679,8 @@ fn exhausted_unit(
     era: RawRateEra,
     arrived: u64,
     id: u8,
-) -> super::unit_checkpoint::UnitCheckpoint {
-    super::unit_checkpoint::UnitCheckpoint {
+) -> super::selected::UnitCheckpoint {
+    super::selected::UnitCheckpoint {
         id: [id; 16],
         revision: 0,
         unit: u64::from(id),
@@ -6693,14 +6693,13 @@ fn exhausted_unit(
         era_entry: era.entry_id.map(|entry| entry.0),
         budget_by_arrival_day: true,
         units: std::collections::BTreeMap::new(),
-        targets: vec![super::unit_checkpoint::UnitTarget {
+        targets: vec![super::selected::UnitTarget {
             bucket: key.id.clone(),
             window: 0,
             group: None,
         }],
         metered: true,
         ended: false,
-        terminal: None,
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,

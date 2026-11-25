@@ -146,7 +146,7 @@ async fn failed_phase_activation_removes_only_the_new_open_and_rolls_back_once()
 
 #[tokio::test]
 async fn the_fee_completion_observer_neither_participates_nor_retains_the_admission_hold() {
-    use crate::governance::unit_checkpoint::partitions::FeeResult;
+    use crate::governance::selected::partitions::FeeResult;
 
     for child_incurred in [false, true] {
         let (gov, money, unit) = fixture().await;

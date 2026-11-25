@@ -25,7 +25,7 @@ use crate::cost::CostBasis;
 use crate::governance::batch::build::era_tag;
 use crate::governance::batch::seam::{self, Built, TailEvent};
 use crate::governance::batch::{CellKey, MeterDelta, MoneyTail, Segment, TailError};
-use crate::governance::unit_checkpoint::UnitTarget;
+use crate::governance::selected::UnitTarget;
 use crate::governance::{
     metering_bucket, BudgetEra, FeeCharge, GovState, MeterIdentity, VirtualKey,
 };
