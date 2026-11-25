@@ -11,7 +11,7 @@ fn budget(count: usize) -> Arc<ProcessAdmission> {
 
 #[test]
 fn data_cannot_take_operator_count_or_bytes() {
-    let budget = budget(2);
+    let budget = budget(1);
     let data = budget.try_enter(AdmissionClass::Data).unwrap();
     let held = data.try_reserve(12).unwrap();
     assert!(budget.try_enter(AdmissionClass::Data).is_err());
@@ -41,14 +41,19 @@ fn operator_can_borrow_spare_capacity_and_overflow_changes_nothing() {
 
 #[tokio::test]
 async fn one_slot_admits_exactly_one_request_and_zero_keeps_count_unlimited() {
-    // A limit of one admits exactly one request (PM ruling 2026-11-17: a limit of 1 that admits zero
-    // Data requests is a defect); while it is held, nothing else enters.
+    // A limit of one admits exactly one Data request (PM ruling 2026-11-17: a limit of 1 that
+    // admits zero Data requests is a defect). CAPACITY-SHED-b: the Operator reserve sits above the
+    // Data limit, so one Operator request still enters while that Data request is held.
     let one = budget(1);
     let data = one.try_enter(AdmissionClass::Data).unwrap();
     assert!(one.try_enter(AdmissionClass::Data).is_err());
+    let operator = one.try_enter(AdmissionClass::Operator).unwrap();
     assert!(one.try_enter(AdmissionClass::Operator).is_err());
-    drop(data);
+    assert!(one.try_enter(AdmissionClass::Data).is_err());
+    drop((data, operator));
+    // An Operator request held first never takes the one Data place.
     let _operator = one.try_enter(AdmissionClass::Operator).unwrap();
+    let _data = one.try_enter(AdmissionClass::Data).unwrap();
     assert!(one.try_enter(AdmissionClass::Data).is_err());
     let unlimited = budget(0);
     let data: Vec<_> = (0..64)
@@ -64,17 +69,26 @@ async fn one_slot_admits_exactly_one_request_and_zero_keeps_count_unlimited() {
 
 #[test]
 fn production_floors_are_inside_the_configured_totals() {
+    // CAPACITY-SHED-b: the configured 8192 is Data requests in flight (1.5.5's meaning); the
+    // Operator reserve, (8192 / 16).clamp(1, 32) = 32, sits above it.
     let budget = ProcessAdmission::new(8192);
     let counts = budget.counts.as_ref().unwrap();
-    assert_eq!(counts.total.available_permits(), 8192);
-    assert_eq!(counts.data.available_permits(), 8160);
+    assert_eq!(counts.total.available_permits(), 8192 + 32);
+    assert_eq!(counts.data.available_permits(), 8192);
+    // The reserve for every nonzero limit: at least one, one per sixteen, at most 32.
+    for (max, reserve) in [(1, 1), (2, 1), (16, 1), (32, 2), (512, 32), (100_000, 32)] {
+        let budget = ProcessAdmission::new(max);
+        let counts = budget.counts.as_ref().unwrap();
+        assert_eq!(counts.data.available_permits(), max);
+        assert_eq!(counts.total.available_permits(), max + reserve);
+    }
     assert_eq!(budget.byte_limit, 256 * 1024 * 1024);
     assert_eq!(budget.data_byte_limit, 224 * 1024 * 1024);
 }
 
 #[test]
 fn backed_clones_and_independent_copies_retain_actual_storage_and_request() {
-    let budget = budget(2);
+    let budget = budget(1);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let bytes = request.copy_input(b"abcd").unwrap().into_bytes();
     let clone = bytes.slice(1..3);
@@ -115,7 +129,7 @@ fn split_merge_and_unique_gather_transfer_credit_without_double_charge() {
 
 #[test]
 fn credits_from_distinct_requests_do_not_retire_each_others_count() {
-    let budget = budget(3);
+    let budget = budget(2);
     let a = budget.try_enter(AdmissionClass::Data).unwrap();
     let b = budget.try_enter(AdmissionClass::Data).unwrap();
     let mut first = a.try_reserve(1).unwrap();
@@ -142,7 +156,7 @@ fn sequential_messages_can_exceed_the_lifetime_byte_budget() {
 
 #[test]
 fn completed_pair_releases_total_before_data_at_an_observable_interleaving() {
-    let budget = budget(2);
+    let budget = budget(1);
     let mut request = budget.try_enter(AdmissionClass::Data).unwrap();
     let observe = Arc::clone(&budget);
     Arc::get_mut(&mut request.0)
@@ -161,7 +175,7 @@ fn completed_pair_releases_total_before_data_at_an_observable_interleaving() {
 
 #[test]
 fn cancellation_of_assigned_total_returns_it_before_the_data_guard() {
-    let budget = budget(2);
+    let budget = budget(1);
     let first = budget.try_enter(AdmissionClass::Operator).unwrap();
     let second = budget.try_enter(AdmissionClass::Operator).unwrap();
     let counts = budget.counts.as_ref().unwrap();
@@ -194,7 +208,7 @@ fn cancellation_of_assigned_total_returns_it_before_the_data_guard() {
 
 #[test]
 fn cancellation_after_acquired_total_before_delivery_preserves_release_order() {
-    let budget = budget(2);
+    let budget = budget(1);
     let counts = budget.counts.as_ref().unwrap();
     let data = Arc::clone(&counts.data).try_acquire_owned().unwrap();
     let mut acquisition = Box::pin(AcquirePair::new(Arc::clone(&counts.total), Some(data)));
@@ -218,7 +232,7 @@ fn cancellation_after_acquired_total_before_delivery_preserves_release_order() {
 
 #[test]
 fn network_only_retirement_wakes_stdio_and_partial_wait_cancels_cleanly() {
-    let budget = budget(2);
+    let budget = budget(1);
     let network = budget.try_enter(AdmissionClass::Data).unwrap();
     let mut waiting = Box::pin(budget.enter(AdmissionClass::Data));
     let mut cx = Context::from_waker(futures::task::noop_waker_ref());
@@ -284,7 +298,7 @@ fn incremental_input_charges_before_growth_and_retires_discarded_payload() {
 
 #[test]
 fn staged_credit_and_session_input_retain_the_admitted_request_until_consumed() {
-    let budget = budget(2);
+    let budget = budget(1);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let credit = request.try_reserve(4).unwrap();
     let input = credit.into_input(b"data".to_vec()).unwrap();
@@ -393,7 +407,7 @@ fn public_byte_denials_still_report_once_per_failed_attempt() {
 
 #[test]
 fn unreported_credit_preserves_class_and_request_without_recorder_access() {
-    let budget = budget(2);
+    let budget = budget(1);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let recorder = ReservationRecorder::default();
     let credit = metrics::with_local_recorder(&recorder, || {
@@ -445,7 +459,7 @@ fn connection_request_and_input_storage_share_one_class_transaction() {
 
 #[test]
 fn erased_request_source_and_credit_retain_the_original_count() {
-    let budget = budget(2);
+    let budget = budget(1);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let source = request.storage();
     drop(request);
@@ -530,7 +544,7 @@ fn concurrent_sources_never_borrow_the_operator_floor() {
 
 #[test]
 fn repeatedly_erased_same_request_sources_merge_without_losing_count() {
-    let budget = budget(2);
+    let budget = budget(1);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let mut first = request.storage().try_reserve(3).unwrap();
     let second = request.storage().try_reserve(4).unwrap();
