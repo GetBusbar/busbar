@@ -37,7 +37,7 @@
 //! (the layout's `usage` reads them once under the cell's lock: `correction_cells`), as today's
 //! path counted its unflushed counts. A delta commits nothing of them, so a candidate whose debit
 //! the committed rows alone cannot hold (it would take a stored total below zero, which the
-//! below-zero repair would then undo) is not sent: [`CorrectionCells::settle`] waits for this
+//! below-zero repair would then undo) is not sent: [`NodeCorrectionCells::settle`] waits for this
 //! node's money writer to commit ONE money generation past what the plan read of memory (bounded
 //! by the money stall limit; past it the correction is refused, nothing applied) and the
 //! candidate is rebuilt from a fresh read. A refusal judged on counts (NotMetered, Exceeds,
@@ -55,13 +55,13 @@ use crate::governance::{
     budget_window, cohort_lane, era_bucket, metering_bucket, BudgetEra, LaneCell, MeteringRow,
     RecordStoreError, RecordStoreResult,
 };
+use crate::off_path::governance::correction_cells::{NodeCorrectionCells, RowsSeen};
 use crate::off_path::governance::ledger as ledger_off_path;
 use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::records::correction::{self, UsageAddress};
 use busbar_contract::records::{LaneTokens, OpId, UsageLedger, VirtualKey};
 use busbar_kernel_ledger::cost::{EntryId, History, RawRateEra};
 use std::collections::BTreeMap;
-use std::future::Future;
 
 // Candidates built per call: the first plus rebuilds after a row changed under it (one bound,
 // held in the parent module: ledger_correction's re-judge is bounded by it too).
@@ -125,50 +125,6 @@ pub(crate) enum CorrectionOutcome {
     Applied(Vec<CellDelta>),
     /// The operation's receipt was already present: applied before, nothing applied now.
     AlreadyApplied,
-}
-
-/// The rows a correction reads and the one atomic write it makes. Two layouts implement it:
-/// today's shared cell (one row per bucket and window) and the M10 per-node rows (one row per
-/// bucket, window and node; readers sum across nodes; a writer writes only its own node's row).
-pub(crate) trait CorrectionCells: Sync {
-    /// What a candidate predicate holds about one read.
-    type Guard: Clone + Send + Sync;
-    /// The receipt body stored under `op`, if any.
-    fn receipt(&self, op: OpId)
-        -> impl Future<Output = RecordStoreResult<Option<[u8; 32]>>> + Send;
-    /// Whether the key exists and is not deleted.
-    fn key_live(
-        &self,
-        key_id: &str,
-    ) -> impl Future<Output = RecordStoreResult<(bool, Self::Guard)>> + Send;
-    /// The key's metering rows of the day (summed across nodes).
-    fn metering(
-        &self,
-        day: u64,
-        key_id: &str,
-    ) -> impl Future<Output = RecordStoreResult<(Vec<MeteringRow>, Self::Guard)>> + Send;
-    /// The row a fresh reader sees at `at` (summed across nodes; never negative).
-    fn usage(
-        &self,
-        at: &UsageAddress,
-    ) -> impl Future<Output = RecordStoreResult<(UsageLedger, Self::Guard)>> + Send;
-    /// Commit `candidate` atomically. An `Err` is an uncertain outcome.
-    fn commit(
-        &self,
-        candidate: &CorrectionCandidate<Self::Guard>,
-    ) -> impl Future<Output = RecordStoreResult<Commit>> + Send;
-    /// THE SWITCH (SW-CORR): before `candidate` is sent (or, with `None`, before a refusal judged
-    /// on counts is answered), whether it leans on counts the writing node still holds in
-    /// memory, not yet committed. Then the layout waits for them to commit (bounded) and answers
-    /// `true`: the caller rebuilds from a fresh read. `false`: send it (or answer the
-    /// refusal) as built. An `Err` is a refusal: nothing was sent. A layout that reads no memory
-    /// leans on none.
-    fn settle(
-        &self,
-        _candidate: Option<&CorrectionCandidate<Self::Guard>>,
-    ) -> impl Future<Output = RecordStoreResult<bool>> + Send {
-        std::future::ready(Ok(false))
-    }
 }
 
 /// The operation id of a correction: derived from the admin action id when there is one, so an
@@ -241,8 +197,8 @@ pub(crate) fn correction_targets_owned(
 /// the only answer that may be acknowledged, and it is given only after the commit (or the
 /// receipt) proves the correction applied; `Ok(Err(_))` is a definitive refusal, nothing applied;
 /// `Err(_)` is unresolved and safe to retry with the same `op`.
-pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
-    cells: &C,
+pub(crate) async fn apply_correction_candidate(
+    cells: &NodeCorrectionCells<'_>,
     op: OpId,
     adj: &Adjustment<'_, Count>,
     targets: &[(String, u64)],
@@ -324,7 +280,7 @@ pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
 /// Whether `refused` was judged on counts (the day's metering, or a target's capacity): NotMetered,
 /// Exceeds, Unplaced. Such a refusal judged while the writing node's counts were still in memory
 /// (or a cell had rolled past the window still holding them) is re-judged once on a fresh read
-/// after the money commit past them ([`CorrectionCells::settle`]) before it is answered.
+/// after the money commit past them ([`NodeCorrectionCells::settle`]) before it is answered.
 fn on_counts(refused: &AdjustRefused) -> bool {
     matches!(
         refused,
@@ -337,22 +293,22 @@ fn on_counts(refused: &AdjustRefused) -> bool {
 /// The one candidate `apply_correction_candidate` would send first (or its refusal), unsent: for
 /// a caller that drives the store crossing itself (the retry-safety tests at store level).
 #[cfg(test)]
-pub(crate) async fn plan_correction<C: CorrectionCells>(
-    cells: &C,
+pub(crate) async fn plan_correction(
+    cells: &NodeCorrectionCells<'_>,
     op: OpId,
     adj: &Adjustment<'_, Count>,
     targets: &[(String, u64)],
     history: Option<&History>,
-) -> RecordStoreResult<Result<CorrectionCandidate<C::Guard>, AdjustRefused>> {
+) -> RecordStoreResult<Result<CorrectionCandidate<RowsSeen>, AdjustRefused>> {
     let day = metering_bucket(adj.rate_card_epoch_ms / 1_000);
     plan(cells, op, intent_digest(adj), adj, targets, history, day).await
 }
 
 /// Send `candidate`; on an uncertain outcome send the IDENTICAL candidate again. Returns the
 /// definitive answer and whether any send of it was uncertain.
-async fn drive<C: CorrectionCells>(
-    cells: &C,
-    candidate: &CorrectionCandidate<C::Guard>,
+async fn drive(
+    cells: &NodeCorrectionCells<'_>,
+    candidate: &CorrectionCandidate<RowsSeen>,
 ) -> RecordStoreResult<(Commit, bool)> {
     let mut unsure = false;
     let mut sends = 0;
@@ -369,15 +325,15 @@ async fn drive<C: CorrectionCells>(
 }
 
 /// Read every row the correction depends on and build its one candidate, or refuse it.
-async fn plan<C: CorrectionCells>(
-    cells: &C,
+async fn plan(
+    cells: &NodeCorrectionCells<'_>,
     op: OpId,
     receipt: [u8; 32],
     adj: &Adjustment<'_, Count>,
     targets: &[(String, u64)],
     history: Option<&History>,
     day: u64,
-) -> RecordStoreResult<Result<CorrectionCandidate<C::Guard>, AdjustRefused>> {
+) -> RecordStoreResult<Result<CorrectionCandidate<RowsSeen>, AdjustRefused>> {
     let mut guards = Vec::new();
     let (live, guard) = cells.key_live(adj.key_id).await?;
     guards.push(guard);

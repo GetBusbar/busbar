@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M10 cold path, step C2: C1's `CorrectionCells` over the per-node correction rows
+//! M10 cold path, step C2: C1's correction cells over the per-node correction rows
 //! (`correction_rows`). Test-only until the SWITCH wires `POST /admin/adjust` to
 //! `apply_correction_candidate` with these cells (C1 is test-only until then too).
 //!
@@ -35,7 +35,7 @@ use crate::governance::batch::seam;
 use crate::governance::state::durable_cell;
 use crate::governance::{cohort_tag, era_bucket, BudgetEra, GovState, LaneCell, ERA_LANE_SEP};
 use crate::off_path::governance::correction_candidate::{
-    CellDelta, Commit, CorrectionCandidate, CorrectionCells, PLAN_ATTEMPTS,
+    CellDelta, Commit, CorrectionCandidate, PLAN_ATTEMPTS,
 };
 use crate::off_path::governance::correction_rows::{
     access, add, changing, corrupt, decided, failure, generation, predicates, prepare,
@@ -800,10 +800,11 @@ impl<'a> NodeCorrectionCells<'a> {
     }
 }
 
-impl CorrectionCells for NodeCorrectionCells<'_> {
-    type Guard = RowsSeen;
-
-    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+/// The rows a correction reads and the one atomic write it makes (C1's
+/// `apply_correction_candidate`).
+impl NodeCorrectionCells<'_> {
+    /// The receipt body stored under `op`, if any.
+    pub(crate) async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
         let [seen] = <[Expect; 1]>::try_from(
             read_points(&self.store, vec![shared::receipt_row_address(op)?]).await?,
         )
@@ -815,7 +816,8 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
             .transpose()
     }
 
-    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
+    /// Whether the key exists and is not deleted.
+    pub(crate) async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
         // A plan's first read: nothing of an earlier plan's reading is carried into it.
         lock(&self.stash).clear();
         self.held.store(false, Ordering::Release);
@@ -840,7 +842,8 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
         ))
     }
 
-    async fn metering(
+    /// The key's metering rows of the day (summed across nodes).
+    pub(crate) async fn metering(
         &self,
         day: u64,
         key_id: &str,
@@ -858,7 +861,20 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
         ))
     }
 
-    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, RowsSeen)> {
+    /// The row a fresh reader sees at `at` (summed across nodes; never negative).
+    pub(crate) async fn usage(
+        &self,
+        at: &UsageAddress,
+    ) -> RecordStoreResult<(UsageLedger, RowsSeen)> {
+        #[cfg(test)]
+        usage_hook(true);
+        let read = self.read_usage(at).await;
+        #[cfg(test)]
+        usage_hook(false);
+        read
+    }
+
+    async fn read_usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, RowsSeen)> {
         let UsageAddress {
             bucket_id,
             window_start,
@@ -956,7 +972,7 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
     /// (re-judged ONCE: the fresh read's answer is then given, never STALLED on a busy key).
     /// Refused ([`STALLED`]) only when that generation did not commit within the money stall
     /// limit, or after [`PLAN_ATTEMPTS`] waits in one call. Nothing was sent either way.
-    async fn settle(
+    pub(crate) async fn settle(
         &self,
         candidate: Option<&CorrectionCandidate<RowsSeen>>,
     ) -> RecordStoreResult<bool> {
@@ -978,7 +994,11 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
         Ok(true)
     }
 
-    async fn commit(&self, candidate: &CorrectionCandidate<RowsSeen>) -> RecordStoreResult<Commit> {
+    /// Commit `candidate` atomically. An `Err` is an uncertain outcome.
+    pub(crate) async fn commit(
+        &self,
+        candidate: &CorrectionCandidate<RowsSeen>,
+    ) -> RecordStoreResult<Commit> {
         let retained = lock(&self.retained).get(&candidate.op.0).copied();
         let submission = match retained {
             Some(id) => self.store.retry(id).await.map_err(access)?,
@@ -1018,3 +1038,35 @@ mod tests;
 #[cfg(test)]
 #[path = "../../governance/tests/correction_memory_tests.rs"]
 mod memory_tests;
+
+/// TEST ONLY (R11-TRAITS): what this thread runs as a plan's row read
+/// ([`NodeCorrectionCells::usage`]) starts (`true`) and ends (`false`): the seam the flush-race
+/// test arms its store hook through (`correction_candidate_tests::flush_race`). Not compiled in
+/// production.
+#[cfg(test)]
+pub(crate) type UsageHook = Box<dyn FnMut(bool)>;
+
+#[cfg(test)]
+thread_local! {
+    static USAGE_HOOK: std::cell::RefCell<Option<UsageHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// TEST ONLY (R11-TRAITS): set (or clear, `None`) this thread's row-read hook (see [`UsageHook`]).
+#[cfg(test)]
+pub(crate) fn on_usage(hook: Option<UsageHook>) {
+    USAGE_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn usage_hook(starts: bool) {
+    USAGE_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(starts);
+        }
+    });
+}
+
+#[cfg(test)]
+#[path = "../../governance/tests/correction_store.rs"]
+pub(crate) mod test_store;
