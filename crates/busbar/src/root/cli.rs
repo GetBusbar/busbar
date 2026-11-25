@@ -295,7 +295,7 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
             // CRYPTO-SEAM §2.4, ENT-AUDIT-A8 §2.1 (#287): the backend NAME and its module identity, verbatim.
             println!(
                 "busbar {} (crypto: {}; module: {})",
-                env!("CARGO_PKG_VERSION"),
+                busbar_contract::release::RELEASE,
                 busbar_contract::crypto::BACKEND,
                 busbar_contract::crypto::module_version()
             );
@@ -309,7 +309,7 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
         }
         Some(OPTION_GENERATE_SIGNING_KEY) => Some(generate_signing_key_command()),
         Some(OPTION_HELP | OPTION_HELP_SHORT) => {
-            print!("{}", render_help(env!("CARGO_PKG_VERSION")));
+            print!("{}", render_help(busbar_contract::release::RELEASE));
             Some(EXIT_SUCCESS)
         }
         _ => None,
@@ -963,17 +963,18 @@ fn list_plugins_command() -> i32 {
     if let Some(refusal) = crate::root::boot::start_refusal() {
         println!("process start: {refusal}");
     }
-    let policy = match crate::root::boot::trust_policy(&plugins_cfg, env!("CARGO_PKG_VERSION")) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!(
-                "[error] {}",
-                diagnostics::CLI_LIST_PLUGINS_TRUST_INVALID
-                    .coded(format_args!("plugins.trust is invalid: {e}"))
-            );
-            return EXIT_FAILURE;
-        }
-    };
+    let policy =
+        match crate::root::boot::trust_policy(&plugins_cfg, busbar_contract::release::RELEASE) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "[error] {}",
+                    diagnostics::CLI_LIST_PLUGINS_TRUST_INVALID
+                        .coded(format_args!("plugins.trust is invalid: {e}"))
+                );
+                return EXIT_FAILURE;
+            }
+        };
     let dir = std::path::PathBuf::from(&plugins_cfg.dir);
     println!(
         "plugins dir: {} (plugins.enabled: {})",

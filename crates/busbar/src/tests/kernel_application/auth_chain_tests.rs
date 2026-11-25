@@ -63,18 +63,15 @@ impl Opened {
 
 /// Stage the fixture verifier image in a new scratch plugins directory, configure one provider over
 /// it per `(name, settings)` and open them through the fixture's admitted images.
-async fn open(
-    tag: &str,
-    providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
-) -> Opened {
+async fn open(tag: &str, providers: Vec<(&str, busbar_contract::json::Map)>) -> Opened {
     open_staged(tag, providers, fixture_verifier::install).await
 }
 
 /// [`open`] over the image `stage` stages (it answers the module word), each instance holding
 /// whatever its own open fetched.
-async fn open_staged(
+async fn open_staged<S: serde::Serialize>(
     tag: &str,
-    providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
+    providers: Vec<(&str, S)>,
     stage: fn(&Path) -> String,
 ) -> Opened {
     crate::dist_root_install::install();

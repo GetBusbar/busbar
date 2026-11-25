@@ -66,14 +66,14 @@ pub struct PlaneDeclaration {
     pub fee_units: &'static [&'static str],
     /// The metric families this plane emits through the host's `counter_add` — the ONLY series it
     /// can add to over that seam. The host decodes labels for a declared family only, and admits a
-    /// family in the reserved `busbar_` namespace only when it is one the host lets a plane carry
-    /// (see [`check_metric_families`]). `&[]` for a plane that emits none.
+    /// family in the reserved `busbar_` namespace only when it is one the host lets a plane carry.
+    /// `&[]` for a plane that emits none.
     pub metric_families: &'static [MetricFamily],
     /// The operation classes this plane serves ONE LEVEL DOWN — to another plane's unit that states
     /// only the class it needs ([`crate::dest::DestinationFacts::NestedPlane`]) — each with the name
     /// the plane is called by where a refusal names it. The host answers a nested destination with
-    /// the plane that declares the class here; at most one plane declares a class
-    /// ([`check_served_op_classes`]). `&[]` for a plane no other plane reaches.
+    /// the plane that declares the class here; at most one plane declares a class.
+    /// `&[]` for a plane no other plane reaches.
     pub served_op_classes: &'static [ServedOpClass],
     /// THE FACTS A RECORD OF THIS PLANE CARRIES (GET /records `attributes`; the plane's `/kinds` row
     /// lists them in `record_attributes`), each under the name the plane declared and filled by core
@@ -201,23 +201,6 @@ pub struct ServedOpClass {
     pub name: &'static str,
 }
 
-/// THE ONE-SERVER GUARD over a set of declarations' [`PlaneDeclaration::served_op_classes`]: `Ok(())`
-pub fn check_served_op_classes(decls: &[&PlaneDeclaration]) -> Result<(), String> {
-    let mut seen: std::collections::BTreeMap<OpClassId, &str> = std::collections::BTreeMap::new();
-    for decl in decls {
-        for s in decl.served_op_classes {
-            if let Some(other) = seen.insert(s.op, decl.key) {
-                return Err(format!(
-                    "plane `{}` declares it serves operation class `{}`, which plane `{other}` \
-                     serves too: a nested destination names a class, and one class has one server",
-                    decl.key, s.op
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// One metric family a plane declares it emits: its series name, its kind and its label keys, in
 /// the order the series renders them. Every sample the plane adds names the family and supplies
 /// one value per key, positionally; the host renders exactly this name and these keys.
@@ -234,75 +217,12 @@ pub struct MetricFamily {
 /// The counter kind: a family whose samples only ever add.
 pub const COUNTER: &str = "counter";
 
-/// The reserved first-party metric namespace. A plane's family in it is admitted only when the
-/// host's metric validator allows it (a first-party family a plane adds samples to).
-pub const RESERVED_METRIC_PREFIX: &str = "busbar_";
-
 /// A `request` answer the host refused because its projection passed a cap: a second document (ONE
 /// CONVERSATION or CONTENT per answer; a CONVERSATION's size is held by the request body limit), a
 /// CONTENT over 4 MiB, a declared PROJECT_FIELD key stated twice (at most 64 keys), or a projection
 /// fact id stated twice (label `part`: `conversation`, `content`, `fields`, `facts`). The loader
 /// counts it; the kernel catalogues it.
 pub const HOOK_PROJECT_OVER_CAP_TOTAL: &str = "busbar_hook_project_over_cap_total";
-
-/// The most label keys one family may declare — the cap the host's metric validator holds every
-/// plane's families to.
-pub const MAX_FAMILY_LABELS: usize = 8;
-
-/// A series name or label key a scrape can carry: `^[a-z][a-z0-9_]{0,63}$`.
-fn metric_ident(s: &str) -> bool {
-    let mut bytes = s.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && s.len() <= 64
-        && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
-}
-
-/// THE METRIC-FAMILY GUARD over a set of declarations' [`PlaneDeclaration::metric_families`],
-pub fn check_metric_families(
-    decls: &[&PlaneDeclaration],
-    carried: &[(&str, &[&str])],
-) -> Result<(), String> {
-    let mut seen: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
-    for decl in decls {
-        for f in decl.metric_families {
-            let refuse = |why: String| Err(format!("plane `{}` declares {why}", decl.key));
-            let keys = f.label_keys;
-            let repeated = keys.iter().enumerate().any(|(i, k)| keys[..i].contains(k));
-            if !metric_ident(f.name) || !keys.iter().all(|k| metric_ident(k)) || repeated {
-                return refuse(format!(
-                    "the metric family `{}` with label keys {keys:?}: a name and each key is \
-                     `^[a-z][a-z0-9_]{{0,63}}$`, and no key repeats",
-                    f.name
-                ));
-            }
-            if keys.len() > MAX_FAMILY_LABELS || f.kind != COUNTER {
-                return refuse(format!(
-                    "the metric family `{}` of kind `{}` with {} label keys: a plane declares a \
-                     `{COUNTER}` of at most {MAX_FAMILY_LABELS} keys",
-                    f.name,
-                    f.kind,
-                    keys.len()
-                ));
-            }
-            if f.name.starts_with(RESERVED_METRIC_PREFIX) && !carried.contains(&(f.name, keys)) {
-                return refuse(format!(
-                    "the metric family `{}` with label keys {keys:?}, in the reserved \
-                     `{RESERVED_METRIC_PREFIX}` namespace: a plane carries only a first-party \
-                     series the host lists, with exactly its label keys",
-                    f.name
-                ));
-            }
-            if let Some(other) = seen.insert(f.name, decl.key) {
-                return refuse(format!(
-                    "the metric family `{}`, which plane `{other}` declares too: one series has \
-                     one writer",
-                    f.name
-                ));
-            }
-        }
-    }
-    Ok(())
-}
 
 /// One billable class a plane ledgers and the unit family its count is in — the family vocabulary
 /// the plane's own meter-class declarations use (`token`, `duration`, `count`, `byte`, …).
@@ -359,10 +279,6 @@ pub fn check_owned_config_claims(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/metric_family_tests.rs"]
-mod metric_family_tests;
 
 #[cfg(test)]
 #[path = "tests/served_op_class_tests.rs"]

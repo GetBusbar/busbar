@@ -310,7 +310,7 @@ fn keyed() -> Keys {
 fn metering_namespace() -> NamespaceId {
     let probe = busbar_contract::records::MeteringRow {
         pricing: None,
-        scale: busbar_contract::COUNT_SCALE,
+        scale: busbar_contract::count::COUNT_SCALE,
         key_id: "vk_1".to_owned(),
         lane: "lane-a".to_owned(),
         provider: "upstream-a".to_owned(),

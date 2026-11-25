@@ -1110,7 +1110,8 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         && !style.starts_with('-');
     let object = settings.len() <= 4096
-        && serde_json::from_str::<serde_json::Value>(settings).is_ok_and(|v| v.is_object());
+        && busbar_contract::json::parse_value(settings.as_bytes())
+            .is_ok_and(|v| busbar_contract::json::JsonValueTrait::is_object(&v));
     if parts.next().is_some() || !word_ok(word, 128) || !style_ok || !object {
         return Err(bad);
     }
@@ -1192,7 +1193,7 @@ const _: () = assert!(
 
 /// The host's caps on what one answer projects: ONE document in total (a CONVERSATION or a CONTENT, never
 /// both, each at most once; a CONVERSATION's size is held only by the whole-answer limit, the request body
-/// limit: a whole chat history may pass 4 MiB), a CONTENT of at most 4 MiB, each projection fact id at most
+/// limit: a whole conversation may pass 4 MiB), a CONTENT of at most 4 MiB, each projection fact id at most
 /// once (the PROJECT_FIELD keys are held once each by [`project_field`]). Past one it is a plane fault
 /// ([`over_cap`]). The projection facts are `request` answer vocabulary (RQ_PROJECT); the documents only
 /// stand there (placement).

@@ -177,7 +177,7 @@ async fn classed_rig(unit: u64) -> OrdinaryRig {
             receipt.begin().unwrap(),
             &slot,
             Arc::from(vec!["widgets".to_string(), "gadgets".to_string()]),
-            super::super::super::money::FeeRefund::CallerStatus,
+            crate::plane_driver::money::FeeRefund::CallerStatus,
         )
         .unwrap();
     OrdinaryRig {

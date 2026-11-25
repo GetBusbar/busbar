@@ -209,7 +209,7 @@ where
                     // limits as a data request does, and a blocked line is refused, served nothing.
                     let identity = line_caller.caller();
                     let _grant =
-                        match admit_line_limits(&app, identity, seat.lane.as_str()) {
+                        match admit_line_limits(&app, identity, seat.lane.as_str()).await {
                             Ok(grant) => {
                                 tracing::debug!(
                                     request_id,
@@ -608,7 +608,18 @@ mod tests;
 /// route's admission) or no governance (no limits configured). The grant is held while the line is
 /// served, so a concurrency slot is freed when it ends; a blocked line is the refusal the native
 /// listener answers a blocked data request with, rendered by the plane's line route.
-fn admit_line_limits(
+///
+/// BUDGET-FLEET-CAP: on a store several nodes may share (any store that is not
+/// `Durability::Ephemeral`), admission also requires this node's fleet credit on every capped
+/// bucket of the key (`FleetCaps::check`); with no lease it refuses as over the limit with nothing
+/// charged. So the credit is topped up first, as every other admission does
+/// (`RequestAllocation::prepare_fleet_caps`), for the same lane and clock reading `try_admit`
+/// charges, and the claim lock is held through `try_admit`, so two lines in flight cannot both
+/// count on the same credit. A failed or exhausted top-up can only refuse the line (logged by the
+/// fleet cap, refused here in rate-limit words), never admit one past the fleet's cap. Each line
+/// is charged once, by `try_admit`; the top-up charges nothing and claims only when this node's
+/// lease is short, exactly as the HTTP and native data admissions do.
+async fn admit_line_limits(
     app: &busbar_kernel::state::AppHandle,
     from: &busbar_kernel::plane_driver::port::LineCaller,
     lane: &str,
@@ -621,7 +632,11 @@ fn admit_line_limits(
         return Ok(None);
     };
     let now = busbar_kernel::store::now();
+    let claiming = gov
+        .prepare_fleet_admission(&current.cost, key, lane, now)
+        .await;
     let admitted = gov.try_admit(&current.cost, key, lane, now);
+    drop(claiming);
     admitted
         .map(Some)
         .map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)

@@ -344,3 +344,61 @@ fn a_trailing_dot_is_stripped_once_on_both_sides() {
     );
     assert!(judge(r#"{"addr":"db.internal..:5432"}"#, &[], &declared).is_ok());
 }
+
+/// R1-CHECK-ENDPOINTS 3a against the shipped default: a plane's settled bag echoes core's `public_url` (the
+/// operator's own top-level setting, written by core at the plane's D_PUBLIC_URL_PATH) although the plane's own
+/// bag never wrote it. Echoed unchanged at that position it adds no host; anything else still refuses.
+fn introduced(operator: &str, settled: &str, core: &[(&str, &str)]) -> Option<String> {
+    let operator = busbar_contract::json::parse_value(operator.as_bytes())
+        .ok()
+        .unwrap();
+    let settled = busbar_contract::json::parse_value(settled.as_bytes())
+        .ok()
+        .unwrap();
+    super::operator_hosts::introduced_host(Some(&operator), &settled, &[], &[], core)
+}
+
+const CORE_URL: (&str, &str) = ("/public_url", "https://busbar.example");
+
+#[test]
+fn a_plane_echoing_core_public_url_at_its_declared_position_adds_no_host() {
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"plane/settings":{"keep":42},"public_url":"https://busbar.example"}"#,
+            &[CORE_URL],
+        ),
+        None,
+        "core's own public_url echoed at the plane's D_PUBLIC_URL_PATH is the operator's value"
+    );
+}
+
+#[test]
+fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"public_url":"https://busbar.example","url":"https://10.0.0.9:5432"}"#,
+            &[CORE_URL],
+        ),
+        Some("/url".to_owned()),
+    );
+    assert_eq!(
+        introduced(
+            r#"{}"#,
+            r#"{"public_url":"https://10.0.0.9:5432"}"#,
+            &[CORE_URL],
+        ),
+        Some("/public_url".to_owned()),
+        "a value at the public_url position that is not core's public_url is judged like any other"
+    );
+    assert_eq!(
+        introduced(
+            r#"{}"#,
+            r#"{"other":"https://busbar.example"}"#,
+            &[CORE_URL]
+        ),
+        Some("/other".to_owned()),
+        "core's public_url passes only at the position core writes it"
+    );
+}

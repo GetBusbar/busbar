@@ -256,7 +256,7 @@ fn a_malformed_rsa_static_client_is_refused_at_boot() {
 }
 
 /// The owner's `check`, as core hands it the block: a refusal is this crate's own text.
-fn check(block: json::Value) -> Result<Vec<(String, busbar_contract::SecretRef)>, String> {
+fn check(block: json::Value) -> Result<Vec<(String, busbar_contract::kinds::SecretRef)>, String> {
     let bytes = json::to_vec(&block).expect("plain JSON");
     let block: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_slice(&bytes).expect("JSON is YAML");

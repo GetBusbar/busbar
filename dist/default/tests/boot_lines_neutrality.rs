@@ -351,7 +351,7 @@ fn boot_lines_match_1_5_5_shape() {
     // The configured Store owns mutable configuration: no retired JSON overlay file is created.
     // The one-time upgrade of this 1.5.5-shape config guards the old default overlay path with a
     // directory holding `busbar-1.6-folded` (MIGRATE-ON-BOOT 5c, present or absent; see
-    // docs/migration-overlay-1.6.md), so a still-running 1.5.5 cannot write an overlay there.
+    // docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay), so a still-running 1.5.5 cannot write an overlay there.
     let overlay = dir.join("busbar-overlay.json");
     assert!(
         !overlay.is_file(),

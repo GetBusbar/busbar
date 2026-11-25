@@ -449,3 +449,54 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
         );
     }
 }
+
+/// C9-T3 ONE-PRESENTATION: an attempt that is sent presents its member's credential once. The source is asked
+/// once, no other credential path is asked, and the head that is dialled carries the credential once.
+#[tokio::test]
+async fn a_sent_attempt_presents_its_credential_once() {
+    let port = source(&[Source::Value]);
+    let mut r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    r.table.secured.store(true, Ordering::SeqCst);
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(1))
+        .unwrap()
+        .auth = Some(AuthBinding::Native(
+        NativeRouteBindings::new([(
+            "p".into(),
+            "m0".into(),
+            DestinationId::new(1),
+            SelectedCredential::Required(binding(Arc::clone(&port), Reported::leak())),
+        )])
+        .unwrap(),
+    ));
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await, "the attempt is sent");
+    assert_eq!(
+        port.calls.load(Ordering::SeqCst),
+        1,
+        "the member's credential is presented once for the attempt"
+    );
+    assert_eq!(
+        r.auth.calls.load(Ordering::SeqCst),
+        0,
+        "no other credential path is asked"
+    );
+    let opened = r.table.opened.lock().unwrap();
+    assert_eq!(opened.len(), 1, "one dial for one attempt");
+    assert_eq!(
+        opened[0]
+            .1
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .count(),
+        1,
+        "the dialled head carries the credential once"
+    );
+}

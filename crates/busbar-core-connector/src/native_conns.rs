@@ -102,6 +102,114 @@ pub(crate) struct NativeNeed {
     /// The need's own client config (its operator CA on top of the public roots), else the connector's.
     pub(crate) tls: Option<Arc<rustls::ClientConfig>>,
     pub(crate) tls_policy: Option<busbar_contract::transport::trust::EgressTrust>,
+    /// The loopback addresses this declaration's credential has been admitted in clear to, each audited once
+    /// ([`ClearAudited`]): a new declaration (a new configuration) starts with none.
+    pub(crate) clear_audited: Arc<ClearAudited>,
+}
+
+/// How many loopback addresses one need's [`ClearAudited`] holds. Past it, a dial to an address not held is
+/// audited on every dial, as before: the bound never costs a record.
+const CLEAR_AUDITED_HELD: usize = 32;
+
+/// THE ONCE-FLAG OF A CREDENTIAL IN CLEAR (designer 1B, V-40490-REUSE-KEY): that an instance sends its credential
+/// in clear to a loopback address is decided once per configuration, so it is audited once per (instance, dialled
+/// address) per declaration of the need, never per dial (a record per dial is a store write per served request).
+/// Held with the need's native record, made at its declaration; read without a lock: a repeat dial loads one
+/// snapshot, finds its address and writes nothing. The first dial to an address publishes the next snapshot by
+/// compare-and-swap; of dials racing to the same new address exactly one publishes it, and only that one audits.
+#[derive(Default)]
+pub(crate) struct ClearAudited {
+    held: arc_swap::ArcSwap<Vec<std::net::SocketAddr>>,
+}
+
+impl ClearAudited {
+    /// Whether this dial to `addr` is the one to audit: the first to it under this declaration (or the set is
+    /// full and does not hold it).
+    fn first(&self, addr: std::net::SocketAddr) -> bool {
+        {
+            let held = self.held.load();
+            if held.contains(&addr) {
+                return false;
+            }
+            if held.len() >= CLEAR_AUDITED_HELD {
+                return true;
+            }
+        }
+        let before = self.held.rcu(|held| {
+            if held.contains(&addr) || held.len() >= CLEAR_AUDITED_HELD {
+                return Arc::clone(held);
+            }
+            let mut next = Vec::with_capacity(held.len() + 1);
+            next.extend_from_slice(held);
+            next.push(addr);
+            Arc::new(next)
+        });
+        !before.contains(&addr)
+    }
+}
+
+/// THE NEED BOOK: everything an open or a close reads about the needs it serves, in one snapshot read without a lock
+/// ([`super::Connector::need_book`], an `ArcSwap`): each need's place in the table, its declared timeout and its native
+/// record, each owner's core-held plaintext grant, and the deployment's reuse posture. Only the cold
+/// path writes it (a declaration, a grant, a posture change, a retirement), one writer at a time, each change
+/// published whole: an open sees the book before a change or after it, never half of one.
+#[derive(Clone, Default)]
+pub(crate) struct NeedBook {
+    pub(crate) owners: HashMap<super::InstanceId, Arc<OwnerNeeds>>,
+    pub(crate) posture: ReusePosture,
+}
+
+/// One owner's page of the [`NeedBook`]: its grants and its needs (shared between books until it changes).
+#[derive(Clone, Default)]
+pub(crate) struct OwnerNeeds {
+    /// The owner's core-held `insecure_transport.accept` holds `plaintext`
+    /// ([`busbar_contract::conn::DeclaredConns::accept_plaintext`], #297 option A).
+    pub(crate) plaintext: bool,
+    pub(crate) needs: HashMap<super::NeedId, NeedEntry>,
+}
+
+/// One need in the [`NeedBook`].
+#[derive(Clone, Default)]
+pub(crate) struct NeedEntry {
+    /// Declared to the connection table ([`busbar_contract::conn::ConnSlab::declare`]): its opens may be held.
+    pub(crate) table: bool,
+    /// The declaration's own timeout (`0` = none declared).
+    pub(crate) timeout_ms: u64,
+    /// Its native record; `None` = no entry serves it (refused, or never declared outbound).
+    pub(crate) native: Option<Arc<NativeNeed>>,
+    /// What the need's declaration answered ([`busbar_contract::conn::DeclaredConns::declared`]); `None` = never
+    /// declared through it (a need only placed in the table).
+    pub(crate) answer: Option<Result<(), ConnError>>,
+    /// THE NEED'S REFUSAL CELL ([`busbar_contract::conn::DeclaredConns::refusal`]): why its latest declaration or
+    /// open failed before a line existed. Its own cell OUTSIDE the snapshotted book, shared by every book until the
+    /// owner retires: an open keeps or lets go of a refusal without a lock and copies nothing of the book.
+    pub(crate) refusal: Arc<arc_swap::ArcSwapOption<NeedRefusal>>,
+}
+
+impl NeedEntry {
+    /// Keep `why` as the need's refusal (`None` lets the one held go): no lock, nothing of the book copied. A
+    /// refusal equal to the one held is not stored again, so a run of opens failing alike (a flapping upstream)
+    /// and a run succeeding both write nothing. Opens that race are ordered as they store: the last is kept.
+    pub(crate) fn keep_refusal(&self, why: Option<NeedRefusal>) {
+        let held = self.refusal.load();
+        if held.as_deref() == why.as_ref() {
+            return;
+        }
+        drop(held);
+        self.refusal.store(why.map(Arc::new));
+    }
+}
+
+impl NeedBook {
+    /// `owner`'s page, where it holds anything.
+    pub(crate) fn owner(&self, owner: super::InstanceId) -> Option<&OwnerNeeds> {
+        self.owners.get(&owner).map(Arc::as_ref)
+    }
+
+    /// `owner`'s `need`, where the book holds it.
+    pub(crate) fn need(&self, owner: super::InstanceId, need: super::NeedId) -> Option<&NeedEntry> {
+        self.owner(owner)?.needs.get(&need)
+    }
 }
 
 /// Where a target goes, as a need's entry locates it.
@@ -126,8 +234,14 @@ pub(crate) struct PendingDial {
     pub(crate) within: Within,
     /// A credential rides this dial and the dial is not secured: the owner whose instance's own
     /// `insecure_transport` acceptance let it ([`loopback_clear`]). Such a dial is made only directly (never
-    /// through the operator's proxy) and only when every address it would go to is loopback.
-    pub(crate) credential_in_clear: Option<super::InstanceId>,
+    /// through the operator's proxy) and only when every address it would go to is loopback. With it, the need's
+    /// [`ClearAudited`]: the admission is audited once per address under the declaration, not per dial.
+    pub(crate) credential_in_clear: Option<(super::InstanceId, Arc<ClearAudited>)>,
+    /// The trust `tls` was taken from (the connector's store as that selection loaded it, or the instance's
+    /// own configuration), carried to the dial so its refused handshake's BUSBAR-5047 record names it. Set
+    /// on the open's path that really dials and on its kept reopen ([`super::Connector::open_native`]); a
+    /// lent connection never takes one.
+    pub(crate) judge: crate::egress_audit::Judge,
 }
 
 /// THE PLAINTEXT RULE FOR A CREDENTIAL (`docs/configuration.md` "The plaintext rule": "Credentials are never
@@ -156,9 +270,9 @@ fn is_loopback(ip: std::net::IpAddr) -> bool {
 /// The audit action of a dial on which a credential was admitted in clear to loopback.
 pub(crate) const CREDENTIAL_IN_CLEAR_ACTION: &str = "egress.credential_in_clear_admitted";
 
-/// A CREDENTIAL ADMITTED IN CLEAR TO LOOPBACK: one audit record per dial, naming the instance and the
-/// address dialled (never the credential). Its outcome is `degraded`: the dial runs below verified TLS, by the
-/// instance's own acceptance.
+/// A CREDENTIAL ADMITTED IN CLEAR TO LOOPBACK: one audit record per (instance, dialled address) per declaration of
+/// the need ([`ClearAudited`]), naming the instance and the address dialled (never the credential). Its outcome
+/// is `degraded`: the dial runs below verified TLS, by the instance's own acceptance.
 #[cold]
 fn credential_in_clear_audited(
     owner: super::InstanceId,
@@ -457,6 +571,7 @@ pub(crate) fn dial_at(
         plain,
         within,
         credential_in_clear,
+        judge,
     } = dial;
     if !class_admits(egress_class, located.secure, plain, &within, addr) {
         crate::conns::egress_audit::dial_refused(
@@ -470,7 +585,7 @@ pub(crate) fn dial_at(
         return Err(ConnError::Refused);
     }
     // A credential in clear: every located address, the fall-backs included, before any is dropped or dialled.
-    if let Some(owner) = credential_in_clear {
+    if let Some((owner, audited_once)) = credential_in_clear {
         if !loopback_clear(addr, &also) {
             crate::conns::egress_audit::dial_refused(
                 located.authority.as_str(),
@@ -482,7 +597,10 @@ pub(crate) fn dial_at(
             *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
             return Err(ConnError::AuthRefused);
         }
-        credential_in_clear_audited(owner, located.authority.as_str(), addr);
+        // Once per address under the need's declaration: a repeat dial writes no record and starts no store write.
+        if audited_once.first(addr) {
+            credential_in_clear_audited(owner, located.authority.as_str(), addr);
+        }
     }
     // The other addresses are tried only where the same rule admits them.
     let mut also = also;
@@ -507,6 +625,7 @@ pub(crate) fn dial_at(
             tunnel: None,
         },
     )
+    .map(|conn| conn.judged_by(judge))
     .map_err(|failure| {
         *why = Some(crate::cold::conns::native_unreached(&failure));
         error_of(&failure)
@@ -650,6 +769,7 @@ impl Exchange {
                         stage: stage::PROXY,
                         text: std::borrow::Cow::Borrowed(route::text::PROXY_UNREACHED),
                         outbound: false,
+                        untrusted: None,
                     });
                     self.evidence
                         .push(crate::outbound::redial::Recorded::AtProxy);
@@ -673,6 +793,7 @@ impl Exchange {
                     "the dial's bound passed before its destination was judged",
                 ),
                 outbound: false,
+                untrusted: None,
             },
         };
         self.refused = Some(crate::cold::conns::native_unreached(&failure));
@@ -1200,17 +1321,21 @@ impl Idle {
 }
 
 impl super::Connector {
-    /// The need `owner` declared as `need`, where it is served natively.
+    /// The need `owner` declared as `need`, where it is served natively (read from the need book, no lock).
     pub(crate) fn native_need(
         &self,
         owner: super::InstanceId,
         need: super::NeedId,
     ) -> Option<Arc<NativeNeed>> {
-        self.native_needs
-            .lock()
-            .expect("native needs")
-            .get(&(owner, need))
-            .map(Arc::clone)
+        self.need_book
+            .load()
+            .need(owner, need)
+            .and_then(|entry| entry.native.clone())
+    }
+
+    /// The deployment's reuse posture, as the need book holds it (no lock).
+    pub(crate) fn posture(&self) -> ReusePosture {
+        self.need_book.load().posture
     }
 
     /// Whether core's scheme table dials `transport` (a scheme word) natively.
@@ -1236,6 +1361,8 @@ impl super::Connector {
     ) -> Result<HeldAnchors, ConnError> {
         let own = (!member.is_empty())
             .then(|| {
+                // The anchor books are process-wide locks (GROWTH rank 3 folds them): each take is counted.
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 self.member_anchored
                     .lock()
                     .expect("anchors")
@@ -1255,8 +1382,10 @@ impl super::Connector {
             Some(sealed) => (sealed, authority),
             None => {
                 let at = (caller, need, authority);
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 let anchored = self.anchored.lock().expect("anchors");
                 let own = anchored.get(&at);
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 let anchors = match self.registered.lock().expect("anchors").get(&at) {
                     Some(registered) => registered.held(own)?,
                     None => own.cloned(),
@@ -1311,12 +1440,13 @@ impl super::Connector {
     }
 
     /// THE NATIVE OPEN: `desc` on `caller`'s natively served `need`, held to everything a framed open is held to.
-    /// `started` is the open's one clock reading.
+    /// `started` is the open's one clock reading. `native`, the deployment's reuse `posture` and whether the owner
+    /// holds a core-held plaintext grant are read by the opener from one need book ([`NeedBook`]), no lock taken.
     pub(crate) fn open_native(
         &self,
         (caller, need): (super::InstanceId, super::NeedId),
         desc: &super::OpenDesc<'_>,
-        native: &NativeNeed,
+        (native, posture, owner_plaintext): (&NativeNeed, ReusePosture, bool),
         (started, open_timeout): (Instant, Duration),
         require_secure: bool,
         owned: Option<super::OwnedHead>,
@@ -1365,9 +1495,14 @@ impl super::Connector {
         // The operator's egress proxy is honoured here as on every other dial: a destination its choice
         // selects is tunnelled through it (`route::dial_through`), never dialled around it and never refused
         // for it.
-        let tls = match &native.tls {
-            Some(own) => Some(Arc::clone(own)),
-            None => self.tls_for(target)?,
+        // The trust the configuration is taken from is decided here, once, and carried to the dial that
+        // uses it (`PendingDial::judge`): the instance's own, or the store this selection loaded.
+        let (tls, judge) = match &native.tls {
+            Some(own) => (
+                Some(Arc::clone(own)),
+                crate::conns::egress_audit::Judge::Instance,
+            ),
+            None => self.tls_judged_for(target)?,
         };
         let (anchors, authority, anchored_as) = self.anchors_for(
             caller,
@@ -1382,6 +1517,10 @@ impl super::Connector {
             return Err(ConnError::Refused);
         }
         let reach = !desc.member.is_empty()
+            && {
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+                true
+            }
             && self
                 .reaching
                 .lock()
@@ -1395,11 +1534,12 @@ impl super::Connector {
             declared_target.is_some() && desc.member.is_empty(),
         );
         let core = self.reuse_sets.shard();
-        let posture = self.reuse_sets.posture();
         // The open's one read of the guard's publication generation, before any lend or judgement: what a dialled
         // connection is recorded as judged under, and what a lent one must have been judged under (or after).
         let generation = crate::guard::generation();
-        let plain = self.plaintext_accepted(caller, desc)
+        // SEC-2 (#297 option A): the opener's stated acceptance or the owner's core-held grant, nothing else.
+        let plain = desc.plaintext_accepted
+            || owner_plaintext
             || self.plaintext_admitted(located.authority.as_str());
         // A connection that is never lent again (a credential in clear rides only the one dialled for it) is
         // given no reuse key: it is closed when its answer is read, never parked in the idle set to idle forever.
@@ -1451,7 +1591,11 @@ impl super::Connector {
             open_timeout,
             egress_class: native.egress_class,
             within: Within::from_slice(desc.within),
-            credential_in_clear: credential_in_clear.then_some(caller),
+            credential_in_clear: credential_in_clear
+                .then(|| (caller, Arc::clone(&native.clear_audited))),
+            // Set below: the trust the selection above loaded moves to the kept reopen, and is cloned for
+            // the dial only on the path that really dials (a lent connection takes none).
+            judge: crate::conns::egress_audit::Judge::default(),
         };
         // What it takes to dial this same request again, kept while the evidence may still allow it.
         let reopen = again::Reopen {
@@ -1459,7 +1603,9 @@ impl super::Connector {
             judged_class,
             reach,
         };
-        let held = |state, key, kept: bool| {
+        let held = |state, key, kept: bool, judge: crate::conns::egress_audit::Judge| {
+            let mut reopen = reopen;
+            reopen.dial.judge = judge;
             let exchange = Exchange {
                 state,
                 sending: Some(sending),
@@ -1496,7 +1642,7 @@ impl super::Connector {
             self.native_idle
                 .lend_stream(core, key, started, posture, generation)
         }) {
-            return Ok(held(State::Shared(shared), None, true));
+            return Ok(held(State::Shared(shared), None, true, judge));
         }
         // HTTP keep-alive: an idle connection this core dialled to the same key carries the exchange (it was judged
         // when it was dialled, under this very key and the guard's publication still in force, and tunnelled then
@@ -1508,8 +1654,11 @@ impl super::Connector {
             .filter(|_| lendable)
             .and_then(|key| self.native_idle.take(core, key, started, posture))
         {
-            return Ok(held(State::Dialled(conn), key, true));
+            return Ok(held(State::Dialled(conn), key, true, judge));
         }
+        // This open dials: the dial carries the trust its configuration was taken from.
+        let mut dial = dial;
+        dial.judge = judge.clone();
         let answer: Answer = Arc::new(Mutex::new((None, None, Vec::new())));
         let judged = self.judge_into(
             dial.located.authority.as_str(),
@@ -1560,7 +1709,7 @@ impl super::Connector {
                 }
             }
         };
-        Ok(held(state, key, false))
+        Ok(held(state, key, false, judge))
     }
 
     /// One read of a native entry.
@@ -1596,7 +1745,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.reuse_sets.posture());
+            .share(native.core, &mut exchange, self.posture());
         native.end(exchange);
         again?;
         match read {
@@ -1652,7 +1801,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.reuse_sets.posture());
+            .share(native.core, &mut exchange, self.posture());
         native.end(exchange);
         again?;
         wrote
@@ -1689,7 +1838,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.reuse_sets.posture());
+            .share(native.core, &mut exchange, self.posture());
         native.end(exchange);
         again?;
         landed
@@ -1749,7 +1898,7 @@ impl super::Connector {
                     key,
                     Kept { conn, judged_under },
                     now,
-                    self.reuse_sets.posture(),
+                    self.posture(),
                 );
             }
             Err(Some(conn)) => conn.close(),

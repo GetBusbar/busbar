@@ -37,7 +37,7 @@ pub struct Member {
     /// Shared: a member copied into a shaped pick copies no capacity.
     pub capacity: std::sync::Arc<std::collections::BTreeMap<Box<str>, u64>>,
     /// The lane this member is priced on, as the verify step sealed it.
-    pub lane: Option<busbar_contract::LaneId>,
+    pub lane: Option<busbar_contract::ids::LaneId>,
     /// Through this member set the member is reached with the caller's own credential (the member set's
     /// `upstream_credentials: passthrough`): its auth call is lent the caller's verified
     /// credential, and nothing else is presented when the caller presented none.

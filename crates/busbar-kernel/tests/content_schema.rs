@@ -3,11 +3,11 @@
 
 //! The pinned `content` stream schema (`busbar.content.v2`, DES-EXPORT-1.6 r3 §2) cannot drift from
 //! the export vocabulary, the constant or the generated C header: the schema file is parsed and
-//! compared with `ExportStream::Content`, `CONTENT_SCHEMA` and `BB_EXPORT_CONTENT_SCHEMA`.
+//! compared with `ExportStream::Content` and `BB_EXPORT_CONTENT_SCHEMA`.
 
 use std::collections::BTreeSet;
 
-use busbar_contract::export_stream::{ExportStream, CONTENT_SCHEMA};
+use busbar_contract::export_stream::ExportStream;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -80,8 +80,7 @@ fn content_schema_v2_pinned() {
     let schema = schema();
 
     // (1) the id is the version tag, and v1 is gone.
-    assert_eq!(schema.id, CONTENT_SCHEMA);
-    assert_eq!(CONTENT_SCHEMA, "busbar.content.v2");
+    assert_eq!(schema.id, "busbar.content.v2");
     assert!(
         !std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),

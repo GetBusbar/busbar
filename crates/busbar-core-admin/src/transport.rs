@@ -1,23 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::sync::Arc;
-
-use axum::Router;
-
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::core_routes::CoreRouter;
-use busbar_kernel::state::AppHandle;
-
-pub(crate) trait AdminTransport {
-    fn name(&self) -> &'static str;
-
-    fn version(&self) -> &'static str;
-
-    fn area(&self) -> &'static str;
-
-    fn router(&self) -> Router<Arc<AppHandle>>;
-}
 
 /// Every method an admin surface's routes take: the surface is declared at its prefix for each,
 /// under the operator chain (`RouteAuth::Admin`).
@@ -29,7 +14,7 @@ const SURFACE_METHODS: [RouteMethod; 5] = [
     RouteMethod::Delete,
 ];
 
-pub(crate) fn mount<T: AdminTransport>(router: CoreRouter, transport: &T) -> CoreRouter {
+pub(crate) fn mount(router: CoreRouter, transport: &crate::v1::json::JsonV1) -> CoreRouter {
     let prefix = format!(
         "{}/{}/{}",
         crate::v1::contract::API_ROOT,

@@ -1139,9 +1139,20 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    // The count is `advanced.worker_threads` when the configuration states it, else the cores this
-    // process may use; read once here (a later change waits for a restart). No variable changes it.
-    let data_workers = config::sections::data_workers_for(deploy.advanced.worker_threads);
+    // The count is decided once here, in 1.5.5's order (`config::sections::data_workers_for`): the
+    // launcher's worker variables around `advanced.worker_threads`, else the cores this process may
+    // use. A later change waits for a restart.
+    let (launch, fallback) = root::retired_env::worker_counts(|n| std::env::var_os(n));
+    let data_workers =
+        config::sections::data_workers_for(launch, deploy.advanced.worker_threads, fallback);
+    if let Some((source, stated)) =
+        config::sections::worker_count_held(launch, deploy.advanced.worker_threads, fallback)
+    {
+        tracing::warn!(
+            "{}",
+            root::retired_env::worker_count_held_line(source, stated)
+        );
+    }
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
@@ -1203,7 +1214,7 @@ async fn run(
     }
 
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = busbar_contract::release::RELEASE,
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
         data_workers,
@@ -1411,7 +1422,7 @@ async fn run(
         .unwrap_or_else(|error| die(error));
     // The one flusher of every core's audit state (design 2, A3): it starts with the bound journal
     // and before any listener loop makes a core.
-    let core_flusher = tokio::spawn(root::plane_node::node().run_core_flusher());
+    let core_flusher = tokio::spawn(root::plane_node::node().run_watched_core_flusher());
     // THE SWITCH: the cold read of other nodes' spend leaves the book here; its loop starts with
     // the governance tick below.
     let cold_reads = book.cold_reads.take();

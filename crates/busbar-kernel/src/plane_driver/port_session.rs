@@ -375,7 +375,7 @@ pub enum Violation {
     MissingExchange,
     /// A plane whose answers to core-resolved results keep stating more intents, past the round bound.
     IntentStorm,
-    /// A JUDGE outside a `request` or `piece` answer, an egress class past 4, or a flag bit that is not
+    /// A JUDGE outside a `request` or `piece` answer, an egress class past 4 or the operator-infrastructure class (2, BUSBAR-6014), or a flag bit that is not
     /// JUDGE_RESOLVE or JUDGE_REFUSE_PRIVATE (§8.6 round 16: BadRecords).
     BadJudge,
     /// A record the adapter validated did not read back (a core bug or a changed wire: the session is cut).
@@ -1536,7 +1536,10 @@ impl Answer {
             PlaneOut::Finish => self.finish = true,
             PlaneOut::UpCarrier { carrier, outbound } => {
                 upstream_placed(origin)?;
-                let at = self.begin_exchange(self.default_exchange);
+                // UP_CARRIER opens upstream exchange 0 (an exchange >= 1 is UP_NEW's), whichever exchange the
+                // piece it answers named: never the piece's own exchange, which may be a client exchange whose
+                // accepted bridge the session holds (a datagram leg dialled there would let that bridge go).
+                let at = self.begin_exchange(0);
                 self.exchanges[at].carrier = carrier;
                 self.exchanges[at].outbound = outbound;
             }
@@ -1858,6 +1861,18 @@ impl Answer {
                 {
                     return Err(Violation::BadJudge);
                 }
+                // BUSBAR-6014: the operator-infrastructure class (2) belongs to a target the operator
+                // configured, never to a host a plane names, and it refuses no private address, so a plane's
+                // JUDGE in it would be told "allowed" for one. Refused as the plane's fault, before the host is
+                // asked. Logged at WARN under the published code each time (the session is cut, so a plane
+                // cannot repeat it faster than it can open sessions).
+                if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
+                    crate::diagnostics::diag_warn!(
+                        crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
+                        "a plane asked JUDGE under the operator-infrastructure egress class; refused"
+                    );
+                    return Err(Violation::BadJudge);
+                }
                 self.intents.push(Intent::Judge {
                     check,
                     class,
@@ -2093,10 +2108,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 SessionError::NotDriven
             };
             if !data.is_live() {
-                tracing::warn!(
-                    liveness = %data.diag_liveness(),
-                    "DIAG-B9 a DATA plane input's admitted request is no longer live"
-                );
                 return Err(not_driven("the admitted request is no longer live"));
             }
             if data.route() != req.route
@@ -2320,6 +2331,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     /// The selected command callback runs once, after the same request's admission and hooks.
     /// Attempt zero is reserved for this callback: it is not an HTTP preparation ordinal.
+    /// A command has no prepared selected send, so it is the ordinary cohort's: a native DATA unit
+    /// drives it only when the unit carries no resource selection (its money is the ordinary unit
+    /// its pending admission committed), the same rule as the ordinary walk
+    /// ([`super::port_upstream::attempts_driven`]).
     pub(crate) fn command(
         &mut self,
         wants: &super::port_upstream::Wants,
@@ -2327,6 +2342,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         effects: &dyn Effects,
     ) -> Result<Answer, SessionError> {
         let (request, routes) = self.admitted.as_ref().ok_or(SessionError::NotDriven)?;
+        let data = self.data.as_ref().map(|data| data.selected().is_some());
         if self.command_called
             || !request.is_live()
             || !self
@@ -2334,7 +2350,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
             || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
-            || self.data.is_some()
+            || !super::port_upstream::attempts_driven(data, false)
         {
             return Err(SessionError::NotDriven);
         }
@@ -2746,11 +2762,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             tracing::warn!(why, "a DATA unit's plane answer is not one it drives");
             SessionError::NotDriven
         };
-        if let Some(data) = self.data.as_ref().filter(|data| !data.is_live()) {
-            tracing::warn!(
-                liveness = %data.diag_liveness(),
-                "DIAG-B9 a DATA unit's admitted request is no longer live when its plane answer arrives"
-            );
+        if self.data.as_ref().is_some_and(|data| !data.is_live()) {
             self.session = None;
             return Err(not_driven("the admitted request is no longer live"));
         }

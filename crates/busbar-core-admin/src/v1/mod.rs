@@ -10,9 +10,6 @@ pub mod records;
 pub(crate) mod secret_rule;
 pub mod service;
 
-#[cfg(feature = "openapi-schema")]
-pub mod schema;
-
 #[cfg(test)]
 #[path = "tests/hook_stage_projection.rs"]
 mod hook_stage_projection;

@@ -7,22 +7,15 @@
 //! posture, the node's own ports, a member's lease tail and spawn dial, the Windows system directory
 //! and a helper's private directory.
 
-// The reuse sets are made once per connector and their posture replaced only by bootstrap recovery or a
-// config commit: off the request path (callers: the connector's construction and its `pooling`
-// builder at boot, `Connector::reconfigure_reuse` in recovery and commit).
+// The reuse sets are made once per connector, off the request path (caller: the connector's
+// construction). Their posture lives in the need book (`Connector::set_posture`).
 impl crate::reuse::ReuseSets {
-    /// The reuse sets for `posture`.
-    pub(crate) fn new(posture: crate::reuse::ReusePosture) -> Self {
+    /// The reuse sets (the posture they keep lines under is the need book's, [`crate::Connector::posture`]).
+    pub(crate) fn new() -> Self {
         Self {
-            posture: std::sync::RwLock::new(posture),
             shards: crate::reuse::shard_count(),
             keys: foldhash::fast::RandomState::default(),
         }
-    }
-
-    /// Bootstrap recovery replaces the posture without replacing the connector.
-    pub(crate) fn reconfigure(&self, posture: crate::reuse::ReusePosture) {
-        *self.posture.write().expect("reuse posture") = posture;
     }
 }
 

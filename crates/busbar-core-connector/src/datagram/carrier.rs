@@ -9,10 +9,12 @@
 //! (`RecordsDenied::Quota`) before its port is bound, and a session's slot comes back when its task ends.
 //! The leg is the plane's handle on that session: dropping it ends the session and closes its port.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use busbar_kernel::config::min3::RouteMediaListens;
 use busbar_kernel::media::{Carried, DatagramCarrier, DatagramLeg, LegPiece, Lines};
 use busbar_kernel::plugin_records::RecordsDenied;
 use busbar_plugin_abi::host_side::caller::BoxFut;
@@ -36,10 +38,34 @@ pub const RENDEZVOUS_TIMEOUT: &str = "rendezvous_timeout";
 /// The end reason (audited) when the answered lines did not settle within [`ANSWER_WAIT`].
 pub const ANSWER_TIMEOUT: &str = "answer_timeout";
 
-/// Where a route's datagram sessions bind (the route's core media listen config). None = the route has none.
-pub trait MediaListeners: Send + Sync + 'static {
+/// Where one plane instance's datagram sessions bind: its routes that declare media sessions and have a media
+/// listen address in core config (`<plane>.routes.<id>.media.listen`). A route not here has none.
+pub struct MediaListeners(BTreeMap<u32, IpAddr>);
+
+impl MediaListeners {
+    /// `instance`'s routes of `listens` that `declares` answers true for.
+    #[must_use]
+    pub fn of(instance: &str, listens: &RouteMediaListens, declares: impl Fn(u32) -> bool) -> Self {
+        Self(
+            listens
+                .iter()
+                .filter(|((plane, route), _)| &**plane == instance && declares(*route))
+                .map(|((_, route), ip)| (*route, *ip))
+                .collect(),
+        )
+    }
+
+    /// No route of the instance serves media sessions.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The address `route`'s datagram sessions bind their ports on (port 0 each); `None` = the route has none.
-    fn bind_ip(&self, route: u32) -> Option<IpAddr>;
+    #[must_use]
+    pub fn bind_ip(&self, route: u32) -> Option<IpAddr> {
+        self.0.get(&route).copied()
+    }
 }
 
 /// Begin one session: route, side, the session's port, `ConnInfo.head`, the call's one clock reading.
@@ -58,8 +84,8 @@ type Open = dyn Fn(
 /// The connector's datagram carrier over one datagram transport: one UDP port and one task per session.
 pub struct ConnectorDatagramCarrier {
     open: Box<Open>,
-    listeners: Arc<dyn MediaListeners>,
-    audit: Arc<dyn DatagramAudit>,
+    listeners: MediaListeners,
+    audit: Arc<DatagramAudit>,
     /// [`RENDEZVOUS_WAIT`] (shorter in tests).
     wait: Duration,
     /// The sessions held now, at most [`MAX_DATAGRAM_SESSIONS`](super::MAX_DATAGRAM_SESSIONS) (fewer in tests).
@@ -71,10 +97,10 @@ impl ConnectorDatagramCarrier {
     /// with `cert` and audits on `audit`.
     pub fn new(
         transport: Arc<dyn TransportPort>,
-        listeners: Arc<dyn MediaListeners>,
+        listeners: MediaListeners,
         targets: Arc<dyn TargetJudge>,
         cert: Arc<dyn HostCertificate>,
-        audit: Arc<dyn DatagramAudit>,
+        audit: Arc<DatagramAudit>,
     ) -> Self {
         let session_audit = Arc::clone(&audit);
         // Typed parameters: the closure is general over the borrows `Open` names.
@@ -93,8 +119,6 @@ impl ConnectorDatagramCarrier {
                     targets: Arc::clone(&targets),
                     cert: Arc::clone(&cert),
                     audit: Arc::clone(&session_audit),
-                    new_budget: super::budget::new_budget,
-                    new_silence: super::liveness::new_silence,
                     accept_proven: super::proof::accept_proven,
                 };
                 let session = DatagramSession::begin(deps, side, local, head, now, mono_ns, fx)?;
@@ -105,11 +129,7 @@ impl ConnectorDatagramCarrier {
         Self::over(open, listeners, audit)
     }
 
-    fn over(
-        open: Box<Open>,
-        listeners: Arc<dyn MediaListeners>,
-        audit: Arc<dyn DatagramAudit>,
-    ) -> Self {
+    fn over(open: Box<Open>, listeners: MediaListeners, audit: Arc<DatagramAudit>) -> Self {
         ConnectorDatagramCarrier {
             open,
             listeners,

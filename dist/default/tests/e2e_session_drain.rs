@@ -155,12 +155,15 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// The streaming plane over the Realtime provider at `rt` and the llm plane's pool `e2e` over the
-/// chat provider at `chat`, on a listener that can carry an upgrade.
+/// chat provider at `chat`, on a listener that can carry an upgrade, over the application Store: the
+/// records the stopped process settled are read after its restart, which the in-memory Store (its
+/// journal ends with the process) can never serve.
 fn boot(rt: u16, chat: u16) -> Node {
     realtime(
         Deployment::new("session-drain"),
         &format!("ws://127.0.0.1:{rt}"),
     )
+    .durable_store()
     .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{chat}"))
     .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(
@@ -337,7 +340,9 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
     );
 
     // A new session while the node drains is refused at once: no 101, and no handshake left hanging.
-    let fresh = runtime.block_on(tokio::time::timeout(REFUSED_WITHIN, open(data, &key.token)));
+    // The timeout is built inside the runtime: its timer is registered with the runtime's clock.
+    let fresh = runtime
+        .block_on(async { tokio::time::timeout(REFUSED_WITHIN, open(data, &key.token)).await });
     assert!(
         matches!(fresh, Ok(Err(_))),
         "a new session is refused at once while the node drains (Err(Elapsed) = it hung unaccepted)"

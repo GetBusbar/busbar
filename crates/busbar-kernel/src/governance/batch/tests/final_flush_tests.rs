@@ -520,3 +520,81 @@ async fn an_undecided_final_flush_answers_unsaved() {
         "a final flush the drain detached before it decided is spend not saved"
     );
 }
+
+#[tokio::test]
+async fn a_first_run_dropped_mid_pass_lets_the_waiting_run_take_over_with_one_outcome() {
+    let final_flush = FinalFlush::new();
+    let until = Instant::now() + Duration::from_secs(5);
+    let (passes, retired) = (AtomicUsize::new(0), AtomicUsize::new(0));
+
+    // The first run's pass never returns.
+    let mut first = Box::pin(final_flush.run(
+        || {},
+        || {
+            passes.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Pass>()
+        },
+        || async {
+            retired.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        until,
+        Duration::from_millis(20),
+    ));
+    assert!(
+        futures::poll!(&mut first).is_pending(),
+        "the pass is pending"
+    );
+    assert_eq!(passes.load(Ordering::SeqCst), 1);
+    assert!(!final_flush.admits_flush(), "the first run sealed");
+
+    // A second run waits for the first: it drives nothing while the first holds the run.
+    let mut second = Box::pin(final_flush.run(
+        || {},
+        || {
+            passes.fetch_add(1, Ordering::SeqCst);
+            async { Pass::Applied }
+        },
+        || async {
+            retired.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        until,
+        Duration::from_millis(20),
+    ));
+    assert!(
+        futures::poll!(&mut second).is_pending(),
+        "the second run waits for the first"
+    );
+    assert_eq!(passes.load(Ordering::SeqCst), 1, "no second pass yet");
+    assert_eq!(final_flush.ended(), None);
+
+    // The drain detaches the first run mid-pass: the waiting run takes over and decides.
+    drop(first);
+    let answer = tokio::time::timeout(PATIENCE, second)
+        .await
+        .expect("the waiting run takes over and decides");
+    assert_eq!(answer, Ended::Retired { passes: 1 });
+    assert_eq!(
+        passes.load(Ordering::SeqCst),
+        2,
+        "the taken-over run drove one pass"
+    );
+    assert_eq!(retired.load(Ordering::SeqCst), 1, "retired once");
+
+    // Every answer agrees on the ONE recorded outcome.
+    assert_eq!(final_flush.ended(), Some(answer.clone()));
+    assert_eq!(final_flush.exit_code(), answer.exit_code());
+    assert_eq!(final_flush.exit_code(), 0);
+    let later = final_flush
+        .run(
+            || {},
+            || async { Pass::Fenced("never driven".into()) },
+            || async { Ok(()) },
+            until,
+            Duration::from_millis(20),
+        )
+        .await;
+    assert_eq!(later, answer, "a later call answers the recorded outcome");
+    assert_eq!(passes.load(Ordering::SeqCst), 2, "and drives nothing");
+}

@@ -560,7 +560,7 @@ fn admit_dropped_images(
     scanned: &super::loader::PluginRegistry,
     admitted: &mut Vec<(Admitted, String)>,
 ) -> Result<(), String> {
-    let policy = super::boot::trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = super::boot::trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|error| format!("plugins.trust is invalid: {error}"))?;
     // Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted
     // and ignored, with one notice per carrier. It is never admitted, and never a refusal of the boot.
@@ -4534,11 +4534,12 @@ pub(crate) mod fixture;
 #[path = "tests/min3_store_kit.rs"]
 pub(crate) mod store_kit;
 
-/// `--validate`'s offline opener (LEDGER S-R38, P077). The configured secret instances whose images are LINKED
-/// (env, file: no network) open as boot's step 2a opens them, and the kernel's secret axis resolves through them
-/// while this lives; each provider's outbound binding whose credential they resolve then opens on that prefix,
-/// so the owning auth image's `open` judges the credential as it does at boot. Nothing serves: every instance
-/// closes, and the axis forgets the prefix, when this drops.
+/// `--validate`'s offline opener (LEDGER S-R38, P077). The configured secret instances whose images the loader
+/// admitted as resolving offline (D_RESOLVES_OFFLINE; env, file: no network) open as boot's step 2a opens
+/// them, and the kernel's secret axis resolves through them while this lives; each provider's outbound
+/// binding whose credential they resolve then opens on that prefix, so the owning auth image's `open`
+/// judges the credential as it does at boot. Nothing serves: every instance closes, and the axis forgets
+/// the prefix, when this drops.
 pub(crate) struct ValidateOpened {
     built: Built,
     prefix: Arc<BootSecrets>,
@@ -4546,7 +4547,7 @@ pub(crate) struct ValidateOpened {
 }
 
 impl ValidateOpened {
-    /// Open the linked secret instances `cfg` configures (its shorthand instances included), in the grammar's
+    /// Open the offline secret instances `cfg` configures (its shorthand instances included), in the grammar's
     /// order, over `images`, and publish their prefix as the kernel's secret axis. Runs on the runtime every
     /// later resolution is dispatched onto.
     ///
@@ -4559,11 +4560,16 @@ impl ValidateOpened {
         guard: Guard,
     ) -> Result<Self, String> {
         let built = build(process, guard, cfg, images)?;
-        let linked = busbar_kernel::preflight::root_rows().linked_images;
         let mut prefix = Arc::clone(&built.secrets);
         let mut secrets = Vec::new();
         for one in configured_secrets(cfg)? {
-            if !linked.iter().any(|image| image.identity == one.identity) {
+            // The loader-admitted fact (D_RESOLVES_OFFLINE, accepted only from a signer allowed to state it), never
+            // the arrival: an image without it may need the network or operator settings, so boot judges it.
+            let offline = built
+                .registry
+                .described(&one.identity)
+                .is_some_and(|described| described.resolves_offline());
+            if !offline {
                 continue;
             }
             let spec = InstanceSpec {
@@ -4796,10 +4802,11 @@ impl ValidateOpened {
     }
 
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
-    /// a linked secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
+    /// an offline secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
     /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
-    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
-    /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
+    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by an
+    /// image the loader did not admit as resolving offline is not opened here (it may reach the network):
+    /// boot judges it.
     pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
@@ -4904,11 +4911,11 @@ impl ValidateOpened {
                 continue;
             }
             // A deferred credential remains deferred, but its owner's settings check above
-            // always runs. Dropped-in secret sources are resolved only at boot.
+            // always runs. A source the loader did not admit as resolving offline is resolved only at boot.
             if !provider
                 .api_key
                 .source_module()
-                .is_some_and(|module| super::native_secrets::NATIVE.linked(module))
+                .is_some_and(|module| super::native_secrets::NATIVE.resolves_offline(module))
                 || unset.iter().any(|name| {
                     !name.is_empty()
                         && described

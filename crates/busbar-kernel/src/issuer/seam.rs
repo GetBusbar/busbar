@@ -6,8 +6,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
+use busbar_contract::kinds::SecretRef;
 use busbar_contract::secure::SecureString;
-use busbar_contract::SecretRef;
 
 use crate::auth::native_data::DataRefused;
 use crate::core_routes::CoreRouter;

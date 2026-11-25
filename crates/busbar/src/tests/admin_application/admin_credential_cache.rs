@@ -55,7 +55,7 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     });
     let mut omitted_settings =
         crate::distribution::fixture_verifier::settings("api://omitted-cache");
-    omitted_settings.insert("issuer".into(), serde_json::json!(OMITTED_ISSUER));
+    omitted_settings.insert("issuer", json::json!(OMITTED_ISSUER));
     document["identity-providers"]["omitted"] = json::json!({
         "module": verifier_module,
         "settings": omitted_settings,
@@ -81,10 +81,7 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         "cache-omitted",
         &["admins"],
         "api://omitted-cache",
-        json::parse_foreign(
-            &json::to_vec(&json::json!({ "iss": OMITTED_ISSUER })).expect("the claims are JSON"),
-        )
-        .expect("the claims read as the signer's"),
+        json::json!({ "iss": OMITTED_ISSUER }),
     );
     let viewer =
         crate::distribution::fixture_verifier::token_for("cache-viewer", &["viewers"], AUDIENCE);

@@ -12,6 +12,8 @@ busbar-count = { path = "../busbar-count" }
 # The depth guard and the span scanner skip a string body to its next quote or backslash.
 memchr = { workspace = true }
 serde = { workspace = true }
+# Names an unknown key's document path in a refusal (a cold reread only), as the YAML reader does.
+serde_path_to_error = { workspace = true }
 sonic-rs = { workspace = true }
 jsonschema = { workspace = true, optional = true }
 axum-core = { workspace = true, optional = true }

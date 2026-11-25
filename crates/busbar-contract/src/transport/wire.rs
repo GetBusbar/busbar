@@ -8,6 +8,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::bounded::SlabBytes;
+use crate::ids::StreamId;
 use crate::response_delivery::CarrierProgressReader;
 use crate::storage::{StorageCredit, StorageDenied, StorageSource};
 
@@ -155,12 +157,6 @@ impl WireStatus {
             code,
         }
     }
-
-    /// The number, when this status is in the numbering asked for. `None` otherwise — never a
-    #[must_use]
-    pub fn in_namespace(&self, namespace: &str) -> Option<u32> {
-        (self.namespace.as_ref() == namespace).then_some(self.code)
-    }
 }
 
 /// A frame's transport-level meta.
@@ -211,6 +207,19 @@ pub struct FrameMeta {
     /// wire draws no such line keeps; it is not serialized, so a binary frame's record is unchanged.
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     pub text: bool,
+}
+
+/// Transport bytes with a direction, a stream and meta. It has no meaning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// Which way the bytes are moving.
+    pub direction: Direction,
+    /// Which stream of the connection they arrived on.
+    pub stream: StreamId,
+    /// The bytes, owned by the connection slab.
+    pub bytes: SlabBytes,
+    /// The transport's own reading of the frame.
+    pub meta: FrameMeta,
 }
 
 /// Why a frame was dropped without changing any state.
@@ -398,40 +407,6 @@ pub struct Handoff {
     pub to: &'static str,
     /// The transport fact key both legs must agree on.
     pub binding_fact: &'static str,
-}
-
-/// A connection a transport accepted or dialled.
-///
-/// The type index calls this a cloneable, reference-counted handle: the frame pump takes one
-/// clone, and writing, closing and upgrading take another. Cloning the handle does not duplicate
-/// the connection.
-#[derive(Clone)]
-pub struct Conn(Arc<dyn ConnHandle>);
-
-impl Conn {
-    /// Wrap a transport's own connection.
-    #[must_use]
-    pub fn new(handle: Arc<dyn ConnHandle>) -> Self {
-        Self(handle)
-    }
-
-    /// The connection's node-local identity.
-    #[must_use]
-    pub fn id(&self) -> u64 {
-        self.0.id()
-    }
-
-    /// The peer's source address.
-    #[must_use]
-    pub fn peer(&self) -> String {
-        self.0.peer()
-    }
-}
-
-impl fmt::Debug for Conn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Conn").field("id", &self.0.id()).finish()
-    }
 }
 
 /// A raw stream paired with read-only progress from its actual carrier boundary.
@@ -677,57 +652,6 @@ impl<S: futures::io::AsyncWrite + Unpin> futures::io::AsyncWrite for SecuredIo<S
     ) -> std::task::Poll<std::io::Result<()>> {
         Pin::new(&mut self.io).poll_close(cx)
     }
-}
-
-/// The byte stream under a connection, detached from the layer that owned it.
-pub struct RawStream<S> {
-    io: S,
-    from: &'static str,
-    peer: String,
-}
-
-impl<S> RawStream<S> {
-    /// Detach a stream from the layer that owned it, naming that layer.
-    #[must_use]
-    pub fn new(from: &'static str, peer: String, io: S) -> Self {
-        Self { io, from, peer }
-    }
-
-    /// Which transport handed this stream up.
-    #[must_use]
-    pub fn from(&self) -> &'static str {
-        self.from
-    }
-
-    /// The peer's source address, carried across the handoff so the adopting layer does not have to
-    #[must_use]
-    pub fn peer(&self) -> &str {
-        &self.peer
-    }
-
-    /// Take the stream itself. Consuming, because there is exactly one owner after a handoff.
-    #[must_use]
-    pub fn into_io(self) -> S {
-        self.io
-    }
-}
-
-impl<S> fmt::Debug for RawStream<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RawStream")
-            .field("from", &self.from)
-            .field("peer", &self.peer)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What a transport puts behind a [`Conn`].
-pub trait ConnHandle: Send + Sync {
-    /// The connection's node-local identity.
-    fn id(&self) -> u64;
-
-    /// The peer's source address.
-    fn peer(&self) -> String;
 }
 
 /// What connection security established on a connection, as facts (never material): the name the

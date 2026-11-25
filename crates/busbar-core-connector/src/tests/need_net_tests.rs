@@ -369,6 +369,220 @@ async fn a_peer_that_hangs_up_mid_handshake_is_closed_not_a_tls_failure() {
         "a hang-up during the handshake is no TLS-failure observation"
     );
 }
+
+/// BUSBAR-5047 is a verification failure's line only: a far end that hangs up mid-handshake is a
+/// dropped connection, and writes no 5047 line and no `egress.tls_verification_failed` record.
+#[tokio::test]
+async fn a_hang_up_mid_handshake_writes_no_5047() {
+    crate::conns::egress_audit::capture::install();
+    let (l, addr) = listener().await;
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut hello = [0u8; 64];
+        let _ = s.read(&mut hello).await;
+        drop(s);
+    });
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "hang-up-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("hang-up-5047.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Closed));
+    assert_eq!(
+        crate::conns::egress_audit::capture::of(dest),
+        Vec::new(),
+        "a hang-up is no verification failure"
+    );
+}
+
+/// BUSBAR-5047 on the need path (docs/diagnostics.md): a far end whose certificate chains to no root the
+/// need trusts is refused as a TLS failure, and the refusal writes one coded line naming the dialled host,
+/// no matched `advanced.tls.destinations` entry, the bundled roots and never a certificate body.
+#[tokio::test]
+async fn a_need_dial_to_an_untrusted_certificate_writes_5047() {
+    crate::conns::egress_audit::capture::install();
+    let (_ca, acceptor) = tls_server(&["untrusted-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    // Its own host: the per-host limiter is process-wide, and no other test dials this one.
+    let dest = "untrusted-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("untrusted-5047.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Tls), "a private CA is not trusted");
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let lines = crate::conns::egress_audit::capture::of(host);
+    assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+    let line = &lines[0];
+    assert_eq!(line.matched, "-", "no destination entry matched");
+    assert_eq!(line.anchors, "roots", "no operator anchor is in force");
+    assert!(!line.reason.is_empty(), "the line states why: {line:?}");
+    for body in ["BEGIN CERTIFICATE", "MII"] {
+        assert!(
+            !line.reason.contains(body) && !line.message.contains(body),
+            "no certificate body is written: {line:?}"
+        );
+    }
+}
+/// BUSBAR-5047 on the need path, the name-mismatch case: a far end whose certificate chains to the anchor
+/// the need trusts but names another host is refused as a TLS failure and writes one coded line for the
+/// dialled host (the downcast of the connector's wrapped rustls error), never a certificate body.
+#[tokio::test]
+async fn a_need_dial_to_a_certificate_naming_another_host_writes_5047() {
+    crate::conns::egress_audit::capture::install();
+    let (ca, acceptor) = tls_server(&["elsewhere-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "mismatch-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("mismatch-5047.test", Some(anchor(ca)), false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(
+        got.err(),
+        Some(NeedErr::Tls),
+        "a certificate for another host"
+    );
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let lines = crate::conns::egress_audit::capture::of(host);
+    assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+    assert!(
+        !lines[0].reason.is_empty(),
+        "the line states why: {:?}",
+        lines[0]
+    );
+    for body in ["BEGIN CERTIFICATE", "MII"] {
+        assert!(
+            !lines[0].reason.contains(body) && !lines[0].message.contains(body),
+            "no certificate body is written: {:?}",
+            lines[0]
+        );
+    }
+}
+
+/// C5-TLS-5047 REVIEW binding test 3: the need path's refused handshake (a private CA the need does not
+/// trust) leaves exactly ONE durable `egress.tls_verification_failed` row in the admin audit ring, outcome
+/// rejected, principal system, trigger `unknown_issuer`, naming the dialled `host:port` and the need's own store
+/// (no matched entry, the bundled roots).
+#[tokio::test]
+async fn a_need_dial_to_an_untrusted_certificate_leaves_one_durable_5047_row() {
+    crate::conns::egress_audit::capture::install();
+    crate::conns::egress_audit::capture::ring().await;
+    let (_ca, acceptor) = tls_server(&["row-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "row-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("row-5047.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Tls), "a private CA is not trusted");
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let rows = crate::conns::egress_audit::capture::rows(host).await;
+    assert_eq!(rows.len(), 1, "one durable row for {host}: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.outcome, "rejected");
+    assert_eq!(row.principal, "system");
+    assert_eq!(
+        row.resource,
+        format!("dest:{host}:trigger=unknown_issuer:matched=-:anchors=roots:suppressed=0")
+    );
+}
+
+/// C5 REVIEW (designer 2, 13:05) point 3: the row names the trust that JUDGED the dial. A need dial judged
+/// under the need's own anchor (the only root it trusts, rule 37) is refused `unknown_issuer` and its one
+/// durable row names that anchor's fingerprint, never the network store's bundled roots.
+#[tokio::test]
+async fn a_need_dial_under_its_own_anchor_names_that_anchor_on_its_5047_row() {
+    crate::conns::egress_audit::capture::install();
+    crate::conns::egress_audit::capture::ring().await;
+    let (_served_ca, acceptor) = tls_server(&["own-anchor-5047.test"]);
+    let (other_ca, _) = tls_server(&["own-anchor-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "own-anchor-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("own-anchor-5047.test", Some(anchor(other_ca)), false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(
+        got.err(),
+        Some(NeedErr::Tls),
+        "another CA is not the need's anchor"
+    );
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let rows = crate::conns::egress_audit::capture::rows(host).await;
+    assert_eq!(rows.len(), 1, "one durable row for {host}: {rows:?}");
+    assert_eq!(
+        rows[0].resource,
+        format!(
+            "dest:{host}:trigger=unknown_issuer:matched=-:anchors=sha256:{}:suppressed=0",
+            "07".repeat(32)
+        ),
+        "the row names the need's own anchor, the trust that judged the dial"
+    );
+}
+
 #[tokio::test]
 async fn a_peer_that_does_not_speak_tls_is_a_tls_failure() {
     let (l, addr) = listener().await;

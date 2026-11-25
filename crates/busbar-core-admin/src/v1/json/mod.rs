@@ -15,7 +15,6 @@ use super::service::{
     build_with_group, build_with_hook, build_with_registry, build_without_group,
     build_without_hook, AdminService,
 };
-use crate::transport::AdminTransport;
 use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminError, PATH_ADMIN_AUTH, PATH_CONFIG_VALIDATE, PATH_GROUPS, PATH_HOOKS,
@@ -26,9 +25,6 @@ pub(crate) use busbar_kernel::audit_ring as audit;
 use busbar_kernel::plane_driver::port_admin;
 use busbar_kernel::state::AppHandle;
 
-#[cfg(feature = "openapi-schema")]
-pub(crate) const RESPONSES_KEY: &str = concat!("respon", "ses");
-
 pub(crate) struct JsonV1;
 
 /// The surface's routes the verb table does not name, relative to the surface prefix. With the
@@ -37,20 +33,20 @@ pub(crate) struct JsonV1;
 /// (a stream is no operation), the root serves them on the admin listener ([`live`]).
 pub(crate) const UNVERBED_PATHS: [&str; 2] = [live::AUDIT_STREAM, live::RECORDS_STREAM];
 
-impl AdminTransport for JsonV1 {
-    fn name(&self) -> &'static str {
+impl JsonV1 {
+    pub(crate) fn name(&self) -> &'static str {
         "json/v1"
     }
 
-    fn version(&self) -> &'static str {
+    pub(crate) fn version(&self) -> &'static str {
         "v1"
     }
 
-    fn area(&self) -> &'static str {
+    pub(crate) fn area(&self) -> &'static str {
         "admin"
     }
 
-    fn router(&self) -> Router<Arc<AppHandle>> {
+    pub(crate) fn router(&self) -> Router<Arc<AppHandle>> {
         #[cfg_attr(not(test), allow(clippy::let_and_return))]
         let router = Router::new()
             .route("/info", get(info))
@@ -103,7 +99,7 @@ impl AdminTransport for JsonV1 {
             .route(PATH_ADMIN_AUTH, get(get_admin_auth).put(put_auth))
             .route("/usage", get(get_usage))
             .route("/config", get(get_config))
-            .route("/audit", get(get_audit))
+            .route("/audit", get(get_audit_for))
             .route(PATH_CONFIG_VALIDATE, post(validate_config))
             .route("/config/tree", get(config_tree::get))
             .route("/config/versions", get(list_config_versions))
@@ -317,7 +313,7 @@ pub use busbar_kernel::api::ap;
 
 pub(crate) use busbar_kernel::config::transaction::{config_transaction, Outcome};
 
-pub(crate) mod named_map;
+pub mod named_map;
 
 async fn plane_serve_or_not_found(
     State(handle): State<Arc<AppHandle>>,
@@ -813,7 +809,7 @@ fn stale_if_match(expected: Option<u64>, current: u64) -> Option<AdminError> {
     }
 }
 
-fn with_config_etag(mut resp: Response, version: u64) -> Response {
+pub fn with_config_etag(mut resp: Response, version: u64) -> Response {
     if let Ok(v) = axum::http::HeaderValue::from_str(&format!("\"{version}\"")) {
         resp.headers_mut().insert(axum::http::header::ETAG, v);
     }
@@ -821,32 +817,26 @@ fn with_config_etag(mut resp: Response, version: u64) -> Response {
 }
 
 mod config_document;
-#[cfg(feature = "openapi-schema")]
-mod config_forms;
 mod config_tree;
-#[cfg(feature = "openapi-schema")]
-mod contract_metadata;
 pub mod cursor;
-#[cfg(feature = "openapi-schema")]
-mod evolution;
 pub(crate) mod generation;
 mod hook_attachments;
-mod instance_settings;
-pub(crate) mod kinds;
+pub mod instance_settings;
+pub mod kinds;
 pub mod live;
 pub mod trust_inventory;
 mod views;
 pub(crate) use hook_attachments::attachments_of;
 mod handlers;
 pub(crate) mod metrics;
-#[cfg(feature = "openapi-schema")]
-mod replay_metadata;
 mod settings_edit;
-mod whoami;
+pub mod whoami;
 pub(crate) use handlers::*;
+pub use handlers::{
+    FlushCacheReq, InspectPluginReq, InstallPluginReq, PluginRollbackReq, PutAuthBody, RestartReq,
+    RollbackReq,
+};
 pub(crate) use whoami::who_of as whoami_of;
-
-mod kernel_verbs;
 
 #[must_use]
 pub fn openapi_document() -> String {
@@ -860,10 +850,6 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/envelope_reasons.rs"]
 mod envelope_reasons;
-
-#[cfg(all(test, feature = "openapi-schema"))]
-#[path = "tests/spec_truth.rs"]
-mod spec_truth;
 
 #[cfg(test)]
 #[path = "tests/operator_file_policy_tests.rs"]

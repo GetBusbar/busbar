@@ -92,8 +92,8 @@ never echoing its value, and go on: `BUSBAR_PROVIDERS` is read as the catalog pa
 it, unless `--providers` names one; `BUSBAR_UPSTREAM_HTTP1_ONLY` and
 `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` are applied over their configuration keys, as 1.5.5 applied
 them (`0` or empty is off, anything else on); `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS`
-are ignored: set the data-plane worker count with
-[`advanced.worker_threads`](#advancedworker_threads). Move the values into configuration using
+choose the data-plane worker count around `advanced.worker_threads`, as 1.5.5 ordered them (see
+[`advanced.worker_threads`](#advancedworker_threads)). Move the values into configuration using
 [the environment-input mappings](migration-1.6.md#environment-inputs) and remove the variables
 from the launcher when convenient. An empty `BUSBAR_PROVIDERS` selects nothing and counts as unset.
 
@@ -319,7 +319,10 @@ pools:
 An inline registration writes the connection keys beside its own (an MCP server with `url`, `tls` and
 `allow_private`, for instance), and is an unnamed entry. Trust keys (`pin`, the approval cadence, `tools_allow`)
 stay on the registration in both forms: they are the record of a subject, not a property of the connection. An
-entry's own pin is `tls.pin_spki`.
+entry's own pin is `tls.pin_spki`. A far end whose key is not the pinned one, whose certificate does not name
+the host the entry is written at, or whose certificate chains to no root the entry trusts, is refused before any request byte as not trusted (`403`, recorded once as
+`egress.tls_verification_failed`, logged `upstream_untrusted`, counted on `busbar_upstream_untrusted_total`) and is never counted as an outage: see
+[Not trusted is not an outage](circuit-breaker.md#not-trusted-is-not-an-outage).
 
 **`protocol` names the owning plane and is never restated on a reference.** The plane that declares an entry's
 `protocol` word owns the entry: its provider schema judges the entry's plane-owned keys, and only its registrations
@@ -2079,7 +2082,7 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | `error_map` value unknown | A value in `error_map` is not one of the nine canonical disposition classes |
 | `auth` value unknown | `auth` names a style no admitted `kind: auth` plugin implements (and is not a `module:` instance name) |
 | `affinity.mode` value unknown | `affinity.mode` not `session` (the only supported value) |
-| 1.x config detected | A 1.x structural marker is present (a `governance:` block, `auth.group_map:`, `auth.mode:`, a top-level `hooks:` **REGISTRY** block (one with `socket:`/`webhook:` entries, or any entry lacking `module:`; the 1.5.3 `hooks:` DEFINITION map is valid and passes straight through), `api_key_env`, `target:` in a pool member): for an unstamped config with one of these markers, follow the [upgrade to 1.5.5](upgrade-to-1.5.5.md) and run 1.5.5 once before starting 1.6.0, and a stamped config holding one is refused by the strict parse (`unknown field`) |
+| 1.x config detected | A 1.x structural marker is present (a `governance:` block, `auth.group_map:`, `auth.mode:`, a top-level `hooks:` **REGISTRY** block (one with `socket:`/`webhook:` entries, or any entry lacking `module:`; the 1.5.3 `hooks:` DEFINITION map is valid and passes straight through), `api_key_env`, `target:` in a pool member): for an unstamped config with one of these markers, follow the [upgrade to 1.5.5](migration-1.6.md#older-releases-to-155) and run 1.5.5 once before starting 1.6.0, and a stamped config holding one is refused by the strict parse (`unknown field`) |
 | Retired key present | A retired grammar key is present (`global_hooks:`, `observability:`, a top-level `metrics:` block, `admin_insecure:`, `auth.upstream_credentials:`, `auth.methods:`, `otlp_url`/`otlp_endpoint`): first upgrade an unstamped config with a retired marker to 1.5.5 as described above; a stamped config holding one is refused by the strict parse (`unknown field`) |
 | Provider `api_key` unresolvable | A provider's `api_key` reference does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error). `BUSBAR-8020` names the provider and the reference (`env:VAR`, `file:/path`), never the value. Declare `api_key: none` for an upstream that takes no credential |
 | `api_key: none` where a credential is required | `none` on any secret other than a provider `api_key`, or on a provider using `auth: jwt-bearer` / `auth: oauth-client-credentials` (both mint their token FROM the credential) |
@@ -2389,7 +2392,7 @@ apply (the next published configuration generation) is enough.
 |---|---|---|---|---|---|
 | `advanced.wait_for_commit` | boolean | `false` | `true` / `false` | Whether a metered response's last byte waits until its audit line is committed. Administrative changes always wait. | on apply (next generation) |
 | `advanced.usage_flush_interval_ms` | integer, milliseconds | `100` | 1 to 946,080,000,000 (30 years); `0` is raised to 1 with one warning | How often in-memory usage and budget counters are written out. | on apply |
-| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 to 65,535; `0`, a larger number, a negative number or a non-number is refused, naming the key and the range | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are ignored (`BUSBAR-3029`). Not in `PUT /config/settings`. | on restart |
+| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 or more, at most 128 run; `0`, a negative number or a non-number is refused, naming the key | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS`, when set to a positive integer, wins over it; it wins over `TOKIO_WORKER_THREADS`, as in 1.5.5. Not in `PUT /config/settings`. | on restart |
 
 Old keys under `advanced`, accepted from an old configuration (file, `PUT /config/settings` body,
 stored overlay or document edit), never written back, one warning line each:
@@ -2414,9 +2417,13 @@ Decides whether a metered response's last byte is released before or after a rec
 response is committed.
 
 - `false` (the default): the response is released as soon as the transport has it. Nothing on the
-  request signs, hashes, takes a lock another core holds, or waits for the store. The request's
-  audit line goes to its own core's outbox, and one background flusher writes every core's lines
-  in a single group commit every `advanced.usage_flush_interval_ms`. A refused request that names
+  request signs or waits for the store's commit of its own line. The request's audit line is
+  built and its content hashed on the request path, then staged in the node's audit book under a
+  short lock that every core of the node shares (it covers the clock read, the link trailer and
+  the stage). One background flusher writes every core's lines in a single group commit every
+  `advanced.usage_flush_interval_ms`. A hook that is handed request content or identity is the one
+  exception that waits: its content-access record is committed before the hook is called, and a
+  failed commit refuses the request (see [hooks](hooks.md)). A refused request that names
   nobody (bad credential, no route) writes no line of its own. Each core counts such refusals by
   (listener, step, reason, status), and each flush writes one line per count that is not zero:
   "N requests refused for reason R on listener L between T1 and T2".
@@ -2502,20 +2509,27 @@ convenient.
 
 #### `advanced.worker_threads`
 
-The number of data-plane workers, read once at start:
+The number of data-plane workers, read once at start. In order, the first that is set decides,
+as in 1.5.5:
 
-1. `advanced.worker_threads`, when the configuration states it: the engine starts exactly that many
-   data workers, as 1.5.5 did, also more than the CPU cores (the workers past the core count are
-   not pinned to a core);
-2. else one worker per CPU core the process may use: the operating system's answer
+1. `BUSBAR_WORKER_THREADS`, when it is a positive integer;
+2. `advanced.worker_threads`;
+3. `TOKIO_WORKER_THREADS`, when it is a positive integer;
+4. one worker per CPU core the process may use: the operating system's answer
    (`std::thread::available_parallelism`), which counts the process's CPU affinity and, on Linux,
    the container's CPU limit (cgroup v1 or v2 quota), so a pod with a 2-CPU limit on a 64-core node
    runs 2 workers.
 
-The key must be a whole number from 1 to 65,535 (the most the Tokio scheduler can run): `0`, a
-larger number, a negative number or a non-number is refused when the configuration is read, naming
-the key and the range. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are ignored, each said
-once at start (`BUSBAR-3029`). The `busbar starting` line states the count (`data_workers`).
+The key must be a whole number of 1 or more: `0`, a negative number or a non-number is refused when
+the configuration is read, naming the key. A stated count (key or variable) starts that many data
+workers, as 1.5.5 did, also more than the CPU cores (the workers past the core count are not pinned
+to a core), but never more than 128 (one engine, one limit, every source, as in 1.5.5): a stated
+count above 128, from the key or either variable, runs 128 and is said once at start ("stated N,
+running 128", naming its source); it is not refused, so a 1.5.5 configuration that stated 256 still
+boots. On Unix each worker is its own thread, runtime and listening socket, which is what the limit
+protects. Each launch variable that is set is said once at start
+(`BUSBAR-3029`), never echoing its value; one that is not a positive integer is not read and the
+next source decides. The `busbar starting` line states the count (`data_workers`).
 Footprint-sensitive sidecars set 1 or 2.
 
 ```yaml
@@ -2593,7 +2607,7 @@ restart again.
 
 **The plaintext rule** (every transport, carriers that upgrade later included: postgres,
 valkey/redis, mysql, ldap, vault over `http://`): a connection without TLS is admitted only to an
-instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only; a provider with no `token_url` gives that binding no acceptance (verified TLS only). That key is the provider connection's own acceptance: it judges the provider's data dials as well, and no other provider's. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). A reload that drops the acceptance of a store, secret, identity-provider, hook, export or provider instance writes one `config.insecure_transport_removed` audit row whose resource is `<kind>:<instance>`. No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
+instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only; a provider with no `token_url` gives that binding no acceptance (verified TLS only). That key is the provider connection's own acceptance: it judges the provider's data dials as well, and no other provider's. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). A reload that drops the acceptance of a store, secret, identity-provider, hook, export or provider instance writes one `config.insecure_transport_removed` audit row whose resource is `<kind>:<instance>`. No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and the admission writes one `egress.credential_in_clear_admitted` audit record, naming the instance and the address, at the first such dial of each of the instance's connections to each loopback address: later dials to the same address write none, and a configuration that declares the connection again writes it again at its first dial. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
 carrier that negotiates TLS in-protocol (a postgres SSLRequest, LDAP StartTLS, a MySQL SSLRequest)
 may make one cleartext write of at most 64 bytes before its upgrade; anything else in clear to a
 non-admitted host is refused. Credentials are never sent in clear to a host that is not loopback,
@@ -2604,8 +2618,13 @@ sslmode are refused (encryption required); valkey
 
 Every refused dial writes one rate-limited BUSBAR-5051 line and one `egress.dial_refused` audit
 record; every TLS verification failure writes one BUSBAR-5047 line and one
-`egress.tls_verification_failed` record naming the host, the matching entries and the anchor
-fingerprints in force (never certificate bodies).
+`egress.tls_verification_failed` record naming the host, the trigger, the matching entries and the
+anchor fingerprints in force (never certificate bodies). Both are written at most once a minute per
+host and reason (a TLS failure's reason is its trigger), and all of them together within one budget
+of 1024 records a minute; every repeat held in between is counted and stated on the next record as
+`suppressed=<n>`, and what no host's own record states (a held count whose minute is over, the
+records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and
+`over_budget=<n>`, at the latest at shutdown.
 
 ### `providers_file`
 

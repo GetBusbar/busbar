@@ -8,10 +8,10 @@
 
 use std::time::Instant;
 
-use super::{Silence, SILENCE_LIMIT};
+use super::SILENCE_LIMIT;
 
-/// The silence clock of one session's bound path. Starts at [`new_silence`], restarts on
-/// [`rebound`](Silence::rebound), is reset by every datagram [`heard`](Silence::heard) from the bound path.
+/// The silence clock of one session's bound path. Starts at [`Liveness::new`], restarts on
+/// [`rebound`](Liveness::rebound), is reset by every datagram [`heard`](Liveness::heard) from the bound path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Liveness {
     /// The last time the clock was (re)started: made, rebound, or a datagram heard from the bound path.
@@ -19,43 +19,43 @@ pub struct Liveness {
 }
 
 impl Liveness {
-    /// A clock started at `now`.
+    /// A clock started at `now` (the session's own, from its creation).
+    #[must_use]
     pub fn new(now: Instant) -> Self {
         Self { last: now }
     }
-}
 
-impl Silence for Liveness {
-    fn heard(&mut self, now: Instant) {
+    /// A datagram from the bound path arrived.
+    pub fn heard(&mut self, now: Instant) {
         // A datagram stamped earlier than the clock (a late hand-off) never winds it back.
         if now > self.last {
             self.last = now;
         }
     }
 
-    fn rebound(&mut self, now: Instant) {
+    /// The bound path changed (bind or rebind): the clock restarts.
+    pub fn rebound(&mut self, now: Instant) {
         self.last = now;
     }
 
-    fn expired(&self, now: Instant) -> bool {
+    /// The bound path has been silent past [`SILENCE_LIMIT`]: the session ends (close reason "liveness").
+    #[must_use]
+    pub fn expired(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.last) >= SILENCE_LIMIT
     }
 
-    fn deadline(&self) -> Option<Instant> {
+    /// When to look again (the session's next wake).
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
         self.last.checked_add(SILENCE_LIMIT)
     }
-}
-
-/// The session's silence clock, started at `now` (seam e: `Deps::new_silence`).
-pub fn new_silence(now: Instant) -> Box<dyn Silence> {
-    Box::new(Liveness::new(now))
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::new_silence;
+    use super::Liveness;
     use crate::datagram::SILENCE_LIMIT;
 
     const MS: Duration = Duration::from_millis(1);
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn red_a_bound_path_silent_past_the_limit_expires() {
         let t0 = Instant::now();
-        let s = new_silence(t0);
+        let s = Liveness::new(t0);
         assert!(!s.expired(t0), "not expired when started");
         assert!(
             !s.expired(t0 + SILENCE_LIMIT - MS),
@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn red_a_datagram_heard_just_before_the_limit_keeps_the_session_alive() {
         let t0 = Instant::now();
-        let mut s = new_silence(t0);
+        let mut s = Liveness::new(t0);
         let heard = t0 + SILENCE_LIMIT - MS;
         s.heard(heard);
         assert!(!s.expired(t0 + SILENCE_LIMIT), "heard resets the clock");
@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn red_a_rebind_restarts_the_clock() {
         let t0 = Instant::now();
-        let mut s = new_silence(t0);
+        let mut s = Liveness::new(t0);
         let bound = t0 + Duration::from_secs(20);
         s.rebound(bound);
         assert!(
@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn red_the_deadline_is_the_last_heard_plus_the_limit() {
         let t0 = Instant::now();
-        let mut s = new_silence(t0);
+        let mut s = Liveness::new(t0);
         assert_eq!(s.deadline(), Some(t0 + SILENCE_LIMIT), "from the start");
         let heard = t0 + Duration::from_secs(7);
         s.heard(heard);

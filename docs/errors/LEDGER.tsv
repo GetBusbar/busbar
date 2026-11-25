@@ -339,3 +339,11 @@ BUSBAR-8036	money-tail-refused	1.6.0
 BUSBAR-1019	journal-group-refused	1.6.0
 BUSBAR-8037	ledger-total-read-below-zero	1.6.0
 BUSBAR-8035	run-receipt-refused	1.6.0
+BUSBAR-6020	plugin-settled-host-refused	1.6.0
+BUSBAR-4060	token-exchange-self-mint-disabled	1.6.0
+BUSBAR-4061	token-exchange-unbound	1.6.0
+BUSBAR-4062	token-exchange-over-ceiling	1.6.0
+BUSBAR-4063	token-exchange-replay-lost	1.6.0
+BUSBAR-7114	plane-judge-rate-limited	1.6.0
+BUSBAR-3175	config-path-claim-overlap	1.6.0
+BUSBAR-3176	config-path-unclaimable	1.6.0
