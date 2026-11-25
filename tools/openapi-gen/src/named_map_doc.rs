@@ -34,7 +34,6 @@ pub(crate) fn settings_request_schema() -> serde_json::Value {
     })
 }
 
-#[cfg(feature = "openapi-schema")]
 pub(crate) fn openapi_paths() -> Vec<(String, serde_json::Value)> {
     use crate::RESPONSES_KEY;
     use serde_json::{json, Value};
