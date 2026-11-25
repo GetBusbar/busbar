@@ -329,11 +329,18 @@ pub trait FarEnd: Sync {
         None
     }
 
-    /// Whether the walk's LAST attempt was a Caller-source member whose carrier held no key (BYOK-MODEL
+    /// Whether the walk's LAST attempt was a Caller-source member refused for the caller's own key (BYOK-MODEL
     /// rule 7): the carrier's field name, which the exhausted 401 names. `None` = it was not.
     fn caller_carrier(&self, token: &Pass<Route>) -> Option<Box<str>> {
         let _ = token;
         None
+    }
+
+    /// With [`Self::caller_carrier`]: the key on that carrier was refused (by the member's outbound auth or the
+    /// upstream), not absent; the exhausted 401 states that cause. `false` = it was not (the default).
+    fn caller_key_refused(&self, token: &Pass<Route>) -> bool {
+        let _ = token;
+        false
     }
 
     fn stated(&self, token: &Pass<Route>, labels: busbar_kernel_egress::ports::StatedLabels) {

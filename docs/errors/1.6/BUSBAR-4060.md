@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-4060
 
 ## What it means
 
-A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per plane instance per minute, with the repeats counted.
+A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.
 
 ## How to fix it
 

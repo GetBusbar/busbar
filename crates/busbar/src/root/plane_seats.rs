@@ -1346,16 +1346,19 @@ fn section_targets(
     })
 }
 
-/// The carriers a seat's Caller-source members read (BYOK-MODEL rule 5), from the one source each catalog member's
-/// association fixed at assembly: what a request on the seat captures of its admitted head. Only a provider
-/// catalog's members can be Caller sources (a section set or a registration never is), so a seat with no catalog,
-/// or none of whose members is a Caller source, captures nothing (`None`, rule 9). No plane is named.
-pub(crate) fn caller_fields_of(catalog: Option<&CatalogSeat>) -> Option<Arc<[Box<str>]>> {
-    busbar_kernel::auth_bindings::caller_source::caller_fields(
+/// The seat's Caller-source routes (BYOK-MODEL rules 5 and 8), from the one source each catalog member's association
+/// fixed at assembly, by the member set (walk group) the association is of: what a walk of that set captures of the
+/// admitted head, and the set's own refusal latch. Only a provider catalog's members can be Caller sources (a
+/// section set or a registration never is), so a seat with no catalog, or none of whose members is a Caller
+/// source, holds none and captures nothing (`None`, rule 9). No plane is named.
+pub(crate) fn caller_fields_of(
+    catalog: Option<&CatalogSeat>,
+) -> Option<Arc<busbar_kernel::plane_driver::CallerRoutes>> {
+    busbar_kernel::plane_driver::CallerRoutes::of(
         catalog
             .into_iter()
-            .flat_map(|catalog| catalog.sealed.associations.values())
-            .map(|association| &association.source),
+            .flat_map(|catalog| catalog.sealed.associations.iter())
+            .map(|((walk, _), association)| (walk.as_str(), &association.source)),
     )
 }
 
@@ -1532,25 +1535,29 @@ fn section_member(
 /// credential of its own (a Caller source: the caller brings the key, BYOK-MODEL rule 6) is not assembled into the
 /// probe set: a probe would hold no key to present, and none is skipped at run time.
 fn probe_targets(seat: &SeatMemberSet, catalog: Option<&CatalogSeat>) -> Vec<ProbeTarget> {
-    let callers: Vec<_> = catalog
+    // By member (its walk group and qualified name, its association's key), never by destination: an Operator
+    // member at a destination a Caller-source association also names is still probed.
+    let callers: std::collections::BTreeSet<(&str, &str)> = catalog
         .into_iter()
-        .flat_map(|catalog| catalog.sealed.associations.values())
-        .filter(|association| {
+        .flat_map(|catalog| catalog.sealed.associations.iter())
+        .filter(|(_, association)| {
             matches!(
                 association.source,
                 busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(_)
             )
         })
-        .map(|association| association.destination)
+        .map(|((walk, member), _)| (walk.as_str(), member.as_str()))
         .collect();
     let mut targets: Vec<_> = seat
         .member_sets
         .values()
         .flat_map(|walked| {
+            let set = walked.name.as_str();
+            let callers = &callers;
             walked
                 .members()
                 .iter()
-                .filter(|member| !callers.contains(&member.destination))
+                .filter(move |member| !callers.contains(&(set, member.name.as_str())))
                 .map(|member| ProbeTarget {
                     destination: member.destination,
                     member_set: walked.name.as_str().to_owned(),
@@ -1818,7 +1825,6 @@ fn egress_of(
             |l| l.request_body_max_bytes,
         ),
         caller_fields: caller_fields_of(catalog),
-        caller_refusals: Default::default(),
     })
 }
 
