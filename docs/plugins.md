@@ -192,6 +192,12 @@ native requests. Accounting arithmetic, credential rules and plane relationships
 The backend also provides its clock and native bootstrap/inspection operations for automatic
 startup migration.
 
+A store's declared output size (its describe `max_out`) is also the largest commit request core sends it:
+core cuts its journal commits to fit it. Declare at least 256 KiB, room for the fixed parts of a commit plus one
+record of the largest money record core writes. A store that declares less is refused when the journal opens at
+boot ("native journal admission refused: CommitBoundTooSmall"), instead of refusing every record later. The
+store plugins this release ships declare 16 MiB.
+
 The glue is `plugin!(Store, <Type>)` in the logic crate and `export!` in the cdylib crate, tested with
 `busbar-plugin-test`'s store suite. See [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md#one-header-one-symbol).
 

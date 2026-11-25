@@ -14,7 +14,7 @@ pub const EGRESS_DEFAULT: u32 = 0;
 pub const EGRESS_PROVIDER: u32 = 1;
 /// A need's `egress_class` `operator-infrastructure`: databases, secret services, directories —
 ///
-/// The class is a property of a CONFIG-DECLARED target, never a plugin's choice: `dest.judge`
+/// The class is a property of a CONFIG-DECLARED target, never a plugin's choice: a plane's JUDGE
 /// refuses it (BUSBAR-6014), and a need over a FRAMED transport in this class must
 /// name its target from config (`target_from`) or it is refused at declaration (BUSBAR-6017). A
 /// CARRIER need (`tcp`, `unix`) in this class without `target_from` is DEPRECATED: honoured in

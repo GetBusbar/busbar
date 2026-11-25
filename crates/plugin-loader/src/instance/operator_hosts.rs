@@ -324,22 +324,42 @@ fn fetch_values(
 /// Designer 2A-move E2: a secret reference at a `fetch` position counts by its resolved value on the next boot,
 /// so the settled bag may hold one there only when the operator's own bag holds that same reference at one of
 /// the image's `fetch` positions (moved, never new and never another): the pointer of the first one that is not.
+///
+/// `core_written` are (pointer, value) pairs core itself writes into the bag from the operator's own core
+/// settings (a plane's D_PUBLIC_URL_PATH and core's `public_url`; R1 3a fix e2220d4db3): a settled string naming
+/// that value's authority (host and port) AT that pointer is the operator's; the same authority anywhere else, or
+/// another authority there, is judged like any other string.
 pub(crate) fn settled_unwritten_host(
     operator: Option<&Value>,
     settled: &Value,
     paths: &[EndpointPath],
     secret: &[&str],
+    core_written: &[(&str, &str)],
 ) -> Option<String> {
     let secret: Vec<Vec<String>> = secret.iter().filter_map(|p| tokens(p)).collect();
+    let core_written: Vec<(Vec<String>, (Host, Option<u16>))> = core_written
+        .iter()
+        .filter_map(|(pointer, value)| Some((tokens(pointer)?, written_authority(value)?)))
+        .collect();
     let written: Vec<(Host, Option<u16>)> = operator
         .map(|doc| fetch_values(doc, paths, &secret))
         .unwrap_or_default()
         .into_iter()
         .map(|(_, host, port)| (host, port))
         .collect();
+    let core_wrote = |at: &str, host: &Host, port: &Option<u16>| {
+        tokens(at).is_some_and(|at| {
+            core_written
+                .iter()
+                .any(|(pointer, (h, p))| h == host && p == port && names(pointer, &at))
+        })
+    };
     if let Some(at) = fetch_values(settled, paths, &secret)
         .into_iter()
-        .find(|(_, host, port)| !written.iter().any(|(h, p)| h == host && p == port))
+        .find(|(at, host, port)| {
+            !written.iter().any(|(h, p)| h == host && p == port)
+                && !core_wrote(at.as_str(), host, port)
+        })
         .map(|(at, _, _)| at)
     {
         return Some(at);

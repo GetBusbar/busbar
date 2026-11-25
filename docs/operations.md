@@ -160,7 +160,7 @@ Launch variables 1.5.5 read are converted at start, each named in one
 scales with data-plane workers. On unix each worker is a **pinned single-threaded runtime with its
 own `SO_REUSEPORT` listener** on the data port, and the kernel spreads accepted connections across
 them; the admin plane and background tasks run on a separate control-runtime thread. The count is
-[`advanced.worker_threads`](configuration.md#advancedworker_threads) (1 to 65,535, read once at
+[`advanced.worker_threads`](configuration.md#advancedworker_threads) (at most 128 run, read once at
 start) when the configuration states it, with `BUSBAR_WORKER_THREADS` winning over it and
 `TOKIO_WORKER_THREADS` standing in for an unset key, as in 1.5.5 (each said once,
 [BUSBAR-3029](diagnostics.md)); without any of them Busbar runs **one worker per CPU core the

@@ -317,3 +317,27 @@ fn every_retired_launch_variable_refuses_boot_and_never_echoes_values() {
         "environment values must never be echoed: {out}"
     );
 }
+
+/// DT1-WORKER-CAP: each source stated above 128 boots, runs 128 data workers and says so once
+/// ("stated N, running 128", naming the source, never a secret); 128 itself runs 128 and says
+/// nothing. The cap is 128 for every source, as 1.5.5 held it.
+#[test]
+fn a_count_above_128_boots_at_128_from_every_source_and_is_said_once() {
+    let cases: [(&str, &[(&str, &str)], Option<usize>); 3] = [
+        ("cap-launch", &[("BUSBAR_WORKER_THREADS", "200")], None),
+        ("cap-key", &[], Some(200)),
+        ("cap-fallback", &[("TOKIO_WORKER_THREADS", "200")], None),
+    ];
+    for (tag, env, key) in cases {
+        let (threads, out) = boot(tag, env, key, 128);
+        assert_eq!(threads, 128, "{tag}: a stated 200 runs 128");
+        let said: Vec<_> = out
+            .lines()
+            .filter(|l| l.contains("stated 200, running 128"))
+            .collect();
+        assert_eq!(said.len(), 1, "{tag}: said once: {out}");
+    }
+    let (threads, out) = boot("cap-exact", &[], Some(128), 128);
+    assert_eq!(threads, 128, "128 runs 128");
+    assert!(!out.contains(", running 128"), "128 is not held: {out}");
+}

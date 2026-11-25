@@ -86,32 +86,21 @@ fn authorize_native_image(bytes: &[u8], display: &str) -> Result<(), String> {
     }
 }
 
+/// Admit the store's record format, converting an older one this release reads (#319 r4 §5).
 pub(crate) async fn admit_format(
     backend: busbar_contract::persistence::axis::OpenedBackend,
     initialize_empty: bool,
-) -> Result<busbar_kernel::persistence::startup::Startup, String> {
-    admit_format_with(
-        backend,
-        initialize_empty,
-        busbar_migrate::records::RECORD_STEPS,
-    )
-    .await
-}
-
-/// [`admit_format`] converting older record formats with `steps` (#319 r4 §5).
-pub(crate) async fn admit_format_with(
-    backend: busbar_contract::persistence::axis::OpenedBackend,
-    initialize_empty: bool,
-    steps: &'static [busbar_migrate::records::RecordStep],
 ) -> Result<busbar_kernel::persistence::startup::Startup, String> {
     use busbar_kernel::persistence::{
         facade::Limits,
         startup::{Progress, Startup},
     };
     let stored = backend.clone();
-    // M16: core's own sizing, clamped under the request bound the store declares (its describe `max_out`), so
-    // no commit core builds is larger than the store accepts and none is refused `Overloaded` for its size.
-    let limits = busbar_kernel::persistence::journal::runtime::within_commit_bound(
+    let mut startup = Startup::new(
+        backend,
+        // Core's READ budgets. M16: the store's declared commit bound does not lower them (a
+        // record readable before stays readable); commit groups are sized under it where they are
+        // built (`journal::runtime::within_commit_bound`, `RuntimeJournal::commit_limits`).
         Limits {
             pending_operations: 4096,
             conflict_retries: 16,
@@ -119,11 +108,6 @@ pub(crate) async fn admit_format_with(
             // Include framing above the existing 16-MiB issuer logical cell.
             scan_bytes: 32 * 1024 * 1024,
         },
-        backend.max_commit_bytes(),
-    );
-    let mut startup = Startup::new(
-        backend,
-        limits,
         // The configured adapter may initialize only a proven wholly empty
         // dataset. An existing legacy or incomplete dataset is never relabelled.
         initialize_empty,
@@ -131,7 +115,7 @@ pub(crate) async fn admit_format_with(
     .map_err(|error| format!("Store format admission refused: {error:?}"))?
     // An older record format this release converts is opened and converted here, before any
     // ordinary admission, overlay read, hydration or listener (#319 r4 §5).
-    .with_format_chain(Arc::new(super::migrate_records::Chain(steps)));
+    .with_format_chain(Arc::new(super::migrate_records::Chain));
     let mut waits = 0u32;
     loop {
         let advanced = match startup.advance().await {
@@ -172,7 +156,7 @@ pub(crate) async fn admit_format_with(
                     "converting this store's records from format {} (the whole fleet must be stopped)",
                     owner.format()
                 );
-                let rows = super::migrate_records::evolve(owner, steps).await?;
+                let rows = super::migrate_records::evolve(owner).await?;
                 tracing::info!(
                     target: "busbar::migrate",
                     "the store's records were converted ({rows} rows); admitting"
@@ -322,7 +306,7 @@ fn registry_with_floor(
     let scan = match plugins {
         None => None,
         Some(p) => Some(Scan {
-            policy: trust_policy(p, env!("CARGO_PKG_VERSION"))
+            policy: trust_policy(p, busbar_contract::release::RELEASE)
                 .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
 
             data_dir: None,
@@ -1045,7 +1029,7 @@ pub(crate) fn phase_one(
 /// opened or listed as admitted. Order per archive: pin, then signature, then load. Nothing is
 /// fetched or written here.
 fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
-    let policy = trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|e| format!("plugins.trust is invalid: {e}"))?;
     let dir = plugins
         .enabled

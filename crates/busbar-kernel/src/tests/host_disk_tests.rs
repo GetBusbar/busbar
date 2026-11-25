@@ -156,7 +156,7 @@ fn rotation_keeps_at_most_keep_archives() {
     let path = file.display().to_string();
     for i in 0..5 {
         std::fs::write(&file, format!("{i}")).unwrap();
-        let (renamed, faults) = rotate(&path, 2);
+        let (renamed, faults, _) = rotate(&path, 2);
         assert!(renamed);
         assert_eq!(faults, 0);
     }
@@ -198,7 +198,7 @@ fn a_rename_rotation_keeps_nine_archives_and_drops_only_the_oldest() {
 #[test]
 fn a_failed_rename_is_reported_and_nothing_is_truncated() {
     let d = dir("rename");
-    let (renamed, faults) = rotate(&d.join("absent").display().to_string(), 3);
+    let (renamed, faults, _) = rotate(&d.join("absent").display().to_string(), 3);
     assert!(!renamed);
     assert_eq!(faults, DISK_RENAME_FAILED);
     let _ = std::fs::remove_dir_all(&d);
@@ -325,4 +325,46 @@ fn a_failed_archive_shift_preserves_lower_archives_and_appends_to_the_live_file(
         }
         std::fs::remove_dir_all(d).unwrap();
     }
+}
+
+/// Doctor ruling (g8 O2): the OS words of a failed rotation go to the server log only. The plugin-facing
+/// receipt of an append that landed keeps an empty `error`.
+#[test]
+fn a_landed_append_after_a_failed_rotation_reports_no_error() {
+    let d = dir("landed-error");
+    let file = d.join("log");
+    let path = file.display().to_string();
+    std::fs::write(&file, b"live\n").unwrap();
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let to = DiskDest {
+        rotate: DiskRotate::Rename { keep: 2 },
+        ..dest(&file, Some(1))
+    };
+    let report = append(&to, b"new\n");
+    assert_eq!(report.step, 0, "the append landed");
+    assert_ne!(report.faults, 0, "the rotation failed");
+    assert_eq!(report.error, "", "the receipt carries no rotation words");
+    assert_eq!(report.stored().error, "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Designer 2 (g8): the OS words any disk-lane fault line carries are bounded in length (cut on a char
+/// boundary) and escaped, so one fault is one log line.
+#[test]
+fn os_words_are_bounded_and_escaped() {
+    let long = format!("{}é{}", "a".repeat(255), "b".repeat(300));
+    let words = os_words(&std::io::Error::other(long));
+    assert!(words.len() <= MAX_WORDS_BYTES, "bounded: {}", words.len());
+    assert!(words.starts_with("aaaa"), "{words}");
+
+    let multiline = std::io::Error::other("bad\nline\r\x1b[31mred\u{0}");
+    let words = os_words(&multiline);
+    assert!(
+        !words.chars().any(char::is_control),
+        "no control characters survive: {words:?}"
+    );
+    assert!(words.contains("bad\\nline\\r"), "{words}");
 }

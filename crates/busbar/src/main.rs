@@ -1145,6 +1145,14 @@ async fn run(
     let (launch, fallback) = root::retired_env::worker_counts(|n| std::env::var_os(n));
     let data_workers =
         config::sections::data_workers_for(launch, deploy.advanced.worker_threads, fallback);
+    if let Some((source, stated)) =
+        config::sections::worker_count_held(launch, deploy.advanced.worker_threads, fallback)
+    {
+        tracing::warn!(
+            "{}",
+            root::retired_env::worker_count_held_line(source, stated)
+        );
+    }
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
@@ -1206,7 +1214,7 @@ async fn run(
     }
 
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = busbar_contract::release::RELEASE,
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
         data_workers,
@@ -1414,7 +1422,7 @@ async fn run(
         .unwrap_or_else(|error| die(error));
     // The one flusher of every core's audit state (design 2, A3): it starts with the bound journal
     // and before any listener loop makes a core.
-    let core_flusher = tokio::spawn(root::plane_node::node().run_core_flusher());
+    let core_flusher = tokio::spawn(root::plane_node::node().run_watched_core_flusher());
     let book = Some(book);
     // The same durably confirmed generation becomes live before any producer starts.
     boot_limits.keep().notify();

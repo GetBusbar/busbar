@@ -3,6 +3,7 @@
 
 pub mod audit_destination;
 pub mod delivery;
+pub(crate) mod disk_faults;
 pub mod plugin;
 pub(crate) mod projection;
 pub mod pump;

@@ -121,6 +121,18 @@ pub const DISK_OPEN_FAILED: u64 = 1;
 /// A FAILED `disk.append`'s `ServiceOut::value`: the file opened, and writing the bytes failed.
 pub const DISK_APPEND_FAILED: u64 = 2;
 
+/// The export kind's disk-lane fault numbers (IF 12.21): the numbers a file-writing export plugin declares for
+/// the faults the host's disk lane reports, and the numbers core looks up in that plugin's declared errors.
+pub const DISK_FAULT_APPEND: u16 = 7073;
+/// See [`DISK_FAULT_APPEND`]: the file could not be opened for the append.
+pub const DISK_FAULT_OPEN: u16 = 7074;
+/// See [`DISK_FAULT_APPEND`]: dropping the oldest archive failed.
+pub const DISK_FAULT_RETENTION: u16 = 7075;
+/// See [`DISK_FAULT_APPEND`]: shifting an archive up one slot failed.
+pub const DISK_FAULT_SHIFT: u16 = 7076;
+/// See [`DISK_FAULT_APPEND`]: renaming the live file to its first archive failed.
+pub const DISK_FAULT_RENAME: u16 = 7077;
+
 /// [`HeadView::scheme`]: not declared. Refused off the peer point; never read as plain.
 pub const SCHEME_UNDECLARED: u8 = 0;
 
