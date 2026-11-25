@@ -22,7 +22,8 @@ use busbar_ports::transport::TransportPort;
 
 use super::port::{self, Engine, Sessions, Shared, CLOSED};
 use super::session::{DatagramSession, Deps, Effect, Side};
-use super::{DatagramAudit, HostCertificate, TargetJudge};
+use super::target::EgressTargets;
+use super::{DatagramAudit, HostCertificate};
 
 /// How long `accept` and `dial` wait for the session's description (the transport's answer to the offer, or
 /// its local offer) before the session is closed and the call answers `Unavailable`.
@@ -98,7 +99,7 @@ impl ConnectorDatagramCarrier {
     pub fn new(
         transport: Arc<dyn TransportPort>,
         listeners: MediaListeners,
-        targets: Arc<dyn TargetJudge>,
+        targets: Arc<EgressTargets>,
         cert: Arc<dyn HostCertificate>,
         audit: Arc<DatagramAudit>,
     ) -> Self {
