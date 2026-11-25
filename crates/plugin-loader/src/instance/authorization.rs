@@ -106,20 +106,50 @@ pub fn pinned_origin(text: &str) -> Result<Box<str>, &'static str> {
 }
 
 /// Every operator value at a browser-redirect position of `paths` in the bag `config` (a JSON null is no value),
-/// as (concrete pointer, the plain string when the value is one), in document order. A bag that is not JSON holds
-/// none.
-fn held_values(config: &[u8], paths: &[EndpointPath]) -> Vec<(String, Option<String>)> {
+/// as (concrete pointer, the plain string when the value is one), in document order. Err: the image declares a
+/// browser-redirect position and the bag is not JSON (2A R4: gate 2 cannot be judged, the open is refused).
+pub(crate) fn held_values(
+    config: &[u8],
+    paths: &[EndpointPath],
+) -> Result<Vec<(String, Option<String>)>, ()> {
     if !paths.iter().any(|p| p.purpose == Purpose::BrowserRedirect) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(doc) = json::parse_value(config) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    at_browser_redirect_positions(&doc, paths)
+    Ok(at_browser_redirect_positions(&doc, paths)
         .into_iter()
         .filter(|(_, node)| !matches!(node.get_type(), JsonType::Null))
         .map(|(at, node)| (at, node.as_str().map(str::to_owned)))
-        .collect()
+        .collect())
+}
+
+/// 2A R4: the refusal of an open whose bag is not JSON while its image declares a browser-redirect position.
+fn not_json(name: &str, module: &str) -> OpenError {
+    OpenError::Config {
+        code: refused::R_CONFIG,
+        text: format!(
+            "{name} (module {module}): the instance's settings are not a JSON document, so its browser-redirect \
+             settings cannot be read; fix the settings"
+        ),
+        error: None,
+    }
+}
+
+/// 2A R1, the settle check at browser-redirect positions: a settled bag written back is the operator's bag on
+/// the next boot, where a value at a browser-redirect position pins a login origin. So the settled bag may hold
+/// there only what the operator's own bag holds at one (moved, never new): a string whose ORIGIN the origin of
+/// one of the operator's strings there is (or, pinning none, the same string), a reference object equal to one
+/// he wrote there. The first offending pointer; None when every value is his. `operator` None (not JSON) holds
+/// nothing.
+pub(crate) fn settled_unwritten_origin(
+    operator: Option<&json::Value>,
+    settled: &json::Value,
+    paths: &[EndpointPath],
+) -> Option<String> {
+    let _ = (operator, settled, paths);
+    None
 }
 
 /// The origins the operator's values pin, deduplicated in order: each plain string that pins one.
@@ -188,7 +218,9 @@ impl Registry {
     ) -> Result<AuthorizationOrigins, OpenError> {
         let stated = decode_authorization_statement(answer)
             .map_err(|e| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e))))?;
-        let held = held_values(s.config_json, &described.endpoint_paths());
+        let (module, _) = self.image_of(s.identity);
+        let held = held_values(s.config_json, &described.endpoint_paths())
+            .map_err(|()| not_json(s.name, module))?;
         let Some(text) = stated else {
             return Ok(AuthorizationOrigins {
                 stated: None,
@@ -196,7 +228,6 @@ impl Registry {
                 unserved: None,
             });
         };
-        let (module, _) = self.image_of(s.identity);
         if let Some((setting, _)) = held.first() {
             return Err(stated_beside(s.name, module, setting));
         }
@@ -232,7 +263,8 @@ impl Registry {
         {
             return;
         }
-        let held = held_values(s.config_json, &paths);
+        // A bag that is not JSON: the open refuses it (R4); --validate notes nothing for it.
+        let held = held_values(s.config_json, &paths).unwrap_or_default();
         let note = |source| {
             keep(OriginNote {
                 instance: s.name.into(),

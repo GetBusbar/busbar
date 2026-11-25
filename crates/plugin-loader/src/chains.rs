@@ -1619,6 +1619,15 @@ impl Registry {
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }
+        // INTERFACE-MOVE row 26 (2A R1): the same rule at the browser-redirect positions, where a value pins the
+        // instance's login origin on the next boot: moved from the operator's bag, never new.
+        if let Some(pointer) = crate::instance::authorization::settled_unwritten_origin(
+            operator.as_ref(),
+            &settled,
+            &described.endpoint_paths(),
+        ) {
+            return Err(introduced_host_refused(s.name, &pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;

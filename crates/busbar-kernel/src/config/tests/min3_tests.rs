@@ -1110,6 +1110,9 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         "http://localhost:9/token",
         "http://[::1]:9/token",
         "http://[::ffff:127.0.0.1]:9/token",
+        // INTERFACE-MOVE row 26 R2: the one loopback rule (busbar_contract::net::host_is_loopback).
+        "http://[::127.0.0.1]:9/token",
+        "http://app.localhost:9/token",
     ] {
         assert_eq!(provider_acceptance_refusal("p", Some(url)), None, "{url}");
     }
