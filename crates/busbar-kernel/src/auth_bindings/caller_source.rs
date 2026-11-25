@@ -165,23 +165,42 @@ pub fn consumed_fields(carriers: &[DeclaredCarrier]) -> Vec<&str> {
         .collect()
 }
 
-/// The fields of core's one withheld list (`plane_driver::port::CLIENT_CREDENTIAL_FIELDS`) that carry a
-/// credential to Busbar itself or to a proxy, never a provider's key: a session cookie, proxy credentials, the
-/// 1.5 admin carrier. With the proof-of-possession field the issuer owner carries ([`withheld_from_callers`]).
-const NEVER_A_CALLER_CARRIER: [&str; 3] = ["proxy-authorization", COOKIE_FIELD, "x-admin-token"];
+/// THE ONE closed list of head fields no plane may declare as a caller carrier (B4, designer 2A-sec-B TC2/AC1): a
+/// field that frames or routes the upstream request (lending it is request smuggling by declaration), a hop-by-hop
+/// field, the forwarding field, and the fields that carry a credential to Busbar itself or to a proxy (a session
+/// cookie, the 1.5 admin carrier). Every `proxy-*` and `x-forwarded-*` field and the issuer owner's proof field
+/// are refused beside these ([`withheld_from_callers`]).
+const NEVER_A_CALLER_CARRIER: [&str; 11] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "te",
+    "upgrade",
+    "trailer",
+    "keep-alive",
+    "forwarded",
+    COOKIE_FIELD,
+    "x-admin-token",
+];
 
-/// B4: whether `field` is one no plane may declare as a caller carrier: a field core withholds from every plane
-/// (`plane_driver::port::is_withheld_by_core`) for Busbar's or a proxy's own credential
-/// (`NEVER_A_CALLER_CARRIER`), or the field the issuer owner carries a proof of possession in, when the build
-/// links one. Provider key fields (`authorization`, `x-api-key`, ...) stay declarable.
+/// The name prefixes of the proxy and forwarding fields no plane may declare as a caller carrier.
+const NEVER_A_CALLER_CARRIER_PREFIX: [&str; 2] = ["proxy-", "x-forwarded-"];
+
+/// B4, TC2: whether `field` is one no plane may declare as a caller carrier: one of [`NEVER_A_CALLER_CARRIER`], a
+/// `proxy-*` or `x-forwarded-*` field, or the field the issuer owner carries a proof of possession in, when the
+/// build links one. Provider key fields (`authorization`, `x-api-key`, ...) stay declarable.
 #[must_use]
 pub fn withheld_from_callers(field: &str) -> bool {
-    crate::plane_driver::port::is_withheld_by_core(field)
-        && (NEVER_A_CALLER_CARRIER
-            .iter()
-            .any(|never| never.eq_ignore_ascii_case(field))
-            || crate::issuer::seam::proof_field()
-                .is_some_and(|proof| proof.eq_ignore_ascii_case(field)))
+    NEVER_A_CALLER_CARRIER
+        .iter()
+        .any(|never| never.eq_ignore_ascii_case(field))
+        || NEVER_A_CALLER_CARRIER_PREFIX.iter().any(|prefix| {
+            field
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+        || crate::issuer::seam::proof_field().is_some_and(|proof| proof.eq_ignore_ascii_case(field))
 }
 
 /// B4, at load: the refusal of plane `instance`'s describe when one of its caller carriers
