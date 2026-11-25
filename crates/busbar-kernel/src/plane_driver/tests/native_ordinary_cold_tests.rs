@@ -467,3 +467,138 @@ async fn after_request_end_the_cold_slot_holds_no_admission_place_while_its_tail
         let _still_held = &cold.admitted;
     }
 }
+
+/// SEG3 (designer 1A-SWITCH, freeze bar 5, B2): A REQUEST THE COLD TERMINAL RELEASES WHILE A CHILD
+/// OF ITS ADMISSION LIVES IS NEVER ERASED BY A REPAIR. The native ordinary owner ends refused with
+/// nothing spent (its end releases the request its admission took) while a child sharing its
+/// admission still runs on ANOTHER worker; the child ends later and, as the admission's last
+/// participant, its end reports the charge (net at end); it served, so the fee stands.
+///
+/// THE RULE: the repair reads store rows only and credits any deficit on first sight, so a
+/// reversal may never commit in an earlier batch than the spend it reverses. Here the owner's tail
+/// is committed (and repaired) BEFORE the child's: if the release rides the owner's tail and the
+/// charge the child's, the request count reads -1, the repair credits +1, the charge lands +1, and
+/// the released request is counted for good. The release must ride the tail of its charge.
+#[tokio::test]
+async fn a_request_the_cold_terminal_releases_while_a_child_lives_is_never_erased_by_a_repair() {
+    use crate::governance::batch::bucket_totals;
+    use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId, TickEnd};
+    use crate::off_path::governance::correction_rows::repair_below_zero;
+    use std::collections::BTreeSet;
+
+    let rig = classed_rig(350).await;
+    let owner = rig.admitted.unit();
+    let child = busbar_contract::UnitKey::new(owner.get() + 10_000);
+    let parent = rig
+        .money
+        .parent_money(owner, rig.admitted.key())
+        .expect("a live admitted native ordinary owner");
+    rig.money
+        .open_child(
+            &parent,
+            child,
+            "m".into(),
+            Arc::from(vec!["widgets".to_string()]),
+            crate::plane_driver::FeeRefund::CallerStatus,
+        )
+        .expect("the child rides the owner's admission");
+    drop(parent);
+
+    // The owner ends first: refused with nothing spent, never dialled (its request is released).
+    rig.slot
+        .request_terminal(
+            &rig.admitted,
+            crate::plane_driver::UnitEnd {
+                caller_status: 502,
+                cut: false,
+                refused_unspent: true,
+            },
+        )
+        .unwrap();
+    let capture = seam::capture();
+    assert!(matches!(
+        rig.money.drive_ordinary_terminal_cold(&rig.slot),
+        Ok(true)
+    ));
+    let owner_end = capture.take();
+    // The child's worker: its own thread, its own tail.
+    let money = &rig.money;
+    let child_end = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let worker = seam::capture();
+                money.settle_end(child, 200);
+                worker.take()
+            })
+            .join()
+            .expect("the child's worker ends")
+    });
+    assert_eq!(rig.money.open_units(), 0, "both units ended");
+
+    // Every (bucket, window) any tail touched: the admission's charged cells.
+    let cells: BTreeSet<(String, u64)> = owner_end
+        .iter()
+        .chain(&child_end)
+        .filter_map(|one| one.tail.as_ref().ok())
+        .flat_map(|tail| {
+            tail.cells()
+                .map(|(key, _)| (key.bucket.clone(), key.window))
+        })
+        .collect();
+    assert!(!cells.is_empty(), "the admission charged cells");
+
+    // The flusher drew a batch between the two ends: the owner's tails commit first, each in a
+    // tick of its own, and another node's below-zero repair runs after every tick.
+    let store = rig.gov.core_store_handle().unwrap();
+    let latch = MoneyLatch::new(
+        std::time::Duration::from_millis(100),
+        1 << 20,
+        tokio::time::Instant::now(),
+    );
+    let mut writer = MoneyWriter::open(Arc::clone(&store), 1, latch)
+        .await
+        .expect("a fresh node opens its money writer");
+    let mut repaired = Vec::new();
+    for (at, one) in owner_end.into_iter().chain(child_end).enumerate() {
+        let tail = one
+            .tail
+            .unwrap_or_else(|error| panic!("a tail refused: {error}"));
+        let outcome = writer
+            .tick([(TailId(u64::try_from(at).unwrap()), tail)])
+            .await;
+        assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+        assert!(outcome.refused.is_empty(), "no tail refused: {outcome:?}");
+        for (bucket, window) in &cells {
+            let credited = repair_below_zero(&store, 7, bucket, *window)
+                .await
+                .expect("the repair reads");
+            if !credited.is_empty() {
+                repaired.push((bucket.clone(), *window, credited));
+            }
+        }
+    }
+
+    for (bucket, window) in &cells {
+        let totals = bucket_totals(&store, bucket, *window)
+            .await
+            .expect("the bucket-window reads");
+        assert_eq!(
+            totals.plain.requests, 0,
+            "{bucket}@{window}: the released request is never counted back by a repair"
+        );
+        assert_eq!(
+            totals.plain.billable_requests, 1,
+            "{bucket}@{window}: the child served: the admission's one fee stands"
+        );
+        assert!(
+            totals.deficits.is_empty(),
+            "{bucket}@{window}: nothing reads below zero: {:?}",
+            totals.deficits
+        );
+    }
+    assert!(
+        repaired.is_empty(),
+        "the release never read below zero before its charge: {repaired:?}"
+    );
+    drop(capture);
+}
