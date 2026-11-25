@@ -577,7 +577,9 @@ impl PhysicalConnection {
     /// END_* word: END_REVOKED, END_DRAINING) by its request's ending, which its held session reads
     /// before any bare cut: its media sessions close with that reason, its plane is told why and
     /// its last answer is driven. Nothing is cancelled here: the caller bounds what follows.
-    /// `true`: the stream is this connection's and media-owned, and was told.
+    /// A call is told once (r4): one already told keeps its end, so a caller may ask again on
+    /// every pass and only a call media-owned since is told.
+    /// `true`: the stream is this connection's and media-owned, and was told now.
     pub fn end_media_owned(
         &self,
         owner: &StreamOwner,
@@ -587,10 +589,13 @@ impl PhysicalConnection {
         if !Arc::ptr_eq(&self.flows, &owner.flows) || !owner.state.media_owned() {
             return false;
         }
-        let _ = owner.state.ending.send_replace(Some(
-            crate::plane_driver::port_session::SessionEnding { reason, remaining },
-        ));
-        true
+        owner.state.ending.send_if_modified(|ending| {
+            if ending.is_some() {
+                return false;
+            }
+            *ending = Some(crate::plane_driver::port_session::SessionEnding { reason, remaining });
+            true
+        })
     }
 }
 impl Drop for PhysicalConnection {
