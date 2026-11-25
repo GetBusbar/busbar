@@ -33,6 +33,12 @@ pub enum Effect {
     Clear,
 }
 
+/// The most distinct items one counterparty holds sightings for. Item names come from the
+/// counterparty's own catalogue (an MCP server's tool names, say), so the set is bounded here rather
+/// than by whatever the far end offers: 4096 is past any real catalogue, and a sighting of a new item
+/// past it is refused, never held.
+pub(crate) const MAX_SUBJECT_ITEMS: usize = 4096;
+
 /// Why a sighting was not judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unjudged {
@@ -40,6 +46,9 @@ pub enum Unjudged {
     UnknownInstance,
     /// The instance declares no such counterparty.
     UnknownCounterparty,
+    /// The item was not taken: its name is longer than `MAX_NAMED` bytes, or
+    /// the counterparty already holds `MAX_SUBJECT_ITEMS` distinct items and this is a new one.
+    ItemRefused,
 }
 
 /// One counterparty's state.
@@ -988,6 +997,11 @@ impl TrustBook {
         let (entry, s) = book
             .subject_mut(counterparty)
             .ok_or(Unjudged::UnknownCounterparty)?;
+        if item.len() > super::plane_book::MAX_NAMED
+            || (s.items.len() >= MAX_SUBJECT_ITEMS && !s.items.contains_key(item))
+        {
+            return Err(Unjudged::ItemRefused);
+        }
         let before = s.items.insert(item.to_string(), digest.to_string());
         let moved = s
             .approval(entry, item)
