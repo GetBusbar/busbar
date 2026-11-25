@@ -2591,17 +2591,20 @@ async fn a_credential_begin_flood_past_the_node_ceiling_makes_no_begin_step() {
     let door = FakeFormDoor::over(guard);
     let mut throttled = 0;
     for _ in 0..FLOOD {
-        let begun = credential_begun(&door, "idp", credential_begin(), NOW).await;
-        let response = begin_outcome(
-            &seal(),
-            "idp",
-            None,
-            PUBLIC_URL,
-            "st".into(),
-            String::new(),
-            false,
-            begun,
-        );
+        // As `begin` answers it: a refused begin is 429 before any start.
+        let response = match credential_begun(&door, "idp", credential_begin(), NOW).await {
+            Ok(begun) => begin_outcome(
+                &seal(),
+                "idp",
+                None,
+                PUBLIC_URL,
+                "st".into(),
+                String::new(),
+                false,
+                begun,
+            ),
+            Err(retry_after_secs) => too_many_attempts(retry_after_secs),
+        };
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             throttled += 1;
             assert_eq!(response.headers()[header::RETRY_AFTER], retry.as_str());
@@ -2657,7 +2660,7 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
     for _ in 0..ceiling + 5 {
         if matches!(
             credential_begun(&door, "idp", credential_begin(), NOW).await,
-            Begun::Prompt(_)
+            Ok(Begun::Prompt(_))
         ) {
             prompts += 1;
         }
