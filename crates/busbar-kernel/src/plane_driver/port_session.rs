@@ -2899,9 +2899,26 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // refused for it too.
         let messages = self.messages;
         if self.data.is_some() {
+            // A DATA unit with no resource selection drives channels as it drives its selected
+            // command (`Self::command`), by the ordinary cohort's one rule
+            // (`port_upstream::attempts_driven`): core attaches a CHANNEL to the session's own
+            // upstream, never one the plane names (`port_channels::UpstreamHost`), under the unit's
+            // channel budget; CH_READY reaches only a channel the session holds; an EX_MSG is
+            // carried only to a channel the session holds (`port_carrier::write_channels`). An
+            // EX_MSG to an exchange that holds no channel, or holds a rendezvous, stays refused.
+            let channels = super::port_upstream::attempts_driven(
+                self.data.as_ref().map(|data| data.selected().is_some()),
+                false,
+            );
+            let held = &self.held;
             let refused = if answer.emitted {
                 Some("the answer EMITs to a carrier")
-            } else if !answer.ex_msgs.is_empty() {
+            } else if answer.ex_msgs.iter().any(|message| {
+                !channels
+                    || !held
+                        .get(&message.exchange)
+                        .is_some_and(|channel| !channel.rendezvous())
+            }) {
                 Some("the answer writes messages to another exchange")
             // DETACH and WAKE_AT are driven for a DATA unit: a held stream (a legacy
             // HTTP+SSE GET) outlives its response under the unit's own admitted generation, is
@@ -2949,7 +2966,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Issue { .. }
                         // Already judged by `Once::media` above.
                         | Intent::Rendezvous { .. }
-                ) && !super::port_intents::verifies_destination(intent)
+                ) && !(channels
+                    && matches!(intent, Intent::Channel { .. } | Intent::ChReady { .. }))
+                    && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
                 // The intent's own shape (its op and flags; its key and value stay in the lent bytes).
