@@ -1536,6 +1536,122 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
     }
 }
 
+/// R12-TICKET (reviewer 1 RULED 06:27 (2)): a held session on a plane whose fee unit is
+/// `per_session`, admitted on a one-cent budget its own one-cent session fee leaves at nothing
+/// (the e2e realtime ticket's call). Returns the governor, the money seam with unit 1 open on the
+/// admission and the session opened, the cost and the key.
+async fn a_session_whose_fee_dries_its_budget(
+) -> (Arc<GovState>, PlaneMoney, Arc<CostBasis>, Arc<VirtualKey>) {
+    use busbar_contract::plane::PER_SESSION;
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees};
+    let fees = crate::config::PlaneFeesMap::from([(
+        "sp".to_string(),
+        PlaneFees {
+            per_request: 0,
+            per_session: 1,
+        },
+    )]);
+    let cost = Arc::new(cost_model(Some(1), 0).with_plane_fees(&fees));
+    let pool = plane_fee_lane("sp");
+    let key = key();
+    let gov = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .expect("gov"),
+    );
+    let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
+    let grant = gov
+        .try_admit(&cost, &key, &pool, NOW)
+        .expect("a fee that fits the budget exactly is admitted");
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        1,
+        "the session fee leaves the one-cent budget nothing"
+    );
+    money.open_admitted(
+        UnitKey::new(1),
+        UnitMoney {
+            key: key.clone(),
+            cost: cost.clone(),
+            member_set: pool.clone(),
+            lane: "m".into(),
+            classes: Arc::from(vec![
+                "input".to_string(),
+                "output".to_string(),
+                PER_SESSION.to_string(),
+            ]),
+            arrived: NOW,
+            fee: plane_fees(),
+            charge: Default::default(),
+        },
+        Arc::new(grant),
+    );
+    assert_eq!(money.session_opened(&ctx(1)), Ok(()));
+    (gov, money, cost, key)
+}
+
+/// R12-TICKET, first half of reviewer 1 RULED 06:27 (2): "A fee leaving 0 remaining is no cut by
+/// itself". Before its far end accepts, the session's plane reports no fee unit and no priced
+/// usage: its checkpoints run on, so the call is not cut before the provider accepts. Its fee is
+/// still the session's to give back: ended so, it is refunded (the fee follows the session).
+#[tokio::test]
+async fn a_session_fee_leaving_nothing_remaining_is_no_cut_by_itself() {
+    let (gov, money, cost, key) = a_session_whose_fee_dries_its_budget().await;
+    let nothing_yet = [
+        UnitCount {
+            class: INPUT,
+            source: UNITS_REPORTED,
+            amount: 0,
+        },
+        fee_reported(0),
+    ];
+    for _ in 0..2 {
+        assert_eq!(
+            money.checkpoint(&ctx(1), &nothing_yet),
+            Checkpoint::Continue,
+            "the admission's fee alone cuts nothing: the session has incurred nothing yet"
+        );
+    }
+    money.session_ended(&ctx(1));
+    money.settle_end(UnitKey::new(1), 101);
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        0,
+        "a session its plane never reported keeps no fee"
+    );
+}
+
+/// R12-TICKET, second half of reviewer 1 RULED 06:27 (2): "It is kept only if the plane reports
+/// per_session (the session opened)". Once the far end accepts, the plane reports `per_session` 1:
+/// the session has spent the budget its fee dried, so that checkpoint cuts it, and its sealed end
+/// states `per_session` 1 and keeps the fee: spend equal to the fee, nothing beyond.
+#[tokio::test]
+async fn a_session_its_plane_reported_is_cut_and_keeps_its_per_session_fee() {
+    let (gov, money, cost, key) = a_session_whose_fee_dries_its_budget().await;
+    assert_eq!(
+        money.checkpoint(&ctx(1), &[fee_reported(0)]),
+        Checkpoint::Continue,
+        "not cut before the provider accepts"
+    );
+    assert_eq!(
+        money.checkpoint(&ctx(1), &[fee_reported(1)]),
+        Checkpoint::Cut,
+        "the session opened on a budget its fee dried: the report of it cuts"
+    );
+    assert_eq!(
+        money.last_counts(UnitKey::new(1)),
+        Some(vec![(FEE_UNIT, Count::from(1u64))]),
+        "the cut end states per_session 1"
+    );
+    money.session_ended(&ctx(1));
+    money.settle_end(UnitKey::new(1), 101);
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        1,
+        "the reported session keeps its fee: spend equal to the fee"
+    );
+}
+
 #[tokio::test]
 async fn red_a_book_with_no_signing_key_lends_every_principal_its_own_reference() {
     let node = async |material: Option<[u8; 32]>| {
