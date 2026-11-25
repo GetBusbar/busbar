@@ -130,6 +130,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
     let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = real_store::core().await;
+    // THE COLD PATH (DATEDRAW): this process's node commits every tail its appliers hand.
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), RAW_KEY).await;
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -183,6 +185,11 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
         reads(&gov).await,
         (busbar_contract::Count::from(3 * RAW_COUNT), 3, TOTAL_CENTS)
     );
+    // THE COLD COMMIT (DATEDRAW): one money tick commits the three units' counts and metering
+    // and the third admission's charge (its grant ended at once). The opening and first
+    // admissions are still open: their charges are in memory only until their grants end
+    // (net at end), below. The metering read and the corrections below read committed rows.
+    node.commit().await;
     gov.refund_charge(opening_grant.charge());
     assert_eq!(
         reads(&gov).await,
@@ -252,6 +259,12 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             TOTAL_CENTS - OPENING_FEE
         )
     );
+    // THE ADMISSIONS END before the restart (DATEDRAW): each grant reports its charge into a tail
+    // at its end (net at end); the opening one's refund was handed when it ran. One money tick
+    // commits both charges and the refund, so what the restart reads is durable.
+    drop(opening_grant);
+    drop(first_grant);
+    node.commit().await;
     drop(gov);
     let restarted = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -307,6 +320,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             .spend_cents,
         TOTAL_CENTS - OPENING_FEE + 30
     );
+    // THE COLD COMMIT (DATEDRAW): the legacy-zero count is committed before this process ends.
+    node.commit().await;
     drop(restarted);
     let mixed = GovState::new_with_core(store, None, None).await.unwrap();
     mixed
@@ -343,6 +358,8 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
     let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = real_store::core().await;
+    // THE COLD PATH (DATEDRAW): this process's node commits every tail its appliers hand.
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), "vk_day_amendment").await;
     let cost = raw_cost_in(1.0, OPENING_FEE, LimitWindow::Month);
     let group = &cost.groups()[0].buckets[0];
@@ -394,6 +411,10 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
     gov.refund_charge(first_grant.charge());
     drop(first_grant);
     drop(second_grant);
+    // THE COLD COMMIT (DATEDRAW): both admissions ended above (each grant reported its charge
+    // into a tail at its end, net at end; the first one's refund was handed when it ran), and
+    // one money tick commits them with both days' counts, so the restart below reads them.
+    node.commit().await;
     assert_spend(&gov, 39).await;
     drop(gov);
 
@@ -508,8 +529,14 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
     let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = real_store::core().await;
+    // THE COLD PATH (DATEDRAW): this process's node commits every tail its appliers hand.
+    let mut node = cold::Node::open(&store).await;
     let key = Arc::new(team_key(store.as_ref(), "vk_open_raw_provenance").await);
-    let gov = Arc::new(GovState::new_with_core(store, None, None).await.unwrap());
+    let gov = Arc::new(
+        GovState::new_with_core(store.clone(), None, None)
+            .await
+            .unwrap(),
+    );
     let money = PlaneMoney::new(gov.clone(), Arc::new(Post));
     let old_cost = Arc::new(raw_cost(1.0, OPENING_FEE));
     let arrived = metering_bucket(busbar_kernel::store::now()) + SECS_PER_DAY;
@@ -576,6 +603,10 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
         ),
         (busbar_contract::Count::from(4 * RAW_COUNT), 4, 81)
     );
+    // THE COLD COMMIT (DATEDRAW): every unit has ended (none open) and every admission's grant
+    // ended with its loop turn (its charge reported into a tail at its end, net at end), so one
+    // money tick commits all of it. The metering read is the one reader over committed rows.
+    node.commit().await;
     let rows = gov
         .metering_for_async(metering_bucket(arrived))
         .await
@@ -593,6 +624,36 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
             busbar_contract::Count::from(requests * RAW_COUNT).micros()
         );
     }
+    // DATEDRAW (added): the committed spend is the spend the live cells answered. A restarted
+    // process reads it from the store, then from the cells it hydrates: each unit still priced
+    // in its admission's original entry, the refunded fee still refunded.
+    drop(money);
+    drop(gov);
+    let restarted = GovState::new_with_core(store, None, None).await.unwrap();
+    let read = async |gov: &GovState| {
+        let usage = gov
+            .usage_for_async(&current, &key.id, arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        (
+            usage.unit_count("tokens"),
+            usage.requests,
+            usage.spend_cents,
+        )
+    };
+    assert_eq!(
+        read(&restarted).await,
+        (busbar_contract::Count::from(4 * RAW_COUNT), 4, 81)
+    );
+    restarted
+        .hydrate_node_budgets(&current, cold::RESTARTED, arrived)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&restarted).await,
+        (busbar_contract::Count::from(4 * RAW_COUNT), 4, 81)
+    );
 }
 
 #[tokio::test]
@@ -641,6 +702,9 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     ]);
     let old = raw_cost(1.0, OPENING_FEE).with_groups(&groups);
     let store = real_store::core().await;
+    // THE COLD PATH (DATEDRAW): this process's node commits every tail its appliers hand, and is
+    // the live node the correction below writes its rows as.
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), "vk_scoped_raw_identity").await;
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -663,6 +727,11 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         era,
     );
     gov.record_lane_metering_in_era(&key, RAW_MODEL, Some(RAW_PROVIDER), &units, now, era);
+    // THE COLD COMMIT (DATEDRAW): one money tick commits the unit's counts and metering. The
+    // admission is still open (its charge in memory until its grant ends, net at end). The
+    // metering read is the one reader over committed rows, and the correction below debits
+    // committed counts (a debit leaning on counts still in memory waits for their commit).
+    node.commit().await;
     confirm(
         holder,
         busbar_kernel::store::now_ms().saturating_sub(1),
@@ -729,6 +798,12 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     assert_eq!(adjustment[0].entry_id, era.entry_id);
     assert_eq!(adjustment[0].era, era.effective_from);
     assert_eq!(adjustment[0].delta.get(UNIT_INPUT), Some(&-10_000));
+    // THE ADMISSION ENDS before the restart (DATEDRAW): its grant reports its charge into a tail
+    // at its end (net at end); its refund was handed when it ran. One money tick commits both,
+    // so the restart reads the request and no fee. The correction is its own committed rows.
+    drop(charged);
+    node.commit().await;
+    drop(gov);
     let restarted = GovState::new_with_core(store, None, None).await.unwrap();
     restarted
         .hydrate_node_budgets(&current, 9_001, now)
