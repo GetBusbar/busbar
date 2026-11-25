@@ -585,7 +585,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         let wants = match answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
-            .map(|forward| Wants::from_facts(&forward.wants))
+            .map(|forward| forward.walk().clone())
         {
             Some(forwarded) => Some(forwarded),
             None => match task.answers_first_walk() {
@@ -930,7 +930,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         // MEDIA-ANSWER-FIRST R5: the refusal a walk after the client response ended with (it served no member).
         let mut late_refusal: Option<(u32, WalkFailed)> = None;
         if let Some(forward) = forward.take() {
-            let wants = Wants::from_facts(&forward.wants);
+            let wants = forward.walk().clone();
             // Every walk (and command) of a request an issued credential admitted names its member.
             issued_walk(drive.effects, req.route, &wants)?;
             if task.is_command() {

@@ -517,6 +517,18 @@ pub enum ToClient {
 pub struct Forward {
     pub stream: bool,
     pub wants: Vec<(u32, FactVal)>,
+    /// What `wants` say, read once on first ask ([`Self::walk`]): a FORWARD's wants are read once, whoever asks.
+    walk: std::sync::OnceLock<super::port_upstream::Wants>,
+}
+
+impl Forward {
+    /// The walk this FORWARD's wants state ([`super::port_upstream::Wants::from_facts`], once). Asked only of a
+    /// whole answer: its wants are all stated by then.
+    #[must_use]
+    pub fn walk(&self) -> &super::port_upstream::Wants {
+        self.walk
+            .get_or_init(|| super::port_upstream::Wants::from_facts(&self.wants))
+    }
 }
 
 /// One USAGE the plane stated (IF §12.4): its running total for (class, source).
@@ -1632,6 +1644,7 @@ impl Answer {
                 self.forward = Some(Forward {
                     stream,
                     wants: Vec::new(),
+                    walk: std::sync::OnceLock::new(),
                 });
             }
             PlaneOut::Want(key, value) => {
@@ -3168,7 +3181,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // accept stated (INTERFACE-MOVE row 25): never a second admission. Refused loudly, with the route, the walks
         // admitted and accepted and the one stated (operator names only, never a credential).
         if let Some(forward) = &answer.forward {
-            let wants = super::port_upstream::Wants::from_facts(&forward.wants);
+            let wants = forward.walk();
             let admitted = self.admitted.as_ref().filter(|(admitted, routes)| {
                 !admitted.accepts_forward(
                     routes,
@@ -3179,7 +3192,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             let accepted = self.once.accept_walk.as_ref();
             // The SAME walk, every want equal (MC2): the grant and the money were judged on the accept's walk alone, so a
             // capability, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
-            let restated = accepted.is_none_or(|accepted| *accepted == wants);
+            let restated = accepted.is_none_or(|accepted| accepted == wants);
             if admitted.is_some() || !restated {
                 // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the
                 // member texts, so they are held to a bound and escaped.
