@@ -35,8 +35,13 @@
 //!   next tick; the same answer again is a store consistency fault, refused (sticky, terminal).
 //!   `W` reading anything else: refused (sticky, terminal).
 //! - Terminal (fenced or refused): this writer never writes again and a restart takes a NEW node
-//!   id, so nothing it holds is ever resent: every held tail is coded ONCE (BUSBAR-8036, with its
-//!   unit, cells and deltas) so the bill can be corrected.
+//!   id, so nothing it holds is ever resent: every held tail, and the money of every held rider
+//!   (its owner is never told), is coded ONCE (BUSBAR-8036, with its unit or rider, cells and
+//!   deltas, and `in_doubt` when its batch was handed to the store and may have applied) so the
+//!   bill can be corrected, and counted ([`MoneyStats::unbilled`]). They are KEPT until the
+//!   process ends, never reported refused (FREEZE ITEM M1): their outbox places, the stalled
+//!   latch, the in-memory cells' unsaved counts and the run book's boarded entries stay with
+//!   them; what each keeps, and why, is stated at `MoneyWriter::end`.
 //! - Applied nothing (`NoEffect`): a REBUILT candidate (a NEW attempt id) is sent only after `W`
 //!   was read unchanged, and never in the same tick as the send that applied nothing.
 //! - Fenced: sticky; nothing more is ever sent by this writer.
@@ -62,7 +67,8 @@
 //! retires, CODED BUSBAR-8036 once with its unit, cells, deltas and pricing version); the writer
 //! keeps moving. ONE REFUSAL, ONE CODE: the writer codes TAILS only; a rider refused alone is
 //! handed to its owner ([`RiderEnd::Refused`]), which codes it once (a run rider: IX-D
-//! `RunBook::rode`, BUSBAR-8035).
+//! `RunBook::rode`, BUSBAR-8035). A rider a TERMINAL writer holds is never handed (no rider end
+//! leaves it), so its owner never codes it: the writer codes its money once at the end instead.
 //!
 //! RIDERS NEVER POISON THE NODE (designer 1A MW CHANGE 1): one address per candidate (a rider
 //! naming an address the open candidate carries waits for the next chunk), and a candidate the
@@ -629,7 +635,9 @@ pub struct TickOutcome {
     pub chunks: u32,
     /// The tails whose batch committed in this tick (empty tails: at once), in order.
     pub committed: Vec<TailId>,
-    /// The tails refused alone in this tick (their units retire; nothing written).
+    /// The tails refused alone in this tick (their units retire; nothing written). Never the
+    /// tails a TERMINAL writer holds: those are kept until the process ends, coded once
+    /// (BUSBAR-8036), and reported in no outcome (FREEZE ITEM M1, `MoneyWriter::end`).
     pub refused: Vec<(TailId, Refusal)>,
     /// The riders decided in this tick.
     pub riders: Vec<RiderEnd>,
@@ -674,6 +682,9 @@ pub struct MoneyStats {
     pub refused_tails: u64,
     /// Riders refused alone or conflicted out of a batch.
     pub refused_riders: u64,
+    /// Money a TERMINAL writer held at its end, coded once each (BUSBAR-8036): its held tails and
+    /// its held riders that carry money (FREEZE ITEM M1). Kept, never reported refused.
+    pub unbilled: u64,
 }
 
 /// What became of a batch's candidate.
@@ -840,6 +851,11 @@ pub struct MoneyWriter {
     /// Held tails already coded at this writer's terminal end (the front `named` of `queue`;
     /// a terminal writer never drains it).
     named: usize,
+    /// Held riders already coded at this writer's terminal end (the front `named_riders` of
+    /// `riders`; a terminal writer only ever appends to it).
+    named_riders: usize,
+    /// The batch in flight's riders were coded at the terminal end.
+    named_chunk: bool,
     stats: MoneyStats,
     /// Most tails / riders the next batch may take (halved on a size refusal, doubled back on
     /// each applied batch); `None` = as many as fit the estimate.
@@ -877,6 +893,8 @@ impl MoneyWriter {
             chunk: None,
             stuck: None,
             named: 0,
+            named_riders: 0,
+            named_chunk: false,
             stats: MoneyStats::default(),
             tail_cap: None,
             rider_cap: None,
@@ -1035,25 +1053,87 @@ impl MoneyWriter {
     }
 
     /// THE TERMINAL END (fenced or refused): sticky, nothing more is ever sent. This writer never
-    /// writes the tails it holds and a restart takes a NEW node id (it never resends them), so
-    /// every held tail is a bill no process will write: each is coded ONCE (BUSBAR-8036, with its
-    /// unit, cells and deltas, REVIEW 17:15 / 17:17 CHANGE 3), here and for any tail handed later.
+    /// writes what it holds and a restart takes a NEW node id (it never resends it), so every held
+    /// tail, and the money of every held rider (its owner is never told: no rider end leaves a
+    /// terminal writer), is a bill no process will write: each is coded ONCE (BUSBAR-8036, with its
+    /// unit or rider, cells and deltas, REVIEW 17:15 / 17:17 CHANGE 3; `in_doubt` when its batch
+    /// was handed to the store) and counted ([`MoneyStats::unbilled`]), here and for anything
+    /// handed later.
+    ///
+    /// KEPT UNTIL THE PROCESS ENDS, NEVER REPORTED REFUSED (designer 1 review burst 19:40, FREEZE
+    /// ITEM M1). A held tail stays in `queue` ([`Self::pending`]), a held rider in `riders` or the
+    /// batch in flight; none is put in [`TickOutcome::refused`] or `committed`. Until a restart:
+    /// - its outbox place is never [`MoneyLatch::release`]d: the flusher's count
+    ///   (`TailBook::commit`: `publish_outbox(pending + waiting)`) keeps it, and the bound flag
+    ///   may set;
+    /// - no batch commits again, so the latch's last commit never moves while the flusher stamps
+    ///   `writer_holds` every tick: past [`stall_limit`] the latch stalls (BUSBAR-2060 once) and
+    ///   every request that would create a money tail is refused; nothing clears it;
+    /// - the node's money commit watermark (`seam::mark_committed`, raised by `TailBook::commit`
+    ///   only on `Pass::Applied`; a terminal tick is `Pass::Fenced`) never moves again: every
+    ///   in-memory budget cell changed since keeps its unsaved counts (`release_tailed_budgets`
+    ///   skips it, `LiveAdmissions::idle` keeps it from every removal) and every native unit whose
+    ///   tail was handed since stays unretired in the terminal book (`join_native`): counts the
+    ///   store never saw, held in memory only, never written;
+    /// - a held run rider's entry stays boarded in its run book (`RunBook::rode` is never called
+    ///   for it): its receipt or binding row is not written by this process;
+    /// - the stop exits 70 (spend unsaved): the final pass is `Pass::Fenced` and
+    ///   `TailBook::holds` reads these pending tails.
+    ///
+    /// WHY NOT REFUSED. (1) A unit retires by the commit watermark, which only an applied tick
+    /// raises, never by `TickOutcome::refused` (`TailBook::commit` reads `riders` and `pass` only):
+    /// reporting them refused retires nothing. (2) A refusal says nothing of it is written, which
+    /// is false for the batch in flight: a fence on a re-driven retained attempt, a reconciliation
+    /// or a foreign watermark may follow a send that applied. That batch's lines say `in_doubt`, so
+    /// a correction compares the node's rows first and never bills it twice. (3) Dropping them
+    /// would return their places and clear `pending`, the node's own evidence that money is
+    /// unsaved. NOTHING IS DOUBLE COUNTED (no process writes them: a new node id never resends;
+    /// the coded line is the only path to a bill, and `in_doubt` says compare first) AND NOTHING
+    /// IS LOST SILENTLY (each is coded and counted once).
     fn end(&mut self, end: TickEnd) {
         self.stuck = Some(end);
         self.name_held();
     }
 
-    /// Code every held tail not yet coded at the terminal end (no-op while not terminal).
+    /// Code every held tail and held rider not yet coded at the terminal end (no-op while not
+    /// terminal). What the batch in flight carries is `in_doubt` when it was handed to the store
+    /// (any send but `Never`): it may have applied.
     fn name_held(&mut self) {
         let reason = match &self.stuck {
             Some(TickEnd::Fenced(why)) => format!("fenced: {why}"),
             Some(TickEnd::Refused(why)) => format!("refused: {why}"),
             _ => return,
         };
-        for (id, tail) in self.queue.iter().skip(self.named) {
-            unbilled_money(self.node, &id.0.to_string(), tail, &reason);
+        let sent = self
+            .chunk
+            .as_ref()
+            .filter(|chunk| !matches!(chunk.sent, Sent::Never));
+        // The batch in flight is pinned on the FRONT `tails.len()` held tails.
+        let sent_tails = sent.map_or(0, |chunk| chunk.tails.len());
+        let mut coded = 0u64;
+        for (at, (id, tail)) in self.queue.iter().enumerate().skip(self.named) {
+            unbilled_money(self.node, &id.0.to_string(), tail, &reason, at < sent_tails);
+            coded = coded.saturating_add(1);
         }
         self.named = self.queue.len();
+        if !self.named_chunk {
+            self.named_chunk = true;
+            if let Some(chunk) = &self.chunk {
+                for rider in &chunk.riders {
+                    coded = coded.saturating_add(unbilled_rider(
+                        self.node,
+                        rider,
+                        &reason,
+                        sent.is_some(),
+                    ));
+                }
+            }
+        }
+        for rider in self.riders.iter().skip(self.named_riders) {
+            coded = coded.saturating_add(unbilled_rider(self.node, rider, &reason, false));
+        }
+        self.named_riders = self.riders.len();
+        self.stats.unbilled = self.stats.unbilled.saturating_add(coded);
     }
 
     /// Refuse the FRONT held tail alone: coded (BUSBAR-8036, with what a correction needs),
@@ -1071,7 +1151,8 @@ impl MoneyWriter {
     /// Refuse the FRONT held rider alone and HAND it to its owner ([`RiderEnd::Refused`]), counted.
     /// ONE REFUSAL, ONE CODE (designer 1A-switch FREEZE BLOCKER 6): the writer codes TAILS only
     /// (BUSBAR-8036); a rider's owner codes its rider once (a run rider: IX-D `RunBook::rode`,
-    /// BUSBAR-8035), so the writer never codes it as a tail. Its line here is uncoded.
+    /// BUSBAR-8035), so the writer never codes it as a tail. Its line here is uncoded. (A rider a
+    /// terminal writer holds is never refused nor handed: its money is coded at `Self::end`.)
     fn refuse_front_rider(&mut self, refusal: Refusal, out: &mut TickOutcome) {
         if let Some(rider) = self.riders.pop_front() {
             self.refuse_rider(rider, refusal, out);
@@ -1705,21 +1786,66 @@ fn refused_money(node: u64, unit: &str, money: &MoneyTail, refusal: &Refusal) {
 
 /// THE SAME LINE for a tail a TERMINAL writer holds (REVIEW 17:15 / 17:17 CHANGE 3, BUSBAR-8036):
 /// this writer never writes it and a restart takes a new node id, so no process bills it. Coded
-/// once per tail with the terminal reason, its unit, cells and deltas.
-fn unbilled_money(node: u64, unit: &str, money: &MoneyTail, reason: &str) {
+/// once per tail with the terminal reason, its unit, cells and deltas, and `in_doubt` when its
+/// batch was handed to the store (it may have applied: compare the node's rows first).
+fn unbilled_money(node: u64, unit: &str, money: &MoneyTail, reason: &str, in_doubt: bool) {
     let (cells, meters) = money_lines(money);
     crate::diag_error!(
         crate::diagnostics::MONEY_TAIL_REFUSED,
         node,
         unit = %unit,
+        in_doubt,
         reason = %reason,
         cells = %cells,
         meters = %meters,
         "the money writer ended for good holding this tail: its unit was served and its money is \
-         NOT billed by this writer nor by a restart (a new node id); correct the bill from this \
-         line (a reason naming reconciliation or a watermark that is not the node's own may mean \
-         its batch applied: compare the node's rows first)"
+         NOT billed by this writer nor by a restart (a new node id); it stays held until the \
+         process ends; correct the bill from this line (when in_doubt is set, its batch was \
+         handed to the store and may have applied, as may one whose reason names reconciliation \
+         or a watermark that is not the node's own: compare the node's rows first, never bill \
+         it twice)"
     );
+}
+
+/// THE SAME LINE for a RIDER a terminal writer holds (FREEZE ITEM M1): its owner is never told
+/// (no rider end leaves a terminal writer), so its money (a run tail) is coded here, once, naming
+/// the rider. A rider with no money is logged, uncoded: its row is not written by this process.
+/// Answers whether money was coded (1) or not (0).
+fn unbilled_rider(node: u64, rider: &Rider, reason: &str, in_doubt: bool) -> u64 {
+    match rider.money.as_ref().filter(|money| !money.is_empty()) {
+        Some(money) => {
+            let (cells, meters) = money_lines(money);
+            crate::diag_error!(
+                crate::diagnostics::MONEY_TAIL_REFUSED,
+                node,
+                rider = rider.id.0,
+                kind = ?rider.kind,
+                in_doubt,
+                reason = %reason,
+                cells = %cells,
+                meters = %meters,
+                "the money writer ended for good holding this rider: its row and its money are \
+                 NOT written by this writer nor by a restart (a new node id) and its owner is \
+                 never told; it stays held until the process ends; correct the bill from this \
+                 line (when in_doubt is set, its batch was handed to the store and may have \
+                 applied: compare the node's rows and the rider's row first, never bill it \
+                 twice)"
+            );
+            1
+        }
+        None => {
+            tracing::error!(
+                node,
+                rider = rider.id.0,
+                kind = ?rider.kind,
+                in_doubt,
+                reason = %reason,
+                "the money writer ended for good holding this rider (no money): its row is not \
+                 written by this writer nor by a restart; it stays held until the process ends"
+            );
+            0
+        }
+    }
 }
 
 /// A money line's cells (each with its signed delta) and metering rows (identity, pricing version,
