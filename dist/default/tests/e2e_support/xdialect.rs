@@ -26,7 +26,9 @@
 //! 5. a stream row's upstream events, cut at one byte, mid-event and whole, read as the caller's
 //!    document's events ending by its end rule, assembling the whole row's content; a far end failing
 //!    mid-stream ends the caller's stream as the caller's document ends a failed one;
-//! 6. the sealed unit record carries exactly the case's units, the same for every pair and mode.
+//! 6. the sealed unit record carries exactly the case's units, the same for every pair and mode;
+//!    where an answer shows a finished run (`run`), the run is billed once, to its payer: the
+//!    payer's bill (`GET /usage`) carries the run's units exactly once after every operation.
 //!
 //! Every cell runs; none stops the run. One line per cell
 //! (`XDIALECT <plane> <caller>-><upstream> <op> <mode> PASS|FAIL <why>`), then the counts; the test
@@ -81,6 +83,19 @@
 //! and key read an id no case ever created (the route's `/{id}` written `xd-never-created`), judged
 //! against the row's own refusal, so the status, code and message a non-owner reads for a record
 //! that exists are byte for byte those for one that never did (DESIGN-RULING xdialect rows 553-561).
+//! A served mode spelling stating `run: {"<class>": <count>}` shows a finished run whose usage the
+//! far end reported (an Interactions create, get or get stream, a cancel answering a finished run):
+//! those units are the RUN's, never this unit's (RUN-ONCE rule 4: the run has ONE bill, its payer
+//! the key that created it). The case's `units` are then the unit's own, its fee (`per_request` 1,
+//! on every unit), and its record carries them only; its answer body still shows the run's usage
+//! (the case's facts). A `run` class is never a fee unit (a fee belongs to the request) nor a class
+//! the host measures, and every case under one key that states `run` states the same units (one key
+//! observes one run). From the first answer stating it, after EVERY operation under the key
+//! (stating `run` or not: a delete after the create), the payer's bill, the key's `by_key` row of
+//! `GET /usage`, counts exactly the run's units once plus the classes the key's own units billed
+//! (fee units left out: each is judged on its record) and files a request for every unit sealed:
+//! never 0, never twice (create then get bills the run once). It is waited for, failed at once when
+//! a count passes it, then read again for `RUN_BILL_QUIET` so a second bill is read.
 //!
 //! ## A case's upstream spelling (`upstream.<dialect>`)
 //!
@@ -3666,6 +3681,8 @@ impl PlaneBilling {
 /// at most `observed`, the wall time the harness measured around the call it opened and closed
 /// (a [`MEASURED`] class is whole milliseconds of that call). A case stating a measured class is a
 /// bad case: no case can know its count.
+/// The units of a run the answer shows finished are never the record's: they are the run's one
+/// bill, judged on its payer's ([`Matrix::run_bill`]).
 pub fn bill_holds(
     cell: &Cell,
     case: &Case,
@@ -3739,6 +3756,106 @@ pub fn bill_holds(
         ));
     }
     faults
+}
+
+/// How long the payer's bill is read again once it holds a run's one bill ([`Matrix::run_bill`]):
+/// ten money ticks at the default `advanced.usage_flush_interval_ms` (100), so a second bill of
+/// the run a later tick files is read.
+pub const RUN_BILL_QUIET: Duration = Duration::from_secs(1);
+
+/// The run units a served mode spelling states (`run: {"<class>": <count>}`), or None.
+pub fn run_units(side: &Value) -> Result<Option<BTreeMap<String, u64>>, String> {
+    let run = &side["run"];
+    if run.is_null() {
+        return Ok(None);
+    }
+    let classes = run
+        .as_object()
+        .ok_or_else(|| format!("`run` is an object of class counts: {run}"))?;
+    let mut units = BTreeMap::new();
+    for (class, count) in classes.iter() {
+        let count = count
+            .as_u64()
+            .ok_or_else(|| format!("`run.{class}` is a whole count: {count}"))?;
+        units.insert(class.to_owned(), count);
+    }
+    if units.is_empty() {
+        return Err("`run` states no class: a run with no usage is stated by no `run`".to_owned());
+    }
+    Ok(Some(units))
+}
+
+/// A usage count as a whole number: `GET /usage` writes a class count as a JSON number of up to
+/// six decimals, so a whole count may arrive as an integer or as a float with no fraction.
+fn whole_count(count: &Value) -> Option<u64> {
+    count.as_u64().or_else(|| {
+        count
+            .as_f64()
+            .filter(|f| f.fract() == 0.0 && *f >= 0.0)
+            .map(|f| f as u64)
+    })
+}
+
+/// How the payer's bill stands against a run's one bill ([`run_bill_holds`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunBill {
+    /// Exactly the run's units once and the key's units' classes, every unit filed.
+    Holds,
+    /// Not yet: a count below, or a unit not yet filed (read again until [`WAIT`]).
+    Short(String),
+    /// A count above, or a class nothing stated: a count never falls, so this is the fault.
+    Over(String),
+}
+
+/// CHECK 6, a run's one bill. `row` is the payer's (the key's `by_key` row of `GET /usage`):
+/// every class it counts, fee units and measured classes left out (a fee is the request's, judged
+/// on its record), is exactly `want` (the run's units once plus the classes the key's units
+/// billed), and it files at least `units` requests (every unit sealed under the key).
+pub fn run_bill_holds(
+    row: &Value,
+    want: &BTreeMap<String, u64>,
+    units: u64,
+    billing: &PlaneBilling,
+) -> RunBill {
+    let mut got: BTreeMap<String, u64> = BTreeMap::new();
+    if let Some(classes) = row["classes"].as_object() {
+        for (class, figure) in classes.iter() {
+            if billing.fee_units.contains(class) || billing.measured.contains(class) {
+                continue;
+            }
+            let Some(count) = whole_count(&figure["count"]) else {
+                return RunBill::Over(format!(
+                    "the payer's bill counts `{class}` {}, not a whole count",
+                    figure["count"]
+                ));
+            };
+            if count != 0 {
+                got.insert(class.to_owned(), count);
+            }
+        }
+    }
+    let mut want = want.clone();
+    want.retain(|_, count| *count != 0);
+    if let Some((class, count)) = got
+        .iter()
+        .find(|(class, count)| want.get(*class).is_none_or(|stated| *count > stated))
+    {
+        return RunBill::Over(format!(
+            "the payer's bill counts `{class}` {count}; the run's one bill and the key's units bill {want:?}: the run is billed more than once"
+        ));
+    }
+    if got != want {
+        return RunBill::Short(format!(
+            "the payer's bill counts {got:?}; the run's one bill and the key's units bill {want:?}"
+        ));
+    }
+    let filed = whole_count(&row["requests"]).unwrap_or(0);
+    if filed < units {
+        return RunBill::Short(format!(
+            "the payer's bill files {filed} request(s); the key sealed {units} unit(s)"
+        ));
+    }
+    RunBill::Holds
 }
 
 /// One served run's bill: its label, its upstream, its classes.
@@ -4504,6 +4621,14 @@ struct RunKey<'k> {
     run: Run,
     sealed: BTreeSet<String>,
     answer: Option<Value>,
+    /// The units of the run an answer under this key showed finished (a mode spelling's `run`):
+    /// the run's one bill, its payer this key ([`Matrix::run_bill`]).
+    run_bill: Option<BTreeMap<String, u64>>,
+    /// The classes the key's own sealed units billed (the cases' `units`, fee units and measured
+    /// classes left out): on the payer's bill beside the run's.
+    billed: BTreeMap<String, u64>,
+    /// The units sealed under this key: each filed on the payer's bill as one request.
+    units: u64,
 }
 
 /// Substitute captured identifiers without interpreting any protocol's fields.
@@ -5071,6 +5196,125 @@ impl<'t> Matrix<'t> {
         Ok(billing)
     }
 
+    /// The payer's bill: `key`'s `by_key` row of `GET /usage` (the day's metering bucket), as the
+    /// node serves it now.
+    fn key_usage(&self, key: &Key) -> Result<Value, String> {
+        let reply = self.node.operator("GET", "/api/v1/admin/usage", None);
+        if reply.status != 200 {
+            return Err(format!(
+                "GET /api/v1/admin/usage answered {}: {}",
+                reply.status,
+                reply.text()
+            ));
+        }
+        let usage = json::parse_value(&reply.body)
+            .map_err(|_| format!("GET /api/v1/admin/usage is not JSON: {}", reply.text()))?;
+        usage["by_key"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["id"].as_str() == Some(key.id.as_str()))
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                format!(
+                    "GET /usage has no `by_key` row for the key {} (by_key_truncated {})",
+                    key.id, usage["by_key_truncated"]
+                )
+            })
+    }
+
+    /// CHECK 6, a run's one bill (RUN-ONCE rule 4). A served mode spelling stating `run` shows a
+    /// finished run: its units are the run's, billed once to its payer (the key that created it),
+    /// never on this unit's record (the case's `units` are the unit's own: its fee). From the
+    /// first answer stating it, after EVERY operation under the key (a read of the run, a delete
+    /// after its create, stating `run` or not), the payer's bill ([`Matrix::key_usage`]) is
+    /// exactly the run's units once plus the classes the key's units billed ([`run_bill_holds`]):
+    /// never 0, never twice. Waited for until it holds (or [`WAIT`] has passed), failed at once
+    /// when a count passes it, then read again for [`RUN_BILL_QUIET`] so a second bill a later
+    /// tick files is read. `sealed`: this operation sealed its one unit.
+    fn run_bill(
+        &self,
+        cell: &Cell,
+        case: &Case,
+        side: &Value,
+        billing: &PlaneBilling,
+        sealed: bool,
+        context: &mut RunKey<'_>,
+    ) -> Vec<Fault> {
+        let stated = match run_units(side) {
+            Ok(stated) => stated,
+            Err(why) => return vec![Fault::case(6, why)],
+        };
+        if let Some(units) = &stated {
+            if let Some(class) = units.keys().find(|class| {
+                billing.fee_units.contains(*class) || billing.measured.contains(*class)
+            }) {
+                return vec![Fault::case(
+                    6,
+                    format!(
+                        "the case's `run` bills `{class}`: a fee unit is the request's and a measured class the host's, never a run's usage"
+                    ),
+                )];
+            }
+            if let Some(held) = context.run_bill.as_ref().filter(|held| *held != units) {
+                return vec![Fault::case(
+                    6,
+                    format!(
+                        "the case's `run` bills {units:?}; an earlier operation under this key showed the run billing {held:?}: one key observes one run"
+                    ),
+                )];
+            }
+            if context.run_bill.is_none() {
+                context.run_bill = Some(units.clone());
+            }
+        }
+        if sealed {
+            context.units += 1;
+            for (class, count) in case.units_for(&cell.upstream) {
+                if !billing.fee_units.contains(&class) && !billing.measured.contains(&class) {
+                    *context.billed.entry(class).or_default() += count;
+                }
+            }
+        }
+        let Some(run) = &context.run_bill else {
+            return Vec::new();
+        };
+        let mut want = context.billed.clone();
+        for (class, count) in run {
+            *want.entry(class.clone()).or_default() += count;
+        }
+        let deadline = Instant::now() + WAIT;
+        let mut held_since: Option<Instant> = None;
+        loop {
+            let judged = match self.key_usage(context.key) {
+                Ok(row) => run_bill_holds(&row, &want, context.units, billing),
+                Err(why) => RunBill::Short(why),
+            };
+            match judged {
+                RunBill::Over(why) => return vec![Fault::product(6, why)],
+                RunBill::Holds => {
+                    let since = *held_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= RUN_BILL_QUIET {
+                        return Vec::new();
+                    }
+                }
+                RunBill::Short(why) => {
+                    held_since = None;
+                    if Instant::now() >= deadline {
+                        return vec![Fault::product(
+                            6,
+                            format!(
+                                "after {WAIT:?} the run's one bill is not on its payer's: {why}"
+                            ),
+                        )];
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// The node's sealed records charged to `group`, as `/records` serves them now.
     fn group_records(&self, group: &str) -> Vec<Value> {
         let reply = self.node.operator(
@@ -5327,6 +5571,9 @@ impl<'t> Matrix<'t> {
             run: Run::Whole,
             sealed: BTreeSet::new(),
             answer: None,
+            run_bill: None,
+            billed: BTreeMap::new(),
+            units: 0,
         };
         let mut bindings = BTreeMap::new();
         let mut prerequisites: Vec<Value> = Vec::new();
@@ -5573,6 +5820,9 @@ impl<'t> Matrix<'t> {
             run: Run::Refused,
             sealed: BTreeSet::new(),
             answer: None,
+            run_bill: None,
+            billed: BTreeMap::new(),
+            units: 0,
         };
         self.exchange(&stranger, case, caller, upstream, &mut context)
             .into_iter()
@@ -6293,6 +6543,14 @@ impl<'t> Matrix<'t> {
                             billing.comparable(record),
                         ));
                     }
+                    faults.extend(self.run_bill(
+                        cell,
+                        case,
+                        side,
+                        &billing,
+                        one.is_some(),
+                        context,
+                    ));
                 }
                 Err(why) => faults.push(Fault::product(6, why)),
             }
