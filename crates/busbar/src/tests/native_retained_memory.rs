@@ -177,11 +177,11 @@ async fn serve(
 }
 
 /// Drive the node until every unit it served is retired and the money book has nothing
-/// unsettled (bounded by [`SETTLE`]): the budget flusher's unit checkpoint pass and the node's
-/// retirement pulse, run here as well as on their own ticks, so the reading measures what a
-/// settled node keeps, not the settlement backlog. Then the live heap bytes, and what the node
+/// unsettled (bounded by [`SETTLE`]): the node's retirement pulse, run here as well as on its own
+/// tick, so the reading measures what a settled node keeps, not the settlement backlog (the unit
+/// checkpoint pass is gone with unit custody, DEL6 D2). Then the live heap bytes, and what the node
 /// still held (units installed, the retirement joins they lack, money units open, the journal's
-/// unflushed records, whether the money book reports anything unsettled, the last flush error).
+/// unflushed records, whether the money book reports anything unsettled).
 async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     let governance = fixture
         .app
@@ -190,21 +190,17 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         .clone()
         .expect("the App governs its money on the application Store");
     let started = std::time::Instant::now();
-    let mut flushed = None;
     let mut cursor = None;
-    // The heap each step left behind over the loop: the unit checkpoint pass, the retirement pulse.
-    let (mut by_flush, mut by_drive) = (0i128, 0i128);
+    // The heap the retirement pulse left behind over the loop.
+    let mut by_drive = 0i128;
     let settled = tokio::time::timeout(SETTLE, async {
         while fixture.node.native_pending() != 0
             || fixture.node.terminal_pending() != 0
             || governance.has_unsettled_persistence()
         {
             let at = live_heap();
-            flushed = governance.flush_unit_checkpoints().await.err();
-            let flushed_at = live_heap();
             fixture.node.drive_native(&mut cursor).await;
-            by_flush += flushed_at - at;
-            by_drive += live_heap() - flushed_at;
+            by_drive += live_heap() - at;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -213,9 +209,8 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     let pool = busbar_plugin_abi::host_side::BufQueues::global();
     let held = format!(
         "settled: {settled} in {:?}, installed {}, terminal {}, open {}, journal {}, \
-         unsettled {}, last flush error {flushed:?}, live tasks {}, upstream {} accepted {} \
-         open\n    heap left by the checkpoint pass {by_flush} B, by the retirement pulse \
-         {by_drive} B\n    pool misses {} drops {}, journal next seq {}",
+         unsettled {}, live tasks {}, upstream {} accepted {} open\n    heap left by the \
+         retirement pulse {by_drive} B\n    pool misses {} drops {}, journal next seq {}",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.terminal_pending(),

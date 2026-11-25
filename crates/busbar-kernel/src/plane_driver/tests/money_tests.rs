@@ -2654,47 +2654,11 @@ async fn exact_store_range_checks_estimates_separately_from_reported_counts() {
     );
 }
 
-/// Durable unit custody for the UPG-H2 case: the checkpoint path, not the ordinary bill.
-#[derive(Default)]
-struct HeldRecovery(std::sync::Mutex<Vec<crate::governance::recovery::RecoveryEvent>>);
-#[async_trait::async_trait]
-impl crate::governance::recovery::RecoverySink for HeldRecovery {
-    async fn persist(
-        &self,
-        event: &crate::governance::recovery::RecoveryEvent,
-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
-        let mut held = self.0.lock().unwrap();
-        if !held.contains(event) {
-            held.push(event.clone());
-        }
-        Ok(())
-    }
-    async fn replay(
-        &self,
-    ) -> Result<
-        Vec<crate::governance::recovery::RecoveryEvent>,
-        crate::governance::recovery::RecoveryError,
-    > {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
-
 /// UPG-H2: a pool 503 ends the unit before any member binds its lane. Its terminal checkpoint
 /// (lane `""`, plane fee units only) must leave the key and its group priced, not LaneUnpriced.
 #[tokio::test]
 async fn a_laneless_failed_unit_checkpoint_leaves_the_key_and_group_priced() {
     let r = rig_with(Some(1_000), 5, plane_fees()).await;
-    r.gov
-        .attach_recovery_sink(Arc::new(HeldRecovery::default()))
-        .await
-        .unwrap();
-    r.gov
-        .attach_unit_checkpoint_sink(
-            crate::governance::unit_checkpoint_store::fixture::sink().await,
-        )
-        .await
-        .unwrap();
-    assert!(r.gov.unit_checkpoints_enabled());
     let unit = UnitKey::new(2);
     let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
     r.money.open_admitted(
@@ -2885,68 +2849,6 @@ async fn open_at_exit_reports_a_unit_open_at_shutdown_once_and_never_once_ended(
 
     r.money.settle_end(UnitKey::new(1), 200);
     assert!(exit_evidence(&r).is_empty());
-}
-
-/// SHUTDOWN-HANG 8.13: synchronously at the gate's release, the terminal checkpoint
-/// is already in the book as `ended`; and
-/// while the unit runs, its exit line carries the staged revision and no persisted one.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_live_count_falls_only_after_the_terminal_stage() {
-    let r = rig_with(Some(1_000), 5, plane_fees()).await;
-    r.gov
-        .attach_recovery_sink(Arc::new(HeldRecovery::default()))
-        .await
-        .unwrap();
-    r.gov
-        .attach_unit_checkpoint_sink(
-            crate::governance::unit_checkpoint_store::fixture::sink().await,
-        )
-        .await
-        .unwrap();
-    assert!(r.gov.unit_checkpoints_enabled());
-    for round in 0..16u64 {
-        let unit = UnitKey::new(100 + round);
-        let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
-        r.money.open_admitted(unit, r.unit.clone(), grant);
-        let _ = r.money.checkpoint(&ctx(100 + round), &reported(1_000));
-        // The rig opened unit 1 with no admission; this round judges the one admitted unit.
-        let evidence: Vec<_> = exit_evidence(&r)
-            .into_iter()
-            .filter(|open| open.unit == unit)
-            .collect();
-        assert_eq!(evidence.len(), 1);
-        let checkpoint = evidence[0].checkpoint;
-        let exit = r.gov.open_at_exit(evidence);
-        assert_eq!(exit.live, 1);
-        assert!(
-            exit.units[0].staged_revision.is_some(),
-            "the running entry is staged"
-        );
-        assert_eq!(
-            exit.units[0].persisted_revision, None,
-            "nothing persisted it yet"
-        );
-        drop(exit);
-
-        let gov = Arc::clone(&r.gov);
-        let (observed, observation) = std::sync::mpsc::channel();
-        r.gov.admissions().observe_next_release(move || {
-            let ended = gov
-                .unit_checkpoint_states()
-                .into_iter()
-                .find(|state| state.id == checkpoint)
-                .map(|state| state.ended);
-            observed.send((gov.admissions().live(), ended)).unwrap();
-        });
-        r.money.settle_end_as(unit, ended(200, false));
-        assert_eq!(
-            observation
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap(),
-            (0, Some(true)),
-            "the ended entry is staged at release, before settlement can continue"
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

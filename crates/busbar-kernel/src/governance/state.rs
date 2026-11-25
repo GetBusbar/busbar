@@ -201,7 +201,6 @@ impl GovState {
             install_cursor_keys(keys.as_ref());
         }
         let at_rest = keys.as_ref().map(|k| Arc::new(at_rest_keys_of(k)));
-        let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
         // UNWIRE: the gate counts no custody backlog (SW-E1: the only durability gate is the
         // flusher stall and the outbox bound), so it is built over a backlog of its own.
         let admissions = Arc::new(super::drain::AdmissionGate::over(Arc::default()));
@@ -225,7 +224,6 @@ impl GovState {
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
-            unit_checkpoints,
             admissions,
             money_view: money_view::MoneyView::default(),
             caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer {
@@ -2012,7 +2010,7 @@ impl GovState {
     /// hold), taken in ascending order as admission takes them: no admission reads a window with
     /// the hold gone and the counts not yet there. The caller posted every count first. The
     /// admission's last unit normally gave the hold back in the step that posted its counts
-    /// (`AdmitGrant::give_back_units`); this gives back what is left when the admission's last
+    /// (under the shard guards that posted them); this gives back what is left when the admission's last
     /// participant ends without having done so. A grant holding nothing takes no guard. A chain
     /// that no longer resolves gives the hold back unguarded: its counts were posted to the key's
     /// own bucket, never to a held window.

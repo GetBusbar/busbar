@@ -44,14 +44,6 @@ pub(crate) fn at_rest_kid_resource(kid: &str) -> String {
     format!("kid:{kid}")
 }
 
-/// `unit_checkpoint_store`: a failed checkpoint operation, rendered once on the error path.
-#[cold]
-pub(crate) fn unit_checkpoint_store_error(
-    e: &dyn std::fmt::Debug,
-) -> busbar_contract::records::RecordStoreError {
-    busbar_contract::records::RecordStoreError::from(format!("unit checkpoint: {e:?}"))
-}
-
 /// `identity_runtime`: a credential mint refused because the CSPRNG failed.
 #[cold]
 pub(crate) fn identity_runtime_csprng_refusal(

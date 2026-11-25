@@ -1410,12 +1410,8 @@ impl Prepared {
             .as_ref()
             .and_then(|book| Some((book.audit.as_ref()?, book)))
         {
-            let governance = handle.load().governance.clone();
-            let floor = governance.as_ref().map(|gov| {
-                let gov = Arc::downgrade(gov);
-                Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-                    as crate::root::durability::notary::FloorHints
-            });
+            // As at boot: no custody floor (unit custody is gone, main.rs).
+            let floor: Option<crate::root::durability::notary::FloorHints> = None;
             audit.start_notary(
                 resolution.deploy.audit.seal_every,
                 Arc::clone(&drain_clock),

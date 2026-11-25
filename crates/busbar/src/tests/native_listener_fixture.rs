@@ -638,11 +638,8 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     });
     busbar_kernel::boot::start_planes(&handle).expect("start the fixture's planes");
     if let Some(audit) = &book.audit {
-        let floor = governance.as_ref().map(|gov| {
-            let gov = Arc::downgrade(gov);
-            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-                as root::durability::notary::FloorHints
-        });
+        // As at boot: no custody floor (unit custody is gone, main.rs).
+        let floor: Option<root::durability::notary::FloorHints> = None;
         audit.start_notary(
             deploy.audit.seal_every,
             Arc::clone(&drain_clock),
