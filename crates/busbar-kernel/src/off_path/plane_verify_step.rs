@@ -5,8 +5,9 @@
 //! root composes the seat's walk (`busbar::root::plane_seats`), never per request. Every walk of
 //! the seat shares what it made. And a refusal's durable row, written only when Verify refuses.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
+use crate::auth::login_limits::node::AuditGate;
 use crate::plane_driver::verify_step::{SeatVerify, Unverified, AUDIT_DESTINATION_UNVERIFIED};
 use crate::trust::book::TrustBook;
 use crate::trust::plane_book::TrustAudit;
@@ -26,6 +27,18 @@ impl SeatVerify {
     }
 }
 
+/// The gate over `destination_unverified` rows: the login audit gate's latch
+/// (`auth::login_limits::node::AuditGate`), with its per-minute budget and its bound on latches.
+pub(crate) type UnverifiedGate = Mutex<AuditGate>;
+
+/// The node's gate over `destination_unverified` rows.
+static UNVERIFIED: LazyLock<UnverifiedGate> = LazyLock::new(Default::default);
+
+/// The gate's clock: the node's monotonic clock in whole seconds.
+fn now_secs() -> u64 {
+    crate::store::monotonic_ns() / 1_000_000_000
+}
+
 /// Verify refused `subject` of plane instance `plane` for `why`: one `destination_unverified` row,
 /// outcome rejected, on the kernel's audit chain the operator reads (`GET /audit`), for a subject
 /// the trust book holds and distrusts only. It is a unit row, queued or held in order and never
@@ -34,21 +47,66 @@ impl SeatVerify {
 /// request.
 #[cold]
 pub(crate) fn unverified_row(plane: &str, subject: &str, why: Unverified) {
-    unverified_into(unit_row, plane, subject, why);
+    keep_sweep();
+    unverified_into(&UNVERIFIED, unit_row, plane, subject, why, now_secs());
 }
 
-/// [`unverified_row`], writing its row's resource to `sink`. An unregistered subject (no record
-/// names it) is whatever the request named: never-dropped rows of caller text would be unbounded,
-/// and a full outbox refuses traffic, so its refusal stays the log line `judged` writes
-/// (2A-sec a1).
-pub(crate) fn unverified_into(sink: fn(&str), plane: &str, subject: &str, why: Unverified) {
+/// [`unverified_row`] through `gate` at `now` (the gate's clock), writing each row's resource to
+/// `sink`. An unregistered subject (no record names it) is whatever the request named:
+/// never-dropped rows of caller text would be unbounded, and a full outbox refuses traffic, so its
+/// refusal stays the log line `judged` writes (2A-sec a1).
+pub(crate) fn unverified_into(
+    gate: &UnverifiedGate,
+    sink: fn(&str),
+    plane: &str,
+    subject: &str,
+    why: Unverified,
+    now: u64,
+) {
     if !matches!(why, Unverified::Distrusted(_)) {
         return;
     }
-    sink(&format!(
-        "plane={plane} destination={subject} why={}",
-        why.word()
-    ));
+    let _ = (gate, now);
+    let key = format!("plane={plane} why={}", why.word());
+    sink(&resource(&key, subject, 0));
+}
+
+/// The resource of a row of latch `key` (`plane=<instance> why=<word>`) about `subject`:
+/// `plane=<instance> destination=<name> why=<word>`, or the key alone for the latch that counts
+/// destinations the gate held back without a latch of their own (an empty `subject`); with
+/// `;suppressed=<n>` when it carries `n` held-back repeats.
+fn resource(key: &str, subject: &str, suppressed: u64) -> String {
+    let resource = match key.rsplit_once(" why=") {
+        Some((plane, why)) if !subject.is_empty() => {
+            format!("{plane} destination={subject} why={why}")
+        }
+        _ => key.to_owned(),
+    };
+    if suppressed == 0 {
+        resource
+    } else {
+        format!("{resource};suppressed={suppressed}")
+    }
+}
+
+/// Write each count `owed`, `(key, subject, count)`, as one row: a latch whose window passed while
+/// it held back repeats.
+fn write_owed(sink: fn(&str), owed: Vec<(String, String, u64)>) {
+    for (key, subject, suppressed) in owed {
+        sink(&resource(&key, &subject, suppressed));
+    }
+}
+
+/// Write what `gate` owes at `now` to `sink`: every latch whose window has passed with the repeats
+/// it held back (`u64::MAX`, the shutdown write, takes everything). Every held-back refusal is
+/// counted on a latch, so the gate's minute summary is the same count again and is not written.
+pub(crate) fn write_owed_into(gate: &UnverifiedGate, sink: fn(&str), now: u64) {
+    let owed = gate
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take_owed(now)
+        .keys;
+    write_owed(sink, owed);
 }
 
 /// The `destination_unverified` row on `resource`: outcome rejected, principal kernel.
@@ -59,4 +117,38 @@ fn unit_row(resource: &str) {
         crate::audit_ring::OUTCOME_REJECTED,
         UNVERIFIED_PRINCIPAL,
     );
+}
+
+/// The node's gate kept in the host's refresher: its sweep writes the owed counts once a minute
+/// and its last pass at the drain (`refresh::last_pass`) writes what is left, so a held-back
+/// refusal is never dropped. Kept on the first refusal.
+struct UnverifiedSweep;
+
+const UNVERIFIED_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl crate::refresh::Refreshable for UnverifiedSweep {
+    fn refresh(&self, now: std::time::Instant) -> std::time::Instant {
+        write_owed_into(&UNVERIFIED, unit_row, now_secs());
+        now + UNVERIFIED_SWEEP
+    }
+
+    fn last(&self) {
+        write_owed_into(&UNVERIFIED, unit_row, u64::MAX);
+    }
+}
+
+fn keep_sweep() {
+    static KEPT: OnceLock<Arc<UnverifiedSweep>> = OnceLock::new();
+    KEPT.get_or_init(|| {
+        let sweep = Arc::new(UnverifiedSweep);
+        let kept = Arc::downgrade(&sweep) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+        if let Err(why) = crate::refresh::keep(kept, std::time::Instant::now() + UNVERIFIED_SWEEP) {
+            tracing::error!(
+                reason = why,
+                "the destination_unverified sweep is not running: held-back refusal counts are \
+                 written only with a later refusal of their destination"
+            );
+        }
+        sweep
+    });
 }
