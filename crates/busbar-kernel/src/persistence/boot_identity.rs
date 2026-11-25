@@ -1899,3 +1899,7 @@ mod fence_settle_tests;
 #[cfg(test)]
 #[path = "tests/record_ops_tests.rs"]
 mod record_ops_tests;
+
+#[cfg(test)]
+#[path = "tests/ported_writer_retirement.rs"]
+mod ported_writer_retirement;
