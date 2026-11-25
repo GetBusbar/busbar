@@ -121,14 +121,16 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
         busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset).with_keys(keys),
     ));
     // `POST /auth/cache/flush` revokes what this candidate's chains cached: every opened instance's
-    // partition of the one verdict cache they share, by its identity-provider name.
-    app.native_verdicts = Some(Arc::new(
+    // partition of the one verdict cache they share, by its identity-provider name. Held live, so an
+    // integrity stop of one of them flushes its partition (S6, `plugin_health_row`).
+    app.native_verdicts = Some(
         busbar_kernel::auth::verdicts::NativeVerdicts::new(
             Arc::clone(&auth.owners.cache),
             auth.in_opened_order()
                 .map(|(name, instance)| (Box::from(name), instance.opened.who.instance)),
-        ),
-    ));
+        )
+        .live(),
+    );
     Ok(())
 }
 

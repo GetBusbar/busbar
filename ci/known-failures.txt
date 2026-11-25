@@ -1,7 +1,6 @@
 # Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93; less the three perf caps that moved to the non-gating perf-caps job (ci/perf-cap-tests.txt): 90.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
-busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
 busbar-default::bin/busbar::distribution::admin_effect_authority::actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
 busbar-default::e2e_live_dialects::gemini_budget_cut_renders_go_away_and_settles_the_report

@@ -178,8 +178,8 @@ impl TransportAdapter {
         )
     }
 
-    /// The plugin broke the answer grammar: quarantine the instance (the kernel audits `plugin_fault` from
-    /// the error) and answer FAULT.
+    /// The plugin broke the answer grammar: charge the instance on its one fault path (its breaker counts the
+    /// fault and writes the health row of any transition) and answer FAULT.
     fn fault(&self, bad: Bad) -> PortError {
         if let Bad::Wire(breach) = bad {
             let inst = self.proxy.instance();
@@ -191,8 +191,7 @@ impl TransportAdapter {
                 "transport_fault: the session broke a rule of the output rules; nothing of that answer is written"
             );
         }
-        self.proxy.instance().quarantine();
-        PortError::Call(CallError::Fault(bad.reason()))
+        PortError::Call(self.proxy.instance().charge(bad.reason()))
     }
 }
 
