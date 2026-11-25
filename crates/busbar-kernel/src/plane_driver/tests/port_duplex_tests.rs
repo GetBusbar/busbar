@@ -790,7 +790,7 @@ impl Session {
                 &mut far,
                 &Resolver::new(&NoIntents, None).with_books(&ledger),
                 &fx,
-                &NoAudits,
+                &ledger,
             ));
             (result, totals(task.usage()))
         };

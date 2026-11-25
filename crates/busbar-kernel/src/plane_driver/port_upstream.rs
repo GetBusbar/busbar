@@ -942,7 +942,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
             caller,
             asked,
             effects,
-            resolver.and_then(Resolver::books),
+            Some(books),
         )
         .await?;
         fed.began = true;
