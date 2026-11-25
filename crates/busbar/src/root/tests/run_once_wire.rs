@@ -363,15 +363,13 @@ async fn with_no_sink_work_open_is_unsupported_and_nothing_is_dispatched() {
         created.status, R_UNSUPPORTED,
         "no run sink: the run's create is refused fail-closed"
     );
-    let plain = host
-        .intents
-        .work(&WorkIntent {
-            op: WORK_OPEN,
-            target: Some("/runs/2"),
-            reference: None,
-            identity: &identity,
-        })
-        .await;
+    let open = WorkIntent {
+        op: WORK_OPEN,
+        target: Some("/runs/2"),
+        reference: None,
+        identity: &identity,
+    };
+    let plain = host.intents.work(&open).await;
     assert_eq!(
         plain.status, R_UNSUPPORTED,
         "recovery is not ready: no WORK is opened at all"
