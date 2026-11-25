@@ -294,6 +294,8 @@ fn phase_b_a_caller_refusal_is_counted_always_and_audited_once_a_minute_with_its
             "byok-rule8-set",
             "byok-rule8-provider",
             "x-api-key",
+            false,
+            "anonymous",
             at,
         );
     };
@@ -301,7 +303,7 @@ fn phase_b_a_caller_refusal_is_counted_always_and_audited_once_a_minute_with_its
         refuse(at);
     }
     assert_eq!(
-        counted.get("busbar_caller_credential_refused_total{}"),
+        counted.get("busbar_caller_credential_refused_total{cause=absent}"),
         3,
         "every refusal is counted"
     );
@@ -311,7 +313,10 @@ fn phase_b_a_caller_refusal_is_counted_always_and_audited_once_a_minute_with_its
         "one row in the minute"
     );
     refuse(MINUTE + 5);
-    assert_eq!(counted.get("busbar_caller_credential_refused_total{}"), 4);
+    assert_eq!(
+        counted.get("busbar_caller_credential_refused_total{cause=absent}"),
+        4
+    );
     assert_eq!(
         lines.carrying("egress.caller_credential_refused"),
         2,
