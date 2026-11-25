@@ -580,6 +580,7 @@ impl CarrierSession {
                 continue;
             };
             effects.dialled();
+            resolver.reached();
             let Ok(mut reply) = lent.send.follow(lent.member, exchange).await else {
                 tracing::warn!(
                     exchange = id,
