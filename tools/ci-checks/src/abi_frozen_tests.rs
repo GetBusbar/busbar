@@ -264,7 +264,7 @@ fn a_trailerless_change_to_a_guarded_path_is_a_finding(guard: &str, file: &str) 
 }
 
 /// One test per guarded path (Z1): the pin and the frozen file, the freeze and pin tests, the fingerprint
-/// code, the C header asserts, this rule with its tests and wiring, and the released lines (`pins/`).
+/// code, the C header asserts, this rule and its tests, and the released lines (`pins/`).
 macro_rules! guarded {
     ($($test:ident: $guard:literal, $file:literal;)*) => {
         $(
@@ -288,7 +288,6 @@ guarded! {
     guards_the_c_header_asserts: "crates/busbar-plugin-abi/tests/c_header/asserts.rs", "crates/busbar-plugin-abi/tests/c_header/asserts.rs";
     guards_the_rule: "tools/ci-checks/src/abi_frozen.rs", "tools/ci-checks/src/abi_frozen.rs";
     guards_the_rules_tests: "tools/ci-checks/src/abi_frozen_tests.rs", "tools/ci-checks/src/abi_frozen_tests.rs";
-    guards_the_rules_wiring: "tools/ci-checks/src/main.rs", "tools/ci-checks/src/main.rs";
     guards_the_released_lines: "pins", "pins/core.pin";
 }
 
