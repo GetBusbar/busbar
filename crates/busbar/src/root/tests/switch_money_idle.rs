@@ -242,11 +242,11 @@ async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
 }
 
 /// A RELOAD THAT SHRINKS THE INTERVAL MUST NOT REFUSE MONEY (designer 1A, 16:00 FREEZE ITEM): the
-/// latch's limit follows the published interval at once, but a money flusher still inside its old
-/// 30 s sleep would leave the last commit up to 30 s old against a 2 s limit, and every billable
-/// request would be refused with a healthy store. The flusher wakes on the publish, ticks at once
-/// and sleeps the new period. The interval is process-wide, so the case runs in a process of its
-/// own (as the limits cases do).
+/// shorter limit applies from the next committed batch (FX-B2: the old, longer limit holds until
+/// then, commit_latch_reload_tests.rs), and a money flusher still inside its old 30 s sleep would
+/// make that commit up to 30 s late. The flusher wakes on the publish, ticks at once (the 2 s
+/// limit is in force from that commit) and sleeps the new period. The interval is process-wide,
+/// so the case runs in a process of its own (as the limits cases do).
 #[test]
 fn a_reload_to_a_shorter_interval_wakes_the_money_flusher_at_once() {
     const NAME: &str = "a_reload_to_a_shorter_interval_wakes_the_money_flusher_at_once";
@@ -301,6 +301,9 @@ async fn reload_shortens_the_sleep(stop: tokio::sync::watch::Sender<bool>) {
     node.tails
         .bind(writer, Arc::clone(&latch))
         .expect("bound once");
+    // The store's startup and the writer's take of its node row are the last store writes before
+    // the case: `applied` counts the money flusher's commits only.
+    faults.clear_observations();
     let node = Arc::new(node);
     let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
 
@@ -310,10 +313,20 @@ async fn reload_shortens_the_sleep(stop: tokio::sync::watch::Sender<bool>) {
     assert!(node.money_gate(tokio::time::Instant::now()).is_ok());
     node.tails.hand(tail());
 
-    // The reload: 100 ms, so the limit is 2 s against a last commit 10 s old.
+    // The reload: 100 ms (limit 2 s). The money unsaved under the 30 s interval keeps the 90 s
+    // limit until the next committed batch (FX-B2, commit.rs MoneyLatch::limit_ms).
     publish_ms(100);
-    assert_eq!(latch.limit(), Duration::from_secs(2));
+    assert_eq!(
+        latch.limit(),
+        Duration::from_secs(90),
+        "the old, longer limit holds until the next committed batch"
+    );
     tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        latch.limit(),
+        Duration::from_secs(2),
+        "the flusher woke on the publish and committed: the 2 s limit is in force from that commit"
+    );
     assert!(
         node.money_gate(tokio::time::Instant::now()).is_ok(),
         "the flusher woke on the publish, committed and kept ticking at the new period"
