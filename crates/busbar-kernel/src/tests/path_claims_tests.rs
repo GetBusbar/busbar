@@ -138,3 +138,42 @@ fn letter_case_does_not_separate_patterns() {
         refused.0
     );
 }
+
+/// A plane's data routes are one owner's claims on the data listener, judged at assembly: two that
+/// normalise to one route (they differ only by a parameter's name, a parameter inside a segment
+/// included) are refused naming both patterns; parameters at one position in routes that are
+/// otherwise different mount side by side.
+#[test]
+fn a_plane_s_data_routes_that_normalise_to_one_route_are_refused_naming_both() {
+    for (first, second) in [
+        ("/x/{foo}/bar", "/x/{bar}/bar"),
+        ("/user_{name}", "/user_{bar}"),
+    ] {
+        let claims = [
+            claim(ListenerId::Data, GET, first, "plane plane-a"),
+            claim(ListenerId::Data, GET, second, "plane plane-a"),
+        ];
+        let refused = check_path_claims(&claims)
+            .expect_err(&format!("{first} beside {second} must be refused"));
+        assert!(
+            refused.0.contains(&format!("`{first}`")) && refused.0.contains(&format!("`{second}`")),
+            "the refusal names both patterns: {}",
+            refused.0
+        );
+    }
+    for (first, second) in [
+        ("/{pool}/v1/messages", "/{provider}/{model}/v1/messages"),
+        ("/cmd/{tool}/{sub}", "/cmd/{xxx}/names"),
+        ("/cmd/{tool}", "/cmd/{xxx}/{sub}"),
+    ] {
+        let claims = [
+            claim(ListenerId::Data, GET, first, "plane plane-a"),
+            claim(ListenerId::Data, GET, second, "plane plane-a"),
+        ];
+        assert_eq!(
+            check_path_claims(&claims),
+            Ok(()),
+            "{first} beside {second} mounts"
+        );
+    }
+}
