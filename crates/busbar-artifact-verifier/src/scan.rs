@@ -89,7 +89,7 @@ pub fn check(bytes: &[u8; STAMP_SIZE]) -> Result<Stamp, StampScanErr> {
         return Err(malformed(0, "magic"));
     }
     if stamp.format != STAMP_FORMAT {
-        return Err(malformed(16, "format is not 3"));
+        return Err(malformed(16, "format is not 1"));
     }
     if stamp.size as usize != STAMP_SIZE {
         return Err(malformed(20, "size is not 272"));
