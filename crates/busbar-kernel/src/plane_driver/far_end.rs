@@ -4639,7 +4639,7 @@ impl FarEnd for EgressFarEnd<'_> {
                         .capacity
                         .available(m.destination)
                         .unwrap_or(UNCAPPED_FREE),
-                    budget_remaining: None,
+                    budget_remaining: self.breaker.budget_remaining(m.destination),
                     breaker_state: reading.state,
                     error_rate: reading.error_rate,
                     latency_p95_ms: p95

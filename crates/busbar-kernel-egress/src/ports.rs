@@ -274,6 +274,14 @@ pub trait Breaker: Send + Sync {
         None
     }
 
+    /// Side-effect-free: what is left of `destination`'s lifetime request budget, read from the
+    /// in-memory budget [`Self::spend_budget`] spends (one atomic load; no store read, no lock).
+    /// `None` for an unlimited destination, or from a breaker that keeps no budgets.
+    fn budget_remaining(&self, destination: DestinationId) -> Option<i64> {
+        let _ = destination;
+        None
+    }
+
     /// Side-effect-free: `destination`'s standing in member set `set` at `now`, ONE reading of its
     /// cell for the opt-in candidate signals a hook declared: its breaker state when `state`, its
     /// recent error rate when `error_rate`. A breaker that keeps no cells reads nothing.
