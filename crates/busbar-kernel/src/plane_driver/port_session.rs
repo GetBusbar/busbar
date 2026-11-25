@@ -3124,6 +3124,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         self.usage = usage;
         self.session_class_refused = session_class_refused;
+        // MEDIA-OWNED (REALTIME-CALLS-CORE): an answer that ends the client response of a session
+        // that holds an accepted media session and has not forwarded (MEDIA-ANSWER-FIRST: its walk
+        // follows the answer) hands the call's life to that media session: from here neither the
+        // caller's connection's end nor the request's deadline cuts it; a cancel (revocation,
+        // drain, reset), a dried budget and the held session's own bounds still do. Marked here,
+        // before the END is handed to the caller's side, so no caller can read the answer first.
+        if self.once.ended && !self.once.forwarded && self.holds_accepted() {
+            if let Some(data) = self.data.as_ref() {
+                data.media_owns();
+            }
+        }
         Ok(answer.seal())
     }
 
