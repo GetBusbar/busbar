@@ -38,7 +38,7 @@ pub struct ProviderPlane {
     /// plane's own ([`crate::config::member_sets::SchemaKeys`]).
     pub settings_schema: Option<String>,
     /// D_PROTOCOL_CALLER_CARRIER: per protocol word, the head fields a caller may present its own upstream key
-    /// on, in preference order (BYOK-MODEL rule 1). Empty: no member of the plane can be a Caller source.
+    /// on, in preference order (CALLER-KEY rule 1). Empty: no member of the plane can be a Caller source.
     pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
 
@@ -87,7 +87,7 @@ pub struct ResolvedMember {
     pub base_path: String,
     pub params: Vec<(Box<str>, Box<str>)>,
     pub credential_mode: UpstreamCreds,
-    /// BYOK-MODEL rules 1-2: for a Caller-source member (`credential_mode` passthrough) the one carrier the
+    /// CALLER-KEY rules 1-2: for a Caller-source member (`credential_mode` passthrough) the one carrier the
     /// caller's upstream key is read from, fixed at assembly (`auth_bindings::caller_source::assemble`); `None`
     /// for every other member. Never chosen per request.
     pub caller_carrier: Option<crate::auth_bindings::caller_source::CallerCarrier>,

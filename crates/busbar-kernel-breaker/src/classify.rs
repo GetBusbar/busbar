@@ -21,7 +21,7 @@ pub enum Reading {
     Answered(Option<WireFault>),
 }
 
-/// Whose credential the attempt presented: the table's input column (BYOK-MODEL rule 6), read from the
+/// Whose credential the attempt presented: the table's input column (CALLER-KEY rule 6), read from the
 /// member's one upstream credential source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialOwner {

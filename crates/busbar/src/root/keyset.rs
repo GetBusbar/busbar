@@ -273,7 +273,7 @@ pub(crate) async fn bind_split(
         deployment_id.as_bytes(),
         super::records_capture::USER_KEY_INFO,
     ));
-    // BYOK-MODEL rule 8: the key a caller's upstream key is fingerprinted under in records (never the value).
+    // CALLER-KEY rule 8: the key a caller's upstream key is fingerprinted under in records (never the value).
     // Derived once, held at once in a wiping type (the derived copy is wiped when it drops here), stated with the
     // key's id as its generation: fingerprints compare only within one generation.
     let raw = key.derived_key(

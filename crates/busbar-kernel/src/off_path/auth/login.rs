@@ -77,10 +77,10 @@ pub(crate) fn checked_public_url<'u>(
 }
 
 /// The provider settings that configure where a redirect login sends the browser to sign in:
-/// GitHub's `authorize_base`, an OAuth or OIDC `authorization_endpoint`, and an `authorize_url`.
-/// No other URL setting ever declares a redirect origin: not an OIDC `issuer` (an issuer is not an
+/// `authorize_base`, `authorization_endpoint` and `authorize_url`, whichever of them a provider's plugin
+/// reads. No other URL setting ever declares a redirect origin: not an `issuer` (an issuer is not an
 /// authorization endpoint; the one its discovery document names may sit on another origin, and
-/// every sign-in would then be refused 502), GitHub's `api_base`, a `token_endpoint`, a
+/// every sign-in would then be refused 502), an `api_base`, a `token_endpoint`, a
 /// `jwks_url` or a plugin's `answer_url`. INTERIM: core names these plugin setting names only
 /// until the plugin states its own authorization-URL settings at check time (INTERFACE-MOVE rows
 /// 13/17); that move deletes this list.
@@ -139,9 +139,9 @@ fn no_authorization_origin(name: &str) -> String {
         name,
         &format!(
             "this login is left unserved (the generation's other logins serve): hosted login for \
-             provider {name} needs authorize_base (GitHub: set it explicitly, even to the default \
-             `https://github.com`), or authorization_endpoint (OIDC, OAuth: set it even where \
-             discovery would find it): a redirect login sends the browser only to the origin of \
+             provider {name} needs its authorization endpoint set explicitly in the setting its plugin \
+             reads it from, even where that equals the plugin's default or discovery would find \
+             it: a redirect login sends the browser only to the origin of \
              the absolute `https` URL in `identity-providers.{name}.settings` that configures its \
              authorization endpoint, and these name none"
         ),
@@ -236,7 +236,7 @@ pub(crate) fn bind<'a>(
                 name,
                 &format!(
                     "the `kind: auth` image '{}' offers a credential (form) login, and this \
-                     build does not serve hosted credential sign-in (LDAP); remove \
+                     build does not serve hosted credential sign-in; remove \
                      `browser_login` to use '{name}' as a verifier only",
                     instance.who.plugin
                 ),

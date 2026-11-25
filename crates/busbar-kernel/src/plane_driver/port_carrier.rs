@@ -803,7 +803,7 @@ impl CarrierSession {
                 window = Some(super::timing::traced_now() + FORWARD_WINDOW);
             }
             let deadline = window.map_or(expires, |at| at.min(expires));
-            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's outlives its
+            // MEDIA-OWNED: a call whose life is its media session's outlives its
             // connection and its deadline, so its request's cut is waited on here: a cancel core decides
             // (a revocation, a drain, a reset, its owner's retirement, a failed delivery) closes its media
             // sessions at once rather than at its next piece. Read each pass: the mark is set by the answer

@@ -45,7 +45,7 @@ pub(crate) fn instance_challenge(
 }
 
 /// One reader of a seat's gate, as the ONE derivation of what that gate consumes ([`gate_consumed`]) takes it
-/// (BYOK-MODEL B5 as ruled, designer 2A-sec-B and 2A-sec-A 16:12).
+/// (CALLER-KEY B5 as ruled, designer 2A-sec-B and 2A-sec-A 16:12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GateReader<'a> {
     /// A head field the reader reads a credential from: a chain position's declared carrier (a cookie carrier as
@@ -59,7 +59,7 @@ pub enum GateReader<'a> {
     Authorization,
 }
 
-/// THE ONE STATEMENT of what the gate of a native seat consumes (BYOK-MODEL B5 as ruled, designer 2A-sec-B and
+/// THE ONE STATEMENT of what the gate of a native seat consumes (CALLER-KEY B5 as ruled, designer 2A-sec-B and
 /// 2A-sec-A 16:12), lowercase and once each: every field a reader of that seat reads ([`GateReader`]), and the field
 /// the issuer owner carries a proof of possession in when the build links one (`issuer::seam::proof_field`; a
 /// judged proof is spent). `authorization` is in it exactly when a reader of the seat reads it (a chain position's

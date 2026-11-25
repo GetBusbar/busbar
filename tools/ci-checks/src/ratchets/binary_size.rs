@@ -999,7 +999,7 @@ fn disassembler() -> Result<PathBuf, String> {
             return Ok(PathBuf::from(program));
         }
     }
-    Err("no disassembler: set OBJDUMP, or install llvm-objdump (rustup component llvm-tools) or binutils".to_owned())
+    Err("no disassembler: set OBJDUMP, or install llvm-objdump (from LLVM or its rustup component) or binutils".to_owned())
 }
 
 /// Disassembles `binary` and walks every line.
