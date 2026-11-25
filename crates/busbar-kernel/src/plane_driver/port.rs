@@ -2509,6 +2509,9 @@ async fn drive_session(
         None => Resolver::new(intents, None),
     }
     .with_route(route)
+    // A recovery poll (core-built, RQ_RECOVERY) has no caller: a RUN_USAGE it states is checked by
+    // instance alone, against the work reference core polled (INTERFACE-MOVE J1, ruling (d)).
+    .with_recovery((req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0).then_some(req.work))
     .with_credential(effects.data.as_deref(), port)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.

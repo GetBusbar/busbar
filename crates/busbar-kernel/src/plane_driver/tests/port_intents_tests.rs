@@ -25,8 +25,9 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
-    DurableDecider, DurableWork, IntentHost, IssueRecord, Looked, Namespace, Resolver, RunStated,
-    RunStatement, TrustItems, WorkDecider, WorkIntent, WorkOutcome,
+    DurableDecider, DurableWork, IntentHost, IssueRecord, KernelIntents, Looked, Namespace,
+    Resolver, RunCaller, RunStated, RunStatement, RunTail, TrustItems, WorkDecider, WorkIntent,
+    WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_session::{
@@ -392,6 +393,8 @@ struct Host {
     media_routes: Vec<u32>,
     /// What `IntentHost::run_usage` answers; None = the dark default, Refused.
     run_stated: Option<RunStated>,
+    /// Who stated each RUN_USAGE the host was asked about (`RunStatement::caller`), in order.
+    run_callers: Mutex<Vec<String>>,
     work_identity: Mutex<Vec<u8>>,
     /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
     audited: std::sync::Arc<Mutex<Vec<String>>>,
@@ -728,6 +731,15 @@ impl Host {
             statement.run,
             statement.evidence == [5; 32]
         ));
+        self.run_callers
+            .lock()
+            .unwrap()
+            .push(match statement.caller {
+                RunCaller::Principal(identity) => {
+                    format!("principal {}", String::from_utf8_lossy(identity))
+                }
+                RunCaller::Recovery { polled } => format!("recovery {polled}"),
+            });
         self.run_stated.unwrap_or(RunStated::Refused)
     }
 }
@@ -2591,6 +2603,7 @@ fn a_host_with_no_media_or_run_tail_answers_fail_closed() {
         run: "wk-1",
         evidence: [0; 32],
         rows: &[],
+        caller: RunCaller::Principal(b"ID"),
     };
     assert_eq!(
         finish(host.run_usage(&statement)),
@@ -3096,4 +3109,333 @@ fn no_screen_answers_a_read_that_could_see_its_held_write() {
         );
         assert!(host.seen().is_empty(), "{:?}", host.seen());
     }
+}
+
+// INTERFACE-MOVE J1 (designer 1A-SWITCH ruling (d), 15:28): a RUN_USAGE carries the unit's verified principal,
+// as WORK does; an anonymous or delegated principal is refused with no lookup; core takes it only for a run its
+// own plugin instance opened, and with a caller only when that caller finds the run (WORK_FIND's predicate); a
+// recovery poll has no caller and is checked by instance alone.
+
+/// Runs the request answer's intents through `resolver`.
+fn resolve_with(
+    script: &Script,
+    resolver: &Resolver<'_>,
+) -> Vec<crate::plane_driver::port_session::Answer> {
+    finish(resolve_in(script, resolver))
+}
+
+/// [`resolve_with`] on the caller's own runtime.
+async fn resolve_in(
+    script: &Script,
+    resolver: &Resolver<'_>,
+) -> Vec<crate::plane_driver::port_session::Answer> {
+    let (mut task, first) = Task::begin(script, &req(), b"", &Quiet).expect("the session opens");
+    let mut answers = Vec::new();
+    task.resolve(first, &mut answers, resolver, &Quiet)
+        .await
+        .expect("the answer resolves");
+    answers
+}
+
+fn states_wk1() -> Script {
+    Script {
+        request: vec![It::RunUsage("wk-1")],
+        ..Script::default()
+    }
+}
+
+fn taking_host() -> Host {
+    Host {
+        run_stated: Some(RunStated::Stated),
+        ..Host::default()
+    }
+}
+
+#[test]
+fn j1_a_verified_callers_run_usage_carries_its_identity_as_work_does() {
+    let host = taking_host();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    resolve_with(&states_wk1(), &resolver);
+    assert_eq!(*host.run_callers.lock().unwrap(), ["principal ID"]);
+}
+
+#[test]
+fn j1_an_anonymous_callers_run_usage_is_refused_and_the_host_is_never_asked() {
+    let host = taking_host();
+    let script = states_wk1();
+    let resolver =
+        Resolver::new(&host, None).with_principal(crate::auth::native_chain::ANONYMOUS, b"ID");
+    let answers = resolve_with(&script, &resolver);
+    assert!(host.seen().is_empty(), "no lookup: {:?}", host.seen());
+    assert!(script.got().is_empty(), "still no piece");
+    assert!(answers.iter().all(|answer| answer.usage.is_empty()));
+}
+
+#[test]
+fn j1_a_delegated_callers_run_usage_is_refused_and_the_host_is_never_asked() {
+    let host = taking_host();
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_delegated(true);
+    resolve_with(&states_wk1(), &resolver);
+    assert!(host.seen().is_empty(), "no lookup: {:?}", host.seen());
+}
+
+#[test]
+fn j1_a_run_usage_with_no_verified_principal_is_refused_and_the_host_is_never_asked() {
+    let host = taking_host();
+    resolve_with(&states_wk1(), &Resolver::new(&host, None));
+    assert!(host.seen().is_empty(), "no lookup: {:?}", host.seen());
+}
+
+#[test]
+fn j1_a_recovery_poll_states_its_run_with_no_caller() {
+    let host = taking_host();
+    // The poll runs as the row's restored principal, but it is no caller's request.
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_recovery(Some("wk-1"));
+    resolve_with(&states_wk1(), &resolver);
+    assert_eq!(*host.run_callers.lock().unwrap(), ["recovery wk-1"]);
+}
+
+/// The durable runs of two plane instances: `widgets-a` opened `wk-1` for the principal `alice-id`; nothing
+/// else exists. Every FIND it is asked is recorded (`instance principal reference`).
+#[derive(Default)]
+struct Runs {
+    asked: Mutex<Vec<String>>,
+}
+
+impl DurableWork for Runs {
+    fn open<'a>(
+        &'a self,
+        _: &'a Caller<'_>,
+        _: &'a [u8],
+        _: &'a str,
+    ) -> BoxFut<'a, Result<Box<str>, u32>> {
+        Box::pin(async { Err(R_UNSUPPORTED) })
+    }
+
+    fn find<'a>(
+        &'a self,
+        plane: &'a Caller<'_>,
+        principal: &'a [u8],
+        reference: &'a str,
+    ) -> BoxFut<'a, Result<(u32, Box<str>), u32>> {
+        self.asked.lock().unwrap().push(format!(
+            "find {} {} {reference}",
+            plane.name,
+            String::from_utf8_lossy(principal)
+        ));
+        let found = plane.name == "widgets-a" && principal == b"alice-id" && reference == "wk-1";
+        let answer = if found {
+            Ok((WORK_LIVE, Box::from("/poll")))
+        } else {
+            Err(R_NOT_FOUND)
+        };
+        Box::pin(async move { answer })
+    }
+
+    fn settle<'a>(
+        &'a self,
+        _: &'a Caller<'_>,
+        _: &'a [u8],
+        _: &'a str,
+    ) -> BoxFut<'a, Result<(), u32>> {
+        Box::pin(async { Err(R_UNSUPPORTED) })
+    }
+
+    fn recoverable<'a>(
+        &'a self,
+        _: &'a Caller<'_>,
+    ) -> BoxFut<'a, Result<Vec<crate::host_services::RecoveryWork>, &'static str>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// A run tail that takes every statement handed to it: `instance run`.
+#[derive(Default)]
+struct Tail {
+    stated: Mutex<Vec<String>>,
+}
+
+impl RunTail for Tail {
+    fn state<'a>(
+        &'a self,
+        who: &'a Namespace,
+        statement: &'a RunStatement<'a>,
+    ) -> BoxFut<'a, RunStated> {
+        self.stated
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", who.name, statement.run));
+        Box::pin(std::future::ready(RunStated::Stated))
+    }
+}
+
+/// The PRODUCTION intent host of the plane instance `name` over a real store, WORK decided by the production
+/// [`DurableDecider`] over `runs`, with `tail` installed as its run tail (none: the dark default).
+async fn production(
+    name: &str,
+    runs: &Arc<Runs>,
+    tail: Option<&Arc<Tail>>,
+) -> KernelIntents<crate::plugin_records::StoreRecords> {
+    let core = crate::real_store::core().await;
+    let host = KernelIntents::new(
+        Arc::new(crate::plugin_records::StoreRecords::new(Arc::clone(&core))),
+        Arc::new(crate::push::StorePushQueue::new(
+            core,
+            Arc::new(crate::retry::Policy::default()),
+        )),
+        crate::channels::signals::SignalRegistry::new(),
+        Namespace {
+            plugin: "plane-widgets".into(),
+            name: name.into(),
+            instance: 1,
+            slot: 0,
+        },
+    )
+    .with_work(Arc::new(DurableDecider::new(
+        Arc::clone(runs) as Arc<dyn DurableWork>,
+        Box::new(|_: &str| false),
+    )));
+    match tail {
+        Some(tail) => host.with_run_tail(Arc::clone(tail) as Arc<dyn RunTail>),
+        None => host,
+    }
+}
+
+fn stated<'a>(run: &'a str, caller: RunCaller<'a>) -> RunStatement<'a> {
+    RunStatement {
+        run,
+        evidence: [5; 32],
+        rows: &[],
+        caller,
+    }
+}
+
+#[test]
+fn j1_the_production_host_takes_a_run_usage_only_from_a_caller_who_finds_its_own_instances_run() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let tail = Arc::new(Tail::default());
+        let a = production("widgets-a", &runs, Some(&tail)).await;
+        let b = production("widgets-b", &runs, Some(&tail)).await;
+        let alice = RunCaller::Principal(b"alice-id");
+        assert_eq!(
+            a.run_usage(&stated("wk-1", alice)).await,
+            RunStated::Stated,
+            "the caller who finds the run, on the instance that opened it"
+        );
+        assert_eq!(
+            a.run_usage(&stated("wk-1", RunCaller::Principal(b"bob-id")))
+                .await,
+            RunStated::Refused,
+            "a caller who cannot find the run"
+        );
+        assert_eq!(
+            b.run_usage(&stated("wk-1", alice)).await,
+            RunStated::Refused,
+            "another plugin instance's run"
+        );
+        assert_eq!(
+            a.run_usage(&stated("wk-2", alice)).await,
+            RunStated::Refused,
+            "no such run"
+        );
+        assert_eq!(*tail.stated.lock().unwrap(), ["widgets-a wk-1"]);
+        assert_eq!(
+            *runs.asked.lock().unwrap(),
+            [
+                "find widgets-a alice-id wk-1",
+                "find widgets-a bob-id wk-1",
+                "find widgets-b alice-id wk-1",
+                "find widgets-a alice-id wk-2",
+            ],
+            "with a caller, WORK_FIND's predicate decides, on the stating instance"
+        );
+    });
+}
+
+#[test]
+fn j1_the_production_host_checks_a_recovery_polls_run_usage_by_instance_alone() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let tail = Arc::new(Tail::default());
+        let a = production("widgets-a", &runs, Some(&tail)).await;
+        assert_eq!(
+            a.run_usage(&stated("wk-1", RunCaller::Recovery { polled: "wk-1" }))
+                .await,
+            RunStated::Stated,
+            "the instance's own polled run"
+        );
+        assert_eq!(
+            a.run_usage(&stated("wk-2", RunCaller::Recovery { polled: "wk-1" }))
+                .await,
+            RunStated::Refused,
+            "a run the poll was not for"
+        );
+        assert_eq!(
+            a.run_usage(&stated("", RunCaller::Recovery { polled: "" }))
+                .await,
+            RunStated::Refused,
+            "no polled run"
+        );
+        assert_eq!(*tail.stated.lock().unwrap(), ["widgets-a wk-1"]);
+        assert!(
+            runs.asked.lock().unwrap().is_empty(),
+            "no caller: no WORK_FIND is asked"
+        );
+    });
+}
+
+#[test]
+fn j1_the_production_host_refuses_anonymous_and_delegated_run_usage_with_no_lookup() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let tail = Arc::new(Tail::default());
+        let a = production("widgets-a", &runs, Some(&tail)).await;
+        let script = states_wk1();
+        let anonymous = Resolver::new(&a, None)
+            .with_principal(crate::auth::native_chain::ANONYMOUS, b"alice-id");
+        resolve_in(&script, &anonymous).await;
+        let delegated = Resolver::new(&a, None)
+            .with_principal("alice", b"alice-id")
+            .with_delegated(true);
+        resolve_in(&script, &delegated).await;
+        resolve_in(&script, &Resolver::new(&a, None)).await;
+        assert!(tail.stated.lock().unwrap().is_empty(), "nothing is billed");
+        assert!(
+            runs.asked.lock().unwrap().is_empty(),
+            "refused with no lookup: {:?}",
+            runs.asked.lock().unwrap()
+        );
+        let alice = Resolver::new(&a, None).with_principal("alice", b"alice-id");
+        resolve_in(&script, &alice).await;
+        assert_eq!(*tail.stated.lock().unwrap(), ["widgets-a wk-1"]);
+        assert_eq!(
+            *runs.asked.lock().unwrap(),
+            ["find widgets-a alice-id wk-1"]
+        );
+    });
+}
+
+#[test]
+fn j1_the_production_host_with_no_run_tail_refuses_every_run_usage_with_no_lookup() {
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let dark = production("widgets-a", &runs, None).await;
+        assert_eq!(
+            dark.run_usage(&stated("wk-1", RunCaller::Principal(b"alice-id")))
+                .await,
+            RunStated::Refused,
+            "dark until THE SWITCH"
+        );
+        assert_eq!(
+            dark.run_usage(&stated("wk-1", RunCaller::Recovery { polled: "wk-1" }))
+                .await,
+            RunStated::Refused
+        );
+        assert!(runs.asked.lock().unwrap().is_empty());
+    });
 }

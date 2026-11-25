@@ -159,11 +159,39 @@ pub fn route_run_usage(answer: &mut Answer) -> Result<(), Violation> {
 /// its USAGE (reported, one per class), `evidence` the plane's evidence digest, recorded and never compared.
 /// The money side builds the run tail from it (IX-D `governance::batch::run_tail::RunTail`: addressed to the
 /// binding's cells, once-id = the run id, receipt digest over the run id, class and count only).
+/// `caller` is who states it (INTERFACE-MOVE J1, designer 1A-SWITCH ruling (d)): the unit's verified principal,
+/// exactly as [`WorkIntent::identity`] carries it, or a recovery poll, which has no caller. An anonymous or a
+/// delegated principal states no run: core refuses it before the host is asked (no lookup).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunStatement<'a> {
     pub run: &'a str,
     pub evidence: [u8; 32],
     pub rows: &'a [UsageItem],
+    pub caller: RunCaller<'a>,
+}
+
+/// Who states a [`RunStatement`] (ruling (d)). Core takes RUN_USAGE only for a run the SAME plugin instance
+/// opened; with a caller, only when that caller finds the run (WORK_FIND's predicate, [`WorkDecider`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunCaller<'a> {
+    /// A verified principal's request (never the anonymous one, never a delegate): its ID_* identity records,
+    /// as [`WorkIntent::identity`].
+    Principal(&'a [u8]),
+    /// A recovery poll (`RQ_RECOVERY`): no caller. `polled` is the work reference core itself handed this
+    /// instance's poll (`PlaneIn::work`, one of the instance's own rows); it is checked by instance alone.
+    Recovery { polled: &'a str },
+}
+
+/// Where a run's final usage goes once core has checked who states it (IX-D's `RunTail` is the money side's).
+/// Installed on [`KernelIntents::with_run_tail`]; none is installed until THE SWITCH, so every statement is
+/// [`RunStated::Refused`] and nothing is billed.
+pub trait RunTail: Send + Sync + 'static {
+    /// Hands `statement` (already checked: `who`'s run, its caller finds it) to the run's tail.
+    fn state<'a>(
+        &'a self,
+        who: &'a Namespace,
+        statement: &'a RunStatement<'a>,
+    ) -> BoxFut<'a, RunStated>;
 }
 
 /// What became of a [`RunStatement`]. The stating answer never waits on it: a statement that is lost before
@@ -836,6 +864,8 @@ pub struct Resolver<'h> {
     /// The session's books ([`Self::with_books`]): where its media rows (`media_session_opened`,
     /// `media_session_refused`) go, the audit chain its `media_session_closed` goes to. `None`: traced only.
     books: Option<&'h dyn super::port_serve::Books>,
+    /// A recovery poll's polled work reference ([`Self::with_recovery`]): the session has no caller.
+    polled: Option<&'h str>,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -887,7 +917,17 @@ impl<'h> Resolver<'h> {
             anonymous: false,
             handle: std::sync::Mutex::new(Handle::Unset),
             books: None,
+            polled: None,
         }
+    }
+
+    /// The session is a recovery poll (`RQ_RECOVERY`) of the work reference `polled` (`PlaneIn::work`): it has
+    /// no caller, so a RUN_USAGE it states is checked by instance alone ([`RunCaller::Recovery`]). `None` (the
+    /// default): a caller's request.
+    #[must_use]
+    pub fn with_recovery(mut self, polled: Option<&'h str>) -> Self {
+        self.polled = polled;
+        self
     }
 
     pub(super) fn with_credential(
@@ -1098,6 +1138,15 @@ impl<'h> Resolver<'h> {
         scope
     }
 
+    /// RED STUB (J1): who states a RUN_USAGE, with no check of the principal (the old behaviour: every
+    /// statement reaches the host).
+    fn run_caller_unchecked(&self) -> RunCaller<'h> {
+        match self.polled {
+            Some(polled) => RunCaller::Recovery { polled },
+            None => RunCaller::Principal(self.principal.map_or(&[], |p| p.identity)),
+        }
+    }
+
     /// The verified caller a PUSH_TARGET runs as: the principal's subject and the governed key its request was
     /// admitted as (its standing is re-checked by it at every delivery). None for the anonymous caller, a
     /// request with no principal, or one admitted as no key: core refuses the SET (DATA-PUSH-HELD-TARGET).
@@ -1289,6 +1338,7 @@ impl<'h> Resolver<'h> {
                         run: lent.text(*run),
                         evidence: *evidence,
                         rows,
+                        caller: self.run_caller_unchecked(),
                     };
                     if self.host.run_usage(&statement).await == RunStated::Refused {
                         tracing::warn!(
@@ -2446,6 +2496,9 @@ pub struct KernelIntents<R: PluginRecords> {
     ticket_prefix: Box<str>,
     /// This instance's own JUDGE lookup allowance and audit window, made here at instance open (no lock).
     judge_allowance: JudgeAllowance,
+    /// Where a checked RUN_USAGE goes ([`Self::with_run_tail`]). None (the default, and every production host
+    /// until THE SWITCH): every statement is refused, with no lookup.
+    run_tail: Option<Arc<dyn RunTail>>,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2617,7 +2670,16 @@ impl<R: PluginRecords> KernelIntents<R> {
             media_routes: Box::default(),
             ticket_prefix: Box::default(),
             judge_allowance,
+            run_tail: None,
         }
+    }
+
+    /// A RUN_USAGE this instance's run is stated by its finder (or its own recovery poll) is handed to `tail`
+    /// instead of refused. Nothing installs one until THE SWITCH (dark).
+    #[must_use]
+    pub fn with_run_tail(mut self, tail: Arc<dyn RunTail>) -> Self {
+        self.run_tail = Some(tail);
+        self
     }
 
     /// WORK is decided by `work` instead of refused.
@@ -3034,6 +3096,12 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         dial_on(self.services.media.as_deref(), route, opening)
+    }
+
+    /// RED STUB (J1): refuses every statement, whoever states it (the dark default), tail or none.
+    fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
+        let _installed = self.run_tail.is_some();
+        Box::pin(std::future::ready(RunStated::Refused))
     }
 }
 
