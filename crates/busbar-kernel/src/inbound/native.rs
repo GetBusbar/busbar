@@ -572,6 +572,26 @@ impl PhysicalConnection {
         self.cancel(owner);
         false
     }
+
+    /// MEDIA-OWNED (r3, REALTIME-CALLS-CORE): core ends a media-owned call for `reason` (a plane
+    /// END_* word: END_REVOKED, END_DRAINING) by its request's ending, which its held session reads
+    /// before any bare cut: its media sessions close with that reason, its plane is told why and
+    /// its last answer is driven. Nothing is cancelled here: the caller bounds what follows.
+    /// `true`: the stream is this connection's and media-owned, and was told.
+    pub fn end_media_owned(
+        &self,
+        owner: &StreamOwner,
+        reason: u32,
+        remaining: std::time::Duration,
+    ) -> bool {
+        if !Arc::ptr_eq(&self.flows, &owner.flows) || !owner.state.media_owned() {
+            return false;
+        }
+        let _ = owner.state.ending.send_replace(Some(
+            crate::plane_driver::port_session::SessionEnding { reason, remaining },
+        ));
+        true
+    }
 }
 impl Drop for PhysicalConnection {
     fn drop(&mut self) {
