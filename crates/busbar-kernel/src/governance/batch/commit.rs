@@ -836,6 +836,8 @@ pub struct MoneyWriter {
     watermark: Watermark,
     queue: VecDeque<(TailId, MoneyTail)>,
     riders: VecDeque<Rider>,
+    /// Riders whose id and kind disagree (IX-D 5b), refused alone at the next tick.
+    misfiled: Vec<Rider>,
     chunk: Option<Chunk>,
     stuck: Option<TickEnd>,
     /// Held tails already coded at this writer's terminal end (the front `named` of `queue`;
@@ -874,6 +876,7 @@ impl MoneyWriter {
             watermark,
             queue: VecDeque::new(),
             riders: VecDeque::new(),
+            misfiled: Vec::new(),
             chunk: None,
             stuck: None,
             named: 0,
@@ -924,14 +927,29 @@ impl MoneyWriter {
     }
 
     /// A rider for the next batch (receipt rows, correction rows), after those already held.
+    ///
+    /// IX-D 5b: the id range names the owner (an id at or above `RUN_RIDER_IDS` is a
+    /// run book's receipt rider, below it another owner's), so an id and a kind that disagree is
+    /// a bug at the issuer: `debug_assert`, and in release the rider alone is refused
+    /// ([`Refusal::Invalid`], counted in `refused_riders`) and handed to its owner at the next
+    /// tick. Nothing of it is written.
     pub fn ride(&mut self, rider: Rider) {
-        self.riders.push_back(rider);
+        debug_assert!(
+            !rider_misfiled(&rider),
+            "rider id {} outside its owner's range ({:?})",
+            rider.id.0,
+            rider.kind
+        );
+        self.ride_release_path(rider);
     }
 
-    /// TEST ONLY: `ride` as a release build runs it (see the IX-D 5b test).
-    #[cfg(test)]
+    /// `ride` as a release build runs it (no assert); the IX-D 5b test drives it.
     pub(crate) fn ride_release_path(&mut self, rider: Rider) {
-        self.ride(rider);
+        if rider_misfiled(&rider) {
+            self.misfiled.push(rider);
+        } else {
+            self.riders.push_back(rider);
+        }
     }
 
     /// ONE TICK: take `tails` (finished units' money, by value, each with its caller's handle),
@@ -949,6 +967,13 @@ impl MoneyWriter {
             end: TickEnd::Applied,
             watermark: self.watermark,
         };
+        for rider in std::mem::take(&mut self.misfiled) {
+            self.refuse_rider(
+                rider,
+                Refusal::Invalid("rider id outside its owner's range".into()),
+                &mut out,
+            );
+        }
         for (id, tail) in tails {
             if tail.is_empty() {
                 // No money: its unit retires at once.
@@ -1753,6 +1778,12 @@ fn addressed(cause: InvalidCandidate) -> bool {
             | InvalidCandidate::RangeLength
             | InvalidCandidate::ValueLength
     )
+}
+
+/// IX-D 5b: the rider's id and kind disagree (an id at or above `RUN_RIDER_IDS` is a run receipt
+/// rider; one below it is another owner's).
+fn rider_misfiled(rider: &Rider) -> bool {
+    (rider.id.0 >= super::run_tail::RUN_RIDER_IDS) != matches!(rider.kind, RiderKind::Receipt)
 }
 
 /// Every address a rider names: its predicates', then its Puts'.
