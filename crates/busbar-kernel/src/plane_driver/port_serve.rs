@@ -57,6 +57,13 @@ pub trait Books: Sync {
     /// ([`Self::stated`]), or one core states about the session.
     fn audit(&self, row: &AuditRow);
 
+    /// One AUDIT row core states about the session that the audit chain takes AT ONCE, never kept
+    /// in the unit's custody until it retires: a held media session's open (and a refusal of one),
+    /// which the operator reads while the session lasts. Default: [`Self::audit`].
+    fn audit_now(&self, row: &AuditRow) {
+        self.audit(row);
+    }
+
     /// One AUDIT row the plane stated in an answer (the session loop's `absorb`). The books every driven session is wrapped in
     /// ([`super::stated_audit::Stated`]) pass it through the instance's stated-audit limiter first. Default:
     /// [`Self::audit`].
@@ -159,6 +166,16 @@ impl Books for UnitBooks<'_> {
         if self
             .money
             .audit_for(self.ctx.key, row, self.principal)
+            .is_err()
+        {
+            tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
+        }
+    }
+
+    fn audit_now(&self, row: &AuditRow) {
+        if self
+            .money
+            .audit_now_for(self.ctx.key, row, self.principal)
             .is_err()
         {
             tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
