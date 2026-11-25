@@ -542,7 +542,11 @@ async fn the_boot_path_keeps_its_journal_in_the_store_with_a_configured_director
         .expect("the configured Store reads its verified journal");
 
     assert!(!on_disk, "the configured Store owns journal persistence");
-    assert!(dir.entries().is_empty(), "boot created local state");
+    assert_eq!(
+        dir.entries(),
+        [busbar_kernel::persistence::node_identity::FILE],
+        "boot keeps only its stable node identity locally"
+    );
     assert!(book.durability.lock().unwrap().durable_in_store());
     assert_eq!(
         first_record.iter().map(|r| r.class).collect::<Vec<_>>(),
