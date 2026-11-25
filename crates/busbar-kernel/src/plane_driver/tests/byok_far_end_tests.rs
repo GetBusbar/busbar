@@ -816,3 +816,52 @@ async fn q2_two_callers_keys_are_told_apart_by_their_fingerprints() {
     }
     assert_ne!(prints[0], prints[1], "two keys, two fingerprints");
 }
+
+/// Designer 2A-sec-B RB2 and its ruling (16:32): the upstream refusing the caller's own key (401/403) ENDS the
+/// walk: the same key at the next member of the same provider is the same refusal, so one upstream call, never N.
+/// And the refusal is not silent: it is counted (cause `refused`) and takes the set's windowed audit row, as an
+/// absent key does.
+#[tokio::test]
+async fn rb2_a_refused_caller_key_ends_the_walk_after_one_upstream_call_counted_and_audited() {
+    let counted = MetricCount::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let lines = LogLines::default();
+    let writer = lines.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish(),
+    );
+    let (caller, _) = caller_rig(&[
+        ("a.test", Script::Headed(401, Some(WireFault::Hard), b"")),
+        ("b.test", Script::Headed(401, Some(WireFault::Hard), b"")),
+    ]);
+    let t = token();
+    let far = caller.egress.unit(with_admitted_head(route(), &admitted()));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let _ = drain(&far, &t).await;
+    assert!(
+        matches!(far.member(&t, 2).await, Pick::Exhausted { .. }),
+        "a refused caller key ends the walk"
+    );
+    drop(far);
+    assert_eq!(
+        caller.table.opened(),
+        1,
+        "one upstream call, never one per member"
+    );
+    assert_eq!(
+        counted.get("busbar_caller_credential_refused_total{cause=refused}"),
+        1,
+        "the refused key is counted"
+    );
+    assert_eq!(
+        lines.carrying("egress.caller_credential_refused"),
+        1,
+        "and takes the set's windowed row"
+    );
+}
