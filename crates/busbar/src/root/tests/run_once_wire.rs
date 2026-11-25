@@ -58,7 +58,7 @@ use busbar_kernel::registry::Generation;
 use busbar_kernel::teller::{Ended, UnitCtx};
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra, ENTRY_ID_LEN};
 use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-use busbar_plugin_abi::plane::{WorkAns, P_WORK, SRC_REPORTED, WORK_OPEN};
+use busbar_plugin_abi::plane::{WorkAns, P_WORK, SRC_REPORTED, WORK_FIND, WORK_LIVE, WORK_OPEN};
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -731,10 +731,12 @@ impl Effects for Admitting<'_> {
 }
 
 /// The plane's create (Interactions-shaped): its request answer is a WORK_OPEN of `/runs/1` stating a lifetime;
-/// core's WORK_ANS is kept (its status and the run's reference) and answered 202.
+/// core's WORK_ANS is kept (its status and the run's reference) and answered 202. `forwards`: answered with a
+/// FORWARD instead (the paid create's walk), which core never drives to the far end here (no member walk).
 #[derive(Default)]
 struct Creates {
     answered: Mutex<Option<(u32, String)>>,
+    forwards: bool,
 }
 
 impl Creates {
@@ -795,8 +797,12 @@ impl Calls for Creates {
             .answered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, reference));
-        sink(PlaneOut::Respond { status: 202 });
-        sink(PlaneOut::End);
+        if self.forwards {
+            sink(PlaneOut::Forward { stream: false });
+        } else {
+            sink(PlaneOut::Respond { status: 202 });
+            sink(PlaneOut::End);
+        }
         Ok(())
     }
 
@@ -929,4 +935,112 @@ async fn a_run_opened_through_a_real_admission_bills_one_statement_to_its_admitt
     );
     // The create's own admission (its request) may sit on the same cell: only the run's money is compared.
     assert_one_statement(&core, &payer, (stated, busbar_kernel::store::now()), false).await;
+}
+
+/// RED GEMLEAK (engine-green 07:05): a run whose create never reached the far end is closed at once, with no
+/// usage. The create's WORK_OPEN is admitted through the production request path (as (f) 5: the run opened, its
+/// binding the admission's payer, its work row written), then its walk is never dialled: the plane FORWARDs and
+/// core drives no member (as a walk every member of which is declined unsent, or a FORWARD core refuses). Nothing
+/// was dispatched, so nothing can ever finish at the provider: the run must not stay live to its ceiling holding
+/// its live-run slot, its binding and a recovery poll. By the next money ticks it is closed ONCE (its receipt
+/// written, no money moved) and its work no longer live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by_the_next_ticks() {
+    priced();
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let host = host(&core, bound_book(&core, 9_506).await).await;
+    let identity = alice();
+    let admitted = pending_request(&core).await;
+    let plane = Creates {
+        forwards: true,
+        ..Creates::default()
+    };
+    let resolver = Resolver::new(&host.intents, None)
+        .with_principal(MEMBER, &identity)
+        .with_admission(Some(&admitted.pending))
+        .with_deadline(Some(std::time::Instant::now() + Duration::from_secs(10)));
+    let refusals = CoreRefusals::new();
+    let effects = Admitting {
+        pending: &admitted.pending,
+    };
+    let request = PlaneIn {
+        route: 1,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: "/runs",
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: UNIT,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let drive: Drive<'_> = Drive {
+        resolver: &resolver,
+        members: None,
+        send: None,
+        protocol: "",
+        refusals: &refusals,
+        effects: &effects,
+        books: &admitted.pending,
+        carrier: None,
+    };
+    let session = run_session(&plane, &request, b"", drive);
+    let ticks = async {
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            host.tick().await;
+        }
+    };
+    let (ran, ()) = tokio::join!(session, ticks);
+    assert!(
+        ran.is_err(),
+        "core drives no walk for the create: the far end is never dialled"
+    );
+    let (status, run) = plane.answered();
+    assert_eq!(
+        status, 0,
+        "the create's WORK_OPEN was admitted: its run is opened (R_UNSUPPORTED is {R_UNSUPPORTED})"
+    );
+    assert!(
+        !run.is_empty(),
+        "the create was answered its run's reference"
+    );
+    let find = WorkIntent {
+        op: WORK_FIND,
+        target: None,
+        reference: Some(&run),
+        identity: &identity,
+    };
+    let mut closed = None;
+    let mut live = true;
+    for _ in 0..40 {
+        host.tick().await;
+        closed = receipt(&core, &run).await;
+        let found = host.intents.work(&find).await;
+        live = found.status == 0 && found.state == WORK_LIVE;
+        if closed.is_some() && !live {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        closed.is_some(),
+        "a run never dispatched is closed once by the next money ticks (its receipt written), not left live to its \
+         ceiling"
+    );
+    assert!(
+        !live,
+        "a run never dispatched releases its work (settled): its live-run slot and recovery poll are not held to \
+         its ceiling"
+    );
+    let stats = host.stats().await;
+    assert_eq!(
+        stats.refused + stats.unbound + stats.late + stats.unwritable,
+        0,
+        "the close is taken, never refused: {stats:?}"
+    );
 }
