@@ -174,7 +174,8 @@ fn the_identity_grammar_names_a_position_or_length_never_a_byte() {
 #[test]
 fn stamp_reserved_fields_are_judged_in_offset_order() {
     let mut bytes = good();
-    bytes[64] = 1;
+    // Row 24: byte 64 is kind_revision (judged at admission, not here); the reserve word starts at 68.
+    bytes[68] = 1;
     bytes[78] = 1;
-    assert_eq!(malformed_at(&bytes), 64);
+    assert_eq!(malformed_at(&bytes), 68);
 }
