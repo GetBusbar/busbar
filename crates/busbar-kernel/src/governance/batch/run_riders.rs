@@ -374,19 +374,11 @@ fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool 
     if !raise_copy(&mut cell, lane, unit, cohort, delta) {
         return false;
     }
-    if let Some(branch) = cell.correction.as_deref_mut() {
-        if branch.accepted.window_start != key.window
-            || !raise_copy(&mut branch.accepted, lane, unit, cohort, delta)
-        {
-            return false;
-        }
-    }
     *live = cell;
     true
 }
 
-/// One copy of a cell (the cell itself, or its correction branch's accepted copy), already on the
-/// tail's window: its `(lane, cohort)` row's `unit` raised by `delta` in `cur`, `flushed` and
+/// A copy of the cell, already on the tail's window: its `(lane, cohort)` row's `unit` raised by `delta` in `cur`, `flushed` and
 /// `flushed_era` together. `false`: a count would overflow, or the row cannot be built.
 fn raise_copy(
     cell: &mut crate::governance::BudgetCell,

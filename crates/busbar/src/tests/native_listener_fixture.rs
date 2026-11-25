@@ -1240,7 +1240,6 @@ pub(crate) async fn charged(
         .governance
         .as_ref()
         .expect("the App governs its money on the application Store");
-    governance.flush_budgets().await;
     let usage = governance
         .derived_bucket_usage_async(
             &app.cost,

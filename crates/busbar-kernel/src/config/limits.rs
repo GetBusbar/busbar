@@ -70,10 +70,6 @@ pub fn effective_usage_flush_interval_ms(configured: u64) -> (u64, Option<String
     }
 }
 
-/// How often the budget flush walks every shard whatever its "may be dirty" flag, as a backstop
-/// (seconds, within [10 s, 10 min]).
-pub const DEFAULT_BUDGET_FLUSH_BACKSTOP_SECS: u64 = 60;
-
 /// Longest rest of a claim retention scope after a complete sweep pass. It
 /// bounds how long a lapsed claim's row may linger; redeem refuses a lapsed
 /// claim by its own TimeGuard whatever the sweep timing.

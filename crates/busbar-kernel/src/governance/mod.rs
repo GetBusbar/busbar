@@ -53,7 +53,7 @@ pub(crate) mod exact_debt;
 pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
-use exact_debt::{BudgetFlushRunner, ExactUsageDelta};
+use exact_debt::ExactUsageDelta;
 pub mod selected;
 mod unit_checkpoint_counts;
 pub mod unit_window;
@@ -198,8 +198,6 @@ pub(crate) struct BudgetCell {
     pub(crate) flushing: usize,
     /// Window identities still owned by off-lock flush snapshots.
     pub(crate) flushing_windows: std::collections::BTreeMap<u64, usize>,
-    /// Both possible raw states of an unresolved correction. Ordinary mutations update both.
-    pub(crate) correction: Option<Box<CorrectionBranch>>,
     pub(crate) window_start: u64,
     /// ADMISSION count: incremented once per admitted request, NEVER refunded. This backs the
     /// `requests`-LIMIT metric, so a caller cannot escape the requests cap by hammering failing
@@ -225,9 +223,9 @@ pub(crate) struct BudgetCell {
     pub(crate) flushed_fee_eras: RawFeeEras,
     /// THE ROLLED WINDOWS' UNACKNOWLEDGED DELTAS, each under the window it was earned in. A roll to
     /// a newer window moves what the old window held past its last acknowledged flush here
-    /// ([`BudgetCell::roll`]) instead of discarding it; `flush_budgets` drains them to the store
-    /// under their OWN window and parks a failed one back, so a store outage across a boundary
-    /// loses nothing. Empty in steady state.
+    /// ([`BudgetCell::roll`]) instead of discarding it. THE SWITCH (C3): their money already left
+    /// in a money tail under its OWN window; the release pass (`acknowledge_tailed`) lets them go
+    /// once that tail committed. Empty in steady state.
     pub(crate) rolled: Vec<(u64, ExactUsageDelta)>,
     pub(crate) rolled_eras: Vec<(u64, ExactUsageDelta)>,
     pub(crate) dirty: bool,
@@ -285,13 +283,6 @@ impl LiveAdmissions {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct CorrectionBranch {
-    pub(crate) op_id: busbar_contract::records::OpId,
-    pub(crate) window: u64,
-    pub(crate) accepted: BudgetCell,
-}
-
 impl BudgetCell {
     /// Mark the cell changed since its counts last committed, stamped with the money generation
     /// (THE SWITCH, RT F3: one relaxed load, no clock read).
@@ -322,13 +313,9 @@ impl BudgetCell {
         self.dirty = false;
     }
 
-    fn mutate(&mut self, mut operation: impl FnMut(&mut Self)) {
-        let mut branch = self.correction.take();
+    /// One change to the cell (the change's own closure, run once).
+    fn mutate(&mut self, operation: impl FnOnce(&mut Self)) {
         operation(self);
-        if let Some(branch) = branch.as_mut() {
-            operation(&mut branch.accepted);
-        }
-        self.correction = branch;
     }
 
     pub(crate) fn fresh(window_start: u64) -> Self {
@@ -365,27 +352,13 @@ impl BudgetCell {
         });
     }
 
-    // `mutate` runs its closure on the cell and, when a correction branch exists, once more on
-    // the branch's copy, so the debt cannot move into the closure: the branch's run gets a copy
-    // made only when a branch exists. The debt arrives exact, as its caller built it.
+    // The debt arrives exact, as its caller built it.
     fn park(&mut self, window: u64, exact: ExactUsageDelta) {
-        let mut branch_copy = self.correction.is_some().then(|| exact.clone());
-        let mut first = Some(exact);
-        self.mutate(|cell| {
-            if let Some(exact) = first.take().or_else(|| branch_copy.take()) {
-                park_window(&mut cell.rolled, window, exact);
-            }
-        });
+        park_window(&mut self.rolled, window, exact);
     }
 
     fn park_eras(&mut self, window: u64, exact: ExactUsageDelta) {
-        let mut branch_copy = self.correction.is_some().then(|| exact.clone());
-        let mut first = Some(exact);
-        self.mutate(|cell| {
-            if let Some(exact) = first.take().or_else(|| branch_copy.take()) {
-                park_window(&mut cell.rolled_eras, window, exact);
-            }
-        });
+        park_window(&mut self.rolled_eras, window, exact);
     }
 
     #[cfg(test)]
@@ -428,9 +401,6 @@ impl BudgetCell {
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
         self.check_accrual(lane, units)?;
-        if let Some(branch) = self.correction.as_deref() {
-            branch.accepted.check_accrual(lane, units)?;
-        }
         self.mutate(|cell| cell.add_checked_cohort(lane, era, units));
         Ok(())
     }
@@ -1024,8 +994,6 @@ pub struct GovState {
     pub(crate) correction_claims: claims::AsyncClaimSet<String>,
 
     ticket_operations: tickets::TicketOperations,
-
-    pub(crate) budget_flush_runner: BudgetFlushRunner,
 
     /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
     /// would keep a record past the process answers its refusal naming `store:`.
@@ -1904,9 +1872,9 @@ fn accrue_pending_checked(
 }
 
 /// The overflow coalesces not yet reported. The accrual only counts (no clock, no lock of its
-/// own); the metering flusher reports the count from its pass, judged at its own reading, at most
-/// once per [`COALESCE_WARN_WINDOW`] (see [`PendingMetering::report_coalesced`]). If no flusher
-/// runs, nothing is logged; `METERING_PENDING_COALESCED_TOTAL` still counts every coalesce.
+/// own). THE SWITCH (C3): the metering flusher that reported the count from its pass is gone, so
+/// nothing logs it in production; `METERING_PENDING_COALESCED_TOTAL` still counts every coalesce.
+/// The report (`PendingMetering::report_coalesced`) is kept for its tests only.
 #[derive(Default)]
 pub(crate) struct Coalesced {
     /// Coalesces since the last report.
@@ -1923,16 +1891,16 @@ impl Coalesced {
     }
 }
 
+#[cfg(test)]
 pub(crate) const COALESCE_WARN_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct PendingMetering {
     pub(crate) shards: Box<[std::sync::Mutex<HashMap<MeterIdentity, MeterCounts>>; GOV_SHARDS]>,
     coalesced: Coalesced,
-    /// The flusher's monotonic reading (nanoseconds) at its last coalesce report. Only the flush
-    /// pass takes this lock; the accrual never does.
+    /// The reading (nanoseconds) at the last coalesce report (tests only: nothing reports in
+    /// production since the metering flusher went). The accrual never takes this lock.
+    #[cfg(test)]
     coalesce_reported: std::sync::Mutex<Option<u64>>,
-
-    pub(crate) flush_runner: BudgetFlushRunner,
 }
 
 impl Default for PendingMetering {
@@ -1948,8 +1916,8 @@ impl PendingMetering {
                 std::sync::Mutex::new(HashMap::new())
             })),
             coalesced: Coalesced::default(),
+            #[cfg(test)]
             coalesce_reported: std::sync::Mutex::new(None),
-            flush_runner: BudgetFlushRunner::default(),
         }
     }
 
@@ -2101,6 +2069,7 @@ impl PendingMetering {
     /// pass's monotonic reading): one warning carrying the count, at most once per
     /// [`COALESCE_WARN_WINDOW`]; the final (shutdown) pass reports whatever is left. Returns the
     /// count reported. Never on the request path.
+    #[cfg(test)]
     pub(crate) fn report_coalesced(&self, now_ns: u64, last_pass: bool) -> Option<u64> {
         use std::sync::atomic::Ordering::Relaxed;
         let mut reported = self
@@ -2395,6 +2364,10 @@ mod tests;
 mod native_ledger_fixture;
 
 #[cfg(test)]
+#[path = "tests/cold_commit.rs"]
+pub(crate) mod cold_commit;
+
+#[cfg(test)]
 #[path = "tests/limits_tests.rs"]
 mod limits_tests;
 
@@ -2413,10 +2386,6 @@ mod unit_reserve_tests;
 #[cfg(test)]
 #[path = "tests/unit_total_tests.rs"]
 mod unit_total_tests;
-
-#[cfg(test)]
-#[path = "tests/budget_shard_flush_tests.rs"]
-mod budget_shard_flush_tests;
 
 #[cfg(test)]
 #[path = "tests/model_cell_constructor_rule.rs"]

@@ -965,8 +965,6 @@ async fn record_report(
         busbar_kernel::rate_apply::era_at(at.ms()),
     )
     .expect("exact fixture accrual");
-    (gov.flush_budgets()).await;
-    (gov.flush_metering()).await;
     RecordedReport {
         core,
         principal: principal.into(),
