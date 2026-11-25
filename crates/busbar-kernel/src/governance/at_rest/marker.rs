@@ -8,8 +8,9 @@
 //!
 //! - Written when sealing starts under a key: each time a signing key is installed as the at-rest
 //!   key on a node with a store (from then on any owner may seal under it). After a re-wrap pass
-//!   that completed the row names the current key alone; otherwise the current key is added to
-//!   what it already names. A pass completes only when EVERY owner of sealed state answered with
+//!   that completed the row names the current key alone; otherwise the current key and the
+//!   previous key the config names are added to what it already names (a pending pass names its
+//!   previous key again, Designer 2A-sec 21:45 F2). A pass completes only when EVERY owner of sealed state answered with
 //!   nothing left on the previous key (Designer 2A-sec-A 16:17 B1, asked of the owners): the
 //!   identity credential rows; the deployment keyset row (`busbar.keyset.v1`), which is the seal
 //!   of the audit chain's live key certificate (the certificate is signed by keys derived from that
@@ -145,14 +146,18 @@ impl AtRestMarker {
     }
 
     /// Record that sealing runs under `current` (the at-rest id of the signing key just installed):
-    /// after a `completed` re-wrap the marker names `current` alone, else `current` is added to it.
-    /// `true` when this call dropped another key from the marker: the rotation to `current` is
+    /// after a `completed` re-wrap the marker names `current` alone; else `current` AND `previous`
+    /// (the id of the previous key the config names, the first verify-only key) are added to it.
+    /// A pass still pending names its previous key again even when another node's completed pass
+    /// had dropped it: a late node may have sealed a row under it since, and this pass found one
+    /// it could not re-seal (Designer 2A-sec 21:45 F2); removing that key stays refused until a
+    /// pass completes. `true` when this call dropped another key from the marker: the rotation to `current` is
     /// complete and the previous key may now be removed (the log line the rotation procedure waits
     /// for, Designer 2A-sec-A 16:17 B2).
     pub async fn keep(
         &self,
         current: &str,
-        _previous: Option<&str>,
+        previous: Option<&str>,
         completed: bool,
     ) -> Result<bool, String> {
         let _gate = self.records.gate.lock().await;
@@ -161,11 +166,13 @@ impl AtRestMarker {
             let (held, marked) = self.read().await?;
             let next = if completed {
                 vec![current.to_owned()]
-            } else if marked.iter().any(|kid| kid == current) {
-                marked.clone()
             } else {
                 let mut next = marked.clone();
-                next.push(current.to_owned());
+                for kid in std::iter::once(current).chain(previous) {
+                    if !next.iter().any(|named| named == kid) {
+                        next.push(kid.to_owned());
+                    }
+                }
                 next
             };
             if held.is_some() && next == marked {

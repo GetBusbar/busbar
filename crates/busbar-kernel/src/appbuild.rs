@@ -1031,17 +1031,20 @@ async fn admit_signing_keys(
         .await
 }
 
-/// After the signing keys `kid` names were installed and the re-wrap pass ran: sealing runs under
-/// `kid` from now on, so the marker records it (alone once the pass `completed`).
+/// After the signing keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
+/// previous key's) were installed and the re-wrap pass ran: sealing runs under the first from now
+/// on, so the marker records it (alone once the pass `completed`; with the previous key while the
+/// pass is pending, Designer 2A-sec 21:45 F2).
 async fn mark_sealing(
     marker: Option<&governance::at_rest::marker::AtRestMarker>,
-    kid: Option<&str>,
+    kids: &[String],
     completed: bool,
 ) {
-    let (Some(marker), Some(kid)) = (marker, kid) else {
+    let (Some(marker), Some((kid, previous))) = (marker, kids.split_first()) else {
         return;
     };
-    match marker.keep(kid, None, completed).await {
+    let previous = previous.first().map(String::as_str);
+    match marker.keep(kid, previous, completed).await {
         // The line the rotation procedure waits for before it removes the previous key
         // (docs/configuration.md, Designer 2A-sec-A 16:17 B2): logged once, by the node whose pass
         // completed the re-seal.
@@ -2461,13 +2464,11 @@ async fn build_app_native(
             )?;
             admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
-                let kid = signer
-                    .as_ref()
-                    .map(|keys| governance::at_rest::kid_of(&keys.signer.secret_bytes()[..]));
+                let kids = governance::at_rest::marker::config_kids(signer.as_ref());
                 rotate_gov_credentials = Some(Box::pin(async move {
                     if install_gov_signing_keys(&gs, signer) {
                         let completed = rewrap_at_rest(&gs).await;
-                        mark_sealing(marker.as_deref(), kid.as_deref(), completed).await;
+                        mark_sealing(marker.as_deref(), &kids, completed).await;
                     }
                 }));
             }
@@ -2516,9 +2517,7 @@ async fn build_app_native(
         // to serve (one coded refusal), rather than starting and failing each request closed.
         let marker = at_rest_marker(core.clone(), storeless)?;
         admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
-        let kid = signer
-            .as_ref()
-            .map(|keys| governance::at_rest::kid_of(&keys.signer.secret_bytes()[..]));
+        let kids = governance::at_rest::marker::config_kids(signer.as_ref());
 
         // The operator credential is the operator row's own instance (OPERATOR-FROM-ADMITTED-AUTH
         // §3.8): core holds no operator token digest.
@@ -2539,7 +2538,7 @@ async fn build_app_native(
 
                 if sealed {
                     let completed = rewrap_at_rest(&gs).await;
-                    mark_sealing(marker.as_deref(), kid.as_deref(), completed).await;
+                    mark_sealing(marker.as_deref(), &kids, completed).await;
                 }
 
                 if !recover_usage_before_hydration {
