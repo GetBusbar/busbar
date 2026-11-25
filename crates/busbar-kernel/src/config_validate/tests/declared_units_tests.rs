@@ -36,6 +36,7 @@ fn an_optional_class_left_unpriced_is_not_refused() {
     judge_owner(
         &meters(),
         "meters",
+        false,
         &card("units: { calls: 1, pings: 1 }"),
         &[],
         &mut errors,
@@ -49,13 +50,15 @@ fn an_optional_class_left_unpriced_is_not_refused() {
 /// Designer 1A review 21:51 r1 (one judge per fact) changed this expectation: a lane the card
 /// NAMES that leaves a price-required class unpriced is `judge_plane_rate_card`'s one BUSBAR-3118
 /// line, so this judge says nothing of it; a configured lane the present card leaves out is still
-/// refused here, naming the price-required classes alone.
+/// refused here, naming the price-required classes alone, while no `judge_plane_rate_card` row
+/// judged this plane (`judged` false; when one did, that lane is its one line: r5, 22:12).
 #[test]
 fn a_required_class_left_unpriced_is_refused_naming_only_the_required_class() {
     let mut errors = Vec::new();
     judge_owner(
         &meters(),
         "meters",
+        false,
         &card("units: { calls: 1 }"),
         &[],
         &mut errors,
@@ -68,6 +71,7 @@ fn a_required_class_left_unpriced_is_refused_naming_only_the_required_class() {
     judge_owner(
         &meters(),
         "meters",
+        false,
         &card("units: { calls: 1 }"),
         &[format!("meters{PLANE_LANE_SEP}b")],
         &mut errors,
