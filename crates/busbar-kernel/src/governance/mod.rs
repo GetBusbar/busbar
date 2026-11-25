@@ -653,11 +653,6 @@ pub(crate) fn parse_cohort_tag(tag: &str) -> RecordStoreResult<Option<BudgetEra>
     }))
 }
 
-#[cfg(test)]
-fn dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
-    crate::off_path::governance::state::mod_dated_delta(delta, era)
-}
-
 fn park_window(parked: &mut Vec<(u64, ExactUsageDelta)>, window: u64, delta: ExactUsageDelta) {
     if delta.is_zero() {
         return;
