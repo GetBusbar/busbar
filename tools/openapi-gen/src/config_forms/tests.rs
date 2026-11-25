@@ -95,7 +95,7 @@ fn auth_role_forms_match_owned_grammar_and_policy_prepass() {
                 Ok(busbar_kernel::config::VerbGrant::All) => true,
                 Ok(busbar_kernel::config::VerbGrant::Named(names)) => names
                     .iter()
-                    .all(|name| crate::admin_codec::verbs::named_rung(name).is_some()),
+                    .all(|name| busbar_core_admin::admin_codec::verbs::named_rung(name).is_some()),
                 Err(_) => false,
             }) && cfg.admin_scope.as_deref().is_none_or(|scope| {
                 busbar_kernel::config::parse::parse_ceiling("test", scope).is_ok()
@@ -175,7 +175,7 @@ fn export_forms_match_actual_projection_resolver_and_producer_capabilities() {
 
 #[test]
 fn openapi_publishes_separate_user_input_forms_with_local_references() {
-    let document = super::super::handlers::openapi_doc();
+    let document = crate::doc::openapi_doc();
     let extension = &document["x-busbar-config-schemas"];
     assert_eq!(extension["context"], "user_configuration");
     assert_eq!(extension["version"], 1);

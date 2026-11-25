@@ -294,3 +294,32 @@ async fn a_row_queued_from_a_non_runtime_thread_is_written_within_one_flush_inte
         "the row queued off the runtime is written by the flusher's next tick, within {interval:?}"
     );
 }
+
+/// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4 C5): a row a unit keeps is sealed under
+/// scheme 4 with the id its root stamped, so the admin read joins a plane's refusal row
+/// (`egress.unrepresentable`) to the unit whose record carries the same id. Before, the row was
+/// sealed in the five-field form and read back with no request id (xdialect check 4).
+#[test]
+fn a_unit_row_is_sealed_with_its_units_request_id() {
+    let row = UnitAuditRow::new(
+        "egress.unrepresentable",
+        "unit:row-id",
+        "rejected",
+        "key:row-id",
+    )
+    .of_unit(Some("node-a.boot-1.42".to_string()));
+    let parsed = parse_suffix_entry(&row.original().suffix);
+    assert_eq!(parsed.scheme, crate::audit_ring::AUDIT_SCHEME_ROW4);
+    assert_eq!(parsed.row.action, "egress.unrepresentable");
+    assert_eq!(parsed.row.resource, "unit:row-id");
+    assert_eq!(parsed.row.outcome, "rejected");
+    assert_eq!(parsed.row.principal, "key:row-id");
+    assert_eq!(parsed.row.request_id.as_deref(), Some("node-a.boot-1.42"));
+
+    let unstamped = UnitAuditRow::new("budget_overshoot", "unit:row-id", "degraded", "key:k");
+    let parsed = parse_suffix_entry(&unstamped.original().suffix);
+    assert_eq!(
+        parsed.row.request_id, None,
+        "no node sealed the unit: no id"
+    );
+}

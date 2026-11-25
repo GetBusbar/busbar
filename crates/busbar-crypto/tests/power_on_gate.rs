@@ -118,7 +118,7 @@ fn missing(file: &str, source: &str) -> (Vec<String>, usize) {
             missing.push(format!("{file}: pub fn {path}"));
         }
         assert!(
-            !(gated && exempt),
+            !(*gated && exempt),
             "{file}: pub fn {path} is gated and also listed as needing no gate"
         );
     }

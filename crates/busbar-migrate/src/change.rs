@@ -2,12 +2,16 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The change list (MIGRATION FRAMEWORK M2.8): every change a step makes is one typed [`Change`],
-//! rendered to the report line the boot logs (never a value). Proof four rests on it: the patch
-//! writer refuses VERIFY when an edit's path is claimed by no change of its step
-//! ([`crate::patch::rewrite_claimed`]), so a key cannot disappear, move or change without a line.
+//! rendered to the report line the boot logs (never a value).
 
 use crate::migrate_1_6::escape_control;
-use crate::version::Grammar;
+
+/// What a config.yaml was written in: a config format, `config_version: N` (0 when unstamped, 1.5.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grammar {
+    /// A config format: `config_version: N`, 0 when unstamped.
+    Format(u64),
+}
 
 /// What a change did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,8 +22,7 @@ pub enum Action {
     Remove,
     /// The entry at `path` is kept as written; the note is what the operator must know or do.
     Report,
-    /// A typed pass's own line (its words are the note). It claims no path: a pass that edits
-    /// through [`crate::steps::Work::rewrite`] records a typed change for each edit.
+    /// A typed pass's own line (its words are the note). It claims no path.
     Pass,
 }
 

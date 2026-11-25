@@ -277,6 +277,9 @@ pub const PLANE_CHANNEL_UNATTRIBUTED_TOTAL: &str = "busbar_plane_channel_unattri
 /// Channel messages dropped because the receiving slot's queue was full.
 pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_total";
 
+/// Plane JUDGE lookups refused for being past a plane instance's lookup allowance (BUSBAR-7114; no labels).
+pub const PLANE_JUDGE_RATE_LIMITED_TOTAL: &str = "busbar_plane_judge_rate_limited_total";
+
 /// Messages refused before they were written because a line break inside would make them more than one framed
 /// message: a plane channel write, or a line of busbar's own standard output.
 pub const LINE_BREAK_REFUSED_TOTAL: &str = "busbar_line_break_refused_total";
@@ -313,7 +316,18 @@ pub const AUDIT_STAGE_FAILURES_TOTAL: &str = "busbar_audit_stage_failures_total"
 /// Rows the admin audit queue refused, by class (`operator`: a mutation refused before it acted;
 /// `unit`, `engine`, `background`: a row its owner now holds). Never a loss (PERF-1-AUDIT C.4).
 pub const AUDIT_QUEUE_REFUSALS_TOTAL: &str = "busbar_audit_queue_refusals_total";
+
+/// Audit rows served to a reader after arriving behind its cursor, by `view` (`fleet` | `chain`)
+/// (M6-audit-late-fork): an integrity event, never a skip.
+pub const AUDIT_LATE_ROWS_SERVED_TOTAL: &str = "busbar_audit_late_rows_served_total";
+
+/// Audit cursors refused, by `reason` (`bad_signature`: the tag did not verify under any key this node
+/// holds); a presented cursor that is merely malformed is not counted here.
+pub const AUDIT_CURSOR_REFUSED_TOTAL: &str = "busbar_audit_cursor_refused_total";
 pub const EXPORT_DROPPED_TOTAL: &str = "busbar_export_dropped_total";
+/// Export disk-lane faults by instance and fault (`open`, `append`, `retention`, `shift`, `rename`),
+/// counted on every occurrence (`export::disk_faults`).
+pub const EXPORT_DISK_FAULTS_TOTAL: &str = "busbar_export_disk_faults_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
 pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";

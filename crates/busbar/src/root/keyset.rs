@@ -232,7 +232,7 @@ pub(crate) struct BoundKey {
     /// Audit-key replacement requires a separate historical-key lifecycle; no active-key fallback.
     pub(crate) verification_keys: AuditKeySet,
     /// `derived_secret(CALLER_REF_MATERIAL)`, for governance's deployment caller ref.
-    pub(crate) caller_ref: [u8; 32],
+    pub(crate) caller_ref: SecureArray<32>,
     /// The live notary's grant.
     pub(crate) notary: NotaryGrant,
     /// The Bootstrap signer's grant.

@@ -340,6 +340,9 @@ pub struct Deployment {
     public_url_override: Option<String>,
     /// `auth.role_bindings` written as block YAML (two-space indented under `role_bindings:`).
     role_bindings: String,
+    /// `store:` as flow YAML: the in-memory Store unless [`Deployment::durable_store`] names the
+    /// application Store.
+    store: String,
 }
 
 impl Deployment {
@@ -371,6 +374,7 @@ impl Deployment {
             admin_auth: "[admin-tokens]".to_owned(),
             public_url_override: None,
             role_bindings: String::new(),
+            store: "{module: memory}".to_owned(),
         }
     }
 
@@ -464,6 +468,21 @@ impl Deployment {
     pub fn admin_auth(mut self, members: &str) -> Deployment {
         self.admin_auth = members.to_owned();
         self
+    }
+
+    /// The application Store (the sqlite row, `BUSBAR_TEST_SQLITE_CDYLIB`) in place of the
+    /// in-memory one, its file in this deployment's directory: the keys minted and the unit
+    /// records sealed by one process are served again after [`Node::reboot`]. The in-memory Store
+    /// is Ephemeral (its journal and keys end with the process), so a test that reads across a
+    /// restart names this. An unset image fails here naming its variable: never a skip.
+    pub fn durable_store(mut self) -> Deployment {
+        let library = common::plugins::application_store_library();
+        let module = common::plugins::native_image(&library).name;
+        self.store = format!(
+            "{{ module: \"{module}\", settings: {{ db_path: \"{}\" }} }}",
+            self.dir.join("application.sqlite").display()
+        );
+        self.staged_image("store", common::plugins::STORE_IMAGE.variable)
     }
 
     /// Top-level YAML appended as written (`{data_port}` and `{admin_port}` are filled in).
@@ -715,7 +734,7 @@ admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
-store: {{module: memory}}
+store: {store}
 public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
@@ -735,6 +754,7 @@ limits:
                     .map_or_else(String::new, |secs| format!(
                         "  upstream_request_timeout_secs: {secs}\n"
                     )),
+                store = self.store,
                 public_url = self.public_url(),
                 identities = self.identities,
                 signing = signing.display(),
@@ -1171,6 +1191,11 @@ pub struct GrpcAnswer {
     pub content_type: Option<String>,
     /// `grpc-status` from the head (a trailers-only answer) or the closing trailers.
     pub grpc_status: Option<String>,
+    /// `grpc-message` as sent (percent-encoded), from the same place as `grpc_status`.
+    pub grpc_message: Option<String>,
+    /// `grpc-status-details-bin` as sent (the base64 of a `google.rpc.Status`), from the same
+    /// place as `grpc_status`.
+    pub grpc_details: Option<String>,
     /// The answer's DATA bytes, length-prefixed messages as sent.
     pub body: Vec<u8>,
     /// Whether the answer closed in trailers (or was trailers-only).
@@ -1230,6 +1255,8 @@ pub async fn grpc_call(
         http_status: response.status().as_u16(),
         content_type: header(response.headers(), "content-type"),
         grpc_status: header(response.headers(), "grpc-status"),
+        grpc_message: header(response.headers(), "grpc-message"),
+        grpc_details: header(response.headers(), "grpc-status-details-bin"),
         body: Vec::new(),
         trailers: false,
     };
@@ -1253,6 +1280,8 @@ pub async fn grpc_call(
         answer.trailers = true;
         if let Some(status) = header(&trailers, "grpc-status") {
             answer.grpc_status = Some(status);
+            answer.grpc_message = header(&trailers, "grpc-message");
+            answer.grpc_details = header(&trailers, "grpc-status-details-bin");
         }
     }
     Ok(answer)

@@ -105,7 +105,7 @@ struct State<N: Needs> {
 /// that holds it (a store scan or a large read answers past 4 KiB every time; without this every such answer
 /// grew its block from 4 KiB, a zeroed allocation, a copy and a wipe, and the grown block was freed). Written only when
 /// the class changes (`note_size`), so a steady size is a read per call. Relaxed: a size from a concurrent call is
-/// as good a guess as this one's, and a wrong guess costs one grow (from the pool).
+/// as good a guess as this one's, and a wrong guess costs one grow (from the buffer store).
 #[derive(Default)]
 struct Sizes {
     request: AtomicUsize,
@@ -268,6 +268,15 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
             authority(info, &clock, false)?;
             Ok(clock)
         }))
+    }
+
+    /// M16: the instance's `max_out`, the buffer every request is encoded into; a candidate that does not fit is
+    /// refused `Overloaded` before it is sent (`exec`).
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.state
+            .proxy
+            .as_ref()
+            .map(|proxy| proxy.instance().max_out)
     }
 }
 

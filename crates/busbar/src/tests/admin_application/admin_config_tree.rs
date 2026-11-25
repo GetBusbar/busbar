@@ -170,7 +170,11 @@ async fn serve(name: &str) -> Served {
     let anchor = prepared.core();
     let deploy = prepared.deploy();
     crate::root::records_capture::configure(&deploy.records);
-    let identity = busbar_kernel::persistence::boot_identity::BootIdentity::new(anchor).unwrap();
+    let identity = busbar_kernel::persistence::boot_identity::BootIdentity::new(anchor)
+        .unwrap()
+        .sealing_keyset_under(Some(std::sync::Arc::new(
+            busbar_kernel::governance::at_rest::AtRestKeys::from_signing_secret(SIGNING_KEY),
+        )));
     let deployment = identity.keep_deployment_id().await.unwrap();
     let seed = identity.stored_keyset().await.unwrap().unwrap();
     let signer = busbar_kernel_audit::AuditSigningKey::from_hex_seed(&seed).unwrap();
@@ -178,7 +182,7 @@ async fn serve(name: &str) -> Served {
         deployment.as_bytes(),
         crate::root::records_capture::USER_KEY_INFO,
     );
-    let mac = busbar_contract::crypto::hmac_sha256(&record_user_key, b"canary-user").unwrap();
+    let mac = busbar_contract::crypto::hmac_sha256(&record_user_key[..], b"canary-user").unwrap();
     assert_eq!(
         crate::root::records_capture::user("canary-user").unwrap(),
         format!("u_{}", hex::encode(&mac[..16])),
@@ -196,7 +200,7 @@ async fn serve(name: &str) -> Served {
         document,
         signing_key,
         operator,
-        record_user_key,
+        record_user_key: *record_user_key,
     }
 }
 

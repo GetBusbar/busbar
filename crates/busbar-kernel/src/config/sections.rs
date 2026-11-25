@@ -258,9 +258,9 @@ pub struct AdvancedCfg {
     /// admitted under. A configuration without the key behaves as `false`.
     #[serde(default)]
     pub wait_for_commit: bool,
-    /// The data-plane worker count (`advanced.worker_threads`), a whole number from 1 to
-    /// [`MAX_WORKER_THREADS`]: `0`, a larger number, a negative number and a non-number are
-    /// refused when the configuration is read, naming the key and the range. Read once at boot
+    /// The data-plane worker count (`advanced.worker_threads`), a whole number of 1 or more: `0`, a
+    /// negative number and a non-number are refused when the configuration is read, naming the key.
+    /// A count above [`MAX_WORKER_THREADS`] loads and runs as that cap, said once at boot. Read once at boot
     /// ([`data_workers_for`]), after `BUSBAR_WORKER_THREADS` and before `TOKIO_WORKER_THREADS`, as
     /// 1.5.5 ordered them; none set, one worker per CPU core this process may use
     /// ([`data_workers`]). Not in the settings patch; a document edit or a reload that changes it
@@ -465,19 +465,20 @@ impl Default for AdvancedCfg {
     }
 }
 
-/// The most worker threads the engine will start: the most the Tokio multi-thread scheduler can
-/// run. It keeps its count of searching workers in the low 16 bits of one atomic word
-/// (`UNPARK_SHIFT = 16` in `runtime/scheduler/multi_thread/idle.rs`), so 65,535 is its limit.
-/// The engine's own earlier ceiling of 128 protected an audit write-through reserve that no longer
-/// exists, so nothing the engine owns bounds the count any lower.
-pub const MAX_WORKER_THREADS: usize = u16::MAX as usize;
+/// The most data workers one engine runs, for every source (the key, `BUSBAR_WORKER_THREADS`,
+/// `TOKIO_WORKER_THREADS`, the per-core default). 1.5.5 and the August thread-per-core tree both
+/// held 128. On Unix each worker is its own OS thread, runtime and `SO_REUSEPORT` listening
+/// socket per data listener, and the admission stripes are sized by it, so the count is bounded
+/// by what one process can start, not by the Tokio multi-thread scheduler (which the data plane
+/// does not use). A larger stated count is run as this and said once ([`worker_count_held`]); it
+/// is never refused.
+pub const MAX_WORKER_THREADS: usize = 128;
 
 /// The default data-plane worker count: one worker per CPU core this process may use.
 /// `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux, the
 /// cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
-/// Where the operating system cannot say, one worker. Never more than the runtime can run
-/// ([`MAX_WORKER_THREADS`]). A launch variable or `advanced.worker_threads` overrides it
-/// ([`data_workers_for`]).
+/// Where the operating system cannot say, one worker. Never more than [`MAX_WORKER_THREADS`]. A
+/// launch variable or `advanced.worker_threads` overrides it ([`data_workers_for`]).
 #[must_use]
 pub fn data_workers() -> usize {
     std::thread::available_parallelism()
@@ -485,36 +486,70 @@ pub fn data_workers() -> usize {
         .min(MAX_WORKER_THREADS)
 }
 
+/// Which source stated the data-plane worker count, in the order they are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerSource {
+    /// `BUSBAR_WORKER_THREADS`.
+    Launch,
+    /// `advanced.worker_threads`.
+    Key,
+    /// `TOKIO_WORKER_THREADS`.
+    Fallback,
+}
+
+/// The first source that states a count, in 1.5.5's order, with what it stated.
+fn stated_count(
+    launch: Option<std::num::NonZeroUsize>,
+    configured: Option<std::num::NonZeroUsize>,
+    fallback: Option<std::num::NonZeroUsize>,
+) -> Option<(WorkerSource, usize)> {
+    launch
+        .map(|n| (WorkerSource::Launch, n))
+        .or(configured.map(|n| (WorkerSource::Key, n)))
+        .or(fallback.map(|n| (WorkerSource::Fallback, n)))
+        .map(|(source, n)| (source, n.get()))
+}
+
 /// The data-plane worker count the engine starts, decided once at boot in the order 1.5.5 used
 /// (docs/configuration.md `advanced.worker_threads`): the first that is set decides.
 ///
 /// 1. `launch`: `BUSBAR_WORKER_THREADS`, when it is a positive integer;
-/// 2. `configured`: `advanced.worker_threads` (held to 1..=[`MAX_WORKER_THREADS`] when read);
+/// 2. `configured`: `advanced.worker_threads`;
 /// 3. `fallback`: `TOKIO_WORKER_THREADS`, when it is a positive integer;
 /// 4. one per CPU core this process may use ([`data_workers`]).
 ///
 /// The launch variables are read by `root::retired_env` (the one place that names them), which
-/// passes `None` for one unset or not a positive integer. A stated count is run as stated, also
-/// above the core count (the extra workers are not pinned to a core), never above
-/// [`MAX_WORKER_THREADS`].
+/// passes `None` for one unset or not a positive integer. The count run is
+/// `min(stated, MAX_WORKER_THREADS)`, also above the core count (the extra workers are not
+/// pinned to a core).
 #[must_use]
 pub fn data_workers_for(
     launch: Option<std::num::NonZeroUsize>,
     configured: Option<std::num::NonZeroUsize>,
     fallback: Option<std::num::NonZeroUsize>,
 ) -> usize {
-    launch
-        .or(configured)
-        .or(fallback)
-        .map_or_else(data_workers, |n| n.get().min(MAX_WORKER_THREADS))
+    stated_count(launch, configured, fallback)
+        .map_or_else(data_workers, |(_, n)| n.min(MAX_WORKER_THREADS))
 }
 
-/// What a refused `advanced.worker_threads` is said to need: the key and its range, by name.
-const WORKER_THREADS_EXPECTED: &str =
-    "advanced.worker_threads as a whole number from 1 to 65535 (data-plane workers)";
+/// The source and the count it stated when [`data_workers_for`] runs fewer than that (the stated
+/// count is above [`MAX_WORKER_THREADS`]), else `None`: what boot says once.
+#[must_use]
+pub fn worker_count_held(
+    launch: Option<std::num::NonZeroUsize>,
+    configured: Option<std::num::NonZeroUsize>,
+    fallback: Option<std::num::NonZeroUsize>,
+) -> Option<(WorkerSource, usize)> {
+    stated_count(launch, configured, fallback).filter(|&(_, n)| n > MAX_WORKER_THREADS)
+}
 
-/// `advanced.worker_threads`: a whole number from 1 to [`MAX_WORKER_THREADS`], else refused naming
-/// the key and the range. `null` is absent.
+/// What a refused `advanced.worker_threads` is said to need: the key, by name.
+const WORKER_THREADS_EXPECTED: &str =
+    "advanced.worker_threads as a whole number of 1 or more (data-plane workers; at most 128 run)";
+
+/// `advanced.worker_threads`: a whole number of 1 or more, else refused naming the key. A count
+/// above [`MAX_WORKER_THREADS`] loads and runs as the cap ([`data_workers_for`]). `null` is
+/// absent.
 fn deserialize_worker_threads<'de, D>(d: D) -> Result<Option<std::num::NonZeroUsize>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -547,7 +582,6 @@ impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
     fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
         usize::try_from(v)
             .ok()
-            .filter(|&n| n <= MAX_WORKER_THREADS)
             .and_then(std::num::NonZeroUsize::new)
             .map(Some)
             .ok_or_else(|| {

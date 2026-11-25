@@ -111,8 +111,8 @@ static INTERNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec
 
 /// Whether `name` is a unit name as the unit grammar writes it: a unit is a class or a sum, and a
 /// sum's grammar is within a class's, `[a-z0-9_.:]{1,64}`. The ONE statement of that grammar:
-/// [`intern_unit_name`] and the fleet cap ledger's cap-list check (`persistence::fleet_caps`)
-/// both call it.
+/// [`intern_unit_name`], the fleet cap ledger's cap-list check (`persistence::fleet_caps`) and the
+/// plane list's fold over every plane's billable classes (`off_path::plane_registry`) call it.
 #[must_use]
 pub fn is_unit_name(name: &str) -> bool {
     (1..=64).contains(&name.len())

@@ -3,8 +3,8 @@
 
 //! The admission gate ([`super::AppHandle`]): for an admission, a publication sequence, not a
 //! lock. An admission reads the sequence before and after its decision and the gate writes nothing
-//! shared for it (the decision itself may: the role-binding key table takes its read lock per
-//! call, `state::bound_keys`, counted by the gate test of a role-binding key);
+//! shared for it (nor does a hit in the role-binding key table the decision reads,
+//! `state::bound_keys`: 0 locks, counted by the gate test of a role-binding key);
 //! a publication moves it to odd for its section and to the next even value when the section ends.
 //!
 //! So the gate takes no lock another core holds (no reader count): an admission reads the sequence,
@@ -25,11 +25,10 @@
 //! refusal here: a panic inside a section still ends it, and what the decision reads
 //! (`AppHandle::torn` against the serving App) is what refuses a half-published generation.
 //!
-//! Ordering (the sequence lock of Boehm, "Can seqlocks get along with programming language memory
-//! models?", 2012): the section's first write to the sequence comes before a release fence, then
-//! its effects; the decision's reads come before an acquire fence, then its second read of the
-//! sequence. An effect the decision read is therefore seen together with the odd value that
-//! preceded it, and refused as an overlap.
+//! Ordering (the sequence lock with fences, Boehm, MSPC 2012): the section's first write to the
+//! sequence comes before a release fence, then its effects; the reads of the decision come before an
+//! acquire fence, then its second read of the sequence. An effect the decision read is therefore seen
+//! together with the odd value that preceded it, and refused as an overlap.
 
 use std::sync::PoisonError;
 
@@ -66,7 +65,7 @@ pub const PUBLICATION_SECTION: &str =
 const RESERVATION_SECTION: &str = "a selected-rate exclusive section (AdmissionGate::exclusive)";
 
 /// Spins on an open publication section before an arriving admission waits on `turn` (one under
-/// the loom model, which explores each spin).
+/// loom, which explores each spin).
 #[cfg(not(all(test, feature = "loom")))]
 const SPINS_BEFORE_WAIT: u32 = 64;
 #[cfg(all(test, feature = "loom"))]

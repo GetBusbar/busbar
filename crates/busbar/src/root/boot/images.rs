@@ -690,7 +690,7 @@ pub(crate) fn fixture(
     plugins: &busbar_kernel::config::PluginsCfg,
 ) -> Result<FileImages, String> {
     let metadata = super::scanned_registry(plugins)?;
-    let policy = super::trust_policy(plugins, env!("CARGO_PKG_VERSION"))?;
+    let policy = super::trust_policy(plugins, busbar_contract::release::RELEASE)?;
     let mut admitted = Vec::new();
     for row in crate::LINKED.images {
         admitted.push((

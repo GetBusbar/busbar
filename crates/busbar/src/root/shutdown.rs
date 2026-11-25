@@ -799,6 +799,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     if !matches!(records, Outcome::Done(true)) {
         failures.push("plane record writes remain queued".into());
     }
+    // The plane node never drops its drivers, so the counts each plane instance's stated-audit limiter still
+    // holds are written now, after the settle cut and ahead of the audit queue's drain (designer 2B point 4).
+    busbar_kernel::plane_driver::stated_audit::write_open_counts();
     if let Some(error) = audit_failure(
         drain
             .bounded(
@@ -1474,6 +1477,9 @@ async fn drain_audit_queue() -> Result<(), String> {
     // Every count the 5047/5051 limiter still holds is written before the last drain, so a restart
     // loses none.
     busbar_core_connector::egress_audit::flush_held(true);
+    // Every audit count the node's audit gate still owes (login and token-exchange refusals) is
+    // queued before the last drain: the login guard's last pass in the refresher.
+    busbar_kernel::refresh::last_pass();
     if !busbar_kernel::audit::auditlog::has_unsettled_audit() {
         return Ok(());
     }
