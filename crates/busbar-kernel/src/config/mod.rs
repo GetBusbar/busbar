@@ -2514,6 +2514,18 @@ fn resolve_advised(
             .flat_map(|binding| binding.allow_caller_credential.iter())
             .map(String::as_str)
             .collect();
+        // P12 (designer 2A-sec 15:48): a resolve with no admitted plane read (an apply holding no prepared read)
+        // has no catalogs, so no member set is judged a Caller-source set: a grant of one is unjudged, and
+        // unjudged is refused, never skipped.
+        if !grants.is_empty() && planes.is_empty() && deploy.grammar.prepared().is_none() {
+            errors.push(String::from(
+                crate::diagnostics::CONFIG_CALLER_GRANT_UNKNOWN.coded(
+                    "`allow_caller_credential` is stated, but this configuration was resolved with no admitted \
+                     plane image, so no member set could be judged a passthrough set: an unjudged grant is \
+                     refused",
+                ),
+            ));
+        }
         errors.extend(crate::auth_bindings::caller_source::assemble(
             &mut catalogs,
             planes,
@@ -2597,10 +2609,15 @@ fn resolve_advised(
     }
 }
 
-/// BYOK-MODEL rule 2: the head fields the data chain of this configuration consumes, every position
-/// of `auth.chain` and of a route's explicit chain alike: an auth image's header D_CARRIER items (read
-/// off the admission, `read`), the `keys` member's configured carriers, and nothing for `anonymous`. A
-/// position core holds no carriers for is unjudged (fail closed: a Caller source is then refused).
+/// BYOK-MODEL rule 2 with B4 and B5 (designer 2A-sec 15:48): the head fields the gate of this configuration's
+/// seats consumes, by the ONE derivation the gate itself uses ([`crate::auth::native_data::gate_consumed`]:
+/// `authorization` whatever the chain declares, the proof field) over what this configuration states: every
+/// position of `auth.chain` and of a route's explicit chain alike, an auth image's D_CARRIER items read off the
+/// admission (`read`; a cookie carrier consumes the field `cookie`,
+/// [`crate::auth_bindings::caller_source::consumed_fields`]), the `keys` member's configured carriers, nothing
+/// for `anonymous`; and the admin chain's operator carriers (`auth.admin_auth`, the carriers its positions'
+/// images declare), which the gate also consumes. A data-chain position core holds no carriers for is unjudged
+/// (fail closed: a Caller source is then refused).
 fn caller_chain_carriers(
     auth: Option<&AuthCfg>,
     explicit: &min3::RouteAuthInstances,
@@ -2608,44 +2625,50 @@ fn caller_chain_carriers(
     read: Option<&grammar::PreparedConfigRead>,
 ) -> crate::auth_bindings::caller_source::ChainCarriers {
     use crate::auth::native_chain::BuiltIn;
+    use crate::auth_bindings::caller_source::consumed_fields;
     let mut out = crate::auth_bindings::caller_source::ChainCarriers::default();
-    let Some(auth) = auth else {
-        return out;
-    };
-    let mut positions: Vec<(&str, &str)> = auth
-        .chain
-        .iter()
-        .map(|entry| (entry.name.as_str(), entry.module.as_str()))
-        .collect();
-    for name in explicit.values().flatten() {
-        let module = providers
-            .get(&**name)
-            .map_or(&**name, |provider| provider.module.as_str());
-        if !positions.iter().any(|(known, _)| *known == &**name) {
-            positions.push((&**name, module));
-        }
-    }
-    let consume = |field: &str, out: &mut crate::auth_bindings::caller_source::ChainCarriers| {
-        if !out.consumed.iter().any(|f| f.eq_ignore_ascii_case(field)) {
-            out.consumed.push(field.into());
-        }
-    };
-    for (name, module) in positions {
-        if module == KEYS_MODULE {
-            match auth.key_carriers() {
-                Ok(carriers) => carriers.names().for_each(|f| consume(f, &mut out)),
-                Err(_) => out.unjudged.push(name.into()),
-            }
-        } else if !BuiltIn::is(module) {
-            match read.and_then(|read| read.auth_carriers_of(module)) {
-                Some(carriers) => carriers
-                    .iter()
-                    .filter(|c| c.place == busbar_ports::auth::CarrierPlace::Header)
-                    .for_each(|c| consume(&c.field, &mut out)),
-                None => out.unjudged.push(name.into()),
+    let mut fields: Vec<Box<str>> = Vec::new();
+    if let Some(auth) = auth {
+        let mut positions: Vec<(&str, &str)> = auth
+            .chain
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.module.as_str()))
+            .collect();
+        for name in explicit.values().flatten() {
+            let module = providers
+                .get(&**name)
+                .map_or(&**name, |provider| provider.module.as_str());
+            if !positions.iter().any(|(known, _)| *known == &**name) {
+                positions.push((&**name, module));
             }
         }
+        for (name, module) in positions {
+            if module == KEYS_MODULE {
+                match auth.key_carriers() {
+                    Ok(carriers) => fields.extend(carriers.names().map(Box::<str>::from)),
+                    Err(_) => out.unjudged.push(name.into()),
+                }
+            } else if !BuiltIn::is(module) {
+                match read.and_then(|read| read.auth_carriers_of(module)) {
+                    Some(carriers) => {
+                        fields.extend(consumed_fields(&carriers).into_iter().map(Box::<str>::from))
+                    }
+                    None => out.unjudged.push(name.into()),
+                }
+            }
+        }
+        for entry in &auth.admin_auth {
+            let module = entry.module.as_str();
+            if module == KEYS_MODULE || BuiltIn::is(module) {
+                continue;
+            }
+            if let Some(carriers) = read.and_then(|read| read.auth_carriers_of(module)) {
+                fields.extend(consumed_fields(&carriers).into_iter().map(Box::<str>::from));
+            }
+        }
     }
+    out.consumed =
+        crate::auth::native_data::gate_consumed(fields.iter().map(|field| &**field)).to_vec();
     out
 }
 

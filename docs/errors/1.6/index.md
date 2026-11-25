@@ -139,6 +139,9 @@ The thousands digit is the area.
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
 | [BUSBAR-3173](/docs/1.6/errors/BUSBAR-3173/) | A gate hook fails open under the default 1 ms deadline | 1.6.0 |
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
+| [BUSBAR-3184](/docs/1.6/errors/BUSBAR-3184/) | A member set's fallback crosses the credential source | 1.6.0 |
+| [BUSBAR-3185](/docs/1.6/errors/BUSBAR-3185/) | Two outbound auth instances would carry one name | 1.6.0 |
+| [BUSBAR-3186](/docs/1.6/errors/BUSBAR-3186/) | A plane image declares a credential word core reserves | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |

@@ -19,10 +19,11 @@ use busbar_contract::config::UpstreamCreds;
 use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
 
 use crate::diagnostics::{
-    CONFIG_CALLER_CARRIER_CONSUMED, CONFIG_CALLER_CARRIER_UNDECLARED, CONFIG_CALLER_GRANT_UNKNOWN,
-    CONFIG_CALLER_SET_MIXED,
+    CONFIG_AUTH_INSTANCE_NAME_SHARED, CONFIG_CALLER_CARRIER_CONSUMED,
+    CONFIG_CALLER_CARRIER_UNDECLARED, CONFIG_CALLER_FALLBACK_CROSSES_SOURCE,
+    CONFIG_CALLER_GRANT_UNKNOWN, CONFIG_CALLER_SET_MIXED, PLANE_DECLARES_RESERVED_CREDENTIAL_WORD,
 };
-use crate::plane_driver::provider_catalog::{ProviderCatalogs, ProviderPlane};
+use crate::plane_driver::provider_catalog::{CatalogPlan, ProviderCatalogs, ProviderPlane};
 
 /// The scope kind a role binding's `allow_caller_credential` grants a Caller-source member set under
 /// (rule 3): its own kind, so no `allowed_<root term>` list reaches a Caller-source set by itself.
@@ -143,32 +144,83 @@ pub fn presented<'h>(carrier: &CallerCarrier, head: &'h http::HeaderMap) -> Opti
     crate::auth::carried_named([carrier.field()], head).filter(|value| !value.is_empty())
 }
 
-/// The head fields a data-chain position's declared carriers consume. (Red stub: header places only.)
+/// The head field a cookie travels in: a chain position reading a cookie consumes it whole (B4).
+const COOKIE_FIELD: &str = "cookie";
+
+/// B4 (designer 2A-sec 15:48): the head fields a data-chain position's declared carriers consume, in order: a
+/// header carrier its field; a cookie carrier the head field `cookie` (the gate's cookie rides that field beside
+/// every other cookie of the head, so lending the field lends the gate's cookie); a query carrier none (it is no
+/// head field). What the gate as a whole consumes is [`crate::auth::native_data::gate_consumed`] over these.
 #[must_use]
 pub fn consumed_fields(carriers: &[DeclaredCarrier]) -> Vec<&str> {
     carriers
         .iter()
-        .filter(|c| c.place == CarrierPlace::Header)
-        .map(|c| &*c.field)
+        .filter_map(|c| match c.place {
+            CarrierPlace::Header => Some(&*c.field),
+            CarrierPlace::Cookie => Some(COOKIE_FIELD),
+            CarrierPlace::Query => None,
+        })
         .collect()
 }
 
-/// A plane describe's caller carriers judged at load. (Red stub: nothing refused.)
+/// The fields of core's one withheld list (`plane_driver::port::CLIENT_CREDENTIAL_FIELDS`) that carry a
+/// credential to Busbar itself or to a proxy, never a provider's key: a session cookie, proxy credentials, the
+/// 1.5 admin carrier. With the proof-of-possession field the issuer owner carries ([`withheld_from_callers`]).
+const NEVER_A_CALLER_CARRIER: [&str; 3] = ["proxy-authorization", COOKIE_FIELD, "x-admin-token"];
+
+/// B4: whether `field` is one no plane may declare as a caller carrier: a field core withholds from every plane
+/// (`plane_driver::port::is_withheld_by_core`) for Busbar's or a proxy's own credential
+/// (`NEVER_A_CALLER_CARRIER`), or the field the issuer owner carries a proof of possession in, when the build
+/// links one. Provider key fields (`authorization`, `x-api-key`, ...) stay declarable.
+#[must_use]
+pub fn withheld_from_callers(field: &str) -> bool {
+    crate::plane_driver::port::is_withheld_by_core(field)
+        && (NEVER_A_CALLER_CARRIER
+            .iter()
+            .any(|never| never.eq_ignore_ascii_case(field))
+            || crate::issuer::seam::proof_field()
+                .is_some_and(|proof| proof.eq_ignore_ascii_case(field)))
+}
+
+/// B4, at load: the refusal of plane `instance`'s describe when one of its caller carriers
+/// (D_PROTOCOL_CALLER_CARRIER) names a field core withholds from callers ([`withheld_from_callers`]): a fault of
+/// the image, read where the root reads every plane's describe (`min3_provider_plan::descriptors`, every door),
+/// never a choice left to assembly. Field and protocol words only.
 #[must_use]
 pub fn describe_refusal(
-    _instance: &str,
-    _carriers: &[busbar_ports::plane::ProtocolCallerCarrier],
+    instance: &str,
+    carriers: &[busbar_ports::plane::ProtocolCallerCarrier],
 ) -> Option<String> {
-    None
+    let reserved = carriers
+        .iter()
+        .find(|one| withheld_from_callers(&one.carrier.field))?;
+    Some(String::from(PLANE_DECLARES_RESERVED_CREDENTIAL_WORD.coded(format_args!(
+        "plane `{instance}` declares `{}` as a field a caller may present its own upstream key on for protocol \
+         `{}`, but core withholds that field from every plane: it carries a credential to Busbar or to a proxy, \
+         never a provider's key",
+        reserved.carrier.field, reserved.protocol
+    ))))
 }
 
-/// A plane image's declared scope kinds judged at load. (Red stub: nothing refused.)
+/// B6 (designer 2A-sec 15:48), at load: the refusal of a plane image that declares [`CALLER_CREDENTIAL_KIND`]
+/// among its scope kinds (a route's walk kind or a checked kind). The kind is core's, granted by
+/// `allow_caller_credential` only: a plane holding it would make its own `allowed_<root term>: ["*"]` reach every
+/// Caller-source set, authorization widened by plugin-written state.
 #[must_use]
-pub fn reserved_kind_refusal(_image: &str, _kinds: &[&str]) -> Option<String> {
-    None
+pub fn reserved_kind_refusal(image: &str, kinds: &[&str]) -> Option<String> {
+    kinds.contains(&CALLER_CREDENTIAL_KIND).then(|| {
+        String::from(PLANE_DECLARES_RESERVED_CREDENTIAL_WORD.coded(format_args!(
+            "plane image `{image}` declares the scope kind `{CALLER_CREDENTIAL_KIND}`, which core keeps for \
+             `allow_caller_credential`: a plane's own grant never reaches a passthrough member set"
+        )))
+    })
 }
 
-/// The provider bindings with the Caller-source members' own. (Red stub: no name judgement.)
+/// B2 (designer 2A-sec 15:40): the provider bindings of a load ([`super::bind_providers`]) with its Caller-source
+/// members' own keyless instances ([`bind_caller`]), refusing any two instances, authored or implicit, that carry
+/// one name: which instance a member is bound to never depends on which of two same-named instances was opened
+/// last (a provider named `openai-openai-caller` yields `openai-openai-caller-outbound`, the keyless instance of
+/// provider `openai`'s Caller members). With no Caller member this is `bind_providers` (rule 9).
 ///
 /// # Errors
 /// Every refusal text.
@@ -180,7 +232,43 @@ pub fn bind_with_callers(
     let callers = bind_caller(plan, caller)?;
     bindings.implicit.extend(callers.implicit);
     bindings.by_caller = callers.by_attempt;
-    Ok(bindings)
+    let mut named: BTreeSet<&str> = plan.operator.iter().map(|op| op.name).collect();
+    let mut refused: Vec<String> = Vec::new();
+    for implicit in &bindings.implicit {
+        if !named.insert(&implicit.name) {
+            let text = String::from(CONFIG_AUTH_INSTANCE_NAME_SHARED.coded(format_args!(
+                "`auth.{}` would name two outbound auth instances (core names a provider's instances after the \
+                 provider and its protocol): which instance a member is bound to never depends on a name race. \
+                 Rename the provider whose name runs into another provider's name and protocol",
+                implicit.name
+            )));
+            if !refused.contains(&text) {
+                refused.push(text);
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(bindings)
+    } else {
+        Err(refused)
+    }
+}
+
+/// P6 (designer 2A-sec 15:40): THE mapping of a member's configured `upstream_credentials` to its ONE source,
+/// every member alike (a provider catalog member, a plane registration): `own` is [`UpstreamCredentialSource::Operator`],
+/// `connection` is [`UpstreamCredentialSource::Connection`], `passthrough` is [`UpstreamCredentialSource::Caller`]
+/// on the carrier assembly fixed. `None`: `passthrough` with no carrier fixed, which assembly refused (a
+/// registration is never given one), so no such member is ever served.
+#[must_use]
+pub fn source_of(
+    mode: UpstreamCreds,
+    carrier: Option<&CallerCarrier>,
+) -> Option<UpstreamCredentialSource> {
+    match mode {
+        UpstreamCreds::Own => Some(UpstreamCredentialSource::Operator),
+        UpstreamCreds::Connection => Some(UpstreamCredentialSource::Connection),
+        UpstreamCreds::Passthrough => carrier.cloned().map(UpstreamCredentialSource::Caller),
+    }
 }
 
 /// The lines of the admitted head a Caller-source member may read (rule 5): every line of each carrier
@@ -386,6 +474,7 @@ pub fn assemble(
                 ),
             }
         }
+        fallback_refusals(plan, &mut refused);
     }
     for grant in grants {
         if *grant != crate::plane_grants::grant::ALL_ITEMS && !caller_sets.contains(*grant) {
@@ -400,6 +489,80 @@ pub fn assemble(
         }
     }
     refused
+}
+
+/// A member set's credential source as B1 compares it: for a set holding a Caller-source member, the provider and
+/// the carrier (fixed by [`assemble`]; `None` when it refused one) of its first one; `None` for a set with none.
+type SetSource<'p> = Option<(&'p str, Option<&'p CallerCarrier>)>;
+
+fn set_source<'p>(plan: &'p CatalogPlan, walk: &str) -> SetSource<'p> {
+    plan.targets
+        .iter()
+        .find(|(key, target)| key.0 == walk && target.credential_mode == UpstreamCreds::Passthrough)
+        .map(|(_, target)| (target.provider.as_str(), target.caller_carrier.as_ref()))
+}
+
+/// The operator's name of walk `walk` (its configured member set or member name).
+fn set_name<'p>(plan: &'p CatalogPlan, walk: &'p str) -> &'p str {
+    plan.member_sets.get(walk).map_or(walk, |set| {
+        crate::plane_driver::request_admission::catalog_name(&set.kind)
+    })
+}
+
+/// B1 (designer 2A-sec 15:40): rule 4 holds across `on_exhausted`. Rule 4 judges one member set at a time; a
+/// fallback spills the walk into another set, so every set's fallback is followed transitively (each set once:
+/// a cycle or a missing set is the member-set grammar's refusal, BUSBAR-3109/3107) and each set reached must have
+/// the source the walk started with: a Caller-source set falls back only to Caller-source sets of the SAME provider
+/// read on the SAME carrier (a caller's key is never sent to another provider, a caller without a key or whose
+/// members fail is never served on the operator's key), and a set of any other source never falls back into a
+/// Caller-source set. The first crossing of each set's chain is refused (BUSBAR-3184), naming both sets. Part of
+/// [`assemble`], so judged at boot, `--validate` and every admin apply alike.
+fn fallback_refusals(plan: &CatalogPlan, refused: &mut Vec<String>) {
+    for (walk, set) in &plan.member_sets {
+        let from = set_source(plan, walk);
+        let mut visited: BTreeSet<&str> = BTreeSet::from([walk.as_str()]);
+        let mut at = set;
+        while let Some(crate::config::OnExhaustedCfg::FallbackMemberSet(next)) =
+            &at.config.on_exhausted
+        {
+            let Some(next_walk) = plan.select(next) else {
+                break;
+            };
+            let Some(next_set) = plan.member_sets.get(next_walk) else {
+                break;
+            };
+            if !visited.insert(next_walk) {
+                break;
+            }
+            let to = set_source(plan, next_walk);
+            if from != to && (from.is_some() || to.is_some()) {
+                let why = match (from, to) {
+                    (Some(_), None) => "which is not `upstream_credentials: passthrough`: a caller is never \
+                                        served on another credential than its own"
+                        .to_owned(),
+                    (Some((provider, _)), Some((other, _))) if provider != other => format!(
+                        "a passthrough set of provider `{other}`: a caller's key for `{provider}` is never sent \
+                         to another provider"
+                    ),
+                    (Some(_), Some(_)) => "a passthrough set that reads the caller's key from another carrier"
+                        .to_owned(),
+                    (None, _) => "a passthrough set: a walk on another credential source never spills into a \
+                                  set that sends the caller's key"
+                        .to_owned(),
+                };
+                refused.push(String::from(CONFIG_CALLER_FALLBACK_CROSSES_SOURCE.coded(format_args!(
+                    "member set `{instance}.{from_name}` falls back (`on_exhausted`) to member set \
+                     `{instance}.{to_name}`, {why}. Fall back from a passthrough set only to a passthrough set of \
+                     its provider, or not at all",
+                    instance = plan.instance,
+                    from_name = set_name(plan, walk),
+                    to_name = set_name(plan, next_walk),
+                ))));
+                break;
+            }
+            at = next_set;
+        }
+    }
 }
 
 /// The carrier assembly fixed for each Caller-source member, one line each (`--validate` prints them,
