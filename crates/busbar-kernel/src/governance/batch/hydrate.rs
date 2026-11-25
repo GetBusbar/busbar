@@ -5,10 +5,10 @@
 //! the boot hydrate that seeds the in-memory budget cells from it, and the per-tick cold read that
 //! merges other nodes' spend into those cells.
 //!
-//! DARK until the switch (SW): nothing in production calls this module. Today's readers
-//! (`stored_cell_async`, `get_usage_pair`, `list_metering`, `hydrate_budgets_async`) are unchanged;
-//! the SW points each of them at [`bucket_totals`] / [`metering_totals`] and calls
-//! [`GovState::hydrate_node_budgets`] in place of `hydrate_budgets_async`.
+//! LIVE since the switch: the governance readers (`stored_cell_async`, `metering_for_async`) read
+//! through [`bucket_totals`] / [`metering_totals`], root boot hydrates with
+//! [`GovState::hydrate_node_budgets`], and root's cold-read loop (`root/durability`
+//! `run_cold_reads`) runs [`GovState::cold_read_tick`] on every tick.
 //!
 //! THE FACADE. A bucket-window's totals are the FROZEN SHARED BASE (today's `busbar.usage.v1`
 //! plain row and its dated `era_bucket` row: after the switch nothing writes them again; a store
@@ -32,25 +32,27 @@
 //! today's shared rows plus every node's rows per identity, read at one generation of both
 //! partitions ([`metering_totals_and_deficits`]).
 //!
-//! BOOT ORDER (the SW wires it; `crates/busbar/src/root/boot.rs` `BookPreparation::run`):
+//! BOOT ORDER (`crates/busbar/src/root/boot.rs` `BookPreparation::run`):
 //! 1. owner claim: `take_node` (AllocateNode) registers this process as a FRESH journal node and
 //!    fences its predecessor's writer, so no commit of a previous process can land after step 4;
-//! 2. journal open: `RuntimeJournal::open(core, node, ..)` (OpenJournal), the same node id;
-//! 3. leftover custody: `leftover_custody` (BUSBAR-9029) runs INSIDE
-//!    [`GovState::hydrate_node_budgets`] before any cell is read or installed: a pre-release store's
-//!    unsettled units are not in the cells, so hydrating it would understate spend;
-//! 4. hydrate: [`GovState::hydrate_node_budgets`] at the Hydrate phase (today boot.rs:1895, before
-//!    Ready); it reads only COMMITTED rows (a store read never returns an uncommitted candidate,
-//!    this process has none yet, and the predecessor is fenced by step 1);
-//! 5. fleet leases: opened lazily by the first admission that needs credit
-//!    (`fleet_cap.rs` top-up), so after hydrate: a lease's `base` is the hydrated cell's figures;
-//! 6. first tick: the core flusher (`main.rs` `run_core_flusher`, spawned after the book is Ready)
-//!    and the governance tick (`run_budget_flusher`), which calls [`GovState::cold_read_tick`] with
-//!    the [`ColdReads`] hydrate returned;
+//! 2. leftover custody: root boot's own scan (`boot_app::refuse_leftover_custody` over
+//!    `custody_leftover::leftover_custody`, BUSBAR-9029) at the OpenJournal phase, before the
+//!    journal opens and before the cold path writes: a pre-release store's unsettled units are not
+//!    in the cells, so hydrating it would understate spend. It is the ONE scan: hydrate does not
+//!    repeat it (a configuration reload keeps its governance and never hydrates);
+//! 3. journal open: `RuntimeJournal::open(core, node, ..)` (OpenJournal), the same node id;
+//! 4. hydrate: [`GovState::hydrate_node_budgets`] at the Hydrate phase, before Ready; it reads only
+//!    COMMITTED rows (a store read never returns an uncommitted candidate, this process has none
+//!    yet, and the predecessor is fenced by step 1);
+//! 5. fleet leases: opened in memory by the first admission on a capped bucket
+//!    (`fleet_cap.rs` `open_fleet_leases`), so after hydrate: a lease's `base` is the hydrated
+//!    cell's figures;
+//! 6. first tick: the money flusher, the core flusher and root's cold-read loop
+//!    (`root/durability` `run_cold_reads`), which calls [`GovState::cold_read_tick`] with the
+//!    [`ColdReads`] hydrate returned;
 //! 7. admission: the listeners bind only after the book is Ready (`main.rs` takes the Ready book
-//!    from `BootApp::take`, then serves). That is today's gate: hydrate runs inside the book's
-//!    preparation and an error refuses boot. Here an `Err` from hydrate is that refusal, and the
-//!    [`ColdReads`] the tick needs exists only on `Ok`.
+//!    from `BootApp::take`, then serves): hydrate runs inside the book's preparation and an `Err`
+//!    from it refuses boot, and the [`ColdReads`] the tick needs exists only on `Ok`.
 //!
 //! THE COLD READ (soft budgets; hard fleet caps are the fleet ledger's grants, B5). Each tick, per
 //! tracked budgeted bucket at its CURRENT window, at most one facade read, and only when the
@@ -65,29 +67,31 @@
 //! change of their totals the same way (`shift_own_corrections`, the one shift; the admin
 //! correction's early copy goes through it too, so it is never counted twice).
 //!
-//! STALENESS BOUND. Let `I` be the flush interval (`advanced.usage_flush_interval_ms`) and `L` one
-//! commit plus one read. For a bucket read every tick, the spend of another node j that this node
-//! does not yet see is at most what j admits in `I + L` when the nodes' ticks are aligned (each
-//! reads right after its own commit), and in `2I + L` when misaligned (j's uncommitted interval
-//! plus this node's interval since its read); while j's store is stalled add up to 2 s of j's spend
-//! (then j refuses billable work). A dead node adds nothing (its rows are final). A bucket read only
-//! by rule (d) is stale by at most `refresh_ticks * I + I + L`, and only while it was below the
-//! near-cap threshold at its last read and this node admitted nothing to it (its first admission
-//! makes it due on the next tick). A soft budget can therefore be overshot fleet-wide by at most
-//! the sum over other nodes of that unseen spend.
+//! STALENESS BOUND. Let `I` be the flush interval (`advanced.usage_flush_interval_ms`), `L` one
+//! commit plus one read, and `T` the cold-read tick's OWN LENGTH: its reads are serial (at most
+//! one per tracked bucket, and one repair per bucket-window read below zero: the BOUND of
+//! [`GovState::cold_read_tick`]), and the loop sleeps `I` only after a tick ends, so a bucket read
+//! every tick is read again `I + T` after its last read, not `I`. For such a bucket, the spend of
+//! another node j that this node does not yet see is at most what j admits in `I + T + L` when the
+//! nodes' ticks are aligned (this node reads right after j's commit), and in `2I + T + L` when
+//! misaligned (j's uncommitted interval plus this node's period since its read); while j's store is
+//! stalled add up to j's stall limit of j's spend (`final_flush::commit::stall_limit`, max(2 s,
+//! 3 x I); then j refuses billable work). A dead node adds nothing (its rows are final). A bucket
+//! read only by rule (d) is stale by at most `refresh_ticks * (I + T) + I + T + L`, and only while
+//! it was below the near-cap threshold at its last read and this node admitted nothing to it (its
+//! first admission makes it due on the next tick). A soft budget can therefore be overshot
+//! fleet-wide by at most the sum over other nodes of that unseen spend.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::count::Count;
 use busbar_contract::count::COUNT_SCALE;
-use busbar_contract::kinds::StoreError;
 use busbar_contract::records::{
     LaneTokens, MeteringRow, RecordStoreError, RecordStoreResult, UsageLedger,
 };
 use busbar_kernel_ledger::usage::FeeEras;
 
 use super::Segment;
-use crate::governance::persistence::custody_leftover::{leftover_custody, CustodyLeftover};
 use crate::governance::state::durable_cell;
 use crate::governance::{
     budget_window, cohort_tag, parse_cohort_tag, BudgetCell, BudgetEra, GovState, LaneCell,
@@ -713,10 +717,6 @@ fn with_meters(
 /// Why boot hydration refused to open admission.
 #[derive(Debug)]
 pub enum HydrateRefusal {
-    /// BUSBAR-9029: the store holds pre-release per-unit custody (`CustodyLeftover::refusal`).
-    Custody(CustodyLeftover),
-    /// The custody check could not read the store: refused, never passed.
-    CustodyUnread(StoreError),
     /// The journal node is zero or already owns rows: a restart must be a fresh journal node,
     /// whose own totals start empty (everything stored counts as another node's).
     NodeNotFresh(u64),
@@ -727,17 +727,6 @@ pub enum HydrateRefusal {
 impl std::fmt::Display for HydrateRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Custody(leftover) => write!(
-                f,
-                "the store holds pre-release custody in {} (BUSBAR-9029)",
-                leftover.namespace
-            ),
-            Self::CustodyUnread(error) => {
-                write!(
-                    f,
-                    "the pre-release custody check could not read the store: {error:?}"
-                )
-            }
             Self::NodeNotFresh(node) => write!(
                 f,
                 "journal node {node} is not a fresh node: a restart must start empty"
@@ -847,14 +836,6 @@ impl ColdReads {
                 seen: None,
             },
         );
-    }
-
-    /// Forget what a bucket's cell holds: call when its cell is dropped or rebuilt, so the next
-    /// read installs the whole of the others' spend into the new cell.
-    pub fn forget(&mut self, bucket: &str) {
-        if let Some(tracked) = self.buckets.get_mut(bucket) {
-            tracked.seen = None;
-        }
     }
 }
 
@@ -1103,8 +1084,8 @@ async fn others_and_own(
 /// Whether `cell` can still hold the others `from` describes. Hydrate and every merge put the
 /// others' spend into the flushed watermarks, and after the switch nothing else moves them, so a
 /// cell holding others has a non-empty flushed side; a cell dropped by the sweep and made again by
-/// admission has an empty one and gets the whole of the others' spend. (A cell rebuilt some other
-/// way must be reported with [`ColdReads::forget`].)
+/// admission has an empty one and gets the whole of the others' spend. A cell made again is also
+/// told apart by its instance (`Seen::cell`), which `merge_others` checks first.
 fn holds(cell: &BudgetCell, from: &BTreeMap<Segment, i128>) -> RecordStoreResult<bool> {
     Ok(from.is_empty() || !segments(cell, true)?.is_empty())
 }
@@ -1299,11 +1280,12 @@ impl GovState {
         reads.buckets.len() - tracked
     }
 
-    /// BOOT HYDRATE over the new layout (replaces `hydrate_budgets_async` at the switch). In order:
-    /// the pre-release custody refusal (BUSBAR-9029, fail closed), then for each budgeted bucket at
-    /// its current window the facade total (everything stored counts as others': `node` is a
-    /// fresh journal node, so its own totals start empty) seeded into the in-memory cell exactly as
-    /// today's hydrate seeds it. The `ColdReads` returned is the tick's state; on `Err` no cell
+    /// BOOT HYDRATE over the new layout (replaces `hydrate_budgets_async` at the switch). For each
+    /// budgeted bucket at its current window, the facade total (everything stored counts as
+    /// others': `node` is a fresh journal node, so its own totals start empty) seeded into the
+    /// in-memory cell exactly as today's hydrate seeds it. The pre-release custody refusal
+    /// (BUSBAR-9029) is root boot's, before the journal opens (module doc, BOOT ORDER step 2): it
+    /// is not repeated here. The `ColdReads` returned is the tick's state; on `Err` no cell
     /// was installed by the refusal and admission must not open.
     pub async fn hydrate_node_budgets(
         &self,
@@ -1313,11 +1295,6 @@ impl GovState {
     ) -> Result<ColdReads, HydrateRefusal> {
         if node == 0 {
             return Err(HydrateRefusal::NodeNotFresh(node));
-        }
-        match leftover_custody(&self.core).await {
-            Ok(None) => {}
-            Ok(Some(leftover)) => return Err(HydrateRefusal::Custody(leftover)),
-            Err(error) => return Err(HydrateRefusal::CustodyUnread(error)),
         }
         let keys = self.core_store()?.identity().list_keys().await?;
         let buckets = crate::off_path::governance::state::state_hydration_buckets(&keys, cost);
@@ -1367,7 +1344,7 @@ impl GovState {
                 cell.group_owners.insert(group);
             }
             if let Some(previous) = cells.get(bucket_id.as_str()) {
-                if previous.correction.is_some() || previous.dirty || previous.flushing != 0 {
+                if previous.dirty || previous.flushing != 0 {
                     return Err(HydrateRefusal::Store(RecordStoreError(
                         "budget hydration has unresolved raw usage custody".into(),
                     )));
@@ -1569,11 +1546,6 @@ impl GovState {
         let Some(live) = cells.get_mut(bucket) else {
             return Ok(Some((false, std::sync::Weak::new())));
         };
-        if live.correction.is_some() {
-            return Err(RecordStoreError::fixed(
-                "a usage correction outcome is unresolved on this cell",
-            ));
-        }
         if live.window_start > window {
             return Ok(None);
         }
@@ -1592,6 +1564,9 @@ impl GovState {
             }
             _ => false,
         };
+        // The others a live lease last measured this bucket-window's cell as holding: `from` as
+        // last merged (this window's), whether or not this cell instance still holds it.
+        let measured_others = from.map(|(from, _)| from);
         let from = match from {
             Some((from, _)) if kept => from,
             _ => &none,
@@ -1624,6 +1599,17 @@ impl GovState {
             }
             for (segment, by) in difference(&before, &held.totals)? {
                 shift_own(&mut shown, &segment, by)?;
+            }
+            // A cell that no longer holds `from` (made again under a live lease after a group
+            // delete and re-create, FX-FLEET CHANGE area 3) takes the whole of `to`, but the lease
+            // already moved `from` into its base when it was merged: it is shown the cell with
+            // `from` in it, as in the no-cell branch, so only the others' change since moves its
+            // base, never `from` a second time. A lease opened on the remade cell, which never
+            // counted `from`, then reads its consumption higher by it (early refusal, never late).
+            if !kept {
+                if let Some(others) = measured_others {
+                    shown = measured(shown, others)?;
+                }
             }
             self.fleet
                 .others_merged(bucket, window, Some(&shown), &cell);
