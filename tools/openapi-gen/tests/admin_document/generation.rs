@@ -103,3 +103,49 @@ fn the_operation_read_documents_the_foreign_principal_refusal_it_answers() {
         Some(false)
     );
 }
+
+/// H1 (reviewer 2B, Console batch 17): `PUT /hooks/{name}` honours `Idempotency-Key` through the
+/// router's preconditions layer (busbar-core-admin src/v1/json/generation.rs `preconditions`: every
+/// non-read admin route that is not self-idempotent retains a keyed write and replays it), so the
+/// document declares the header there, with the grammar THE ONE predicate enforces. A client that
+/// admits only declared headers (the Console's protocol check) must not need a one-route exception.
+#[test]
+fn put_hooks_name_declares_the_idempotency_key_its_layer_honours() {
+    let doc = busbar_openapi_gen::openapi_doc();
+    let operation = &doc["paths"]["/api/v1/admin/hooks/{name}"]["put"];
+    let headers: Vec<_> = operation["parameters"]
+        .as_array()
+        .expect("PUT /hooks/{name} declares parameters")
+        .iter()
+        .filter(|parameter| parameter["in"] == "header" && parameter["name"] == "Idempotency-Key")
+        .collect();
+    assert_eq!(
+        headers.len(),
+        1,
+        "PUT /hooks/{{name}} must declare the Idempotency-Key header its layer honours, once"
+    );
+    let header = headers[0];
+    assert_eq!(
+        header["required"], false,
+        "the key is optional on this write"
+    );
+    assert_eq!(header["schema"]["type"], "string");
+    assert_eq!(header["schema"]["minLength"], 1);
+    assert_eq!(header["schema"]["maxLength"], 128);
+    assert_eq!(header["schema"]["pattern"], "^[A-Za-z0-9._:-]+$");
+    let description = header["description"].as_str().unwrap();
+    for named in ["idempotency_mismatch", "idempotency_in_flight"] {
+        assert!(
+            description.contains(named),
+            "the header names the {named} refusal: {description}"
+        );
+    }
+    assert!(
+        operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|parameter| parameter["in"] == "header" && parameter["name"] == "If-Match"),
+        "the If-Match declaration stays"
+    );
+}
