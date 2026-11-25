@@ -49,3 +49,13 @@ mod ported_correction_cold;
 
 #[path = "ported_correction_resume.rs"]
 mod ported_correction_resume;
+
+/// M10 B2b, ported onto the switch's cold path (designer 1A-switch RULING 20:29): a held session
+/// publishes each accepted running report (was declared from the dark `seam.rs`).
+#[path = "session_tests.rs"]
+mod session_tests;
+
+/// M10 B2c, ported onto the switch's cold path (designer 1A-switch RULING 20:29): every money
+/// event builds its tail through the seam (was declared from the dark `seam.rs`).
+#[path = "cover_tests.rs"]
+mod cover_tests;
