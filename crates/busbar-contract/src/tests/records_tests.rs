@@ -332,24 +332,27 @@ fn debug_redacts_secret_equivalents() {
     assert!(cred_dbg.contains("AKIA_TEST"));
 }
 
-/// A serialized `CredentialSecret` never holds the secret: the fixed marker stands in for it.
+/// A serialized `SecureString` (the type behind `CredentialSecret::secret`) never holds the secret:
+/// the fixed marker stands in for it. `CredentialSecret` itself carries no serde.
 #[test]
-fn credential_secret_serialization_never_holds_the_value() {
-    let json = crate::json::to_string(&sample_credential()).unwrap();
+fn secure_string_serialization_never_holds_the_value() {
+    let json = crate::json::to_string(&sample_credential().secret).unwrap();
     assert!(
         !json.contains("s3cr3t-signing-key"),
-        "serialized CredentialSecret leaked the secret: {json}"
+        "serialized SecureString leaked the secret: {json}"
     );
     assert!(json.contains("<redacted>"), "the marker stands in: {json}");
 }
 
-/// A written-back marker never becomes a secret: deserializing it is refused.
+/// The marker reads back as ordinary text (a config scalar may be spelled so); a secret position
+/// asks `is_serialized_marker` and refuses it.
 #[test]
-fn secure_string_refuses_the_serialized_marker() {
-    let refused = crate::json::parse_str::<crate::secure::SecureString>("\"<redacted>\"");
-    assert!(refused.is_err(), "the marker must not become a secret");
+fn secure_string_reads_the_marker_as_text_and_names_it() {
+    let marker = crate::json::parse_str::<crate::secure::SecureString>("\"<redacted>\"").unwrap();
+    assert!(marker.is_serialized_marker());
     let kept = crate::json::parse_str::<crate::secure::SecureString>("\"tok-1\"").unwrap();
     assert_eq!(kept.as_str(), "tok-1");
+    assert!(!kept.is_serialized_marker());
 }
 
 /// The `Serialize`/`Deserialize` on `VirtualKey` is a load-bearing PERSISTENCE contract (a
@@ -363,18 +366,6 @@ fn serialize_roundtrip_is_faithful_for_persistence() {
     );
     let back: VirtualKey = crate::json::parse_str(&json).unwrap();
     assert_eq!(key, back);
-
-    let cred = sample_credential();
-    let json = crate::json::to_string(&cred).unwrap();
-    assert!(
-        !json.contains("s3cr3t-signing-key"),
-        "serialization must not carry the secret material"
-    );
-    assert!(json.contains("<redacted>"), "the fixed marker stands in");
-    assert!(
-        crate::json::parse_str::<CredentialSecret>(&json).is_err(),
-        "the marker never reads back as a secret"
-    );
 }
 
 /// The minimal pure-auth JSON round-trips, and the optional fields default: a row with no

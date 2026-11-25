@@ -202,7 +202,7 @@ impl fmt::Debug for SecureString {
 }
 
 /// What a serialized [`SecureString`] holds in place of its text.
-const SERIALIZED_MARKER: &str = "<redacted>";
+pub const SERIALIZED_MARKER: &str = "<redacted>";
 
 /// The fixed marker, never the text: serde cannot carry a secret out (a stored secret is written
 /// from its bytes by the store, not through serde).
@@ -212,17 +212,21 @@ impl serde::Serialize for SecureString {
     }
 }
 
-/// A plain string, adopted without a copy, except the marker: a written-back marker is refused
-/// (fixed text, the input is never echoed) so it never becomes the secret.
+/// A plain string, adopted without a copy. The marker is ordinary text here (a config scalar or a
+/// settings key may be spelled that way); a position that holds a secret refuses it with
+/// [`SecureString::is_serialized_marker`].
 impl<'de> serde::Deserialize<'de> for SecureString {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = <String as serde::Deserialize>::deserialize(d).map(Self::from)?;
-        if text.as_str() == SERIALIZED_MARKER {
-            return Err(<D::Error as serde::de::Error>::custom(
-                "a serialized secret marker is not a secret",
-            ));
-        }
-        Ok(text)
+        <String as serde::Deserialize>::deserialize(d).map(Self::from)
+    }
+}
+
+impl SecureString {
+    /// Whether this is the fixed marker a serialized secret holds in place of its text: a secret
+    /// position that reads it back refuses it, so it never becomes the secret.
+    #[must_use]
+    pub fn is_serialized_marker(&self) -> bool {
+        self.as_str() == SERIALIZED_MARKER
     }
 }
 
