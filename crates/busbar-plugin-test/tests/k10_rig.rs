@@ -409,19 +409,19 @@ pub fn resolve(rt: &tokio::runtime::Runtime, host: &KernelIntents<StoreRecords>)
     let resolver = Resolver::new(host, None)
         .with_principal(SUBJECT, identity)
         .with_own_seat(true);
-    rt.block_on(resolver.resolve(
+    let (pieces, _all_written) = rt.block_on(resolver.resolve(
         &answer,
         &lent,
         &mut Default::default(),
         &mut Default::default(),
-    ))
-    .0
-    .into_iter()
-    .map(|p| Piece {
-        flags: p.flags,
-        bytes: p.bytes.as_bytes().to_vec(),
-    })
-    .collect()
+    ));
+    pieces
+        .into_iter()
+        .map(|p| Piece {
+            flags: p.flags,
+            bytes: p.bytes.as_bytes().to_vec(),
+        })
+        .collect()
 }
 
 /// The FROM_CORE piece flags in delivery order.
