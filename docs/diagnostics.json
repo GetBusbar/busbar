@@ -1404,6 +1404,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-3187",
+    "number": 3187,
+    "class": "config",
+    "slug": "caller-key-refused",
+    "title": "The key a caller brought on its passthrough carrier was refused",
+    "severity": "actionable",
+    "summary": "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), and the key the caller presented on the carrier assembly fixed for it was refused, by the upstream (401 or 403) or by the member's outbound auth. The upstream's own answer is not relayed: the request is answered 401 (`the credential was not accepted`), naming the carrier and never the key, with no Retry-After, and nothing is charged to the member. Another member of the same set may be tried with the same key before the answer.",
+    "action": "Have the caller present a valid key for the member's provider on the named carrier. The key is the caller's own: no Busbar setting makes a refused key valid.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-3401",
     "number": 3401,
     "class": "config",
@@ -2286,7 +2298,7 @@
     "slug": "caller-key-absent",
     "title": "A caller brought no upstream key on its passthrough carrier",
     "severity": "actionable",
-    "summary": "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per plane instance per minute, with the repeats counted.",
+    "summary": "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.",
     "action": "Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.",
     "since": "1.6.0",
     "retired": false

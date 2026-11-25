@@ -12,24 +12,31 @@ pub(crate) fn insecure_dial_resource(destination: &str, member_set: &str) -> Str
 /// The audit action of a Caller-source attempt refused because its carrier held no key (BYOK-MODEL rule 7).
 pub(crate) const CALLER_CREDENTIAL_REFUSED: &str = "egress.caller_credential_refused";
 
-/// The one sentence a Caller-source walk's 401 names its carrier in (BYOK-MODEL rule 7): the carrier's field
-/// name, fixed at assembly from the plane's declaration, never a value or a line the caller sent.
+/// The one sentence a Caller-source walk's 401 names its carrier in when the caller presented no key on it
+/// (BYOK-MODEL rule 7): the carrier's field name, fixed at assembly from the plane's declaration, never a value or
+/// a line the caller sent.
 #[cold]
 pub(crate) fn caller_key_refusal_text(field: &str) -> String {
     format!("authentication required: present your own upstream key on `{field}` (BUSBAR-4060)")
 }
 
-/// The one audit gate the caller-credential refusal rows pass (the login limiter's `AuditGate`: its row budget
-/// per minute, its latch per subject, its counted summary of what it suppressed). Entered at most once per
-/// seat per minute ([`caller_credential_refused`]), never on every refusal.
-static CALLER_AUDIT: std::sync::Mutex<Option<crate::auth::login_limits::node::AuditGate>> =
-    std::sync::Mutex::new(None);
+/// The one sentence a Caller-source walk's 401 names its carrier in when the key the caller presented on it was
+/// refused, by the upstream or the member's outbound auth (BYOK-MODEL rule 7, BUSBAR-3187): the carrier's field
+/// name only, never the key, a line the caller sent or the upstream's own answer.
+#[cold]
+pub(crate) fn caller_key_refused_text(field: &str) -> String {
+    format!(
+        "the credential was not accepted: the upstream refused the key presented on `{field}` ({})",
+        crate::diagnostics::CALLER_KEY_REFUSED.banner()
+    )
+}
 
 /// BYOK-MODEL rules 7-8: a Caller-source attempt the far end refused before anything was dialled because
 /// its carrier `field` held no key, on the walk of `member_set` served by `provider`, at the host clock's
-/// monotonic `now_ns`. Counted every time; said at WARN and audited at most once per seat per minute: the
-/// seat's own atomic latch (`refusals`) decides, so a refusal takes no lock; a due row passes the one audit
-/// gate and names the repeats the latch counted since its last row.
+/// monotonic `now_ns`. Counted every time; said at WARN and audited at most once per ROUTE (member set) per
+/// minute: that route's own atomic latch (`refusals`, `plane_driver::CallerRoutes::refusals`) decides, so a
+/// refusal takes no lock, process-wide or other; a due row names the set it counts and the repeats that set's
+/// latch counted since its last row.
 #[cold]
 pub(crate) fn caller_credential_refused(
     refusals: &crate::plane_driver::CallerRefusals,
@@ -53,31 +60,6 @@ pub(crate) fn caller_credential_refused(
         return;
     }
     let repeats = refusals.repeats.swap(0, Ordering::Relaxed);
-    let subject = format!("{member_set}:{provider}");
-    let decision = CALLER_AUDIT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(Default::default)
-        .admit(
-            CALLER_CREDENTIAL_REFUSED,
-            &subject,
-            60,
-            now_ns / 1_000_000_000,
-        );
-    if let Some(suppressed) = decision.summary {
-        crate::audit_ring::AUDIT.record_by(
-            CALLER_CREDENTIAL_REFUSED,
-            &format!("suppressed:{suppressed}"),
-            crate::audit_ring::OUTCOME_REJECTED,
-            "system",
-        );
-    }
-    if !decision.record {
-        refusals
-            .repeats
-            .fetch_add(repeats.saturating_add(1), Ordering::Relaxed);
-        return;
-    }
     crate::diagnostics::diag_warn!(
         crate::diagnostics::CALLER_KEY_ABSENT,
         action = CALLER_CREDENTIAL_REFUSED,
@@ -86,7 +68,7 @@ pub(crate) fn caller_credential_refused(
         carrier = field,
         repeats,
         "a passthrough attempt was refused: the caller presented no upstream key on `{field}` (said once per \
-         plane instance per minute; busbar_caller_credential_refused_total counts every refusal)"
+         member set per minute; busbar_caller_credential_refused_total counts every refusal)"
     );
     crate::audit_ring::AUDIT.record_by(
         CALLER_CREDENTIAL_REFUSED,
