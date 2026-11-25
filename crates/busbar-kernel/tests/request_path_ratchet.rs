@@ -7,14 +7,19 @@
 //! the non-test lines that
 //!   * spawn: contain `spawn(`, `spawn_blocking(` or `spawn_local(` (a task or thread hop),
 //!   * lock: construct or name a std/tokio `Mutex<`, `RwLock<` (a lock shared between cores),
-//!   * parse: call `from_slice(`, `from_str(`, `from_value(` or `to_value(` (a JSON parse or DOM
-//!     build; the body is parsed once).
+//!   * parse: call `from_slice(`, `from_str(`, `from_value(` or `to_value(` as a whole identifier
+//!     (a JSON parse or DOM build; the body is parsed once). `extend_from_slice(`,
+//!     `copy_from_slice(` and `clone_from_slice(` append or copy bytes and are not parses.
 //! Each count has a CEILING equal to today's measured value (dev, 2026-11-24). A count above its
 //! ceiling fails. A count below is fine; lower the ceiling in the same change so it cannot climb
 //! back. The 1.5.5 target (XRAY-155 section 5) is written next to each ceiling: the ceilings only
 //! go down. Counting rules (kept simple so they can be re-derived with awk): `.rs` files under the
 //! path, skipping any `/tests/` directory and files named `test*`, `*_tests.rs` or `tests.rs`;
-//! within a file, stop at the first `#[cfg(test)]` line; skip lines that start with `//`.
+//! within a file, stop at the first `#[cfg(test)]` line, and at a `#[cfg(..)]` line whose condition
+//! names `test` outside `not(..)` (`all(test, unix)`, `any(test, feature = ..)`) when it gates an
+//! inline `mod name {` (further attributes may sit between); the same cfg on one item or on an
+//! out-of-line `mod name;` hides no production line and the scan goes on; skip lines that start
+//! with `//`.
 //! This is a count of text lines, a proxy for the per-request work counters in
 //! `crates/busbar/src/tests/work_budget.rs`; it catches a new hop or lock before it is measured.
 
@@ -28,9 +33,9 @@ const ENTRIES: &[(&str, usize, usize, usize, &str)] = &[
     ("crates/busbar-kernel/src/ingress", 0, 0, 0, "0/0/0"),
     ("crates/busbar-kernel/src/inbound", 0, 14, 0, "0/<=5/0"),
     ("crates/busbar-kernel/src/inbound.rs", 0, 1, 0, "0/<=1/0"),
-    ("crates/busbar-kernel/src/limits", 0, 1, 1, "0/<=1/<=1"),
+    ("crates/busbar-kernel/src/limits", 0, 1, 0, "0/<=1/<=1"),
     ("crates/busbar-kernel/src/admission.rs", 0, 0, 0, "0/0/0"),
-    ("crates/busbar-kernel/src/router.rs", 0, 0, 2, "0/0/0"),
+    ("crates/busbar-kernel/src/router.rs", 0, 0, 1, "0/0/0"),
     ("crates/busbar-kernel/src/retry", 0, 0, 0, "0/0/0"),
     ("crates/busbar-kernel/src/upstreams", 0, 0, 1, "0/0/0"),
     ("crates/busbar-kernel/src/session", 0, 2, 0, "0/0/0"),
@@ -40,30 +45,34 @@ const ENTRIES: &[(&str, usize, usize, usize, &str)] = &[
     ("crates/busbar-kernel/src/hooks", 0, 1, 0, "0/0/0"),
     // Auth, governance, audit: 1.5.5 had no per-request hop (one spawn_blocking only for an
     // auth plugin), governance maps sharded, no audit line on the data path.
-    ("crates/busbar-kernel/src/auth", 1, 19, 12, "<=1/<=5/<=2"),
+    ("crates/busbar-kernel/src/auth", 1, 19, 2, "<=1/<=5/<=2"),
     (
         "crates/busbar-kernel/src/governance",
         1,
         51,
-        18,
+        1,
         "<=1/<=10/<=4",
     ),
-    ("crates/busbar-kernel/src/audit", 0, 7, 2, "0/<=2/0"),
-    ("crates/busbar-kernel/src/channels", 5, 14, 3, "0/0/0"),
-    ("crates/busbar-kernel/src/connections", 0, 0, 12, "0/0/0"),
+    ("crates/busbar-kernel/src/audit", 0, 7, 0, "0/<=2/0"),
+    ("crates/busbar-kernel/src/channels", 5, 14, 0, "0/0/0"),
+    ("crates/busbar-kernel/src/connections", 0, 0, 1, "0/0/0"),
     ("crates/busbar-kernel/src/detached.rs", 1, 0, 0, "<=1/0/0"),
     // Outbound leg and sibling kernel crates.
     (
         "crates/busbar-core-connector/src",
-        8,
+        // 9 = the 8 taken at creation + datagram/carrier.rs:155 `runtime.spawn(port::run(..))`,
+        // one task per datagram SESSION after sessions.admit() (a bounded slot), not a hop per
+        // request (designer 1B ruling, pm/designs/ENFORCE-WORK-COUNTERS.md, 24 Nov 16:09).
+        // A tenth spawn is red.
+        9,
         62,
-        16,
+        1,
         "<=2/<=10/<=2",
     ),
     ("crates/busbar-kernel-egress/src", 0, 5, 0, "0/<=2/0"),
     ("crates/busbar-kernel-breaker/src", 0, 3, 0, "0/<=3/0"),
-    ("crates/busbar-kernel-audit/src", 0, 1, 28, "0/0/0"),
-    ("crates/busbar-kernel-ledger/src", 0, 0, 13, "0/0/0"),
+    ("crates/busbar-kernel-audit/src", 0, 1, 0, "0/0/0"),
+    ("crates/busbar-kernel-ledger/src", 0, 0, 1, "0/0/0"),
 ];
 
 fn root() -> PathBuf {
@@ -109,13 +118,103 @@ fn count(path: &Path) -> (usize, usize, usize) {
     (spawn, lock, parse)
 }
 
+fn is_ident(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `word` occurs in `s` with no identifier character directly before it.
+fn starts_word(s: &str, word: &str) -> bool {
+    s.match_indices(word)
+        .any(|(i, _)| !s[..i].chars().next_back().is_some_and(is_ident))
+}
+
+/// A `#[cfg(..)]` line whose condition names `test`, not counting string literals
+/// (`feature = "test-support"`) or a `test` under `not(..)` (production code).
+fn cfg_names_test(attr: &str) -> bool {
+    let mut cond = Vec::new();
+    let mut in_str = false;
+    for c in attr.chars() {
+        if c == '"' {
+            in_str = !in_str;
+        } else if !in_str {
+            cond.push(c);
+        }
+    }
+    let mut kept = String::new();
+    let mut i = 0;
+    while i < cond.len() {
+        if cond[i..].starts_with(&['n', 'o', 't', '(']) && (i == 0 || !is_ident(cond[i - 1])) {
+            // Skip the whole not(..) group.
+            i += 3;
+            let mut depth = 0usize;
+            while i < cond.len() {
+                let c = cond[i];
+                i += 1;
+                if c == '(' {
+                    depth += 1;
+                } else if c == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        kept.push(cond[i]);
+        i += 1;
+    }
+    kept.match_indices("test").any(|(i, _)| {
+        !kept[..i].chars().next_back().is_some_and(is_ident)
+            && !kept[i + 4..].chars().next().is_some_and(is_ident)
+    })
+}
+
+/// `mod name {`, optionally `pub` / `pub(..)`: a module whose body is in this file.
+fn opens_inline_mod(t: &str) -> bool {
+    let rest = match t.strip_prefix("pub") {
+        Some(r) => {
+            let r = r.trim_start();
+            match r.strip_prefix('(') {
+                Some(r) => match r.find(')') {
+                    Some(end) => r[end + 1..].trim_start(),
+                    None => return false,
+                },
+                None => r,
+            }
+        }
+        None => t,
+    };
+    let Some(rest) = rest.strip_prefix("mod ") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let end = rest.find(|c: char| !is_ident(c)).unwrap_or(rest.len());
+    end > 0 && rest[end..].trim_start().starts_with('{')
+}
+
 /// The counting rule over one file's text: (spawn, lock, parse) lines.
 fn count_text(text: &str) -> (usize, usize, usize) {
     let (mut spawn, mut lock, mut parse) = (0, 0, 0);
+    // A cfg naming test was just read: stop if it gates an inline module.
+    let mut test_cfg = false;
     for line in text.lines() {
         let t = line.trim_start();
         if t.starts_with("#[cfg(test)]") {
             break;
+        }
+        if test_cfg {
+            if t.starts_with("#[") || t.starts_with("//") {
+                continue;
+            }
+            if opens_inline_mod(t) {
+                break;
+            }
+            test_cfg = false;
+        }
+        if t.starts_with("#[cfg(") && cfg_names_test(t) {
+            test_cfg = true;
+            continue;
         }
         if t.starts_with("//") {
             continue;
@@ -134,7 +233,7 @@ fn count_text(text: &str) -> (usize, usize, usize) {
         }
         if ["from_slice(", "from_str(", "from_value(", "to_value("]
             .iter()
-            .any(|p| line.contains(p))
+            .any(|p| starts_word(line, p))
         {
             parse += 1;
         }
