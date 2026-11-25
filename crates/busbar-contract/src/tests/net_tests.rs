@@ -817,3 +817,34 @@ fn authority_debug_omits_credentials_and_query_values() {
         "Authority { has_userinfo: true, web: true, .. }"
     );
 }
+
+/// INTERFACE-MOVE row 26 R2: the one loopback rule, decided once for every site (the connector's dial guard, the
+/// provider plaintext acceptance, the stated authorization endpoint).
+#[test]
+fn the_one_loopback_rule_decides_each_spelling_once() {
+    for (host, loopback) in [
+        ("127.0.0.1", true),
+        ("127.9.8.7", true),
+        ("[::1]", true),
+        ("::1", true),
+        ("::ffff:127.0.0.1", true),
+        ("[::ffff:127.0.0.1]", true),
+        ("::127.0.0.1", true),
+        ("localhost", true),
+        ("LocalHost", true),
+        ("localhost.", true),
+        ("app.localhost", true),
+        ("a.b.LOCALHOST", true),
+        ("10.0.0.1", false),
+        ("::ffff:10.0.0.1", false),
+        ("[::2]", false),
+        ("localhost.example", false),
+        ("evil-localhost", false),
+        ("127.0.0.1.example.com", false),
+        ("", false),
+    ] {
+        assert_eq!(host_is_loopback(host), loopback, "{host:?}");
+    }
+    assert!(ip_is_loopback("::ffff:127.0.0.1".parse().unwrap()));
+    assert!(!ip_is_loopback("::ffff:10.0.0.1".parse().unwrap()));
+}
