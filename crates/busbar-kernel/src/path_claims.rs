@@ -23,7 +23,7 @@ pub enum ListenerId {
     Export(u32),
 }
 /// K8. One claim; `owner` is operator vocabulary ("export prom-a"), or "core". `methods` = the bit encoding of plane
-/// `RouteRec.methods` (§8.6); an export scope claims the GET bit.
+/// `RouteRec.methods` (§8.6); an export scope claims the GET bit and, as it is served for HEAD too, the HEAD bit.
 pub struct PathClaim<'a> {
     pub listener: ListenerId,
     pub methods: u32,
