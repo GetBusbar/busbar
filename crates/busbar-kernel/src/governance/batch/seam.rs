@@ -13,7 +13,15 @@
 //! THE SWITCH IS ONE-WAY: every applier reports and every finished tail goes to the node's sink
 //! ([`install_sink`], installed at boot before any admission); there is no old path to fall back
 //! to. A tail finished with no sink installed is refused, coded and counted ([`finish`]), never
-//! silently dropped. A kernel test reads the tails built on its own thread through a `capture`.
+//! silently dropped; so is a tail an add REFUSED (it is still handed on as `Err`, and the sink
+//! carries no money of it). A kernel test reads the tails built on its own thread through a
+//! `capture`.
+//!
+//! HELD SESSIONS (M10 B2b, ported onto the switch): every accepted running report of a held
+//! session publishes its delta since the session's last published total (cells, metering, and a
+//! [`TailEvent::Running`] tail-only item, opened by [`running`]), so a crash loses at most what was
+//! reported since the last committed tick; the session's end then publishes only the SIGNED
+//! remainder beside its line.
 
 use std::cell::RefCell;
 
@@ -30,6 +38,11 @@ pub enum TailEvent {
     /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item. One
     /// admission's charge and its give-backs are ONE such tail ([`grouped`]), never several.
     Alone,
+    /// A HELD SESSION's accepted running report (M10 B2b): the delta of its cumulative usage
+    /// since the session's last published total, published to the cells at once. The session has
+    /// no audit line per report, so this is a TAIL-ONLY outbox item; the session's end tail then
+    /// carries only the remainder beside its line.
+    Running { unit: u64 },
 }
 
 /// One tail the seam built: the event, and the tail or the reason it could not be built.
@@ -95,9 +108,14 @@ pub fn committed_before() -> u64 {
     COMMITTED.load(std::sync::atomic::Ordering::Acquire)
 }
 
-fn finish(built: Built) {
+/// Hand one finished tail on. `kept`: an end that hands its tail on even when it nets to nothing
+/// ([`UnitEnd::kept`]); any other empty tail is dropped here (nothing applied, nothing to carry).
+fn finish(built: Built, kept: bool) {
+    if let Err(error) = &built.tail {
+        refused(*error);
+    }
     let empty = built.tail.as_ref().is_ok_and(MoneyTail::is_empty);
-    if empty {
+    if empty && !kept {
         return;
     }
     if let Some(sink) = SINK.get() {
@@ -121,6 +139,22 @@ fn finish(built: Built) {
             held.push(built);
         }
     });
+}
+
+/// A tail an add REFUSED (past a bound, an overflow, a malformed row): its unit's money cannot
+/// ride the cold path. Still handed on as `Err` (the sink counts it and carries nothing of it),
+/// and coded and counted HERE, once per refused tail, never silent (BUSBAR-8034, site
+/// `tail_refused`, `busbar_money_results_refused_total{site}`).
+#[cold]
+fn refused(error: TailError) {
+    metrics::counter!(crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL, "site" => "tail_refused")
+        .increment(1);
+    crate::diag_error!(
+        crate::diagnostics::MONEY_RESULT_REFUSED,
+        site = "tail_refused",
+        %error,
+        "a finished unit's money tail was refused: its money was not carried"
+    );
 }
 
 /// AN APPLIER'S REPORT: `apply` adds what was applied to the tail of the unit end open on this
@@ -155,37 +189,103 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
         }
     });
     if let Some(tail) = alone {
-        finish(Built {
-            event: TailEvent::Alone,
-            tail,
-        });
+        finish(
+            Built {
+                event: TailEvent::Alone,
+                tail,
+            },
+            false,
+        );
     }
 }
 
-/// A unit end open on this thread: what the appliers report until it is dropped is that unit's
-/// tail. Dropping it closes the tail.
+/// A unit end (or a held session's running report, [`running`]) open on this thread: what the
+/// appliers report until it is dropped is that event's tail. Dropping it closes the tail.
 #[must_use = "the unit's tail closes when this is dropped"]
-pub struct UnitEnd(());
+pub struct UnitEnd {
+    /// Still open: dropping it closes (and hands on) its tail. `false` once [`Self::hold`] took it.
+    open: bool,
+    /// Hand the tail on even when it nets to nothing ([`Self::kept`]).
+    kept: bool,
+}
+
+impl UnitEnd {
+    /// R40490 (M10 SW-A1, restored on the switch): this end hands its tail on when it closes EVEN
+    /// IF what was applied in it nets to nothing (a request released and its fee refunded inside
+    /// the end that also reports the admission's charge): every unit end emits its ONE tail. The
+    /// node's book commits no row for an empty tail and its unit's retirement does not wait on it
+    /// (root `durability::money_tails::TailBook::hand`).
+    #[must_use = "the unit's tail closes when this is dropped"]
+    pub fn kept(mut self) -> Self {
+        self.kept = true;
+        self
+    }
+
+    /// Close this end WITHOUT handing its tail on, and give the tail back by value: an ORDINARY
+    /// unit billed before it finishes (a cancel) keeps it until its settlement, which carries it
+    /// in that unit's ONE tail ([`add_held`]; designer ruling on M10 net at end). `None`: nothing
+    /// was applied.
+    pub fn hold(mut self) -> Option<Result<MoneyTail, TailError>> {
+        if !self.open {
+            return None;
+        }
+        self.open = false;
+        let closed = OPEN.with(|held| held.borrow_mut().pop())?;
+        match closed.tail {
+            Ok(tail) if tail.is_empty() => None,
+            other => Some(other),
+        }
+    }
+}
+
+/// A tail an end held back ([`UnitEnd::hold`]) joins the tail open on this thread (the unit's
+/// settlement), or forms one of its own when none is open. A refused one marks that tail refused.
+pub fn add_held(held: Result<MoneyTail, TailError>) {
+    add(|tail| match held {
+        Ok(held) => tail.absorb(&held),
+        Err(error) => Err(error),
+    });
+}
 
 /// Open unit `unit`'s end on this thread.
 pub fn unit_end(unit: u64) -> UnitEnd {
+    open(TailEvent::UnitEnd { unit })
+}
+
+/// Open held session `unit`'s running report on this thread: what the appliers report until the
+/// guard drops is that report's TAIL-ONLY tail ([`TailEvent::Running`]). Nothing applied, nothing
+/// handed (no empty item).
+pub fn running(unit: u64) -> UnitEnd {
+    open(TailEvent::Running { unit })
+}
+
+fn open(event: TailEvent) -> UnitEnd {
     OPEN.with(|held| {
         held.borrow_mut().push(Open {
-            event: TailEvent::UnitEnd { unit },
+            event,
             tail: Ok(MoneyTail::new()),
         });
     });
-    UnitEnd(())
+    UnitEnd {
+        open: true,
+        kept: false,
+    }
 }
 
 impl Drop for UnitEnd {
     fn drop(&mut self) {
+        if !self.open {
+            return;
+        }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
-            finish(Built {
-                event: closed.event,
-                tail: closed.tail,
-            });
+            finish(
+                Built {
+                    event: closed.event,
+                    tail: closed.tail,
+                },
+                self.kept,
+            );
         }
     }
 }
@@ -226,10 +326,13 @@ impl Drop for Grouped {
         }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
-            finish(Built {
-                event: closed.event,
-                tail: closed.tail,
-            });
+            finish(
+                Built {
+                    event: closed.event,
+                    tail: closed.tail,
+                },
+                false,
+            );
         }
     }
 }
