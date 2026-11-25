@@ -158,9 +158,9 @@ pub(crate) fn native_failed(stage: u64, error: &dyn Display) -> crate::native_di
 }
 
 /// Row 18, OUTBOUND RESIDUE: dialled sessions core closed because the far end's bytes ran past a
-/// complete answer (the request-desync class): the process count.
-pub(crate) static RESIDUE_CLOSED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+/// complete answer (the request-desync class): the process count. Exported at the crate root
+/// (`busbar_core_connector::RESIDUE_CLOSED`, T6): this is its one definition.
+pub static RESIDUE_CLOSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The audit action of a dialled session closed on its leftover bytes.
 const AUDIT_RESIDUE_CLOSED: &str = "transport_residue_closed";

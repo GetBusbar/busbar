@@ -770,6 +770,11 @@ pub struct TransportConn {
 /// * When core ends an answer before its request was read to its end (a refusal, a limit, an early
 ///   error), or the framer states it takes no new stream while core holds its leftover, nothing more is
 ///   offered as a request: the session closes once that answer is out.
+/// * When the framer answers UPGRADE (to the 101 of a request read to its end) while core holds its
+///   leftover, those bytes are the UPGRADED session's first read, exactly once (T7, designer 2A-move
+///   15:46): they move out of this input into the UPGRADE's leftover, after the framer's own LEFTOVER
+///   ([`Upgrade::leftover`]), and are never offered to this framer. Core adopts the connection with
+///   them as `begin`'s leftover; an upgrade core does not adopt closes the connection with them.
 ///
 /// The requests are followed on a connection that carries one stream at a time; a multiplexing wire
 /// frames every stream apart, so an unread body there is never a request.
@@ -1517,6 +1522,21 @@ impl TransportConn {
             return Err(Ended::Port(error));
         }
         self.judged()?;
+        // Row 18 T7: an UPGRADE takes what core kept of the input as the upgraded session's first
+        // read. The adapter takes UPGRADE (+ LEFTOVER) only as the whole answer to an
+        // `emit(E_HEAD)` of a 101, so it is the answer's last act; an `ingest` answer never carries
+        // it, and nothing is kept on a dial (it closes on its residue).
+        if let Some(Act::Upgrade { leftover, .. }) = self.answers.acts.last_mut() {
+            if let Some(held) = self.input.held.take() {
+                // The framer's own LEFTOVER was read before what it left: it comes first.
+                if leftover.is_empty() {
+                    *leftover = held;
+                } else if leftover.append(held.as_slice()).is_err() {
+                    self.backend = None;
+                    return Err(Ended::Capacity);
+                }
+            }
+        }
         // Row 18: core ended its answer on the stream. Whether its request was read to its end
         // decides what may follow on the connection.
         if let Called::Emit { stream, piece } = called {
@@ -1945,7 +1965,9 @@ pub struct Upgrade<S> {
     pub io: S,
     /// The protocol named.
     pub protocol: Name,
-    /// The bytes read past the head.
+    /// The bytes read past the head: the framer's own LEFTOVER, then what it left of its input (row
+    /// 18 T7), in the order they were read. The ONLY copy: the adopting transport's `begin` takes it as
+    /// its first read; an upgrade core does not adopt closes the connection with it, never offered.
     pub leftover: Payload,
     /// The upgraded answer's feed: the stream the 101 was emitted on and the receiver of its
     /// remaining pieces. The adopting session serves it as stream 1 (§12.27; delivery evidence
