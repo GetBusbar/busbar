@@ -27,7 +27,8 @@ pub enum TailEvent {
     UnitEnd { unit: u64 },
     /// Money applied with no unit end open on this thread: an admission's charge, a fee refunded
     /// by an admission's last participant after its owner ended, an admission rolled back before
-    /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item.
+    /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item. One
+    /// admission's charge and its give-backs are ONE such tail ([`grouped`]), never several.
     Alone,
 }
 
@@ -125,6 +126,14 @@ fn finish(built: Built) {
 /// AN APPLIER'S REPORT: `apply` adds what was applied to the tail of the unit end open on this
 /// thread, or to a tail of its own. A refused add marks that tail refused (its unit's money can
 /// then not ride the cold path).
+///
+/// WHICH TAIL (designer 1A-SWITCH SW-NET CHANGE 3): the report rides WHICHEVER unit end (or
+/// [`grouped`] scope) is innermost on this thread, whatever unit the money is of. So an
+/// admission's charge reported by the drop of its last grant reference while ANOTHER unit's end
+/// is open (`AdmitGrant::end_charge_in_tail` from `AdmitGrant::drop`) sits in that other unit's
+/// tail: the bill is right (each cell and window is the charge's own, carried by value, and the
+/// charge latches once), only the tail that carries it is not its unit's. Nothing reads a tail's
+/// unit to price or place its money; the unit names the audit line it rides beside.
 pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
     let alone = OPEN.with(|open| {
         let mut open = open.borrow_mut();
@@ -171,6 +180,50 @@ pub fn unit_end(unit: u64) -> UnitEnd {
 
 impl Drop for UnitEnd {
     fn drop(&mut self) {
+        let closed = OPEN.with(|held| held.borrow_mut().pop());
+        if let Some(closed) = closed {
+            finish(Built {
+                event: closed.event,
+                tail: closed.tail,
+            });
+        }
+    }
+}
+
+/// ONE ADMISSION, ONE TAIL (designer 1A-SWITCH SW-NET BLOCKER): an admission's charge and every
+/// give-back of it (the fee refund, the released request) must leave in ONE tail, always: tails
+/// handed apart may be committed apart, and a crash between them keeps a charge whose give-back
+/// never committed (an over-bill). A drop that reports them opens this scope around them. With a
+/// unit end (or another scope) open on this thread it opens nothing: the reports ride that tail.
+/// With none open, what is reported until it is dropped is ONE [`TailEvent::Alone`] tail, handed
+/// when it is dropped; a charge netted by its give-backs leaves it empty, and nothing is handed.
+#[must_use = "the admission's one tail closes when this is dropped"]
+pub struct Grouped {
+    opened: bool,
+}
+
+/// Open one admission's tail scope on this thread ([`Grouped`]).
+pub fn grouped() -> Grouped {
+    let opened = OPEN.with(|held| {
+        let mut held = held.borrow_mut();
+        if held.is_empty() {
+            held.push(Open {
+                event: TailEvent::Alone,
+                tail: Ok(MoneyTail::new()),
+            });
+            true
+        } else {
+            false
+        }
+    });
+    Grouped { opened }
+}
+
+impl Drop for Grouped {
+    fn drop(&mut self) {
+        if !self.opened {
+            return;
+        }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
             finish(Built {

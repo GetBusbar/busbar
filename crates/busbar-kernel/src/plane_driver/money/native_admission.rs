@@ -138,8 +138,12 @@ impl Drop for PendingAdmission {
     fn drop(&mut self) {
         if let Some((_, grant)) = &self.admission {
             let observer = self.observer.as_deref();
-            // M10 net at end: the rolled-back admission's charge is reported first (once; the
-            // grant's drop then reports nothing), so its tail never follows its give-backs'.
+            // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the rolled-back
+            // admission's charge (reported here, once; the grant's drop then reports nothing),
+            // its refund and its release ride one tail: the unit end open here, or one tail of
+            // their own, which they net to empty, so nothing is handed. Three tails could commit
+            // apart and a crash after the charge's would bill a unit that never was.
+            let _one = crate::governance::batch::seam::grouped();
             grant.end_charge_in_tail();
             self.gov.refund_charge_observed(grant.charge(), observer);
             self.gov.release_request_observed(grant.charge(), observer);
