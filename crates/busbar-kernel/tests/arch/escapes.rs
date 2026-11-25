@@ -12,6 +12,12 @@
 //!   `build.rs` that writes `.rs`, except at an `interim` row, whose count is exact and never rises.
 //! - **E2.** Every package root except busbar-ffi carries `#![forbid(unsafe_code)]` and
 //!   `#![doc(test(attr(forbid(unsafe_code))))]`, except an `interim_roots` row.
+//! - **Vendored upstream.** A `vendored` row names one unmodified upstream package under `third_party/`
+//!   that we build from source only because a `[patch]` cannot reach it otherwise (it was a crates.io
+//!   dependency, outside this scan, before). Its files' escape counts are pinned exactly and never rise,
+//!   its root is excused from the crate-level forbid (upstream `unsafe` cannot forbid itself), and the
+//!   row states the upstream release, the reason and the change that deletes it. It never covers a
+//!   first-party path.
 //! - **E3 and the owner's pins.** busbar-ffi's files are exactly the pinned list; each file's count
 //!   (`unsafe` tokens, doc code included, plus `allow`/`expect(unsafe_code)`) equals its pin; the total
 //!   equals the sum and never rises against the merge base or the target tip (`origin/dev`), or on
@@ -52,6 +58,21 @@ struct Register {
     interim: BTreeMap<String, Row>,
     #[serde(default)]
     interim_roots: BTreeMap<String, RootRow>,
+    /// Vendored upstream packages that hold `unsafe`: package directory (under `third_party/`) → row.
+    #[serde(default)]
+    vendored: BTreeMap<String, VendoredRow>,
+}
+
+/// One vendored upstream package allowed its upstream `unsafe`: the exact count per file (relative to the
+/// package directory; a file not named must hold none), the upstream release, why it is vendored, and the
+/// change that deletes the row.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+struct VendoredRow {
+    upstream: String,
+    files: BTreeMap<String, usize>,
+    reason: String,
+    by: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -131,6 +152,18 @@ type AtBase = (String, Option<Register>);
 fn in_ffi(path: &str) -> bool {
     path.strip_prefix(FFI_PATH)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The `vendored` row covering `path`, as (package directory, path relative to it, row).
+fn vendored_row<'a>(
+    register: &'a Register,
+    path: &'a str,
+) -> Option<(&'a str, &'a str, &'a VendoredRow)> {
+    register.vendored.iter().find_map(|(dir, row)| {
+        path.strip_prefix(dir.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(|relative| (dir.as_str(), relative, row))
+    })
 }
 
 /// Whether `rise` covers a rise of busbar-ffi's total from `before` to `now.ffi.total`, exactly as the owner
@@ -321,9 +354,20 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
         }
     }
 
-    // E1: nothing outside busbar-ffi, except the exact interim rows.
+    // E1: nothing outside busbar-ffi, except the exact interim rows and the exact vendored pins.
     for (path, found) in counts.iter().filter(|(path, _)| !in_ffi(path)) {
         let tokens = found.outside();
+        if let Some((dir, relative, row)) = vendored_row(now, path) {
+            let pinned = row.files.get(relative).copied().unwrap_or(0);
+            if tokens != pinned {
+                failures.push(format!(
+                    "unsafe: the vendored {path} has {tokens} escape tokens; its pin in vendored {dir} is \
+                     {pinned}: a vendored package holds exactly its upstream `unsafe` (re-measured only \
+                     for an owner-approved upstream bump)"
+                ));
+            }
+            continue;
+        }
         match now.interim.get(*path) {
             None if tokens > 0 => failures.push(format!(
                 "unsafe: {path} has {tokens} escape tokens ({found:?}); `unsafe` lives only in busbar-ffi"
@@ -359,9 +403,42 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
         }
     }
 
+    for (dir, row) in &now.vendored {
+        let is_package = dir
+            .strip_prefix("third_party/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+            && tree.manifests.contains_key(&format!("{dir}/Cargo.toml"));
+        if !is_package {
+            failures.push(format!(
+                "unsafe: the vendored row {dir} names no package directly under third_party/; vendored \
+                 rows cover upstream packages only"
+            ));
+        }
+        for (file, pinned) in &row.files {
+            if *pinned == 0 || !counts.contains_key(format!("{dir}/{file}").as_str()) {
+                failures.push(format!(
+                    "unsafe: the vendored pin {dir}/{file} names no tracked .rs file or pins 0; remove it"
+                ));
+            }
+        }
+        for (field, value) in [
+            ("upstream", &row.upstream),
+            ("reason", &row.reason),
+            ("by", &row.by),
+        ] {
+            if value.trim().is_empty() {
+                failures.push(format!("unsafe: the vendored row {dir} gives no {field}"));
+            }
+        }
+    }
+
     // E2: package roots. A vendored root must still carry the crate-level forbid; only the doctest
-    // attribute half is waived for it (vendored doctests are never built or shipped by us).
+    // attribute half is waived for it (vendored doctests are never built or shipped by us). The root of
+    // a package in a `vendored` row holds pinned upstream `unsafe` and is excused from the forbid.
     for root in &tree.vendored_roots {
+        if vendored_row(now, root).is_some() {
+            continue;
+        }
         let Some(source) = tree.files.get(root) else {
             continue;
         };
@@ -448,6 +525,21 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
                 failures.push(format!(
                     "unsafe: the interim_roots row {root} was added against {revision}"
                 ));
+            }
+        }
+        // A vendored row arrives with its package (owner-approved through CODEOWNERS on the register);
+        // once present, its pins never rise and it gains no file.
+        for (dir, row) in &now.vendored {
+            let Some(old) = before.vendored.get(dir) else {
+                continue;
+            };
+            for (file, pinned) in &row.files {
+                if old.files.get(file).is_none_or(|was| pinned > was) {
+                    failures.push(format!(
+                        "unsafe: the vendored pin {dir}/{file} was added or raised against {revision}; \
+                         vendored pins only fall"
+                    ));
+                }
             }
         }
     }
@@ -681,7 +773,8 @@ fn read_tree(root: &Path, failures: &mut Vec<String>) -> Tree {
 /// The conventional roots of every tracked package manifest, as (first-party, vendored). Vendored roots are
 /// the packages under `third_party/` (outside the workspace, upstream sources the core scan skips too,
 /// ba869d548e): they cannot carry first-party doctest attributes, so E2 judges them by the crate-level
-/// `forbid(unsafe_code)` only, and E1 still walks every tracked `.rs` file, vendored ones included. This
+/// `forbid(unsafe_code)` only, and E1 still walks every tracked `.rs` file, vendored ones included. A
+/// package in a `vendored` register row is excused from the forbid and its files' counts are its pins. This
 /// test does not check that vendored sources match their upstream release.
 fn manifest_roots(
     manifests: &BTreeMap<String, String>,
@@ -1000,6 +1093,99 @@ mod fixtures {
             &register(4, 2, ""),
             &base(),
             "unsafe: third_party/v/src/lib.rs has 1 escape tokens",
+        );
+    }
+
+    /// A `vendored` row excuses exactly its upstream package: the pinned counts pass and its root needs no
+    /// forbid; a pin off by one, a token in an unpinned file, a missing reason, a pin raised against a base
+    /// that has the row, or a row naming a first-party crate reds.
+    #[test]
+    fn a_vendored_row_pins_upstream_unsafe_exactly() {
+        let mut tree = tree();
+        tree.manifests.insert(
+            "third_party/v/Cargo.toml".to_string(),
+            "[package]\nname = \"v\"\n".to_string(),
+        );
+        tree.files.insert(
+            "third_party/v/src/lib.rs".to_string(),
+            "mod raw;\n".to_string(),
+        );
+        tree.files.insert(
+            "third_party/v/src/raw.rs".to_string(),
+            "fn f() { unsafe {} }\n".to_string(),
+        );
+        let (roots, vendored) = manifest_roots(&tree.manifests, &tree.files);
+        tree.roots = roots;
+        tree.vendored_roots = vendored;
+        let row = |dir: &str, raw: usize, reason: &str| {
+            format!(
+                "  {dir}:\n    upstream: v 1.0.0\n    files:\n      src/raw.rs: {raw}\n    \
+                 reason: \"{reason}\"\n    by: the next upstream release\n"
+            )
+        };
+        let vendored =
+            |raw: usize, reason: &str| format!("vendored:\n{}", row("third_party/v", raw, reason));
+        let failures = judge(&tree, &register(4, 2, &vendored(1, "a patch")), &base());
+        assert!(failures.is_empty(), "{failures:?}");
+        // Without the row the package is judged as any vendored one: E1 and the forbid red.
+        red(
+            &tree,
+            &register(4, 2, ""),
+            &base(),
+            "the vendored package root third_party/v/src/lib.rs lacks",
+        );
+        red(
+            &tree,
+            &register(4, 2, ""),
+            &base(),
+            "unsafe: third_party/v/src/raw.rs has 1 escape tokens",
+        );
+        // The pin is exact, and the row gives its reason.
+        red(
+            &tree,
+            &register(4, 2, &vendored(2, "a patch")),
+            &base(),
+            "its pin in vendored third_party/v is 2",
+        );
+        red(
+            &tree,
+            &register(4, 2, &vendored(1, " ")),
+            &base(),
+            "the vendored row third_party/v gives no reason",
+        );
+        // A pin never rises against a base that already has the row.
+        let at_base = vec![(
+            "base".to_string(),
+            Some(register(4, 2, &vendored(0, "a patch"))),
+        )];
+        red(
+            &tree,
+            &register(4, 2, &vendored(1, "a patch")),
+            &at_base,
+            "the vendored pin third_party/v/src/raw.rs was added or raised against base",
+        );
+        // A row cannot cover a first-party crate.
+        let both = format!(
+            "{}{}",
+            vendored(1, "a patch"),
+            row("crates/x", 1, "first party")
+        );
+        red(
+            &tree,
+            &register(4, 2, &both),
+            &base(),
+            "the vendored row crates/x names no package directly under third_party/",
+        );
+        // A token in a file the row does not name reds.
+        tree.files.insert(
+            "third_party/v/src/lib.rs".to_string(),
+            "mod raw;\nfn g() { unsafe {} }\n".to_string(),
+        );
+        red(
+            &tree,
+            &register(4, 2, &vendored(1, "a patch")),
+            &base(),
+            "the vendored third_party/v/src/lib.rs has 1 escape tokens",
         );
     }
 
