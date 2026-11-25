@@ -111,7 +111,7 @@ fn plugins_md_names_redirect_and_credential_sign_in() {
 /// Review item 6 and design-review conditions (1), (5) and (7): the pages say what core checks and
 /// what the plugin checks (core the state, the plugin the nonce), that the browser is sent only to
 /// the origin of the authorization endpoint the provider's settings name (doctor ruling on R4: no
-/// other setting qualifies, and a redirect provider whose settings name none is refused at boot),
+/// other setting qualifies, and a redirect provider whose settings name none is left unserved),
 /// that redirect begins and form submissions share one per-source budget, and that hosted login
 /// without `auth.signing_key` is refused.
 #[test]
@@ -164,15 +164,16 @@ fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
 }
 
 /// FINISH-g4-plugin-login R4: a GitHub provider whose settings leave `authorize_base` to the
-/// plugin's default declares no authorization origin, and boot refuses it naming the key, so the
-/// identity-provider plugins section tells operators to set it explicitly.
+/// plugin's default declares no authorization origin, and boot leaves that login unserved with a
+/// warning naming the key (FIX ROUND 6), so the identity-provider plugins section tells operators to
+/// set it explicitly.
 #[test]
 fn configuration_says_to_set_authorize_base_for_github_hosted_login() {
     let plugins = flat(section(CONFIGURATION_MD, "#### identity-provider plugins"));
     for needed in [
         "For GitHub hosted login, set `authorize_base`",
         "explicitly, even to its default `https://github.com`",
-        "refused without it, naming `authorize_base`",
+        "without it that login is left unserved with a warning naming `authorize_base`",
     ] {
         assert!(
             plugins.contains(needed),

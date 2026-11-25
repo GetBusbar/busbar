@@ -142,7 +142,7 @@ The thousands digit is the area.
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
 | [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
 | [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
-| [BUSBAR-3177](/docs/1.6/errors/BUSBAR-3177/) | Hosted login refused: a redirect provider names no authorization endpoint | 1.6.0 |
+| [BUSBAR-3177](/docs/1.6/errors/BUSBAR-3177/) | Hosted login unserved: a redirect provider names no authorization endpoint | 1.6.0 |
 | [BUSBAR-3178](/docs/1.6/errors/BUSBAR-3178/) | Hosted login refused: the provider's plugin cannot serve it | 1.6.0 |
 | [BUSBAR-3179](/docs/1.6/errors/BUSBAR-3179/) | Hosted login refused: public_url cannot carry its redirect | 1.6.0 |
 | [BUSBAR-3180](/docs/1.6/errors/BUSBAR-3180/) | Hosted login refused: auth.signing_key is unset | 1.6.0 |

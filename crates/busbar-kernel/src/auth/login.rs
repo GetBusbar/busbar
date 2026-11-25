@@ -39,6 +39,39 @@ pub(crate) struct NativeDoor {
     /// for a loopback host, no user info): a bound method has one, so no hosted-login step reads
     /// the optional field again.
     pub(crate) public_url: Arc<str>,
+    /// THE PIN: the only origins (`scheme://host[:port]`, as [`url::Origin::ascii_serialization`]
+    /// spells them) this door's redirect login may send a browser to, decided once at bind by the
+    /// one origin function (`off_path::auth::login::pinned_redirect_origins`). The begin's
+    /// `Location` check reads only this ([`Self::pins_origin_of`]); no setting is parsed again.
+    /// A bound redirect door's pin is never empty: a redirect login with none is left unserved.
+    pub(crate) redirect_origins: Arc<[Box<str>]>,
+}
+
+impl NativeDoor {
+    /// Whether `url` is on an origin this door's pin holds.
+    fn pins_origin_of(&self, url: &str) -> bool {
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        let origin = parsed.origin();
+        if !origin.is_tuple() {
+            return false;
+        }
+        let origin = origin.ascii_serialization();
+        self.redirect_origins
+            .iter()
+            .any(|pinned| **pinned == *origin)
+    }
+}
+
+/// What binding one generation's hosted-login methods came to, login by login
+/// ([`bind_native_logins`]): every method not named here is bound and served.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BoundLogins {
+    /// Each method left unserved this generation, in config order: its name and the coded line
+    /// (BUSBAR-3177) the bind warned for it. It is absent from the chooser and its begin never
+    /// enters a plugin; the generation serves.
+    pub unserved: Vec<(String, String)>,
 }
 
 /// One resolved hosted-login method (`identity-providers.<name>` with a `browser_login` block)
@@ -57,13 +90,13 @@ pub(crate) struct LoginMethod {
     /// what the browser (or a forged cookie) sent. Lives on this generation's method, so a reload
     /// drops it.
     pub(crate) form: Arc<RwLock<Option<LoginForm>>>,
-    /// The only origins (`scheme://host[:port]`, as [`url::Origin::ascii_serialization`] spells
-    /// them) a redirect login of this method may send the browser to: the origins of the
-    /// authorization endpoint the provider's own settings name (`authorize_base`,
-    /// `authorization_endpoint` or `authorize_url`; `https`, `http` only on a loopback host:
-    /// 127.0.0.0/8, `::1`, `localhost`). No other setting qualifies, an OIDC `issuer` included. A
-    /// redirect login whose settings name no authorization endpoint is refused at bind; an
-    /// authorization URL on any other origin is refused at BEGIN.
+    /// The origins the provider's own settings declare for its authorization endpoint
+    /// (`authorize_base`, `authorization_endpoint` or `authorize_url`; `https`, `http` only on a
+    /// loopback host: 127.0.0.0/8, `::1`, `localhost`), read once at build. No other setting
+    /// qualifies, an OIDC `issuer` included. This is a SOURCE of the pin, not the pin: the bind's
+    /// one origin function decides the pin from it ([`NativeDoor::redirect_origins`]), and a
+    /// redirect login whose pin is empty is left unserved; an authorization URL off the pin is
+    /// refused at BEGIN.
     pub(crate) authorize_origins: Arc<[Box<str>]>,
 }
 
@@ -76,21 +109,6 @@ impl LoginMethod {
             form: Arc::default(),
             authorize_origins: Arc::from(Vec::new()),
         }
-    }
-
-    /// Whether `url` is on an origin this method declared.
-    fn declares_origin_of(&self, url: &str) -> bool {
-        let Ok(parsed) = url::Url::parse(url) else {
-            return false;
-        };
-        let origin = parsed.origin();
-        if !origin.is_tuple() {
-            return false;
-        }
-        let origin = origin.ascii_serialization();
-        self.authorize_origins
-            .iter()
-            .any(|declared| **declared == *origin)
     }
 }
 
@@ -279,13 +297,18 @@ impl LoginMethods {
 
 /// Bind this generation's opened native auth instances to its hosted-login methods, by
 /// identity-provider name. Called by the composition root once the instances are open and before
-/// the generation serves; an `Err` (text naming `identity-providers.<name>.browser_login`) refuses
-/// the generation: an image that declares no login or invalid login facts, a method with no opened
-/// instance, or a `public_url` hosted login cannot redirect to.
+/// the generation serves. A login that cannot be bound for want of a pinned origin (a redirect
+/// provider whose settings name no authorization endpoint, BUSBAR-3177) is left UNSERVED: warned
+/// once naming it, absent from the chooser, its begin never entering a plugin, and the generation
+/// serves the others ([`BoundLogins::unserved`]). An `Err` (text naming
+/// `identity-providers.<name>.browser_login`) refuses the generation for the configuration errors
+/// the published codes say refuse it: a `public_url` hosted login cannot redirect to (BUSBAR-3179),
+/// and an image that declares no login, invalid login facts, a held credential login, a method
+/// with no opened instance or one already bound to another (BUSBAR-3178).
 pub fn bind_native_logins<'a>(
     app: &App,
     opened: impl Iterator<Item = (&'a str, &'a OpenedAuth)>,
-) -> Result<(), String> {
+) -> Result<BoundLogins, String> {
     crate::off_path::auth::login::bind(
         &app.login_methods,
         app.public_url.as_deref(),
@@ -294,11 +317,12 @@ pub fn bind_native_logins<'a>(
     )
 }
 
-/// `--validate`'s lines for the hosted logins boot will leave unserved (RED STUB: none yet).
+/// `--validate`'s lines for the hosted logins boot will leave unserved for want of a pinned
+/// origin: the line [`bind_native_logins`] warns (BUSBAR-3177), one per such provider. Validation
+/// opens no login instance, so this reads the settings source of the pin only.
 #[must_use]
 pub fn unserved_at_validate(auth: Option<&crate::config::AuthCfg>) -> Vec<String> {
-    let _ = auth;
-    Vec::new()
+    crate::off_path::auth::login::unserved_at_validate(auth)
 }
 
 /// FINISH-g4 point 8 (designer 2, 13:51): whether hosted credential (form) sign-in, LDAP's, is
@@ -382,7 +406,7 @@ pub fn loopback_http_host(host: &str) -> bool {
 pub(crate) fn bind_native_logins_offering_credential<'a>(
     app: &App,
     opened: impl Iterator<Item = (&'a str, &'a OpenedAuth)>,
-) -> Result<(), String> {
+) -> Result<BoundLogins, String> {
     crate::off_path::auth::login::bind(&app.login_methods, app.public_url.as_deref(), opened, true)
 }
 
@@ -490,7 +514,7 @@ pub(crate) async fn begin_redirect_judged(
     match run_door(method, "begin_login", &*door.port, step).await? {
         Ok(LoginAnswer::Redirect { url, state }) => {
             let url = String::from(url);
-            if !row.declares_origin_of(&url) {
+            if !door.pins_origin_of(&url) {
                 // Only the origin is logged: the path and query carry the login's state and nonce.
                 let origin = url::Url::parse(&url).map_or_else(
                     |_| String::from("(not an absolute URL)"),

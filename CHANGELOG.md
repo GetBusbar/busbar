@@ -46,8 +46,9 @@ All notable changes to Busbar are documented here. The format is based on
   whose plugin offers a credential form login is refused at boot and reload (BUSBAR-3178) until
   the LDAP plugin version with its TLS-only bind and no-enumeration fixes ships. Hosted sign-in needs top-level `public_url` set to
   an absolute `https` URL (`http` only for a loopback host) and `auth.signing_key`; boot and reload
-  are refused without either. A provider whose plugin declares no login, or a redirect provider
-  whose settings name no authorization endpoint (GitHub: set `authorize_base`), is refused at boot and reload while it has `browser_login`.
+  are refused without either. A provider whose plugin declares no login is refused at boot and reload while it has
+  `browser_login`; a redirect provider whose settings name no authorization endpoint (GitHub: set
+  `authorize_base`) leaves only that login unserved, with a warning (BUSBAR-3177), and boots.
   [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
 
 - Connections for all five planes are in [the connection catalog](docs/providers.md), scoped delegates in [delegated credentials](docs/delegated-credentials.md), nested route isolation in [architecture](docs/architecture.md), response screening in [output gates](docs/hooks.md#output-gates) and deploy-time session closure in [readiness and shutdown](docs/operations.md#readiness-propagation-before-shutdown).
