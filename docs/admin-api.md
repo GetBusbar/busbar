@@ -192,11 +192,14 @@ or at a graceful node stop, before the stop's final audit flush. A killed proces
 of held-back repeats per gate. No first row is lost.
 
 A destination the operator has not approved is never dialled: core's Verify step
-refuses it (the caller gets 403, not trusted) and writes one `destination_unverified`
-row, outcome `rejected`, principal `kernel`. Its `resource` is
-`plane=<instance> destination=<name> why=<word>`, where `<word>` is `unregistered`,
-`unknown`, `unsighted`, `quarantined`, `not_approved`, `changed` or `unknown_item`.
-The row never carries approval material or any byte of the request.
+refuses it (the caller gets 403, not trusted). When the trust book holds the
+destination and refuses it, Verify writes one `destination_unverified` row, outcome
+`rejected`, principal `kernel`. Its `resource` is
+`plane=<instance> destination=<name> why=<word>`, where `<word>` is `unknown`,
+`unsighted`, `quarantined`, `not_approved`, `changed` or `unknown_item`. A
+destination no record names (`unregistered`: its name is whatever the request
+named) is refused and logged (`busbar::audit`) but writes no row. The row never
+carries approval material or any byte of the request.
 
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
