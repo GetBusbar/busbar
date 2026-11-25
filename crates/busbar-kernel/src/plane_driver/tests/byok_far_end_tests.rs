@@ -76,6 +76,11 @@ fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSou
 /// The Caller-source native binding of member `m<index>` of pool `p` at destination `index + 1`, over its own
 /// port (a per-request style declaring FB_PASSTHROUGH, as `bind_caller`'s keyless instance is).
 pub(crate) fn caller_binding(index: usize) -> (AuthBinding, Arc<NativePort>) {
+    caller_binding_in(POOL, index)
+}
+
+/// [`caller_binding`] in member set `set`.
+fn caller_binding_in(set: &str, index: usize) -> (AuthBinding, Arc<NativePort>) {
     let cache = Arc::new(CredCache::new(
         CredPolicy::DEFAULT,
         |_, _| crate::retry::Retry::Stop,
@@ -89,7 +94,7 @@ pub(crate) fn caller_binding(index: usize) -> (AuthBinding, Arc<NativePort>) {
             NativeBindingSpec {
                 key: SelectedRouteKey {
                     plane: "plane".into(),
-                    member_set: POOL.into(),
+                    member_set: set.into(),
                     member: name.clone().into(),
                 },
                 destination,
@@ -106,7 +111,7 @@ pub(crate) fn caller_binding(index: usize) -> (AuthBinding, Arc<NativePort>) {
         .unwrap(),
     );
     let rows = NativeRouteBindings::new([(
-        POOL.into(),
+        set.into(),
         name.into(),
         destination,
         SelectedCredential::Required(binding),
@@ -1049,6 +1054,96 @@ async fn rc1_a_spill_target_never_receives_the_walks_capture() {
     assert!(
         head.iter().any(|(_, value)| contains(value, "sk-test")),
         "the spill target presents its own configured key"
+    );
+}
+
+/// m1 (designer 2A-sec 21:33): dev's `a_fallback_members_passthrough_refusal_names_the_member_set_it_came_from`
+/// (aa8135b663, the old passthrough-flag shape) restated on the Caller-source shape: a Caller member reached by
+/// `on_exhausted: fallback` and refused (no key on its carrier) is counted, and audited under ITS set's latch: the
+/// fallback set's latch takes the row and the WARN line names that set; the request's own set's latch is untouched.
+/// It is refused before its dial: only the request's own member was dialled.
+#[tokio::test]
+async fn m1_a_fallback_caller_members_refusal_is_counted_and_audited_under_its_own_sets_latch() {
+    const FALLBACK: &str = "byok-m1-fallback-set";
+    let counted = MetricCount::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let lines = WarnLines::default();
+    let _logging = lines.subscribe();
+    let mut r = fallback_rig(
+        &[("a.test", Script::Refused), ("b.test", Script::Refused)],
+        FALLBACK,
+    );
+    r.table.secured.store(true, Ordering::SeqCst);
+    let source = caller_source();
+    // Both sets are Caller routes, each with its own latch, so a row under the wrong set's latch would show.
+    r.egress.caller_fields =
+        crate::plane_driver::CallerRoutes::of([(POOL, &source), (FALLBACK, &source)]);
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(2))
+        .unwrap()
+        .auth = Some(caller_binding_in(FALLBACK, 1).0);
+    // The caller presented the Busbar key only: no key on the Caller member's carrier.
+    let mut head = http::HeaderMap::new();
+    head.insert(
+        http::header::AUTHORIZATION,
+        http::HeaderValue::from_str(&format!("Bearer {BUSBAR_KEY}")).unwrap(),
+    );
+    let t = token();
+    let far = r.egress.unit(with_admitted_head(route(), &head));
+    assert!(
+        !attempt(&far, &t, 1).await,
+        "m0, the request's own, refuses its dial"
+    );
+    assert!(
+        !attempt(&far, &t, 2).await,
+        "m1, the fallback's Caller member, is refused before the dial"
+    );
+    assert_eq!(
+        far.caller_carrier(&t).as_deref(),
+        Some("x-api-key"),
+        "the refusal names the Caller member's carrier"
+    );
+    drop(far);
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        1,
+        "only m0 was dialled"
+    );
+    assert_eq!(
+        counted.get("busbar_caller_credential_refused_total{cause=absent}"),
+        1,
+        "the fallback member's refusal is counted"
+    );
+    let routes = r
+        .egress
+        .caller_fields
+        .as_deref()
+        .expect("the Caller routes");
+    let minute = |set: &str| {
+        routes
+            .refusals(set)
+            .expect("a Caller route")
+            .minute
+            .load(Ordering::Relaxed)
+    };
+    assert_ne!(
+        minute(FALLBACK),
+        0,
+        "the fallback set's own latch took the row"
+    );
+    assert_eq!(
+        minute(POOL),
+        0,
+        "the request's own set's latch is untouched"
+    );
+    assert_eq!(
+        lines
+            .carrying(&["egress.caller_credential_refused", FALLBACK])
+            .len(),
+        1,
+        "the refusal's line names the fallback member set: {:?}",
+        lines.carrying(&["egress.caller_credential_refused"])
     );
 }
 
