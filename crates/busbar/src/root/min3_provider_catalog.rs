@@ -54,7 +54,7 @@ pub(crate) type Allocations = BTreeMap<(String, String), Allocation>;
 pub(crate) struct Association {
     pub(crate) destination: DestinationId,
     pub(crate) attempt_timeout_ms: Option<u64>,
-    /// The member's upstream credential source, fixed at assembly (BYOK-MODEL).
+    /// The member's upstream credential source, fixed at assembly (CALLER-KEY).
     pub(crate) source: UpstreamCredentialSource,
 }
 
@@ -257,7 +257,7 @@ pub(crate) fn prepare(
         let attempt = plan
             .attempt_key(&pair.0, &pair.1)
             .ok_or("catalog auth selection has no target")?;
-        // BYOK-MODEL: the member's ONE credential source, fixed here. A Caller source (its carrier fixed at
+        // CALLER-KEY: the member's ONE credential source, fixed here. A Caller source (its carrier fixed at
         // assembly) presents the caller's own key through its own keyless instance
         // (`caller_source::bind_caller`): keyed or keyless provider, never the instance holding the provider's key.
         let source = busbar_kernel::auth_bindings::caller_source::source_of(
