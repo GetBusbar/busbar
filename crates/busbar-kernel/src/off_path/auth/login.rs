@@ -94,6 +94,7 @@ const AUTHORIZATION_KEYS: [&str; 3] = ["authorize_base", "authorization_endpoint
 pub(crate) fn declared_origins(
     settings: &busbar_contract::plugin_settings::Settings,
 ) -> Arc<[Box<str>]> {
+    use busbar_contract::json::JsonValueTrait as _;
     let public: std::collections::BTreeSet<String> = settings
         .key_names()
         .into_iter()
@@ -103,15 +104,18 @@ pub(crate) fn declared_origins(
         })
         .collect();
     let view = settings.public_view(&crate::seal::acquire(), &public);
-    let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&view) else {
+    let Some(map) = busbar_contract::json::to_value(&view)
+        .ok()
+        .and_then(busbar_contract::json::Value::into_object)
+    else {
         return Arc::from(Vec::new());
     };
     let mut origins: Vec<Box<str>> = Vec::new();
     for (key, value) in &map {
-        if !AUTHORIZATION_KEYS.contains(&key.as_str()) {
+        if !AUTHORIZATION_KEYS.contains(&key) {
             continue;
         }
-        let serde_json::Value::String(text) = value else {
+        let Some(text) = value.as_str() else {
             continue;
         };
         // The one origin function the begin's `Location` check reads (2B-features 19:02 J2).
