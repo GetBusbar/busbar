@@ -3788,6 +3788,16 @@
             ],
             "description": "Make this key an ADMIN credential (ADMIN-API r5 section 2.1): a scope ceiling and the verbs\nheld. Only a `full` principal may mint one, and an admin key carries no other grant."
           },
+          "allow_caller_credential": {
+            "description": "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "allowed_pools": {
             "default": null,
             "description": "Pools this key may target: a list = those pools, `[\"*\"]` = every pool, `[]` = none. Deny by\ndefault: a mint that states no `allowed_*` member at all reaches nothing.",
@@ -3897,6 +3907,16 @@
               }
             ],
             "description": "The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key."
+          },
+          "allow_caller_credential": {
+            "description": "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "allowed_pools": {
             "items": {
@@ -6237,6 +6257,16 @@
               }
             ],
             "description": "The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key."
+          },
+          "allow_caller_credential": {
+            "description": "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "allowed_pools": {
             "items": {
@@ -9374,6 +9404,16 @@
             ],
             "description": "The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key."
           },
+          "allow_caller_credential": {
+            "description": "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "allowed_pools": {
             "items": {
               "type": "string"
@@ -10522,6 +10562,16 @@
         "additionalProperties": false,
         "description": "Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is\nauth-shaped only. Every field is optional; only the present ones change. The credential and name are\nimmutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.\n\n`group` is THREE-STATE via serde double-option (`Option<Option<String>>`):\n- absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.\n- JSON `null` (`Some(None)`): UNBIND to no group (authed + unlimited).\n- a value (`Some(Some(name))`): REBIND to that group (must exist; mint-parity check).\n\nA single `Option<T>` could not tell absent from present-null, so a binding could never be\ncleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x\nper-key budget and rate cap fields are GONE: limits live on the group.",
         "properties": {
+          "allow_caller_credential": {
+            "description": "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "allowed_pools": {
             "default": null,
             "description": "Replace the key's pool grant, by the mint's rules: a list = those pools, `[\"*\"]` alone =\nevery pool, `[]` = none. Each `allowed_<root term>` a loaded plane declares replaces that\nkind's grant the same way; a kind not stated keeps its grant, except on a key minted with\nno grant at all, which is then held deny-by-default like a mint stating only these kinds.",

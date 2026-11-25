@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-4011
 
 ## What it means
 
-RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller holding the `allow_caller_credential` grant brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.
+RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller whose key holds the `allow_caller_credential` grant (stated on `POST /keys` or `PATCH /keys/{id}`) brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.
 
 ## How to fix it
 
-Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their role binding.
+Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their key (`POST /keys`, `PATCH /keys/{id}`), naming the passthrough member sets, within the minter's `auth.policy.mint_ceilings` (a minter holding a ceiling may mint it only where the ceiling states `allow_caller_credential`).
 
 ---
 

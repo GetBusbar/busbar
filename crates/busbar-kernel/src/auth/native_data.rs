@@ -611,12 +611,19 @@ impl NativeDataRoute {
     /// key whose list of the seat's kind names no item the walk holds is refused the same way
     /// (DESIGN-REFINE GS-1, [`RequestRoutes::names_a_held_item`]): no request on it can reach
     /// anything, so its shape is never judged first.
+    /// On a walk route whose seat walks a Caller-source member set, a key whose caller-credential
+    /// grant names one of those sets passes both halves (BYOK K1): that grant is the one the set is
+    /// reached under ([`RequestRoutes::reaches_a_caller_set`]), and the walk admits it to that set alone.
     pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
+        let caller =
+            || self.admission == Admission::Walk && self.owners.routes.reaches_a_caller_set(key);
         (super::native_keys::holds_record_scope(&self.record, key)
-            || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds))
+            || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds)
+            || caller())
             && (self.admission != Admission::Walk
                 || self.record.scope.is_none()
-                || self.owners.routes.names_a_held_item(key))
+                || self.owners.routes.names_a_held_item(key)
+                || caller())
     }
 
     /// Approve's reach half (DESIGN-REFINE GS-1): on a walk route, whether `key` may call some
@@ -626,7 +633,9 @@ impl NativeDataRoute {
     /// listing shows such a key its own list, and any other admission names no walk: neither is
     /// judged by reach.
     pub(crate) fn reaches(&self, key: &VirtualKey) -> bool {
-        self.admission != Admission::Walk || self.owners.routes.reaches_any(key)
+        self.admission != Admission::Walk
+            || self.owners.routes.reaches_any(key)
+            || self.owners.routes.reaches_a_caller_set(key)
     }
 
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane

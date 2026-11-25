@@ -24,6 +24,8 @@ use crate::idempotency::Probe;
 use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::AdminError;
 use busbar_kernel::audit_ring as audit;
+use busbar_kernel::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND;
+use busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL;
 use busbar_kernel::config::parse::parse_duration_secs;
 use busbar_kernel::diagnostics::{
     diag_debug, diag_error, ADMIN_CREATEKEY_MALFORMED_BODY, ADMIN_STORE_OPERATION_FAILED,
@@ -405,7 +407,13 @@ fn stated_grants(k: &VirtualKey) -> std::collections::BTreeMap<String, Vec<&str>
     let mut by_field: std::collections::BTreeMap<String, Vec<&str>> =
         std::collections::BTreeMap::new();
     for s in k.allowed_scopes.iter().flatten() {
-        let Some(field) = busbar_kernel::plane_grants::grant::grant_field(&s.kind) else {
+        // BYOK K1: the caller-credential kind is stated under its own one word.
+        let field = if s.kind == CALLER_CREDENTIAL_KIND {
+            Some(ALLOW_CALLER_CREDENTIAL.to_owned())
+        } else {
+            busbar_kernel::plane_grants::grant::grant_field(&s.kind)
+        };
+        let Some(field) = field else {
             continue;
         };
         let values = by_field.entry(field).or_default();
@@ -513,7 +521,10 @@ fn fill_grants(meta: &mut Value, k: &VirtualKey) {
     if let Value::Object(fields) = meta {
         fields.remove(UNSCOPED);
     }
-    for field in busbar_kernel::plane_grants::grant::grant_fields() {
+    for field in busbar_kernel::plane_grants::grant::grant_fields()
+        .into_iter()
+        .chain([ALLOW_CALLER_CREDENTIAL.to_owned()])
+    {
         if meta.get(&field).is_none() {
             meta[field] = match k.allowed_scopes {
                 Some(_) => json!([]),
@@ -621,13 +632,43 @@ fn wildcard_refusal(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Opt
         })
 }
 
-/// BYOK K4: the refusal of a caller-credential grant naming no Caller-source member set of `live`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// BYOK K4: the refusal of a caller-credential grant naming no Caller-source member set of `live`
+/// (the running configuration's, [`live_caller_sets`]): each name is such a set or `*`, else the mint
+/// or PATCH is refused with BUSBAR-3188 naming it. Only names are written, never a value. A plane
+/// grant is not judged here.
 fn caller_grant_refusal(
-    _live: &[&str],
-    _plane: Option<&[busbar_contract::records::ScopeRef]>,
+    live: &[&str],
+    plane: Option<&[busbar_contract::records::ScopeRef]>,
 ) -> Option<String> {
-    None
+    let unknown = plane.into_iter().flatten().find(|scope| {
+        scope.kind == CALLER_CREDENTIAL_KIND
+            && scope.value != busbar_kernel::plane_grants::grant::ALL_ITEMS
+            && !live.contains(&scope.value.as_str())
+    })?;
+    Some(
+        busbar_kernel::diagnostics::KEY_CALLER_GRANT_UNKNOWN
+            .coded(format_args!(
+                "`{ALLOW_CALLER_CREDENTIAL}` names `{}`, which is no member set of the running \
+                 configuration whose members are `upstream_credentials: passthrough`; name such a \
+                 set, or `*`",
+                unknown.value
+            ))
+            .to_string(),
+    )
+}
+
+/// The running configuration's Caller-source member sets, every seat alike: the names a key's
+/// `allow_caller_credential` may state (BYOK K4).
+fn live_caller_sets(app: &busbar_kernel::state::App) -> Vec<&str> {
+    let mut sets: Vec<&str> = Vec::new();
+    for seat in app.port_seats.iter() {
+        for set in seat.request_routes.caller_source_sets() {
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+        }
+    }
+    sets
 }
 
 pub(crate) fn lift_plane_grants(
@@ -643,6 +684,19 @@ pub(crate) fn lift_plane_grants(
         })
         .collect();
     let mut plane: Option<Vec<busbar_contract::records::ScopeRef>> = None;
+    // BYOK K1: the caller-credential grant, the role binding's own word, lifted by this same lift
+    // into the one kind the reach check judges a Caller-source set by. `null` states nothing.
+    if let Some(value) = fields.remove(ALLOW_CALLER_CREDENTIAL) {
+        if !value.is_null() {
+            let list = plane.get_or_insert_with(Vec::new);
+            for name in value.as_array()? {
+                list.push(busbar_contract::records::ScopeRef {
+                    kind: CALLER_CREDENTIAL_KIND.to_owned(),
+                    value: name.as_str()?.to_string(),
+                });
+            }
+        }
+    }
     for (field, kinds) in grant_fields {
         let value = fields.remove(&field)?;
         if !kinds
@@ -1301,6 +1355,9 @@ async fn create_key_owned(
     if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
+    if let Some(message) = caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref()) {
+        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+    }
 
     // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
     let issued = match req.issued_kind(app.auth.issued_shapes()) {
@@ -1660,12 +1717,17 @@ async fn create_key_owned(
             (key, token, Some((access_key_id, secret_access_key)))
         }
     };
-    audit::AUDIT.record_by(
-        "key.create",
-        &format!("key:{}", key.id),
-        audit::OUTCOME_APPLIED,
-        &actor,
-    );
+    // BYOK K5: the row states the grants the key was minted with, its `allow_caller_credential` list
+    // among them (names only).
+    audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+        action: "key.create".into(),
+        resource: format!("key:{}", key.id),
+        outcome: audit::OUTCOME_APPLIED.into(),
+        principal: actor.clone(),
+        data: audit::AuditData::from_json(&json!({ "after": grant_view(&key) }).to_string())
+            .unwrap_or_default(),
+        ..Default::default()
+    });
     // The mint is committed and its secret is returned once: a failed read of the credential index
     // must not lose it, so the view falls back to the row's own fields.
     let mut body = match key_view_of(&handle, &key).await {
@@ -1769,9 +1831,11 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
     };
     let mut kinds: Vec<String> = Vec::new();
     for (field, _) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        let caller = (field == ALLOW_CALLER_CREDENTIAL).then(|| CALLER_CREDENTIAL_KIND.to_owned());
         for kind in busbar_kernel::governance::plane_grant_kinds(field)
             .into_iter()
             .flatten()
+            .chain(caller)
         {
             if !kinds.contains(&kind) {
                 kinds.push(kind);
@@ -1781,8 +1845,8 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
     kinds
 }
 
-/// A key's grants, labels and expiry as its view states them: what a `key.patch` audit row
-/// carries before and after.
+/// A key's grants (its `allow_caller_credential` list among them), labels and expiry as its view
+/// states them: what a `key.patch` audit row carries before and after, and a `key.create` row after.
 fn grant_view(k: &VirtualKey) -> Value {
     let mut view = etag_basis(k);
     fill_grants(&mut view, k);
@@ -1793,7 +1857,10 @@ fn grant_view(k: &VirtualKey) -> Value {
         basis
             .into_iter()
             .filter(|(field, _)| {
-                field.starts_with("allowed_") || field == "labels" || field == "expires_at"
+                field.starts_with("allowed_")
+                    || field == ALLOW_CALLER_CREDENTIAL
+                    || field == "labels"
+                    || field == "expires_at"
             })
             .collect(),
     )
@@ -1894,6 +1961,13 @@ async fn update_key_owned(
         Refused(String, Cond),
     }
     if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
+        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+    }
+    let caller_refusal = {
+        let app = handle.load();
+        caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref())
+    };
+    if let Some(message) = caller_refusal {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
     if let Some(Err(msg)) = req.labels.as_ref().map(validate_mint_labels) {

@@ -456,7 +456,10 @@ fn judge_with_plugins(
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
             for field in ceiling.plane_grants.keys() {
-                if !plane_grant_declared(field) {
+                // BYOK K3: the ceiling's caller-credential grant is core's word, no plane's.
+                if field != crate::config::auth::ALLOW_CALLER_CREDENTIAL
+                    && !plane_grant_declared(field)
+                {
                     errors.push(
                         coded::config_auth_policy_invalid(format!(
                             "auth.policy.mint_ceilings.{role}.{field} names no loaded plane's \
