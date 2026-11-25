@@ -1910,7 +1910,7 @@ diagnostics! {
         "Restore the core store and retry the revoke.";
 
     /// BYOK-MODEL rule 7: a Caller-source attempt whose carrier held no key; the request is answered 401 naming the carrier.
-    CALLER_KEY_ABSENT = 4060, Auth, Actionable, "caller-key-absent", "1.6.0", false,
+    CALLER_KEY_ABSENT = 3190, Config, Actionable, "caller-key-absent", "1.6.0", false,
         "A caller brought no upstream key on its passthrough carrier",
         "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.",
         "Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.";
