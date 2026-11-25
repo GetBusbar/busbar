@@ -589,13 +589,17 @@ impl Drop for FeeParticipation {
                 .parent_refund
                 .filter(|_| state.children == 0)
                 .map(|owner| owner.and(state.children_refund));
+            // With it, what the admission KEEPS (R12-FILED, reviewer 1 c1): what it charged and
+            // its participants did not give back, decided here, once per admission.
             let result = given.map(|given| {
                 let none = busbar_kernel_ledger::cost::FeeUnits::NONE;
-                if given != none && charged.without(given) == none {
+                let kept = charged.without(given);
+                let result = if given != none && kept == none {
                     FeeResult::Refunded
                 } else {
                     FeeResult::Charged
-                }
+                };
+                (result, kept)
             });
             let refund = given.map(|given| given.and(charged));
             // SW-SEG: the owner's owed release, taken once, by the last participant only.
@@ -629,7 +633,19 @@ impl Drop for FeeParticipation {
                 .refund_fee_legs(&self.account.money.charge, refund);
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
-        if let Some(result) = result {
+        if let Some((result, kept)) = result {
+            // R12-FILED (reviewer 1 c1): the fee units the admission keeps are filed on its
+            // plane's fee lane, where the usage page prices them, once, by its last participant,
+            // in this same tail: the end bill drops fee classes (the admission charged the
+            // budget), so without this the usage page prices a kept fee at nothing.
+            let m = &self.account.money;
+            if let Err(error) = self
+                .account
+                .gov
+                .meter_kept_fee_units(&m.key, &m.charge, kept, m.arrived)
+            {
+                tracing::error!(%error, "kept fee metering refused");
+            }
             // Every participant has settled: the admission's slots are free in this same step,
             // never before (SESSION-SLOT-ORDER); since R10-LEASE at the close of this step's tail,
             // once it is handed (below), so on this thread the settlement returns with them free.
@@ -640,7 +656,6 @@ impl Drop for FeeParticipation {
                 // nothing: a reservation, a refused post, or a child that posted while the owner
                 // still ran) is given back now, under the budget shard guards: every participant
                 // posted its counts before it ended.
-                let m = &self.account.money;
                 self.account
                     .gov
                     .settle_unit_hold(&m.cost, &m.key, grant, &m.member_set);
