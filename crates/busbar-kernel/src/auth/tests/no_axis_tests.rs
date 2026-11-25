@@ -806,8 +806,8 @@ fn a_github_redirect_login_without_authorize_base_is_left_unserved_naming_it() {
     let line = unserved_line(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN));
     assert!(
         line.contains(": identity-providers.corp-sso.browser_login: ")
-            && line.contains("hosted login for provider corp-sso needs authorize_base"),
-        "the line names the provider and the missing authorize_base: {line}"
+            && line.contains("hosted login for provider corp-sso needs its authorization endpoint set explicitly"),
+        "the line names the provider and the missing authorization endpoint: {line}"
     );
 }
 
@@ -960,8 +960,8 @@ fn an_oidc_redirect_login_naming_only_its_issuer_is_left_unserved_naming_authori
     let line = unserved_line(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN));
     assert!(
         line.starts_with("BUSBAR-3177: identity-providers.corp-sso.browser_login: ")
-            && line.contains("authorization_endpoint"),
-        "the line is BUSBAR-3177 and names authorization_endpoint: {line}"
+            && line.contains("needs its authorization endpoint set explicitly"),
+        "the line is BUSBAR-3177 and names the authorization endpoint to set: {line}"
     );
     assert!(
         !line.contains("issuer"),
@@ -1207,7 +1207,8 @@ async fn one_unbindable_hosted_login_leaves_only_itself_unserved_and_the_generat
         "one warn for the unserved login: {warned:?}"
     );
     assert!(
-        about[0].contains("BUSBAR-3177") && about[0].contains("authorization_endpoint"),
+        about[0].contains("BUSBAR-3177")
+            && about[0].contains("needs its authorization endpoint set explicitly"),
         "the warn carries the published code and what to set: {about:?}"
     );
     assert!(
@@ -1229,7 +1230,7 @@ fn validate_names_the_hosted_login_left_unserved_for_want_of_an_authorization_or
     );
     assert!(
         lines[0].starts_with("BUSBAR-3177: identity-providers.issuer-only.browser_login: ")
-            && lines[0].contains("authorization_endpoint"),
+            && lines[0].contains("needs its authorization endpoint set explicitly"),
         "the line carries the code, the instance and what to set: {lines:?}"
     );
     assert!(
