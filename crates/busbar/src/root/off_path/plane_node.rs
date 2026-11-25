@@ -410,10 +410,11 @@ impl Node {
             let _committed = self.tails.commit().await;
             // The one effective interval (15:33 point 4), the one the latch's limit reads.
             let every = busbar_kernel::config::limits::flush_interval();
-            // A config publish that changes it wakes this wait (16:00 FREEZE ITEM): the latch's
-            // limit follows a reload at once, so a flusher finishing an old, longer sleep would
-            // leave the last commit older than the new limit and refuse money on a healthy store.
-            // It ticks at once and then sleeps the new period.
+            // A config publish that changes it wakes this wait (16:00 FREEZE ITEM): the latch keeps
+            // the old (longer) stall limit until the next committed batch and applies the new one
+            // from it (`MoneyLatch::limit_ms`, designer full read 23:15 area 2). So the flusher
+            // ticks at once, making that commit now rather than at the end of an old, longer
+            // sleep, and then sleeps the new period.
             tokio::select! {
                 biased;
                 changed = changes.changed() => {
