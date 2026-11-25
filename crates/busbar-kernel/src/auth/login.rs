@@ -321,7 +321,11 @@ pub fn bind_native_logins<'a>(
 /// origin: the line [`bind_native_logins`] warns (BUSBAR-3177), one per such provider. Validation
 /// opens no login instance, so this reads the settings source of the pin only.
 #[must_use]
-pub fn unserved_at_validate(auth: Option<&crate::config::AuthCfg>) -> Vec<String> {
+pub fn unserved_at_validate(
+    auth: Option<&crate::config::AuthCfg>,
+    described: &dyn Fn(&str) -> Option<(u64, u64)>,
+) -> Vec<String> {
+    let _ = described;
     crate::off_path::auth::login::unserved_at_validate(auth)
 }
 

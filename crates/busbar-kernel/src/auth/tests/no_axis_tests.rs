@@ -1165,7 +1165,7 @@ async fn one_unbindable_hosted_login_leaves_only_itself_unserved_and_the_generat
 #[test]
 fn validate_names_the_hosted_login_left_unserved_for_want_of_an_authorization_origin() {
     let cfg = one_bindable_one_issuer_only();
-    let lines = crate::auth::login::unserved_at_validate(Some(&cfg));
+    let lines = crate::auth::login::unserved_at_validate(Some(&cfg), &described_redirect);
     assert_eq!(
         lines.len(),
         1,
@@ -1177,7 +1177,62 @@ fn validate_names_the_hosted_login_left_unserved_for_want_of_an_authorization_or
         "the line carries the code, the instance and what to set: {lines:?}"
     );
     assert!(
-        crate::auth::login::unserved_at_validate(None).is_empty(),
+        crate::auth::login::unserved_at_validate(None, &described_redirect).is_empty(),
         "no auth block, no line"
+    );
+}
+
+/// What `--validate` reads of an image without opening it, for a redirect login image: its
+/// D_METHODS and describe facts.
+fn described_redirect(_module: &str) -> Option<(u64, u64)> {
+    Some((M_VERIFY | M_LOGIN, FB_LOGIN_REDIRECT))
+}
+
+/// FIX ROUND 6 PT1: `--validate` says BUSBAR-3177 only for a REDIRECT login with no pinned origin,
+/// as the bind does, judged by the image's describe (no instance is opened). A credential login
+/// needs no authorization endpoint and gets no line; a login whose image `--validate` cannot
+/// describe gets "origin decided at open (not known to --validate)", never a wrong 3177.
+#[test]
+fn validate_says_3177_only_for_a_redirect_login_and_never_guesses_a_login_kind() {
+    let mut cfg = native_hosted_login_with(serde_json::json!({ "client_id": "busbar" }));
+    for (name, module) in [("ldap", "ldap-image"), ("unknown", "unknown-image")] {
+        cfg.methods.insert(
+            name.into(),
+            AuthMethodCfg {
+                module: module.into(),
+                browser_login: Some(crate::config::BrowserLoginCfg {
+                    max_failures: None,
+                    failure_window: None,
+                }),
+                settings: settings_of(serde_json::json!({ "url": "ldaps://ldap.example" })),
+            },
+        );
+    }
+    let described = |module: &str| match module {
+        "native-op" => Some((M_VERIFY | M_LOGIN, FB_LOGIN_REDIRECT)),
+        "ldap-image" => Some((M_VERIFY | M_LOGIN, FB_LOGIN_CREDENTIAL)),
+        _ => None,
+    };
+    let lines = crate::auth::login::unserved_at_validate(Some(&cfg), &described);
+    assert_eq!(
+        lines.len(),
+        2,
+        "the redirect and the undescribed login: {lines:?}"
+    );
+    assert!(
+        lines[0].starts_with("BUSBAR-3177: identity-providers.corp-sso.browser_login: "),
+        "the redirect login with no pin gets the bind's line: {lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("identity-providers.ldap.")),
+        "a credential login gets no authorization-endpoint line: {lines:?}"
+    );
+    assert_eq!(
+        lines[1],
+        "identity-providers.unknown.browser_login: origin decided at open (not known to \
+         --validate)",
+        "an image --validate cannot describe is not guessed: {lines:?}"
     );
 }
