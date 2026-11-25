@@ -986,13 +986,16 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
                     return Ok(bound::trust_actor_unresolved(verb));
                 };
                 // The trust arms' wrapper: replayed inside it, effect admitted only for a decision
-                // that runs, audited by the kernel's typed row (r3 §4.6, §5.2).
+                // that runs, audited by the kernel's typed row (r3 §4.6, §5.2). The path names the
+                // member, so the key binds it with the body: the same key and body for another
+                // member is a mismatch, never this member's answer. Its replay name is the verb's
+                // own (`member_approve`), apart from `trust_approve`'s.
                 return bound::replayable(
                     &self.replays,
                     self.replay_store.as_ref(),
                     bound::ReplayScope { verb, actor },
                     &self.request,
-                    request,
+                    &bound::path_bound(&self.request, request),
                     self.amendments.as_deref(),
                     bound::ReplayContext::Trust {
                         kernel: self.trust.as_deref(),
@@ -1078,9 +1081,6 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
                 // reopens nothing again; effect admission only for a reopen that runs. The path
                 // names the instance, so the key binds it with the body: the same key on another
                 // instance is a mismatch, never the first instance's answer.
-                let mut bound_bytes = self.request.path().as_bytes().to_vec();
-                bound_bytes.push(0);
-                bound_bytes.extend_from_slice(request);
                 return bound::replayable(
                     &self.replays,
                     self.replay_store.as_ref(),
@@ -1089,7 +1089,7 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
                         actor: &self.attribution.principal,
                     },
                     &self.request,
-                    &bound_bytes,
+                    &bound::path_bound(&self.request, request),
                     self.amendments.as_deref(),
                     bound::ReplayContext::None,
                     || async {
