@@ -42,6 +42,7 @@ impl Served {
                 let Ok(generation) = crate::root::min3_candidate::generation(&current) else {
                     continue;
                 };
+                crate::root::min3_boot::attach_run_work(&generation.native, &current);
                 tokio::select! {
                     biased;
                     _ = shutdown.recv() => break,
