@@ -2593,13 +2593,12 @@ impl EgressFarEnd<'_> {
                 (
                     live.member.destination,
                     live.member_set.clone(),
-                    live.member.name.clone(),
                     live.record.clone(),
                     live.credential.clone(),
                 )
             })
         };
-        let Some((destination, selected_set, qualified_member, record, credential)) = live else {
+        let Some((destination, selected_set, record, credential)) = live else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
