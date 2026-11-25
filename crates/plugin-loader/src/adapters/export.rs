@@ -400,6 +400,10 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
         self.described.pending_capacity
     }
 
+    fn declared_code(&self, number: u16) -> Option<busbar_ports::PluginCode> {
+        self.errors.declared(number)
+    }
+
     fn confirm(&self, cx: CallCx, delivery: u64) -> BoxFut<'_, Result<Custody, PortError>> {
         Box::pin(async move {
             let inst = self.proxy.instance();

@@ -314,38 +314,114 @@ impl PluginRouteTable {
     }
 }
 
-fn confine(kind: RouteKind, owner: &str, path: &str, scrape: bool) -> Result<(), String> {
-    if path == "/api" || path.starts_with("/api/") {
-        return Err(format!(
+/// THE PLACEMENT HALF OF THE ONE PATH-CLAIM RULE (the overlap half is [`crate::path_claims`]): where one
+/// declared route may be claimed at all. Its form first ([`crate::path_claims::claim_form`]); then core's
+/// own paths, compared without letter case: the `/api` surface and everything under it, the exact paths
+/// core serves ([`reserved_exact_paths`], and every path the installed issuer mounts on either listener,
+/// read from its mounts in `core`), and the delegate surface. A hook is confined to `/hooks/<owner>/*`, an
+/// export to `/exports/<owner>/*`: the prefix it owns alone, the only place a parameter or catch-all may
+/// sit. The admitted scrape sink alone may also claim a free path, which is literal and outside every
+/// instance's namespace (`/hooks`, `/exports`), so no catch-all ever shadows core or another instance.
+fn confine(
+    kind: RouteKind,
+    owner: &str,
+    path: &str,
+    scrape: bool,
+    core: &[String],
+) -> Result<(), String> {
+    let unclaimable =
+        |detail: String| crate::diagnostics::coded::config_path_unclaimable(detail).to_string();
+    if let Err(why) = crate::path_claims::claim_form(path) {
+        return Err(unclaimable(format!(
+            "plugin {owner:?} cannot register {path:?} — {why}"
+        )));
+    }
+    let folded = path.to_ascii_lowercase();
+    if folded == "/api" || folded.starts_with("/api/") {
+        return Err(unclaimable(format!(
             "plugin {owner:?} cannot register {path} — the /api/* admin surface is reserved"
-        ));
+        )));
     }
 
-    if reserved_exact_paths().contains(&path) || crate::auth::delegate::claims_delegate_path(path) {
-        return Err(format!(
+    if reserved_exact_paths().contains(&folded.as_str())
+        || core.contains(&folded)
+        || crate::auth::delegate::claims_delegate_path(&folded)
+    {
+        return Err(unclaimable(format!(
             "plugin {owner:?} cannot register {path} — it is a reserved core route"
-        ));
+        )));
     }
 
     let (noun, root) = match kind {
         RouteKind::Hook => ("hook", format!("/hooks/{owner}")),
-        RouteKind::Export if scrape => return Ok(()),
         RouteKind::Export => ("export", format!("/exports/{owner}")),
     };
     if path == root || path.starts_with(&format!("{root}/")) {
         return Ok(());
     }
-    Err(format!(
+    if kind == RouteKind::Export && scrape {
+        if path.contains('{') {
+            return Err(unclaimable(format!(
+                "plugin {owner:?} cannot register {path} — a parameter or catch-all is claimable \
+                 only under {root}/*, the prefix the instance owns alone"
+            )));
+        }
+        let namespaced = ["/hooks", "/exports"]
+            .iter()
+            .any(|ns| folded == *ns || folded.starts_with(&format!("{ns}/")));
+        if namespaced {
+            return Err(unclaimable(format!(
+                "plugin {owner:?} cannot register {path} — /hooks/* and /exports/* are the \
+                 namespaces of hook and export instances"
+            )));
+        }
+        return Ok(());
+    }
+    Err(unclaimable(format!(
         "{noun} plugin {owner:?} cannot register {path} — {noun} routes are confined to \
          {root}/*"
-    ))
+    )))
 }
 
+/// Every exact path the installed issuer mounts (its public routes on the data listener, its operator
+/// pages on the admin listener), lower-cased, read from the mounts themselves so the reservation never
+/// disagrees with them. Empty when this build links no issuer.
+fn core_mounted_paths() -> Vec<String> {
+    let routes = |router: crate::core_routes::CoreRouter| {
+        let (_, table) = router.into_parts();
+        table
+            .routes()
+            .iter()
+            .map(|route| route.path.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let mut paths = routes(crate::issuer::seam::mount(
+        crate::core_routes::CoreRouter::new(),
+    ));
+    paths.extend(routes(crate::issuer::seam::mount_operator(
+        crate::core_routes::CoreRouter::new(),
+    )));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn kind_noun(kind: RouteKind) -> &'static str {
+    match kind {
+        RouteKind::Hook => "hook",
+        RouteKind::Export => "export",
+    }
+}
+
+/// Judge every declaration by the one path-claim rule ([`confine`] for placement, then
+/// [`crate::path_claims::first_overlap`] across all of them), then index them. Called once per
+/// configuration generation at assembly (`appbuild`, boot preflight, and the opened export routes of
+/// `export::assemble_routes`), before any listener mounts the table.
 pub fn build_route_table(decls: Vec<RouteDecl>) -> Result<PluginRouteTable, String> {
-    let mut by_path: HashMap<String, Vec<(RouteMethod, Registered)>> = HashMap::new();
+    let core = core_mounted_paths();
     let mut persistent = std::collections::HashSet::new();
-    for decl in decls {
-        confine(decl.kind, &decl.owner, &decl.route.path, decl.scrape)?;
+    for decl in &decls {
+        confine(decl.kind, &decl.owner, &decl.route.path, decl.scrape, &core)?;
         if decl.persistent {
             if !decl.scrape || decl.kind != RouteKind::Export {
                 return Err(format!(
@@ -355,17 +431,41 @@ pub fn build_route_table(decls: Vec<RouteDecl>) -> Result<PluginRouteTable, Stri
             }
             persistent.insert(decl.route.path.clone());
         }
-        let entries = by_path.entry(decl.route.path.clone()).or_default();
-        if let Some((_, existing)) = entries.iter().find(|(m, _)| *m == decl.route.method) {
-            return Err(format!(
-                "plugin {:?} cannot register {} {} — already registered by {:?}",
-                decl.owner,
-                decl.route.method.as_str(),
-                decl.route.path,
-                existing.owner
-            ));
-        }
-        entries.push((
+    }
+    // The table is one map both listeners read (dispatch is by path and method), so every plugin
+    // claim is judged in one claim space, whichever listener mounts it.
+    let overlap = crate::path_claims::first_overlap(
+        &decls
+            .iter()
+            .map(|decl| crate::path_claims::PathClaim {
+                listener: crate::path_claims::ListenerId::Data,
+                methods: busbar_contract::route::method_bit(decl.route.method.as_str()),
+                pattern: &decl.route.path,
+                owner: &decl.source_instance,
+            })
+            .collect::<Vec<_>>(),
+    );
+    if let Some((first, second)) = overlap {
+        let (first, second) = (&decls[first], &decls[second]);
+        return Err(crate::diagnostics::coded::config_path_claim_overlap(
+            format_args!(
+                "{} instance {:?}",
+                kind_noun(second.kind),
+                second.source_instance
+            ),
+            second.route.method.as_str(),
+            &second.route.path,
+            format_args!(
+                "{} instance {:?}",
+                kind_noun(first.kind),
+                first.source_instance
+            ),
+        )
+        .to_string());
+    }
+    let mut by_path: HashMap<String, Vec<(RouteMethod, Registered)>> = HashMap::new();
+    for decl in decls {
+        by_path.entry(decl.route.path.clone()).or_default().push((
             decl.route.method,
             Registered {
                 kind: decl.kind,

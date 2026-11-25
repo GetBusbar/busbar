@@ -95,18 +95,46 @@ fn equal_counts_are_clean() {
 }
 
 #[test]
-fn a_crate_above_baseline_fails_naming_both_numbers() {
-    let (findings, warnings) = compare(
+fn the_total_above_baseline_fails_naming_both_numbers() {
+    let (findings, _) = compare(
         &map(&[("a", 5), ("b", 3), ("total", 8)]),
         &map(&[("a", 7), ("b", 3), ("total", 10)]),
     );
-    assert!(warnings.is_empty());
-    assert_eq!(findings.len(), 2, "{findings:?}");
-    assert!(findings[0].contains("a") && findings[0].contains('5') && findings[0].contains('7'));
-    assert!(findings.iter().all(|f| f.contains(
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].contains("total") && findings[0].contains('8') && findings[0].contains("10")
+    );
+    assert!(findings[0].contains(
         "a ratchet only goes down: delete code or justify the line in pm/designs/CORE-SIZE-PLAN.md"
-    )));
-    assert!(findings.iter().any(|f| f.contains("total")));
+    ));
+}
+
+#[test]
+fn a_crate_above_its_row_only_warns_when_the_total_holds() {
+    let (findings, warnings) = compare(
+        &map(&[("a", 5), ("b", 3), ("total", 8)]),
+        &map(&[("a", 7), ("b", 1), ("total", 8)]),
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("`a`") && w.contains("above")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_row_whose_crate_is_gone_says_drop_row() {
+    let (findings, warnings) = compare(
+        &map(&[("a", 5), ("gone", 3), ("total", 8)]),
+        &map(&[("a", 5), ("total", 5)]),
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("drop row gone")),
+        "{warnings:?}"
+    );
 }
 
 #[test]

@@ -86,23 +86,10 @@ fn authorize_native_image(bytes: &[u8], display: &str) -> Result<(), String> {
     }
 }
 
+/// Admit the store's record format, converting an older one this release reads (#319 r4 §5).
 pub(crate) async fn admit_format(
     backend: busbar_contract::persistence::axis::OpenedBackend,
     initialize_empty: bool,
-) -> Result<busbar_kernel::persistence::startup::Startup, String> {
-    admit_format_with(
-        backend,
-        initialize_empty,
-        busbar_migrate::records::RECORD_STEPS,
-    )
-    .await
-}
-
-/// [`admit_format`] converting older record formats with `steps` (#319 r4 §5).
-pub(crate) async fn admit_format_with(
-    backend: busbar_contract::persistence::axis::OpenedBackend,
-    initialize_empty: bool,
-    steps: &'static [busbar_migrate::records::RecordStep],
 ) -> Result<busbar_kernel::persistence::startup::Startup, String> {
     use busbar_kernel::persistence::{
         facade::Limits,
@@ -124,7 +111,7 @@ pub(crate) async fn admit_format_with(
     // manifest, and the build that wrote the store refuses it after that (`Format::Newer`), so a
     // store refused BUSBAR-9029 only later (OpenJournal) could be settled by no build. Refused
     // here, nothing was written: the store stays at its format and its own build can settle it.
-    let fleet = refuse_older_format_custody(&stored, limits, steps).await?;
+    let fleet = refuse_older_format_custody(&stored, limits).await?;
     let mut startup = Startup::new(
         backend,
         limits,
@@ -135,7 +122,7 @@ pub(crate) async fn admit_format_with(
     .map_err(|error| format!("Store format admission refused: {error:?}"))?
     // An older record format this release converts is opened and converted here, before any
     // ordinary admission, overlay read, hydration or listener (#319 r4 §5).
-    .with_format_chain(Arc::new(super::migrate_records::Chain(steps)))
+    .with_format_chain(Arc::new(super::migrate_records::Chain))
     // THE SWITCH, freeze bars 1 + 3 (LEASE): every node-registry lease row observed when no
     // other node was live is an exact predicate of the one-way opening, so a node that renews or
     // takes a lease between that read and the opening fails it (refused below, nothing written).
@@ -189,7 +176,7 @@ pub(crate) async fn admit_format_with(
                     "converting this store's records from format {} (the whole fleet must be stopped)",
                     owner.format()
                 );
-                let rows = super::migrate_records::evolve(owner, steps).await?;
+                let rows = super::migrate_records::evolve(owner).await?;
                 tracing::info!(
                     target: "busbar::migrate",
                     "the store's records were converted ({rows} rows); admitting"
@@ -203,7 +190,7 @@ pub(crate) async fn admit_format_with(
 }
 
 /// THE SWITCH (SW-BRICK): the pre-release custody scan (BUSBAR-9029, `refuse_leftover_custody`)
-/// of a store whose records `steps` would convert, run on the store as it is, before any step
+/// of a store whose records the record-format step would convert, run on the store as it is, before any step
 /// opens. Only a manifest reading an older format, or a step under way that does not yet end at
 /// this build's format, is scanned: a current store is scanned at OpenJournal as before, an empty
 /// one holds nothing, and any other manifest is the admission's own refusal. The scan reads
@@ -220,7 +207,6 @@ pub(crate) async fn admit_format_with(
 async fn refuse_older_format_custody(
     backend: &busbar_contract::persistence::axis::OpenedBackend,
     limits: busbar_kernel::persistence::facade::Limits,
-    steps: &'static [busbar_migrate::records::RecordStep],
 ) -> Result<Vec<busbar_contract::persistence::Predicate>, String> {
     use busbar_kernel::persistence::startup::{classify, Format, RECORD_FORMAT};
     let read = backend
@@ -269,7 +255,7 @@ async fn refuse_older_format_custody(
     // The admission's own rule (`Startup::supports`): the chain converts `from` all the way.
     let converts = |from: u32| {
         from < RECORD_FORMAT
-            && (from..RECORD_FORMAT).all(|f| steps.iter().any(|step| step.from == f))
+            && (from..RECORD_FORMAT).all(busbar_migrate::records::has_step)
     };
     let older = match classify(manifest.expose(&busbar_kernel::seal::lend()), converts) {
         Format::Older(_) => true,
@@ -528,7 +514,7 @@ fn registry_with_floor(
     let scan = match plugins {
         None => None,
         Some(p) => Some(Scan {
-            policy: trust_policy(p, env!("CARGO_PKG_VERSION"))
+            policy: trust_policy(p, busbar_contract::release::RELEASE)
                 .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
 
             data_dir: None,
@@ -1251,7 +1237,7 @@ pub(crate) fn phase_one(
 /// opened or listed as admitted. Order per archive: pin, then signature, then load. Nothing is
 /// fetched or written here.
 fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
-    let policy = trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|e| format!("plugins.trust is invalid: {e}"))?;
     let dir = plugins
         .enabled
@@ -1825,8 +1811,11 @@ impl BookPreparation {
         let core = governance
             .core_store_handle()
             .map_err(|error| error.to_string())?;
-        let identity =
-            Arc::new(busbar_kernel::persistence::boot_identity::BootIdentity::new(core.clone())?);
+        // The deployment keyset is kept sealed under the at-rest key of auth.signing_key (SA-1).
+        let identity = Arc::new(
+            busbar_kernel::persistence::boot_identity::BootIdentity::new(core.clone())?
+                .sealing_keyset_with(&governance),
+        );
         Ok(Self {
             core,
             governance,

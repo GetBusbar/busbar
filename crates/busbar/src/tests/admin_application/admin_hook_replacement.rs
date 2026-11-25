@@ -112,7 +112,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .resolve(&replacement_module)
         .expect("the signed replacement hook is required");
     assert!(
-        !replacement.linked,
+        replacement.provenance == busbar_contract::plugin_rows::Provenance::Directory,
         "the replacement must be the signed dropped product"
     );
     assert_eq!(replacement.kind, "hook");

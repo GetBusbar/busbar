@@ -84,6 +84,22 @@ pub(crate) fn merged_boot_plane_decls(
             .unwrap_or(canonical.len())
     });
 
+    // Every class a plane bills is a unit name (the ONE grammar,
+    // `off_path::governance::units::is_unit_name`), whatever registered the plane: a limit or
+    // budget key resolves to a declared class by its text (`governance::units::unit_name`), and a
+    // name outside the grammar could share the fleet cap ledger's reserved `#` entries.
+    for d in &decls {
+        if let Some(class) = (d.billable_classes.iter())
+            .find(|class| !crate::off_path::governance::units::is_unit_name(class.class))
+        {
+            panic!(
+                "plane class grammar guard: plane `{}` declares the billable class `{}`, outside \
+                 the unit grammar `[a-z0-9_.:]{{1,64}}`",
+                d.key, class.class
+            );
+        }
+    }
+
     let declared: Vec<&PlaneDeclaration> = decls.iter().map(|d| &d.declaration).collect();
     if let Err(refusal) = crate::plane_driver::registry::check_owned_config_claims(
         &declared,

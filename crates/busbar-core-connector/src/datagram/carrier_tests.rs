@@ -7,11 +7,13 @@
 //! holds are bounded, refused past it before any port, and a session's slot comes back when its task ends;
 //! the outbox drops the newest past its bound, counted.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_kernel::audit::auditlog::AuditRowInput;
 use busbar_kernel::media::{DatagramCarrier, DatagramLeg, LegPiece, Lines};
 use busbar_kernel::plugin_records::RecordsDenied;
 use busbar_ports::transport::{
@@ -115,12 +117,13 @@ impl TransportPort for Counting {
     }
 }
 
-struct Listeners(Option<IpAddr>);
-
-impl MediaListeners for Listeners {
-    fn bind_ip(&self, _: u32) -> Option<IpAddr> {
-        self.0
-    }
+/// The test plane's listen addresses: [`ROUTE`] binds on `ip` (`None`: no route has an address).
+fn listening(ip: Option<IpAddr>) -> MediaListeners {
+    let listens: BTreeMap<(Box<str>, u32), IpAddr> = ip
+        .map(|ip| ((Box::from("calls"), ROUTE), ip))
+        .into_iter()
+        .collect();
+    MediaListeners::of("calls", &listens, |_| true)
 }
 
 struct AnyTarget;
@@ -147,24 +150,34 @@ impl HostCertificate for NoCert {
     }
 }
 
-/// The audit rows written, in order.
+/// The audit rows written, in order: each `datagram_session_ended` row's message.
 #[derive(Default)]
 struct Audit {
-    ended: Mutex<Vec<(u32, &'static str)>>,
+    ended: Mutex<Vec<String>>,
 }
 
 impl Audit {
-    fn ended(&self) -> Vec<(u32, &'static str)> {
+    fn ended(&self) -> Vec<String> {
         self.ended.lock().unwrap().clone()
+    }
+
+    /// The carrier's audit, its `datagram_session_ended` rows kept in `rows`.
+    fn writer(rows: &Arc<Audit>) -> Arc<DatagramAudit> {
+        let rows = Arc::clone(rows);
+        Arc::new(DatagramAudit::with_sink(
+            Arc::from("calls"),
+            Arc::new(move |row: AuditRowInput| {
+                if row.action == "datagram_session_ended" {
+                    rows.ended.lock().unwrap().push(row.message);
+                }
+            }),
+        ))
     }
 }
 
-impl DatagramAudit for Audit {
-    fn target_denied(&self, _: u32, _: SocketAddr) {}
-    fn fingerprint_mismatch(&self, _: u32) {}
-    fn session_ended(&self, route: u32, reason: &'static str) {
-        self.ended.lock().unwrap().push((route, reason));
-    }
+/// The message of the `datagram_session_ended` row for `reason` on [`ROUTE`].
+fn ended_row(reason: &str) -> String {
+    format!("route={ROUTE} reason={reason}")
 }
 
 /// What the fake sessions saw, across every session one carrier began.
@@ -248,12 +261,12 @@ impl Engine for Fake {
 
 /// A carrier over [`Fake`] sessions (`silent`: they never state a description).
 fn fake(ip: Option<IpAddr>, silent: bool) -> (ConnectorDatagramCarrier, Arc<Seen>, Arc<Audit>) {
-    fake_over(Arc::new(Listeners(ip)), silent)
+    fake_over(listening(ip), silent)
 }
 
 /// [`fake`] over `listeners`.
 fn fake_over(
-    listeners: Arc<dyn MediaListeners>,
+    listeners: MediaListeners,
     silent: bool,
 ) -> (ConnectorDatagramCarrier, Arc<Seen>, Arc<Audit>) {
     let seen = Arc::new(Seen::default());
@@ -283,11 +296,7 @@ fn fake_over(
             }))
         },
     );
-    let carrier = ConnectorDatagramCarrier::over(
-        open,
-        listeners,
-        Arc::clone(&audit) as Arc<dyn DatagramAudit>,
-    );
+    let carrier = ConnectorDatagramCarrier::over(open, listeners, Audit::writer(&audit));
     (carrier, seen, audit)
 }
 
@@ -311,10 +320,10 @@ async fn a_route_with_no_listen_address_is_unavailable_and_binds_nothing() {
     let transport = Arc::new(Counting::default());
     let carrier = ConnectorDatagramCarrier::new(
         Arc::clone(&transport) as Arc<dyn TransportPort>,
-        Arc::new(Listeners(None)),
+        listening(None),
         Arc::new(AnyTarget),
         Arc::new(NoCert),
-        Arc::new(Audit::default()),
+        Audit::writer(&Arc::default()),
     );
     assert!(matches!(
         carrier.accept(ROUTE, "offer").await,
@@ -419,7 +428,7 @@ async fn the_piece_bound_closes_the_session_with_its_reason() {
     assert_eq!(leg.shared.lock().ended, Some(LINE_MEMORY_EXHAUSTED));
     assert!(leg.shared.lock().held() <= PIECES_MAX);
     assert_eq!(seen.closes.load(Ordering::SeqCst), 1);
-    assert_eq!(audit.ended(), vec![(ROUTE, LINE_MEMORY_EXHAUSTED)]);
+    assert_eq!(audit.ended(), vec![ended_row(LINE_MEMORY_EXHAUSTED)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -462,35 +471,19 @@ async fn a_session_that_states_no_description_is_closed_and_unavailable() {
         Err(RecordsDenied::Unavailable)
     ));
     assert_eq!(seen.closes.load(Ordering::SeqCst), 1);
-    assert_eq!(audit.ended(), vec![(ROUTE, RENDEZVOUS_TIMEOUT)]);
+    assert_eq!(audit.ended(), vec![ended_row(RENDEZVOUS_TIMEOUT)]);
 }
 
-/// A media listen address that counts how often it was asked: a session is refused as capacity before core
-/// asks where to bind, so no port exists for it.
-struct CountedListeners {
-    ip: IpAddr,
-    asked: AtomicUsize,
-}
-
-impl MediaListeners for CountedListeners {
-    fn bind_ip(&self, _: u32) -> Option<IpAddr> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
-        Some(self.ip)
-    }
-}
+/// A route of the test plane with no media listen address: a session for it is `Unavailable` once core asks
+/// where to bind, so a refusal of it as capacity shows core refused before it asked (no port exists for it).
+const UNLISTENED: u32 = ROUTE + 1;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_past_the_bound_is_refused_as_capacity_and_binds_no_port() {
-    let listeners = Arc::new(CountedListeners {
-        ip: LOOPBACK,
-        asked: AtomicUsize::new(0),
-    });
-    let (mut carrier, seen, _) =
-        fake_over(Arc::clone(&listeners) as Arc<dyn MediaListeners>, false);
+    let (mut carrier, seen, _) = fake(Some(LOOPBACK), false);
     carrier.sessions = Sessions::new(2);
     let a = accepted(&carrier).await;
     let b = accepted(&carrier).await;
-    assert_eq!(listeners.asked.load(Ordering::SeqCst), 2);
 
     // Bound + 1: refused as capacity (the kernel's 429 "the media session limit is reached"), both ways.
     assert!(matches!(
@@ -501,9 +494,19 @@ async fn a_session_past_the_bound_is_refused_as_capacity_and_binds_no_port() {
         carrier.dial(ROUTE, b"opening").await,
         Err(RecordsDenied::Quota)
     ));
-    assert_eq!(
-        listeners.asked.load(Ordering::SeqCst),
-        2,
+    // A route with no address would answer `Unavailable` at the bind: `Quota` says core never reached it.
+    assert!(
+        matches!(
+            carrier.accept(UNLISTENED, "offer").await,
+            Err(RecordsDenied::Quota)
+        ),
+        "a refused session never reaches the bind"
+    );
+    assert!(
+        matches!(
+            carrier.dial(UNLISTENED, b"opening").await,
+            Err(RecordsDenied::Quota)
+        ),
         "a refused session never reaches the bind"
     );
     assert_eq!(seen.begun.load(Ordering::SeqCst), 2, "no session begun");
@@ -589,7 +592,7 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
         ROUTE,
         engine,
         fx,
-        Arc::new(Audit::default()),
+        Audit::writer(&Arc::default()),
         now,
         mono_ns,
     );

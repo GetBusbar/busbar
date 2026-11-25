@@ -320,8 +320,11 @@ pub(crate) fn admitted_sugars() -> busbar_contract::secret_ref::Sugars {
     axis().map(|a| a.sugars()).unwrap_or_default()
 }
 
-pub(crate) fn is_linked_secret(module: &str) -> bool {
-    axis().is_some_and(|a| a.linked(module))
+/// Whether a reference to `module` resolves at config time: the admitted image fact the axis states
+/// ([`SecretAxis::resolves_offline`](busbar_contract::secret::SecretAxis::resolves_offline), D_RESOLVES_OFFLINE, which
+/// the loader accepts only from a signer allowed to state it), the same question for every arrival.
+pub(crate) fn resolves_offline(module: &str) -> bool {
+    axis().is_some_and(|a| a.resolves_offline(module))
 }
 
 pub fn resolve_linked_string_at_config(

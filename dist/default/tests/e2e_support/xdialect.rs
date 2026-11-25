@@ -40,9 +40,12 @@
 //!
 //! `transport`: `http` (default), `sigv4` (signed with the key's AWS credential; `sigv4: {region,
 //! service}`), `ws` or `grpc`. `error: {kind, words}`: where a refusal's error kind and words sit
-//! in this dialect's error body. Then per mode (`whole`, `stream`): `method` (default `POST`; `GET`
-//! for `ws`), `path` (with any query), `route` (its template, `{name}` a parameter: the envelope's
-//! `route`), `headers`, `body` (JSON) or `raw` (base64), `status` (default 200), `content_type` (the
+//! in this dialect's error body; a `grpc` caller adds `grpc_status: {"<status> <kind>": code}`, the
+//! gRPC status each refusal of the table is answered with, and its `kind` and `words` point into
+//! the refusal's status details (`grpc-status-details-bin`, a `google.rpc.Status` read as
+//! ProtoJSON). Then per mode (`whole`, `stream`): `method` (default `POST`; `GET` for `ws`),
+//! `path` (with any query), `route` (its template, `{name}` a parameter: the envelope's `route`),
+//! `headers`, `body` (JSON) or `raw` (base64), `status` (default 200), `content_type` (the
 //! answer's media type), `content` (the pointer of the content's text in the answer body, or in each
 //! event of a stream); a stream adds `framing`, `end` and `failed` (rules: `{"data": "[DONE]"}`, the
 //! last event's data; `{"name": "message_stop"}`, its name; `{"pointer": "/type", "value": v}`, its
@@ -89,7 +92,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
@@ -973,6 +976,10 @@ pub struct Answered {
     /// A session's text frames, in order.
     pub frames: Vec<Vec<u8>>,
     pub grpc_status: Option<String>,
+    /// A gRPC answer's `grpc-message`, as sent (percent-encoded).
+    pub grpc_message: Option<String>,
+    /// A gRPC answer's `grpc-status-details-bin`, as sent (base64).
+    pub grpc_details: Option<String>,
     /// A session's tool call id: the one the member's own call frame carried, which the caller's
     /// `{call_id}` was answered with.
     pub call_id: Option<String>,
@@ -1071,6 +1078,8 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
         complete,
         frames: Vec::new(),
         grpc_status: None,
+        grpc_message: None,
+        grpc_details: None,
         call_id: None,
     })
 }
@@ -2203,11 +2212,6 @@ pub fn refusal_holds(
     error_at: Option<&ErrorAt>,
     after: &Aftermath<'_>,
 ) -> Vec<Fault> {
-    let Aftermath {
-        dialled,
-        records,
-        audit,
-    } = *after;
     let mut faults = Vec::new();
     if read.status != refusal.status {
         faults.push(Fault::product(
@@ -2230,39 +2234,600 @@ pub fn refusal_holds(
                     ),
                 ));
             }
-            match error_at {
-                None => faults.push(Fault::case(
+            error_words_hold(cell, refusal, &body, error_at, &mut faults);
+        }
+    }
+    faults.extend(unbilled_holds(refusal, after));
+    faults
+}
+
+/// The refusal's kind and words where the caller dialect's error document holds them.
+fn error_words_hold(
+    cell: &Cell,
+    refusal: &Refusal,
+    body: &Value,
+    error_at: Option<&ErrorAt>,
+    faults: &mut Vec<Fault>,
+) {
+    let Some(at) = error_at else {
+        faults.push(Fault::case(
+            4,
+            format!("the case states no `error` pointers for {}", cell.caller),
+        ));
+        return;
+    };
+    let kind = json::pointer(body, &at.kind).and_then(|v| v.as_str());
+    // The table's `-` kind: the caller dialect's error document states no kind
+    // (nanojev's `{"error": ...}`), so the refusal must carry none.
+    let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
+    if kind != stated {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the refusal's kind is {kind:?}, the table's is {}",
+                refusal.kind
+            ),
+        ));
+    }
+    let words = json::pointer(body, &at.words).and_then(|v| v.as_str());
+    if words != Some(refusal.words.as_str()) {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the refusal says {words:?}, the table's words are {:?}",
+                refusal.words
+            ),
+        ));
+    }
+}
+
+/// CHECK 4, a refused row of a gRPC caller (`transport: grpc`). gRPC states a refusal in its
+/// status, not in an HTTP status and a JSON body (gRPC over HTTP/2: `:status 200`, then
+/// `grpc-status`, `grpc-message` and `grpc-status-details-bin` closing the call, no message):
+/// the table's `<status> <kind>` is answered the gRPC status the caller's `error.grpc_status`
+/// names for it (the plane's documented mapping, A2A 1.0 section 5.4 for A2A), `grpc-message`
+/// says the table's words, and the status details (a `google.rpc.Status`, read here as ProtoJSON)
+/// state the same code and words and hold the kind and words where `error` points. Then, as
+/// every refusal: nothing dialled, no unit billed, the documented audit action.
+pub fn grpc_refusal_holds(
+    cell: &Cell,
+    refusal: &Refusal,
+    read: &Answered,
+    error_at: Option<&ErrorAt>,
+    grpc_status: &Value,
+    after: &Aftermath<'_>,
+) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if read.status != 200 {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "a gRPC refusal is answered HTTP 200 with its status in grpc-status; read {}",
+                read.status
+            ),
+        ));
+    }
+    if !read
+        .media_type()
+        .is_some_and(|media| media.starts_with("application/grpc"))
+    {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the gRPC refusal's content type is {:?}, not application/grpc",
+                read.header("content-type")
+            ),
+        ));
+    }
+    if !read.body.is_empty() {
+        faults.push(Fault::product(
+            4,
+            "a gRPC refusal carries no response message",
+        ));
+    }
+    let documented = format!("{} {}", refusal.status, refusal.kind);
+    match grpc_status[documented.as_str()].as_u64() {
+        None => faults.push(Fault::case(
+            4,
+            format!(
+                "the case's `error.grpc_status` for {} names no gRPC status for the refusal `{documented}`",
+                cell.caller
+            ),
+        )),
+        Some(code) => {
+            if read.grpc_status.as_deref() != Some(code.to_string().as_str()) {
+                faults.push(Fault::product(
                     4,
-                    format!("the case states no `error` pointers for {}", cell.caller),
-                )),
-                Some(at) => {
-                    let kind = json::pointer(&body, &at.kind).and_then(|v| v.as_str());
-                    // The table's `-` kind: the caller dialect's error document states no kind
-                    // (nanojev's `{"error": ...}`), so the refusal must carry none.
-                    let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
-                    if kind != stated {
-                        faults.push(Fault::product(
-                            4,
-                            format!(
-                                "the refusal's kind is {kind:?}, the table's is {}",
-                                refusal.kind
-                            ),
-                        ));
+                    format!(
+                        "the gRPC refusal closed with grpc-status {:?}, the table's `{documented}` is {code}",
+                        read.grpc_status
+                    ),
+                ));
+            }
+        }
+    }
+    let message = read.grpc_message.as_deref().map(percent_decode);
+    if message.as_deref() != Some(refusal.words.as_str()) {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the gRPC refusal's grpc-message says {message:?}, the table's words are {:?}",
+                refusal.words
+            ),
+        ));
+    }
+    let details = read
+        .grpc_details
+        .as_deref()
+        .ok_or_else(|| "the gRPC refusal carries no grpc-status-details-bin".to_owned())
+        .and_then(|text| {
+            base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(text.trim().trim_end_matches('='))
+                .map_err(|_| "the gRPC refusal's grpc-status-details-bin is not base64".to_owned())
+        })
+        .and_then(|bytes| rpc_status_json(&bytes));
+    match details {
+        Err(why) => faults.push(Fault::product(4, why)),
+        Ok(status) => {
+            let code = status["code"].as_u64().unwrap_or(0).to_string();
+            if read.grpc_status.as_deref() != Some(code.as_str()) {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the gRPC refusal's status details state code {code}, its grpc-status is {:?}",
+                        read.grpc_status
+                    ),
+                ));
+            }
+            if status["message"].as_str() != message.as_deref() {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the gRPC refusal's status details say {:?}, its grpc-message {message:?}",
+                        status["message"].as_str()
+                    ),
+                ));
+            }
+            error_words_hold(cell, refusal, &status, error_at, &mut faults);
+        }
+    }
+    faults.extend(unbilled_holds(refusal, after));
+    faults
+}
+
+/// A caller spelling's `error.document` naming the AIP-193 error representation.
+const AIP_193: &str = "AIP-193";
+
+/// The `@type` of a `google.rpc.ErrorInfo` detail.
+const ERROR_INFO: &str = "type.googleapis.com/google.rpc.ErrorInfo";
+
+/// CHECK 4, a refused row of a caller whose errors are AIP-193 (`error.document: AIP-193`; A2A 1.0
+/// section 11.6 for HTTP+JSON, RULING XD-A2A-GRPC-REST (i)). The body is `{"error": Status}`: the
+/// HTTP status and `error.code` are the table's status, `error.status` the google.rpc code the case
+/// maps the table's `<status> <kind>` to (`error.google_rpc`), `error.message` the table's words.
+/// Where that map names a `reason` (an A2A-specific error) `error.details` carries exactly one
+/// `google.rpc.ErrorInfo` with that reason and the map's `domain`; where it names none (the
+/// gateway's own refusal, no A2A error) the details carry no ErrorInfo: no reason is invented for
+/// it. Then, as every refusal: nothing dialled, no unit billed, the documented audit action.
+pub fn aip193_refusal_holds(
+    cell: &Cell,
+    refusal: &Refusal,
+    read: &Answered,
+    google_rpc: &Value,
+    after: &Aftermath<'_>,
+) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if read.status != refusal.status {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "refused with status {}, the table's refusal is {}",
+                read.status, refusal.status
+            ),
+        ));
+    }
+    let documented = format!("{} {}", refusal.status, refusal.kind);
+    let row = &google_rpc[documented.as_str()];
+    let Some(code_word) = row["status"].as_str() else {
+        faults.push(Fault::case(
+            4,
+            format!(
+                "the case's `error.google_rpc` for {} maps no google.rpc status for the refusal `{documented}`",
+                cell.caller
+            ),
+        ));
+        faults.extend(unbilled_holds(refusal, after));
+        return faults;
+    };
+    let reason = row["reason"].as_str();
+    let domain = row["domain"].as_str();
+    if reason.is_some() != domain.is_some() {
+        faults.push(Fault::case(
+            4,
+            format!("the case's `error.google_rpc` row `{documented}` names a reason and a domain together, or neither"),
+        ));
+    }
+    match json::parse_value(&read.body) {
+        Err(_) => faults.push(Fault::product(4, "the refusal's body is not JSON")),
+        Ok(body) => {
+            let error = &body["error"];
+            let members = body.as_object().map_or(0, |object| object.iter().count());
+            if !error.is_object() || members != 1 {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the refusal is not an AIP-193 error (`{{\"error\": Status}}`): {body}"
+                    ),
+                ));
+            } else {
+                if error["code"].as_u64() != Some(u64::from(refusal.status)) {
+                    faults.push(Fault::product(
+                        4,
+                        format!(
+                            "the refusal's error.code is {}, the table's status {}",
+                            error["code"], refusal.status
+                        ),
+                    ));
+                }
+                if error["status"].as_str() != Some(code_word) {
+                    faults.push(Fault::product(
+                        4,
+                        format!(
+                            "the refusal's error.status is {}, the table's `{documented}` is {code_word}",
+                            error["status"]
+                        ),
+                    ));
+                }
+                if error["message"].as_str() != Some(refusal.words.as_str()) {
+                    faults.push(Fault::product(
+                        4,
+                        format!(
+                            "the refusal's error.message is {}, the table's words are {:?}",
+                            error["message"], refusal.words
+                        ),
+                    ));
+                }
+                let details = &error["details"];
+                if !details.is_null() && !details.is_array() {
+                    faults.push(Fault::product(
+                        4,
+                        format!("the refusal's error.details is not a list: {details}"),
+                    ));
+                }
+                let infos: Vec<&Value> = details
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter(|item| item["@type"].as_str() == Some(ERROR_INFO))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match reason {
+                    Some(reason) => {
+                        let one = match infos.as_slice() {
+                            [info] => {
+                                info["reason"].as_str() == Some(reason)
+                                    && info["domain"].as_str() == domain
+                            }
+                            _ => false,
+                        };
+                        if !one {
+                            faults.push(Fault::product(
+                                4,
+                                format!(
+                                    "the A2A error `{documented}` carries {} google.rpc.ErrorInfo detail(s) {details}; AIP-193 for it is one, reason {reason}, domain {}",
+                                    infos.len(),
+                                    domain.unwrap_or_default()
+                                ),
+                            ));
+                        }
                     }
-                    let words = json::pointer(&body, &at.words).and_then(|v| v.as_str());
-                    if words != Some(refusal.words.as_str()) {
-                        faults.push(Fault::product(
-                            4,
-                            format!(
-                                "the refusal says {words:?}, the table's words are {:?}",
-                                refusal.words
-                            ),
-                        ));
+                    None => {
+                        if !infos.is_empty() {
+                            faults.push(Fault::product(
+                                4,
+                                format!(
+                                    "the refusal `{documented}` is no A2A error, yet its error.details carry a google.rpc.ErrorInfo {details}: no reason is invented for it"
+                                ),
+                            ));
+                        }
                     }
                 }
             }
         }
     }
+    faults.extend(unbilled_holds(refusal, after));
+    faults
+}
+
+/// CHECK 4, a refused row of a caller whose version defines no error document
+/// (`error.document: none`; A2A 0.3.0 HTTP+JSON, section 3.2.3 names the status only; RULING
+/// XD-A2A-GRPC-REST (i)): its HTTP status, its words where `error.words` points and its
+/// `Content-Type` (`error.content_type`), so the body cannot drift unseen. The table states no kind
+/// for such a caller (`-`). Then, as every refusal: nothing dialled, no unit billed, the documented
+/// audit action.
+pub fn bare_refusal_holds(
+    cell: &Cell,
+    refusal: &Refusal,
+    read: &Answered,
+    error: &Value,
+    after: &Aftermath<'_>,
+) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if refusal.kind != "-" {
+        faults.push(Fault::case(
+            4,
+            format!(
+                "{} defines no error document, so the table states no kind for it (`-`), not {}",
+                cell.caller, refusal.kind
+            ),
+        ));
+    }
+    if read.status != refusal.status {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "refused with status {}, the table's refusal is {}",
+                read.status, refusal.status
+            ),
+        ));
+    }
+    match error["content_type"].as_str() {
+        None => faults.push(Fault::case(
+            4,
+            format!(
+                "the case states no `error.content_type` for {}",
+                cell.caller
+            ),
+        )),
+        Some(media) => {
+            if read.media_type().as_deref() != Some(media.to_ascii_lowercase().as_str()) {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the refusal's content type is {:?}, the case's is {media}",
+                        read.header("content-type")
+                    ),
+                ));
+            }
+        }
+    }
+    match error["words"].as_str() {
+        None => faults.push(Fault::case(
+            4,
+            format!("the case states no `error.words` for {}", cell.caller),
+        )),
+        Some(pointer) => {
+            let body = json::parse_value(&read.body).ok();
+            let words = body
+                .as_ref()
+                .and_then(|body| json::pointer(body, pointer))
+                .and_then(|v| v.as_str());
+            if words != Some(refusal.words.as_str()) {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the refusal says {words:?} at {pointer}, the table's words are {:?}",
+                        refusal.words
+                    ),
+                ));
+            }
+        }
+    }
+    faults.extend(unbilled_holds(refusal, after));
+    faults
+}
+
+/// The boot line stating the build's outbound carrier assignment, each carrier `word=instance` or
+/// `word=none` (crates/busbar root/min3_framers.rs `carrier_line`).
+const CARRIER_LINE: &str = "outbound carriers (assigned by the build): ";
+
+/// The carriers a node's boot line names, each with whether its build assigns it (an instance,
+/// not `none`), or None when the log states no assignment.
+pub fn carriers_declared(log: &str) -> Option<BTreeMap<String, bool>> {
+    let line = log.lines().find(|line| line.contains(CARRIER_LINE))?;
+    let at = line.find(CARRIER_LINE)? + CARRIER_LINE.len();
+    Some(
+        line[at..]
+            .split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(word, instance)| (word.to_owned(), instance != "none"))
+            .collect(),
+    )
+}
+
+/// Whether an `unheld` row may stand: its upstream's far end names its carrier (`deploy.yaml`
+/// `far_ends.<dialect>.carrier`) and the build's boot line names that carrier unassigned. Else the
+/// reason the word is refused (a build carrying it serves the prerequisite, so the row runs in
+/// full as served).
+pub fn unheld_admitted(
+    upstream: &str,
+    carrier: Option<&str>,
+    declared: Option<&BTreeMap<String, bool>>,
+) -> Result<(), String> {
+    let Some(carrier) = carrier else {
+        return Err(format!(
+            "an `unheld` row's far end {upstream} names no `carrier` in deploy.yaml"
+        ));
+    };
+    match declared.map(|declared| declared.get(carrier)) {
+        None => Err(format!(
+            "the build stated no carrier assignment (no `{}` boot line), so an `unheld` row is not admitted",
+            CARRIER_LINE.trim_end()
+        )),
+        Some(None) => Err(format!(
+            "the build's carrier line names no `{carrier}` (the carrier of {upstream}), so an `unheld` row is not admitted"
+        )),
+        Some(Some(true)) => Err(format!(
+            "this build carries `{carrier}`, so {upstream}'s prerequisite can be served: the `unheld` word is refused and the row runs in full as served"
+        )),
+        Some(Some(false)) => Ok(()),
+    }
+}
+
+/// The task id an `unheld` row's verb names: one no send created (RULING XD-A2A-GRPC-REST (ii)).
+pub const UNHELD_TASK: &str = "unheldXdialectTask0001";
+
+/// The count of `unheld` rows in each plane's table, pinned (RULING XD-A2A-GRPC-REST (ii), 15 by
+/// designer 2A-sec 15:40 on XD-STACK: the four JSON callers' and the grpc-v10 caller's GetTask,
+/// CancelTask and SubscribeToTask to the grpc-only agent). Another plane's table holds none.
+const UNHELD_CELLS: &[(&str, usize)] = &[("a2a", 15)];
+
+/// The pinned count of `unheld` rows for `plane`.
+pub fn unheld_pinned(plane: &str) -> usize {
+    UNHELD_CELLS
+        .iter()
+        .find(|(name, _)| *name == plane)
+        .map_or(0, |(_, count)| *count)
+}
+
+/// One field of a protobuf message on the wire: its number and its varint or length-delimited
+/// value (fixed-width values are passed over).
+enum WireField<'a> {
+    Varint(u32, u64),
+    Bytes(u32, &'a [u8]),
+}
+
+fn wire_varint(bytes: &[u8], at: &mut usize) -> Result<u64, String> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes
+            .get(*at)
+            .ok_or_else(|| "a varint runs past its message".to_owned())?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err("a varint is longer than ten bytes".to_owned())
+}
+
+/// The fields of one protobuf message, the harness's own reader (no plane code).
+fn wire_fields(bytes: &[u8]) -> Result<Vec<WireField<'_>>, String> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let key = wire_varint(bytes, &mut at)?;
+        let number = u32::try_from(key >> 3).map_err(|_| "a field number past u32".to_owned())?;
+        match key & 7 {
+            0 => out.push(WireField::Varint(number, wire_varint(bytes, &mut at)?)),
+            1 | 5 => {
+                let width = if key & 7 == 1 { 8 } else { 4 };
+                if at + width > bytes.len() {
+                    return Err("a fixed-width field runs past its message".to_owned());
+                }
+                at += width;
+            }
+            2 => {
+                let len = usize::try_from(wire_varint(bytes, &mut at)?)
+                    .map_err(|_| "a length past usize".to_owned())?;
+                let value = bytes
+                    .get(at..at + len)
+                    .ok_or_else(|| "a length-delimited field runs past its message".to_owned())?;
+                at += len;
+                out.push(WireField::Bytes(number, value));
+            }
+            other => return Err(format!("wire type {other} is not one a message holds")),
+        }
+    }
+    Ok(out)
+}
+
+fn wire_text(bytes: &[u8], what: &str) -> Result<String, String> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| format!("{what} is not UTF-8"))
+}
+
+/// A `google.rpc.Status` (`code` 1, `message` 2, `details` 3: `google.protobuf.Any`) as its
+/// ProtoJSON: `{code, message, details: [{"@type", ...}]}`. A `google.rpc.ErrorInfo` detail is
+/// read as `{"@type", reason, domain, metadata}`; any other detail as `{"@type", value}` (base64).
+fn rpc_status_json(bytes: &[u8]) -> Result<Value, String> {
+    let bad =
+        |why: String| format!("the gRPC refusal's status details are no google.rpc.Status: {why}");
+    let mut status = Map::new();
+    let mut details = Vec::new();
+    for field in wire_fields(bytes).map_err(bad)? {
+        match field {
+            WireField::Varint(1, code) => {
+                status.insert("code", Value::from(code));
+            }
+            WireField::Bytes(2, text) => {
+                status.insert(
+                    "message",
+                    Value::from(wire_text(text, "the message").map_err(bad)?.as_str()),
+                );
+            }
+            WireField::Bytes(3, any) => details.push(any_json(any).map_err(bad)?),
+            _ => {}
+        }
+    }
+    status.insert("details", Value::from(details));
+    Ok(Value::from(status))
+}
+
+/// A `google.protobuf.Any` (`type_url` 1, `value` 2) as its ProtoJSON.
+fn any_json(bytes: &[u8]) -> Result<Value, String> {
+    let mut kind = String::new();
+    let mut value: &[u8] = &[];
+    for field in wire_fields(bytes)? {
+        match field {
+            WireField::Bytes(1, text) => kind = wire_text(text, "a detail's type URL")?,
+            WireField::Bytes(2, bytes) => value = bytes,
+            _ => {}
+        }
+    }
+    let mut out = Map::new();
+    out.insert("@type", Value::from(kind.as_str()));
+    if kind.ends_with("/google.rpc.ErrorInfo") {
+        let mut metadata = Map::new();
+        for field in wire_fields(value)? {
+            match field {
+                WireField::Bytes(1, text) => {
+                    out.insert("reason", Value::from(wire_text(text, "a reason")?.as_str()));
+                }
+                WireField::Bytes(2, text) => {
+                    out.insert("domain", Value::from(wire_text(text, "a domain")?.as_str()));
+                }
+                WireField::Bytes(3, entry) => {
+                    let (mut key, mut text) = (String::new(), String::new());
+                    for part in wire_fields(entry)? {
+                        match part {
+                            WireField::Bytes(1, k) => key = wire_text(k, "a metadata key")?,
+                            WireField::Bytes(2, v) => text = wire_text(v, "a metadata value")?,
+                            _ => {}
+                        }
+                    }
+                    metadata.insert(key.as_str(), Value::from(text.as_str()));
+                }
+                _ => {}
+            }
+        }
+        if !metadata.is_empty() {
+            out.insert("metadata", Value::from(metadata));
+        }
+    } else {
+        out.insert(
+            "value",
+            Value::from(
+                base64::engine::general_purpose::STANDARD
+                    .encode(value)
+                    .as_str(),
+            ),
+        );
+    }
+    Ok(Value::from(out))
+}
+
+/// The tail of CHECK 4 every refusal holds, whatever its caller's transport: nothing dialled, a
+/// unit sealed and billed nothing, the documented audit action written for it.
+fn unbilled_holds(refusal: &Refusal, after: &Aftermath<'_>) -> Vec<Fault> {
+    let Aftermath {
+        dialled,
+        records,
+        audit,
+    } = *after;
+    let mut faults = Vec::new();
     if dialled > 0 {
         faults.push(Fault::product(
             4,
@@ -2407,28 +2972,142 @@ fn stream_decoded_holds(
     faults
 }
 
-/// CHECK 6. One unit sealed, billing exactly the case's units for this upstream.
-pub fn bill_holds(cell: &Cell, case: &Case, records: &[Value]) -> Vec<Fault> {
+/// The classes whose count the HOST measures while a unit runs, never a far end's stated count, so
+/// no case can state it exactly: each with the unit family its plane must declare it in
+/// (`billable_classes`) for it to be measured here. A plane that does not declare it so has it
+/// judged exactly, as any class. `session_ms`: a streaming session's duration, the whole
+/// milliseconds from the far end's acceptance on the host's monotonic clock (busbar-plane-streaming
+/// docs/voice.md), declared `UNIT_MILLISECONDS` (family `duration`). Listed once, here, never per
+/// cell or case.
+const MEASURED: &[(&str, &str)] = &[("session_ms", "duration")];
+
+/// How a plane's units are billed, read once from the plane's own declaration on the node (its
+/// `/kinds` instance's `runtime.plane.facts`): the fee units core counts in a record's
+/// `usage.fee_count` (never as a class) and the [`MEASURED`] classes it declares.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaneBilling {
+    /// `fee_units`: a case's count of one is judged against `usage.fee_count`.
+    pub fee_units: BTreeSet<String>,
+    /// The [`MEASURED`] classes the plane declares in their family: billed above 0, never compared
+    /// as a count.
+    pub measured: BTreeSet<String>,
+}
+
+impl PlaneBilling {
+    /// The billing a plane's facts (`runtime.plane.facts`) declare.
+    pub fn of(facts: &Value) -> Result<PlaneBilling, String> {
+        let fee_units = facts["fee_units"]
+            .as_array()
+            .ok_or_else(|| format!("the plane's facts list no `fee_units`: {facts}"))?
+            .iter()
+            .map(|unit| {
+                unit.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a fee unit is not a word: {unit}"))
+            })
+            .collect::<Result<BTreeSet<String>, String>>()?;
+        let declared = facts["billable_classes"]
+            .as_array()
+            .ok_or_else(|| format!("the plane's facts list no `billable_classes`: {facts}"))?;
+        let measured = MEASURED
+            .iter()
+            .filter(|(class, family)| {
+                declared.iter().any(|row| {
+                    row["class"].as_str() == Some(*class) && row["family"].as_str() == Some(*family)
+                })
+            })
+            .map(|(class, _)| (*class).to_owned())
+            .collect();
+        Ok(PlaneBilling {
+            fee_units,
+            measured,
+        })
+    }
+
+    /// A record's classes as two pairs' bills compare them: its measured classes left out (judged
+    /// present by [`bill_holds`], never equal across runs).
+    pub fn comparable(&self, record: &Value) -> BTreeMap<String, String> {
+        let mut got = classes(record);
+        got.retain(|class, _| !self.measured.contains(class));
+        got
+    }
+}
+
+/// CHECK 6. One unit sealed, billing exactly the case's units for this upstream: each stated class
+/// at its count, `usage.fee_count` the sum of the stated fee units (0 when the case states none:
+/// a case whose unit carries a fee states it), and every measured class of the plane above 0 and
+/// at most `observed`, the wall time the harness measured around the call it opened and closed
+/// (a [`MEASURED`] class is whole milliseconds of that call). A case stating a measured class is a
+/// bad case: no case can know its count.
+pub fn bill_holds(
+    cell: &Cell,
+    case: &Case,
+    records: &[Value],
+    billing: &PlaneBilling,
+    observed: Duration,
+) -> Vec<Fault> {
     if records.len() != 1 {
         return vec![Fault::product(
             6,
             format!("{} unit records were sealed for one request", records.len()),
         )];
     }
-    let want: BTreeMap<String, String> = case
-        .units_for(&cell.upstream)
-        .into_iter()
-        .map(|(class, count)| (class, count.to_string()))
-        .collect();
-    let got = classes(&records[0]);
-    if got == want {
-        Vec::new()
-    } else {
-        vec![Fault::product(
+    let record = &records[0];
+    let mut faults = Vec::new();
+    let mut want = BTreeMap::new();
+    let mut fees: BTreeMap<String, u64> = BTreeMap::new();
+    for (class, count) in case.units_for(&cell.upstream) {
+        if billing.fee_units.contains(&class) {
+            fees.insert(class, count);
+        } else if billing.measured.contains(&class) {
+            faults.push(Fault::case(
+                6,
+                format!("the case bills `{class}` {count}, a class the host measures: no case can state its count"),
+            ));
+        } else {
+            want.insert(class, count.to_string());
+        }
+    }
+    let mut got = classes(record);
+    // The observed call in whole milliseconds, rounded up: the host's measure of a session inside
+    // it can reach, never pass, it.
+    let observed_ms = u64::try_from(observed.as_micros().div_ceil(1000)).unwrap_or(u64::MAX);
+    for class in &billing.measured {
+        match got.remove(class).map(|count| (count.parse::<u64>(), count)) {
+            Some((Ok(n), _)) if n > 0 && n <= observed_ms => {}
+            Some((Ok(n), _)) if n > 0 => faults.push(Fault::product(
+                6,
+                format!(
+                    "the unit billed `{class}` {n}; the harness observed the call for {observed_ms} ms, so a measured class bills at most that"
+                ),
+            )),
+            count => faults.push(Fault::product(
+                6,
+                format!(
+                    "the unit billed `{class}` {:?}; the plane measures it, so a served unit bills it above 0",
+                    count.map(|(_, text)| text)
+                ),
+            )),
+        }
+    }
+    if got != want {
+        faults.push(Fault::product(
             6,
             format!("the unit billed {got:?}; the case bills {want:?}"),
-        )]
+        ));
     }
+    // Judged always: a case that states no fee unit bills 0 fees.
+    let stated: u64 = fees.values().sum();
+    if record["usage"]["fee_count"].as_u64() != Some(stated) {
+        faults.push(Fault::product(
+            6,
+            format!(
+                "the unit charged {} fee(s); the case bills {stated} ({fees:?})",
+                record["usage"]["fee_count"]
+            ),
+        ));
+    }
+    faults
 }
 
 /// One served run's bill: its label, its upstream, its classes.
@@ -2787,6 +3466,9 @@ pub fn door_entries(config: &str, entry: &Entries, cell: &Cell) -> Result<String
 /// `deploy.yaml`, read.
 struct Deploy {
     far_ends: Vec<(String, Transport)>,
+    /// `far_ends.<dialect>.carrier`: the outbound carrier (core's word in the build's boot line
+    /// [`CARRIER_LINE`]) a far end is dialled on, where a row's outcome depends on it (`unheld`).
+    far_end_carriers: BTreeMap<String, String>,
     stage: Vec<String>,
     providers: Vec<(String, String, String)>,
     config: String,
@@ -2804,6 +3486,7 @@ fn deploy(text: &str) -> Result<Deploy, String> {
     let tree: Value =
         busbar_contract::yaml::from_str(text).map_err(|e| format!("deploy.yaml: {e}"))?;
     let mut far_ends = Vec::new();
+    let mut far_end_carriers = BTreeMap::new();
     for (dialect, spec) in tree["far_ends"]
         .as_object()
         .ok_or_else(|| "deploy.yaml names its `far_ends`".to_owned())?
@@ -2812,6 +3495,17 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         let transport = transport(spec, true)
             .map_err(|why| format!("deploy.yaml: far end {dialect}: {why}"))?;
         far_ends.push((dialect.to_owned(), transport));
+        match spec["carrier"].as_str() {
+            Some(carrier) => {
+                far_end_carriers.insert(dialect.to_owned(), carrier.to_owned());
+            }
+            None if spec["carrier"].is_null() => {}
+            None => {
+                return Err(format!(
+                    "deploy.yaml: far end {dialect}: `carrier` is a carrier word"
+                ))
+            }
+        }
     }
     let stage = tree["stage"]
         .as_array()
@@ -2859,6 +3553,7 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         None => return Err("deploy.yaml: trust.approve lists agent names".to_owned()),
     };
     Ok(Deploy {
+        far_end_carriers,
         far_ends,
         stage,
         providers,
@@ -2998,6 +3693,9 @@ fn bind_case(case: &Case, caller: &str, bindings: &BTreeMap<String, String>) -> 
 struct Matrix<'t> {
     plane: String,
     table: &'t Table,
+    /// Every row of the plane's table, before a part test keeps its own cases ([`run_part`]): an
+    /// `unheld` row's prerequisite is refused with its pair's row of another case.
+    whole_rows: &'t [Cell],
     runtime: tokio::runtime::Runtime,
     far_ends: BTreeMap<String, FarEnd>,
     node: Node,
@@ -3011,6 +3709,8 @@ struct Matrix<'t> {
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
     bills: BTreeMap<String, Vec<Bill>>,
+    /// kind -> its plane's billing, read from the node the first time a record of it is judged.
+    billing: BTreeMap<String, PlaneBilling>,
     plan: Deploy,
     /// `deploy.yaml`'s `entry` rules and config template.
     entry: Entries,
@@ -3030,10 +3730,14 @@ struct Matrix<'t> {
     runs: usize,
     /// How often a mint waited out a spent budget (none, once the mints are spread).
     waits: AtomicU64,
+    /// The outbound carriers the build assigns, read once from the first node's boot line
+    /// ([`carriers_declared`]; None: the log states none): an `unheld` row is admitted only where
+    /// its upstream's carrier is not among them.
+    carriers: Option<BTreeMap<String, bool>>,
 }
 
 impl<'t> Matrix<'t> {
-    fn boot(plane: &str, table: &'t Table) -> Matrix<'t> {
+    fn boot(plane: &str, table: &'t Table, whole_rows: &'t [Cell]) -> Matrix<'t> {
         let plan = deploy(&table.deploy).unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -3055,6 +3759,7 @@ impl<'t> Matrix<'t> {
         let current = door_entries(&plan.config, &plan.entry, first)
             .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
         let (node, public_url) = Self::boot_node(plane, table, &plan, &far_ends, &current);
+        let carriers = carriers_declared(&node.log());
         let runs = table
             .cells
             .iter()
@@ -3066,6 +3771,7 @@ impl<'t> Matrix<'t> {
         let mut matrix = Matrix {
             plane: plane.to_owned(),
             table,
+            whole_rows,
             runtime,
             far_ends,
             node,
@@ -3075,6 +3781,7 @@ impl<'t> Matrix<'t> {
             public_url,
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
+            billing: BTreeMap::new(),
             entry: plan.entry.clone(),
             config: plan.config.clone(),
             plan,
@@ -3084,6 +3791,7 @@ impl<'t> Matrix<'t> {
             minters: BTreeMap::new(),
             runs,
             waits: AtomicU64::new(0),
+            carriers,
         };
         matrix.provision();
         matrix
@@ -3415,12 +4123,13 @@ impl<'t> Matrix<'t> {
     /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
     /// unit that never settles is a cell's fault and the run goes on. A signed sender's request
     /// (the Twilio door) is no key's: its unit is the verified sender's, charged to its role's
-    /// group, so its records are the node's records no earlier run has read.
+    /// group ([`TWILIO_GROUP`]), so its records are that group's records no earlier run has read:
+    /// the node's other units (every keyed caller's, the operator's) are never its.
     fn records(&self, key: &Key, sealed: &BTreeSet<String>, signed: bool) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
             let read = if signed {
-                self.node_records()
+                self.group_records(TWILIO_GROUP)
             } else {
                 self.node.records_of(key)
             };
@@ -3439,11 +4148,46 @@ impl<'t> Matrix<'t> {
         }
     }
 
-    /// Every sealed record on the current node, whoever's unit it is.
-    fn node_records(&self) -> Vec<Value> {
-        let reply = self
-            .node
-            .operator("GET", "/api/v1/admin/records?limit=1000", None);
+    /// The billing the plane of this record's kind declares (`GET /kinds/{kind}/instances/{id}`
+    /// `runtime.plane.facts`), read once per kind.
+    fn billing_of(&mut self, record: &Value) -> Result<PlaneBilling, String> {
+        let kind = record["kind"].as_str().ok_or_else(|| {
+            format!("the unit record names no kind, so its plane's billing is unknown: {record}")
+        })?;
+        if let Some(billing) = self.billing.get(kind) {
+            return Ok(billing.clone());
+        }
+        let read = |path: &str| -> Result<Value, String> {
+            let reply = self.node.operator("GET", path, None);
+            if reply.status != 200 {
+                return Err(format!(
+                    "GET {path} answered {}: {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+            json::parse_value(&reply.body)
+                .map_err(|_| format!("GET {path} is not JSON: {}", reply.text()))
+        };
+        let instances = read(&format!("/api/v1/admin/kinds/{kind}/instances"))?;
+        let id = instances["items"][0]["id"]
+            .as_str()
+            .ok_or_else(|| format!("the `{kind}` kind lists no instance: {instances}"))?
+            .to_owned();
+        let described = read(&format!("/api/v1/admin/kinds/{kind}/instances/{id}"))?;
+        let billing = PlaneBilling::of(&described["runtime"]["plane"]["facts"])
+            .map_err(|why| format!("the `{kind}` plane's billing: {why}"))?;
+        self.billing.insert(kind.to_owned(), billing.clone());
+        Ok(billing)
+    }
+
+    /// The node's sealed records charged to `group`, as `/records` serves them now.
+    fn group_records(&self, group: &str) -> Vec<Value> {
+        let reply = self.node.operator(
+            "GET",
+            &format!("/api/v1/admin/records?group={group}&limit=1000"),
+            None,
+        );
         json::parse_value(&reply.body)
             .ok()
             .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
@@ -3579,6 +4323,8 @@ impl<'t> Matrix<'t> {
                     complete: answer.trailers,
                     frames: Vec::new(),
                     grpc_status: answer.grpc_status,
+                    grpc_message: answer.grpc_message,
+                    grpc_details: answer.grpc_details,
                     call_id: None,
                 }),
             Transport::Ws => self.runtime.block_on(ws_session(
@@ -3621,10 +4367,33 @@ impl<'t> Matrix<'t> {
         run: Run,
     ) -> Vec<Fault> {
         let table: &'t Table = self.table;
+        let whole_rows: &'t [Cell] = self.whole_rows;
         let caller_transport = match transport(caller, false) {
             Ok(transport) => transport,
             Err(why) => return vec![Fault::case(1, why)],
         };
+        // An `unheld` row stands only where the build assigns no carrier to its upstream's far end
+        // (decided once, at boot, from the build's own carrier line), and it names the prerequisite
+        // send whose refusal leaves its task unheld.
+        if cell.unheld {
+            let carrier = self
+                .plan
+                .far_end_carriers
+                .get(&cell.upstream)
+                .map(String::as_str);
+            if let Err(why) = unheld_admitted(&cell.upstream, carrier, self.carriers.as_ref()) {
+                return vec![Fault::case(1, why)];
+            }
+            if caller["before"].is_null() {
+                return vec![Fault::case(
+                    1,
+                    format!(
+                        "an `unheld` row's case names no prerequisite send for {}",
+                        cell.caller
+                    ),
+                )];
+            }
+        }
         let (key, signer) = match self.mint(cell, caller_transport == Transport::SigV4) {
             Ok(minted) => minted,
             Err(why) => return vec![Fault::product(4, why)],
@@ -3637,7 +4406,7 @@ impl<'t> Matrix<'t> {
             answer: None,
         };
         let mut bindings = BTreeMap::new();
-        if run != Run::Refused && !caller["before"].is_null() {
+        if (run != Run::Refused || cell.unheld) && !caller["before"].is_null() {
             let Some(prerequisites) = caller["before"].as_array() else {
                 return vec![Fault::case(1, "before is a list of prerequisite cases")];
             };
@@ -3671,7 +4440,38 @@ impl<'t> Matrix<'t> {
                 setup_cell.case = id.to_owned();
                 setup_cell.op.clone_from(&required.op);
                 setup_cell.mode = Mode::Whole;
-                setup_cell.expect = Expect::Served;
+                setup_cell.unheld = false;
+                // An `unheld` row's prerequisite is refused with this pair's own (refused) row of
+                // the prerequisite's operation, exactly as that row is judged, looked up in the whole
+                // table (that row is another case's, so it may sit in another part); every other
+                // prerequisite is served.
+                if cell.unheld {
+                    let pinned = whole_rows.iter().find(|row| {
+                        row.caller == cell.caller
+                            && row.upstream == cell.upstream
+                            && row.op == required.op
+                            && row.mode == Mode::Whole
+                            && !row.unheld
+                    });
+                    let Some(Cell {
+                        expect: Expect::Refused(refusal),
+                        ..
+                    }) = pinned
+                    else {
+                        return vec![Fault::case(
+                            1,
+                            format!(
+                                "an `unheld` row's prerequisite {id}: the table holds no refused {} whole row for {}->{}",
+                                required.op, cell.caller, cell.upstream
+                            ),
+                        )];
+                    };
+                    setup_cell.expect = Expect::Refused(refusal.clone());
+                    context.run = Run::Refused;
+                } else {
+                    setup_cell.expect = Expect::Served;
+                    context.run = Run::Whole;
+                }
                 let setup_caller = bind(&expand(caller_spelling, &setup_cell), &bindings);
                 let setup_upstream = expand(upstream_spelling, &setup_cell);
                 let faults = if bindings.is_empty() {
@@ -3715,17 +4515,23 @@ impl<'t> Matrix<'t> {
                             format!("invalid or repeated capture name {name}"),
                         )];
                     }
-                    let captured = pointer
-                        .as_str()
-                        .filter(|p| p.starts_with('/'))
-                        .and_then(|p| {
-                            context
-                                .answer
-                                .as_ref()
-                                .and_then(|answer| json::pointer(answer, p))
-                        })
-                        .and_then(|v| v.as_str())
-                        .filter(|v| !v.is_empty());
+                    // A refused prerequisite names no task: an `unheld` row's verb names one no
+                    // send created.
+                    let captured = if cell.unheld {
+                        Some(UNHELD_TASK)
+                    } else {
+                        pointer
+                            .as_str()
+                            .filter(|p| p.starts_with('/'))
+                            .and_then(|p| {
+                                context
+                                    .answer
+                                    .as_ref()
+                                    .and_then(|answer| json::pointer(answer, p))
+                            })
+                            .and_then(|v| v.as_str())
+                            .filter(|v| !v.is_empty())
+                    };
                     let Some(captured) = captured else {
                         return vec![Fault::product(
                             4,
@@ -3737,6 +4543,21 @@ impl<'t> Matrix<'t> {
             }
         }
         context.run = run;
+        // An `unheld` row's verb is answered its refusal for the task it names (`{task}` in the
+        // row's words is that id).
+        let filled;
+        let cell = if cell.unheld {
+            let mut verb = cell.clone();
+            if let Expect::Refused(refusal) = &mut verb.expect {
+                for (name, value) in &bindings {
+                    refusal.words = refusal.words.replace(&format!("{{{name}}}"), value);
+                }
+            }
+            filled = verb;
+            &filled
+        } else {
+            cell
+        };
         if bindings.is_empty() {
             self.exchange(cell, case, caller, upstream, &mut context)
         } else {
@@ -3980,7 +4801,11 @@ impl<'t> Matrix<'t> {
 
         // Call, as a key of this run's own.
         let before = self.counts();
+        // The wall time around the call the harness opens and closes: a measured class of its unit
+        // (check 6) is bounded by it.
+        let called = Instant::now();
         let answered = self.call(caller_transport, &out, key, signer, &caller["sigv4"]);
+        let observed = called.elapsed();
         // The envelope the caller sent: its `{call_id}` is the member's own call id.
         let caller_env = match answered.as_ref().ok().and_then(|a| a.call_id.as_deref()) {
             Some(id) => bind_call_id(&out.envelope, id),
@@ -4026,10 +4851,13 @@ impl<'t> Matrix<'t> {
                 faults.push(Fault::product(6, "a sealed record has no unit identifier"));
             }
         }
-        let unit = records
-            .first()
-            .and_then(|r| r["unit"].as_str())
-            .map(str::to_owned);
+        // The cell's unit is its ONE sealed record's: none, or more than one, names no unit (check 6
+        // states the count), so no other unit's audit rows or bill are judged as this cell's.
+        let one: Option<&Value> = match records.as_slice() {
+            [record] => Some(record),
+            _ => None,
+        };
+        let unit = one.and_then(|r| r["unit"].as_str()).map(str::to_owned);
         let read = match answered {
             Ok(read) => read,
             Err(why) => {
@@ -4052,18 +4880,48 @@ impl<'t> Matrix<'t> {
                 });
             let actions: BTreeSet<String> = refusal.audit.iter().cloned().collect();
             let audit = self.audit(&actions, unit.as_deref());
-            faults.extend(refusal_holds(
-                shapes,
-                cell,
-                refusal,
-                &read,
-                error_at.as_ref(),
-                &Aftermath {
-                    dialled,
-                    records: &records,
-                    audit: &audit,
+            let after = Aftermath {
+                dialled,
+                records: &records,
+                audit: &audit,
+            };
+            // The caller dialect's spelling decides how its refusals are stated: a gRPC caller's in
+            // its gRPC status (`error.grpc_status` maps the table's refusal to it); a caller whose
+            // `error.document` is AIP-193 in `{"error": Status}` (`error.google_rpc` maps it); one
+            // whose version defines no error document (`none`) by status, words and Content-Type;
+            // every other caller's in an HTTP status and its pinned error document.
+            faults.extend(
+                match (caller_transport, caller["error"]["document"].as_str()) {
+                    (Transport::Grpc, _) => grpc_refusal_holds(
+                        cell,
+                        refusal,
+                        &read,
+                        error_at.as_ref(),
+                        &caller["error"]["grpc_status"],
+                        &after,
+                    ),
+                    (_, Some(AIP_193)) => aip193_refusal_holds(
+                        cell,
+                        refusal,
+                        &read,
+                        &caller["error"]["google_rpc"],
+                        &after,
+                    ),
+                    (_, Some("none")) => {
+                        bare_refusal_holds(cell, refusal, &read, &caller["error"], &after)
+                    }
+                    (_, Some(other)) => vec![Fault::case(
+                        4,
+                        format!(
+                            "{}'s `error.document` is {other}, not {AIP_193} or none",
+                            cell.caller
+                        ),
+                    )],
+                    (_, None) => {
+                        refusal_holds(shapes, cell, refusal, &read, error_at.as_ref(), &after)
+                    }
                 },
-            ));
+            );
             return faults;
         }
         let route = route.expect("a served run has its upstream route");
@@ -4323,17 +5181,28 @@ impl<'t> Matrix<'t> {
 
         // Check 6: the bill.
         if run != Run::Failing {
-            faults.extend(bill_holds(cell, case, &records));
-            if let Some(record) = records.first() {
-                let label = match run {
-                    Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
-                    _ => cell.label(),
-                };
-                self.bills.entry(cell.case.clone()).or_default().push((
-                    label,
-                    cell.upstream.clone(),
-                    classes(record),
-                ));
+            // The billing of the plane whose unit was sealed (with none sealed bill_holds refuses
+            // the count and reads no billing).
+            let billing = match one {
+                Some(record) => self.billing_of(record),
+                None => Ok(PlaneBilling::default()),
+            };
+            match billing {
+                Ok(billing) => {
+                    faults.extend(bill_holds(cell, case, &records, &billing, observed));
+                    if let Some(record) = one {
+                        let label = match run {
+                            Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
+                            _ => cell.label(),
+                        };
+                        self.bills.entry(cell.case.clone()).or_default().push((
+                            label,
+                            cell.upstream.clone(),
+                            billing.comparable(record),
+                        ));
+                    }
+                }
+                Err(why) => faults.push(Fault::product(6, why)),
             }
         }
         context.answer = answer_env;
@@ -4455,19 +5324,115 @@ const BENCH_WORDS: &[&str] = &[
     "no_route",
 ];
 
-/// THE RUN of one plane's table (the five plane tests): every cell, one line each, then the counts.
-/// A plane whose pinned checkout has no table fails here: the red-first record its plane card
-/// (XD-2 to XD-6) turns green.
-pub fn run(plane: &str) {
+/// The table's cases cut into `of` parts, each a set of case ids: every case is in exactly one part.
+/// A case is never cut, because the cells of one case share what the judgement reads across them
+/// (a whole row's content that its stream row is held to, and the bill compared between the pairs
+/// of a case). Heaviest case first (a run counts one, a stream row's four), each onto the lightest
+/// part so far, ties to the lower part: the same table always gives the same parts.
+pub fn partition(cells: &[Cell], of: usize) -> Vec<BTreeSet<String>> {
+    assert!(of >= 1, "a table is cut into at least one part");
+    let mut weight: BTreeMap<&str, usize> = BTreeMap::new();
+    for cell in cells {
+        *weight.entry(cell.case.as_str()).or_default() += runs_of(cell).len();
+    }
+    let mut cases: Vec<(&str, usize)> = weight.into_iter().collect();
+    cases.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut parts: Vec<(usize, BTreeSet<String>)> = vec![(0, BTreeSet::new()); of];
+    for (case, runs) in cases {
+        let lightest = (0..of)
+            .min_by_key(|at| (parts[*at].0, *at))
+            .expect("at least one part");
+        parts[lightest].0 += runs;
+        parts[lightest].1.insert(case.to_owned());
+    }
+    parts.into_iter().map(|(_, cases)| cases).collect()
+}
+
+/// Load the table of `plane` as every run does.
+fn load_table(plane: &str) -> Table {
     let dir = table_dir(plane);
     assert!(
         dir.join("cells.tsv").is_file(),
         "no translation table at the pinned revision: busbar-plane-{plane} holds no {}",
         dir.join("cells.tsv").display()
     );
-    let table = Table::load(&dir)
-        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
-    let mut matrix = Matrix::boot(plane, &table);
+    Table::load(&dir)
+        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"))
+}
+
+/// THE GUARD of a plane's split table: the `of` part tests, numbered `parts` (exactly 0 to `of`
+/// less one), between them run every row of the table exactly once and each runs at least one, so
+/// a row added, moved or dropped cannot leave a test that runs nothing or a row that runs nowhere.
+pub fn parts_cover(plane: &str, parts: &[usize]) {
+    let of = parts.len();
+    assert!(
+        parts.iter().copied().eq(0..of),
+        "XDIALECT {plane}: the part tests are numbered {parts:?}, not 0 to {of}"
+    );
+    let table = load_table(plane);
+    let cut = partition(&table.cells, of);
+    let mut rows = 0;
+    for (at, cases) in cut.iter().enumerate() {
+        let held = table
+            .cells
+            .iter()
+            .filter(|cell| cases.contains(&cell.case))
+            .count();
+        assert!(
+            held > 0,
+            "XDIALECT {plane}: part {at} of {of} holds no row ({} rows in the table): fewer part \
+             tests are needed",
+            table.cells.len()
+        );
+        rows += held;
+    }
+    assert!(
+        rows == table.cells.len(),
+        "XDIALECT {plane}: the {of} parts hold {rows} rows of the table's {}",
+        table.cells.len()
+    );
+    for cell in &table.cells {
+        let at: Vec<usize> = cut
+            .iter()
+            .enumerate()
+            .filter(|(_, cases)| cases.contains(&cell.case))
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            at.len() == 1,
+            "XDIALECT {plane}: row {} (case {}) is in parts {at:?}, not exactly one",
+            cell.label(),
+            cell.case
+        );
+    }
+}
+
+/// THE RUN of one part of a plane's table (the plane's part tests, `of` of them): the cells of the
+/// part's cases, one line each, then the counts. The table's judgement is untouched: a part is the
+/// same rows, in table order, on its own booted node. A plane whose pinned checkout has no table
+/// fails here: the red-first record its plane card (XD-2 to XD-6) turns green.
+pub fn run_part(plane: &str, part: usize, of: usize) {
+    let mut table = load_table(plane);
+    // The `unheld` count is pinned for the whole table, so it is counted before the cut.
+    let unheld = table.cells.iter().filter(|cell| cell.unheld).count();
+    let all_rows = table.cells.len();
+    // Every row, kept before the cut: an `unheld` row's prerequisite row is another case's.
+    let whole_rows: Vec<Cell> = table.cells.clone();
+    let mine = partition(&table.cells, of)
+        .into_iter()
+        .nth(part)
+        .unwrap_or_else(|| panic!("XDIALECT {plane}: no part {part} of {of}"));
+    table.cells.retain(|cell| mine.contains(&cell.case));
+    assert!(
+        !table.cells.is_empty(),
+        "XDIALECT {plane}: part {part} of {of} holds no row of the table's {all_rows}"
+    );
+    println!(
+        "XDIALECT {plane} part {part} of {of}: {} of the table's {all_rows} rows",
+        table.cells.len()
+    );
+    let table = table;
+    let mut matrix = Matrix::boot(plane, &table, &whole_rows);
     let mut results: Vec<(&Cell, Vec<Fault>)> =
         table.cells.iter().map(|cell| (cell, Vec::new())).collect();
     let mut ran = 0;
@@ -4577,6 +5542,12 @@ pub fn run(plane: &str) {
         ran == table.cells.len(),
         "XDIALECT {plane}: {ran} cells ran of {} rows",
         table.cells.len()
+    );
+    assert!(
+        unheld == unheld_pinned(plane),
+        "XDIALECT {plane}: the table holds {unheld} `unheld` row(s); their count is pinned at {} \
+         (RULING XD-A2A-GRPC-REST (ii))",
+        unheld_pinned(plane)
     );
     assert!(
         failed == 0,

@@ -32,6 +32,9 @@ pub trait Refreshable: Send + Sync {
     fn deadline(&self) -> Option<Instant> {
         None
     }
+
+    /// The item's last word at the process's drain ([`last_pass`]): nothing unless it says.
+    fn last(&self) {}
 }
 
 struct Kept {
@@ -112,6 +115,22 @@ impl Refresher {
                 running: false,
             });
         self.inner.woken.notify_all();
+    }
+
+    /// Every live kept item's [`Refreshable::last`], called outside the book's lock.
+    pub fn last_pass(&self) {
+        let live: Vec<Arc<dyn Refreshable>> = self
+            .inner
+            .book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .kept
+            .iter()
+            .filter_map(|k| k.item.upgrade())
+            .collect();
+        for item in live {
+            item.last();
+        }
     }
 
     /// How many live items are kept (a test's view).
@@ -227,6 +246,14 @@ pub fn process() -> Result<&'static Refresher, &'static str> {
 pub fn keep(item: Weak<dyn Refreshable>, due: Instant) -> Result<(), &'static str> {
     process()?.keep(item, due);
     Ok(())
+}
+
+/// At the drain, before the audit queue's last drain: every kept item's last word (the login
+/// guard writes the audit counts its gates still owe). A refresher that did not start keeps none.
+pub fn last_pass() {
+    if let Ok(refresher) = process() {
+        refresher.last_pass();
+    }
 }
 
 static STOPPING: AtomicBool = AtomicBool::new(false);

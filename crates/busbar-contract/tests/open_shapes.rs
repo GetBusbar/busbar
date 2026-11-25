@@ -16,11 +16,6 @@ fn a_fourth_status_namespace_needs_no_reader_edit() {
 
     assert_eq!(quic.namespace.as_ref(), QUIC);
     assert_eq!(quic.code, 42);
-    assert_eq!(quic.in_namespace(QUIC), Some(42));
-    for one in ["alpha-status", "beta-status"] {
-        assert_eq!(quic.in_namespace(one), None);
-        assert_eq!(WireStatus::new(one, 42).in_namespace(one), Some(42));
-    }
     assert_ne!(
         WireStatus::new("alpha-status", 42),
         WireStatus::new("beta-status", 42)

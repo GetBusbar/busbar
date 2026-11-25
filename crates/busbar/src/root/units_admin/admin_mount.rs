@@ -238,7 +238,7 @@ impl AdminNode {
             snapshot.method(),
             snapshot.target(),
         ) {
-            Some(resolved) => busbar_contract::AuditFacts {
+            Some(resolved) => busbar_contract::unit::AuditFacts {
                 op_class: resolved.op_class(),
                 finish: super::finish_of(&ended),
             },
@@ -392,7 +392,7 @@ impl AdminNode {
         arrived_at: u64,
         mono: Option<u64>,
         principal: Option<&PrincipalId>,
-        facts: busbar_contract::AuditFacts,
+        facts: busbar_contract::unit::AuditFacts,
         ended: Outcome,
     ) -> Option<AuditRecord> {
         use busbar_kernel_audit::{AuditInputs, Controls, OutcomeFacts, Subject, Usage, What};

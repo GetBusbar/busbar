@@ -140,6 +140,8 @@ The thousands digit is the area.
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
 | [BUSBAR-3173](/docs/1.6/errors/BUSBAR-3173/) | A gate hook fails open under the default 1 ms deadline | 1.6.0 |
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
+| [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
+| [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |
@@ -214,6 +216,10 @@ The thousands digit is the area.
 | [BUSBAR-4057](/docs/1.6/errors/BUSBAR-4057/) | Delegated mint refused: the token would be too large | 1.6.0 |
 | [BUSBAR-4058](/docs/1.6/errors/BUSBAR-4058/) | Delegated credential refused: no delegate signer | 1.6.0 |
 | [BUSBAR-4059](/docs/1.6/errors/BUSBAR-4059/) | Delegated token revoke refused: the store is unavailable | 1.6.0 |
+| [BUSBAR-4060](/docs/1.6/errors/BUSBAR-4060/) | Token-exchange refused: self-serve minting is disabled | 1.6.0 |
+| [BUSBAR-4061](/docs/1.6/errors/BUSBAR-4061/) | Token-exchange refused: no self-serve grant for this identity | 1.6.0 |
+| [BUSBAR-4062](/docs/1.6/errors/BUSBAR-4062/) | Token-exchange refused: the key would be over the mint ceiling | 1.6.0 |
+| [BUSBAR-4063](/docs/1.6/errors/BUSBAR-4063/) | Token-exchange refused: the credential was already exchanged | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 
@@ -277,6 +283,7 @@ The thousands digit is the area.
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
+| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host the operator did not write | 1.6.0 |
 
 ## 7xxx: Plane protocols
 
@@ -302,6 +309,7 @@ The thousands digit is the area.
 | [BUSBAR-7111](/docs/1.6/errors/BUSBAR-7111/) | A plane reported usage with a scale past micro-units (the quantity is rounded) | 1.6.0 |
 | [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
 | [BUSBAR-7113](/docs/1.6/errors/BUSBAR-7113/) | A plane nested into a route another plane instance claims (the nest is refused) | 1.6.0 |
+| [BUSBAR-7114](/docs/1.6/errors/BUSBAR-7114/) | A plane instance is past its JUDGE lookup rate (lookups past it are refused) | 1.6.0 |
 
 ## 8xxx: Governance & cost
 

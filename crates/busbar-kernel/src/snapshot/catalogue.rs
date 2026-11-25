@@ -64,8 +64,7 @@ pub struct MetricDecl {
     /// The help text, with `HELP_SET` / `HELP_MEMBER` where the plane's word goes: read it
     /// with [`Self::help_in`].
     pub help: &'static str,
-    /// A plane may emit this family on core's behalf, with exactly [`Self::labels`] (the
-    /// metric-family guard, `busbar_contract::plane::check_metric_families`).
+    /// A plane may emit this family on core's behalf, with exactly [`Self::labels`].
     pub plane_carried: bool,
 }
 
@@ -195,6 +194,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         FAILOVERS_TOTAL,
         &[SET, "reason"],
         "Failover events, by {set} and reason",
+    ),
+    row(
+        UPSTREAM_UNTRUSTED_TOTAL,
+        Counter,
+        &[SET, "lane", "trigger"],
+        None,
+        "Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host, or it chains to no root the destination trusts), by {set}, lane and trigger (pin_mismatch, name_mismatch, unknown_issuer); never counted as an outage",
     ),
     carried(
         ROUTE_POLICY_SELECTIONS_TOTAL,
@@ -357,6 +363,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Money rider ends told to the run book that named no run entry riding in it (never issued, or ended already); counted, nothing marked bound, billed or settled",
     ),
     row(
+        MONEY_RESULTS_REFUSED_TOTAL,
+        Counter,
+        &["site"],
+        None,
+        "Money steps at a unit's end that answered an error, so their money was not carried and the step is retried (BUSBAR-8034), by site",
+    ),
+    row(
         RATE_CARD_ALARMS_TOTAL,
         Counter,
         &[],
@@ -493,6 +506,20 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Terminal audit originals refused before native confirmation",
     ),
     row(
+        AUDIT_LATE_ROWS_SERVED_TOTAL,
+        Counter,
+        &["view"],
+        None,
+        "Audit rows that arrived behind a reader's cursor (a fork of a read seq, a row stamped below the cursor, a chain new to the reader) and were served on the reader's next page, by view: fleet or chain",
+    ),
+    row(
+        AUDIT_CURSOR_REFUSED_TOTAL,
+        Counter,
+        &["reason"],
+        None,
+        "Audit feed cursors refused, by reason: bad_signature (the cursor's tag did not verify: edited, forged, or minted under a signing key this node does not hold)",
+    ),
+    row(
         AUDIT_QUEUE_REFUSALS_TOTAL,
         Counter,
         &["class"],
@@ -506,6 +533,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &["instance", "reason"],
         None,
         "Terminally discarded export lines by instance and bounded reason",
+    ),
+    row(
+        EXPORT_DISK_FAULTS_TOTAL,
+        Counter,
+        &["instance", "fault"],
+        None,
+        "Export disk-lane faults by instance and fault (open, append, retention, shift, rename)",
     ),
     row(
         crate::export::delivery::EXPORT_CUSTODY_TOTAL,
@@ -592,6 +626,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[],
         None,
         "Plane channel messages dropped because the receiving slot's queue was full",
+    ),
+    row(
+        PLANE_JUDGE_RATE_LIMITED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Plane JUDGE lookups refused because a plane instance was past its lookup rate",
     ),
     row(
         LINE_BREAK_REFUSED_TOTAL,
