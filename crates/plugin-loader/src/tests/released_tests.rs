@@ -207,10 +207,14 @@ fn a_contract_speaks_a_released_line_only_with_its_version_and_fingerprint() {
 
 /// Designer 2B-console 15:51 (4b): a release-engine build's own contracts are each one of its released lines;
 /// otherwise it would refuse its own plugins. (The same is asserted at compile time in a release-engine build.)
+/// Bound like that assertion, on a tag build only (designer 2B-console 19:41 B1): dev tests every feature.
 #[cfg(feature = "release-engine")]
 #[test]
 fn a_release_engine_speaks_a_released_line_of_every_contract() {
     assert_eq!(crate::agree::build(), Build::Release);
+    if !super::binds(option_env!("PIPELINE_KIND")) {
+        return;
+    }
     for (word, _, contract) in contracts() {
         assert!(
             speaks_a_released_line(&contract),
