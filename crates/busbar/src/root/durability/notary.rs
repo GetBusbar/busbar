@@ -93,27 +93,26 @@ pub(crate) struct HeadFeed {
     pub(super) original: Arc<original::OriginalChain>,
 }
 
-/// THE UNPAGED TAIL (one fact, decided once): the newest line published, the last line a page
-/// covers, and the `linked_ms` of the first line after it. The writer sets `first_ms` when the
-/// tail goes from empty to non-empty (the line's own `linked_ms`, no clock read); the notary
-/// clears it when a page takes the tail. So `first_ms` is `Some` exactly while `last.seq > paged`,
-/// and a burst between two ticks never moves it to a newer line.
+/// THE UNPAGED TAIL (one fact, decided once): the last line a page covers, and the `linked_ms` of
+/// the first line after it. The newest line is the cell's own head, written under this lock. The
+/// writer sets `first_ms` when the tail goes from empty to non-empty (the line's own `linked_ms`,
+/// no clock read); the notary clears it when a page takes the tail. So `first_ms` is `Some`
+/// exactly while the head's `seq > paged`, and a burst between two ticks never moves it to a newer
+/// line.
 #[derive(Debug, Default)]
 struct Tail {
-    last: Head,
     paged: u64,
     first_ms: Option<u64>,
 }
 
 impl Tail {
-    /// A line is published (the writer, under the node's `Durability` lock).
-    fn line(&mut self, head: &Head) {
+    /// A line follows the head at `prev` (the writer, under the node's `Durability` lock).
+    fn line(&mut self, prev: u64, head: &Head) {
         if head.seq <= self.paged {
             self.first_ms = None;
-        } else if self.last.seq <= self.paged {
+        } else if prev <= self.paged {
             self.first_ms = Some(head.wall_ms);
         }
-        self.last = *head;
     }
 }
 
@@ -122,13 +121,23 @@ impl HeadFeed {
         self.tail.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The cell takes `head` under the tail's lock, reading its previous line there, so a page
+    /// taken under that lock sees a head and a `first_ms` that agree.
+    fn publish_line(&self, head: &Head) {
+        let parked = {
+            let mut tail = self.tail();
+            tail.line(self.cell.read().1.seq, head);
+            self.cell.publish(head)
+        };
+        if parked {
+            self.wake.notify_one();
+        }
+    }
+
     /// Publish a newly staged line (the caller holds the node's `Durability` lock).
     pub(crate) fn publish(&self, head: &Head) {
         self.original.unwitnessed();
-        self.tail().line(head);
-        if self.cell.publish(head) {
-            self.wake.notify_one();
-        }
+        self.publish_line(head);
     }
 
     /// Publish a recovery line only if it is newer than the head (SEALING-FIX §3.5). TEST ONLY since
@@ -136,14 +145,8 @@ impl HeadFeed {
     #[cfg(test)]
     pub(crate) fn publish_max(&self, head: &Head) {
         self.original.unwitnessed();
-        {
-            let mut tail = self.tail();
-            if head.seq > tail.last.seq {
-                tail.line(head);
-            }
-        }
-        if self.cell.publish_max(head) {
-            self.wake.notify_one();
+        if head.seq > self.head().seq {
+            self.publish_line(head);
         }
     }
 
@@ -162,8 +165,9 @@ impl HeadFeed {
         if stamped_through == tail.paged {
             return;
         }
+        let last = self.cell.read().1;
         tail.paged = stamped_through;
-        tail.first_ms = (tail.last.seq > stamped_through).then_some(tail.last.wall_ms);
+        tail.first_ms = (last.seq > stamped_through).then_some(last.wall_ms);
     }
 
     /// TAKE THE TAIL into a page, under the tail's lock: `page` sees the newest published line and
@@ -174,7 +178,7 @@ impl HeadFeed {
         page: impl FnOnce(Head) -> Option<T>,
     ) -> Option<(Head, Option<u64>, T)> {
         let mut tail = self.tail();
-        let head = tail.last;
+        let head = self.cell.read().1;
         let made = page(head)?;
         tail.paged = tail.paged.max(head.seq);
         Some((head, tail.first_ms.take(), made))
@@ -191,10 +195,7 @@ impl HeadFeed {
         witness: Option<&original::OriginalLineWitness>,
     ) {
         self.original.publish(head, witness);
-        self.tail().line(&head);
-        if self.cell.publish(&head) {
-            self.wake.notify_one();
-        }
+        self.publish_line(&head);
     }
 
     /// Bind to the Bootstrap key itself (`key_cert = 0` pages): the fixtures' signer layout.
