@@ -956,6 +956,21 @@ impl IntentHost for TargetHost {
         self.0.lock().unwrap().push("push_target set".into());
         Box::pin(std::future::ready(Ok(Some("ref-1".into()))))
     }
+    fn judge_push_target<'a>(
+        &'a self,
+        _: Option<crate::push::held::Setter<'a>>,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        Box::pin(std::future::ready(Ok(
+            crate::push::held::JudgedTarget::by_host(Some("ref-1")),
+        )))
+    }
+    fn write_push_target(&self, _: crate::push::held::JudgedTarget) -> BoxFut<'_, Result<(), u32>> {
+        self.0.lock().unwrap().push("push_target set".into());
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 /// [`SettingPush`] served on `request` against [`TargetHost`], under `binder`'s hooks (`None`: the route has none).

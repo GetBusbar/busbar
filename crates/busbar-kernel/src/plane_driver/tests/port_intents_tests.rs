@@ -505,6 +505,31 @@ impl IntentHost for Host {
         }))
     }
 
+    /// A PUSH_TARGET judged at a pending admission's screen: noted as `push_target judged <flags>`, nothing
+    /// written; answered as `push_target` answers.
+    fn judge_push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        self.note(format!("push_target judged {flags}"));
+        Box::pin(std::future::ready(match self.push_refused {
+            Some(code) => Err(code),
+            None => Ok(crate::push::held::JudgedTarget::by_host(Some("ref-1"))),
+        }))
+    }
+
+    /// The judged target's write, at admission: noted as `push_target set`.
+    fn write_push_target(
+        &self,
+        _judged: crate::push::held::JudgedTarget,
+    ) -> BoxFut<'_, Result<(), u32>> {
+        self.note("push_target set");
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn issue_recorded(&self, issue: &IssueRecord<'_>) {
         self.audited.lock().unwrap().push(format!(
             "{} {} {} {}",
