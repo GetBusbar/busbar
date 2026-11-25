@@ -659,11 +659,38 @@ fn caller_grant_refusal(
 
 /// KC2 tail (designer 2A-sec 15:44 K5, 19:43): what a refused mint or PATCH row states of the caller-credential
 /// grant it asked for: the grant's word only (`{"asked": ["allow_caller_credential"]}`), never a set name; `None`
-/// when the body asked none. (Red stub: states nothing.)
-#[cfg_attr(not(test), allow(dead_code))]
+/// when the body asked none.
 fn refused_grant_asked(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Option<Value> {
-    let _ = plane;
-    None
+    plane?
+        .iter()
+        .any(|scope| scope.kind == CALLER_CREDENTIAL_KIND)
+        .then(|| json!({ "asked": [ALLOW_CALLER_CREDENTIAL] }))
+}
+
+/// [`key_err`] for a refused mint or PATCH that asked a grant (KC2 tail): its one `rejected` row states `asked`
+/// ([`refused_grant_asked`]); with nothing asked it is [`key_err`]'s row.
+fn key_grant_err(who: KeyAudit<'_>, asked: Option<&Value>, e: &AdminError, cond: Cond) -> Response {
+    match (who, asked) {
+        (
+            KeyAudit::Mutation {
+                verb,
+                resource,
+                actor,
+            },
+            Some(asked),
+        ) => {
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: verb.to_string(),
+                resource: resource.to_string(),
+                outcome: audit::OUTCOME_REJECTED.to_string(),
+                principal: actor.to_string(),
+                data: grant_audit_data(asked),
+                ..Default::default()
+            });
+            crate::v1::json::err_json_cond(e, cond)
+        }
+        _ => key_err(who, e, cond),
+    }
 }
 
 /// The running configuration's Caller-source member sets, every seat alike: the names a key's
@@ -1469,14 +1496,28 @@ async fn create_key_owned(
         explicit,
         Some(requested_binding_mode),
     );
+    // KC2 tail: a refusal of this grant names it, by its word only.
+    let asked = refused_grant_asked(plane_scopes.as_deref());
     let exp = match app.mint_policy.check_mint(&mint_req) {
         Ok(ttl) => now.saturating_add(ttl),
-        Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
+        Err(msg) => {
+            return key_grant_err(
+                who,
+                asked.as_ref(),
+                &AdminError::Validation(msg),
+                Cond::KeyExpiryFields,
+            )
+        }
     };
     // KC1: the 3188 check runs AFTER the ceiling: a capped minter never learns live set names from which refusal
     // it gets.
     if let Some(message) = caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref()) {
-        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+        return key_grant_err(
+            who,
+            asked.as_ref(),
+            &AdminError::Validation(message),
+            Cond::MalformedBody,
+        );
     }
 
     if req.group.is_none() && req.parent.is_some() {
@@ -1998,6 +2039,8 @@ async fn update_key_owned(
         let app = handle.load();
         caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref())
     };
+    // KC2 tail: a refusal of the caller-credential grant this PATCH asks names it, by its word only.
+    let asked = refused_grant_asked(plane_scopes.as_deref());
     // KC2: the grants this PATCH states, for the row its Applied path writes.
     let patched_grants = grant_view(&VirtualKey {
         allowed_scopes: plane_scopes.clone(),
@@ -2211,7 +2254,7 @@ async fn update_key_owned(
             key_err(who, &AdminError::Conflict(message), Cond::KeyRevoked)
         }
         Ok(UpdateOutcome::Refused(message, cond)) => {
-            key_err(who, &AdminError::Validation(message), cond)
+            key_grant_err(who, asked.as_ref(), &AdminError::Validation(message), cond)
         }
 
 
