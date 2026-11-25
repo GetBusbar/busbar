@@ -355,3 +355,73 @@ async fn a_cell_made_again_under_a_live_lease_moves_its_base_by_the_others_chang
         "A spends only its unspent credit"
     );
 }
+
+/// A's committed spend in the window, then A's cell removed under A's live lease and the
+/// bucket's cell made again in the same window: what A admits from then on, before and after
+/// its next cold read.
+async fn admitted_after_a_remake(make_again: bool) -> (u64, u64) {
+    let store = crate::real_store::core().await;
+    let cm = rates();
+    let a = node(&store).await;
+    let mut reads = a
+        .hydrate_node_budgets(&cm, A_NODE, NOW)
+        .await
+        .expect("A boots");
+    let k = key("vk_fleet2_remade_spent_a");
+
+    // A: renewals around two admissions; its batch commits both as A's own rows.
+    a.open_fleet_leases(&cm, &k, NOW);
+    tick(&a, &cm).await;
+    for at in 1..=2 {
+        assert!(admit_held(&a, &cm, &k), "A admits its request {at}");
+        tick(&a, &cm).await;
+    }
+    const A_SPENT: u64 = 2;
+    let mut a_rows = Rows::of(A_NODE);
+    a_rows.commit(&store, i128::from(A_SPENT)).await;
+    let granted = held(&a);
+    assert!(granted > A_SPENT, "A holds unspent credit (held {granted})");
+
+    // The group is deleted (its clean cell reclaimed) and re-created inside the window. The cell
+    // is made again by admission (`make_again` false), or by anything else before admission
+    // (`make_again` true: a fresh instance holding nothing).
+    a.budget.write(&bucket()).remove(bucket().as_str());
+    if make_again {
+        crate::governance::sharded::put(
+            &mut a.budget.write(&bucket()),
+            &bucket(),
+            BudgetCell::fresh(window()),
+        );
+    }
+    let before_read = admit_until_refused(&a, &cm, &k, granted + 1);
+    cold_read(&a, &mut reads).await;
+    let after_read = admit_until_refused(&a, &cm, &k, granted + 1);
+    (before_read + after_read, granted - A_SPENT)
+}
+
+/// FX-FLEET2: a group deleted and re-created inside one window under A's live lease; admission
+/// makes A's cell again. That cell lacks A's own committed spend of the window, so A's lease must
+/// not judge on it until the cold read has put that spend back. RED at ca3f908c57: the lease reads
+/// A's consumption from the remade cell (A's committed 2 forgotten) and A admits its whole grant
+/// again, past the fleet cap by its committed spend.
+#[tokio::test]
+async fn a_cell_made_again_by_admission_under_a_live_lease_keeps_this_nodes_committed_spend() {
+    let (admitted, unspent) = admitted_after_a_remake(false).await;
+    assert_eq!(
+        admitted, unspent,
+        "after the remake A spends only the credit its committed spend left unspent"
+    );
+}
+
+/// FX-FLEET2: as above, but the remade cell already exists when A's cold read merges (another
+/// instance than the one the read last merged into): the read must put A's own committed rows of
+/// the window into it, as boot hydrate seeds a cell. RED at ca3f908c57: the merge adds the others
+/// only, and A admits its whole grant again.
+#[tokio::test]
+async fn a_cell_made_again_before_admission_under_a_live_lease_takes_this_nodes_committed_rows() {
+    let (admitted, unspent) = admitted_after_a_remake(true).await;
+    assert_eq!(
+        admitted, unspent,
+        "after the remake A spends only the credit its committed spend left unspent"
+    );
+}
