@@ -36,6 +36,10 @@ mod cold {
     /// This process's node: its money writer and its correction rows.
     pub const NODE: u64 = 1;
 
+    /// A restarted process: a fresh journal node that hydrates (`GovState::hydrate_node_budgets`)
+    /// and never writes here (FX-B8: the shared-row `hydrate_budgets_async` is deleted).
+    pub const RESTARTED: u64 = 2;
+
     /// Every tail handed in this process since the last take (the sink's book).
     static TAILS: Mutex<Vec<Built>> = Mutex::new(Vec::new());
 
@@ -449,7 +453,7 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
         .unwrap();
     let cold = reads(&gov, &after).await;
     assert_eq!((cold.0, cold.1), (seen.0, seen.1), "read from the store");
-    gov.hydrate_budgets_async(&after, now)
+    gov.hydrate_node_budgets(&after, cold::RESTARTED, now)
         .await
         .expect("hydrate");
     assert_eq!(
@@ -497,7 +501,9 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
         .unwrap();
-    gov.hydrate_budgets_async(&cost, now).await.unwrap();
+    gov.hydrate_node_budgets(&cost, cold::RESTARTED, now)
+        .await
+        .unwrap();
     gov.try_admit(&cost, &key, "", now)
         .expect("the later card prices all recorded usage, below the cap");
     let usage = gov
@@ -558,7 +564,9 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
         let gov = GovState::new_with_core(store.clone(), None, None)
             .await
             .unwrap();
-        gov.hydrate_budgets_async(&cost, now).await.unwrap();
+        gov.hydrate_node_budgets(&cost, cold::RESTARTED, now)
+            .await
+            .unwrap();
         let result = gov
             .derived_bucket_usage_priced_async(&cost, &team.bucket_id, team.window, true, now)
             .await
@@ -633,7 +641,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     };
 
     let from_store = reads(&gov).await;
-    gov.hydrate_budgets_async(&current, now)
+    gov.hydrate_node_budgets(&current, cold::RESTARTED, now)
         .await
         .expect("hydrate");
     let from_cell = reads(&gov).await;
@@ -735,7 +743,7 @@ async fn a_fee_refund_returns_the_fee_of_the_era_its_request_was_charged_in() {
         .await
         .unwrap();
     assert_eq!(spend(&gov).await, 10, "read from the store after restart");
-    gov.hydrate_budgets_async(&after, now)
+    gov.hydrate_node_budgets(&after, cold::RESTARTED, now)
         .await
         .expect("hydrate");
     assert_eq!(spend(&gov).await, 10, "read from the hydrated cell");
@@ -1028,7 +1036,6 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         "the refusal names the bucket and why: {why}"
     );
 
-    gov.flush_budgets().await;
     assert_eq!(
         reads(&gov).await,
         (

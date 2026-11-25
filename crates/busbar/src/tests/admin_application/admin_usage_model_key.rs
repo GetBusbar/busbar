@@ -157,7 +157,6 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
     gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
     gov.record_metering(&minted.id, &model_2, "acme", None, now);
-    gov.flush_metering().await;
 
     let body = client
         .get(format!("http://{addr}/api/v1/admin/usage"))

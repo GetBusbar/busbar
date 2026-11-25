@@ -13,7 +13,8 @@
 //! are skipped, as in every other architecture check. The check parses sources; it never builds.
 //!
 //! Two gates, both red until their steps land:
-//! - [`UNWIRE`]: sixteen rows the switch and UNWIRE remove (SW-A..E, the flip, UNW-01..18).
+//! - [`UNWIRE`]: seventeen rows the switch and UNWIRE remove (SW-A..E, the flip, UNW-01..18, and
+//!   UNW-21: the shared-cell budget flush, its flush mask and the shared-row hydrate, FX-B8).
 //! - [`DELETION`]: four rows only a deletion step removes (D1 routes, D2 gate arms, D4/D5 types).
 //!
 //! A row is never relaxed here: it goes green by its callers going, and the row stays as the
@@ -37,7 +38,7 @@ struct Row {
 }
 
 /// Rows whose last production caller goes at the switch or UNWIRE.
-const UNWIRE: [Row; 16] = [
+const UNWIRE: [Row; 17] = [
     Row {
         id: "UNW-01",
         what: "unit checkpoint seam (port ends, running checkpoints, host measurement)",
@@ -203,6 +204,29 @@ const UNWIRE: [Row; 16] = [
         what: "exit classification over recovery heads",
         removed_by: "SW-E4, UNW-18",
         names: &["recovery_custody_counts", "has_unsettled_recovery"],
+    },
+    Row {
+        id: "UNW-21",
+        what: "shared-cell budget flush, its owner lock and shard flush mask, the shared-row hydrate, \
+               the correction branch",
+        removed_by: "FX-B8 (switch full read BLOCKER 8 and BLOCKER 1)",
+        names: &[
+            "flush_budgets",
+            "flush_budgets_final",
+            "hydrate_budgets_async",
+            "BudgetFlushRunner",
+            "budget_flush_runner",
+            "take_flags",
+            "write_masked",
+            "reflag",
+            "backstop_due",
+            "maybe_dirty",
+            "sharded_take_flags",
+            "BUDGET_FLUSH_BACKSTOP",
+            "DEFAULT_BUDGET_FLUSH_BACKSTOP_SECS",
+            "CorrectionBranch",
+            "ALL_SHARDS",
+        ],
     },
 ];
 
@@ -443,7 +467,7 @@ fn no_production_path_names_the_custody_gate_routes_or_types_the_deletion_remove
 }
 
 #[test]
-fn the_twenty_rows_are_each_named_once_and_no_name_is_in_two_rows() {
+fn the_manifest_rows_are_each_named_once_and_no_name_is_in_two_rows() {
     let mut ids = BTreeSet::new();
     let mut names = BTreeSet::new();
     for row in UNWIRE.iter().chain(DELETION.iter()) {
@@ -453,9 +477,12 @@ fn the_twenty_rows_are_each_named_once_and_no_name_is_in_two_rows() {
             assert!(names.insert(*name), "{name} is in two rows");
         }
     }
-    let expected: BTreeSet<String> = (1..=20).map(|n| format!("UNW-{n:02}")).collect();
+    let expected: BTreeSet<String> = (1..=21).map(|n| format!("UNW-{n:02}")).collect();
     let listed: BTreeSet<String> = ids.into_iter().map(str::to_string).collect();
-    assert_eq!(listed, expected, "the manifest has twenty call-site rows");
+    assert_eq!(
+        listed, expected,
+        "the manifest has twenty call-site rows and FX-B8's UNW-21"
+    );
 }
 
 #[test]

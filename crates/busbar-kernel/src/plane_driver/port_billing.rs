@@ -179,12 +179,6 @@ impl PortBilling {
             .admit_existing_ordinary(request, slot, classes, fee)
     }
 
-    /// FEE-DEBT r1: resolve this slot's transferred fee obligations against their exact pinned
-    /// owners. Called by the existing native pulse outside every Node, money and budget lock.
-    /// THE SWITCH (C2, one-way): no fee flight exists; the fee rides the unit's money tail, so
-    /// there is nothing to resolve. Kept for its two root callers until D3 (UNW-17 residue).
-    pub async fn resolve_fee_transfers(&self, _slot: &NativeOrdinaryTerminalSlot) {}
-
     /// Transfer the slot's elected original intent once; `Ok(false)` means no intent yet.
     pub fn drive_ordinary_terminal(
         &self,

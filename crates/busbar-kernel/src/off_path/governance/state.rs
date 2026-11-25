@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
@@ -132,9 +131,6 @@ pub(crate) fn mod_issue_credential(
 
 /// `mod`: a cell's dead lane rows (no count, no baseline) dropped, in the periodic shard sweep.
 pub(crate) fn mod_prune_dead_lanes(cell: &mut BudgetCell) {
-    if cell.correction.is_some() {
-        return;
-    }
     cell.lanes.retain(|m| {
         crate::governance::has_units(&m.cur)
             || crate::governance::has_units(&m.flushed)
@@ -239,7 +235,6 @@ where
         shard.retain(|_, cell| {
             if cell.dirty
                 || cell.flushing != 0
-                || cell.correction.is_some()
                 || !cell.live.idle()
                 || !cell.group_owners.contains(group)
             {
@@ -285,15 +280,13 @@ pub(crate) fn state_sweep_budget_shard(
     let max_window = 31 * crate::governance::SECS_PER_DAY;
     map.retain(|id, c| {
         if c.window_start != 0 {
-            return c.correction.is_some()
-                || !c.live.idle()
+            return !c.live.idle()
                 || c.dirty
                 || c.flushing != 0
                 || c.window_start.saturating_add(max_window) > now;
         }
 
-        c.correction.is_some()
-            || cost.bucket_enforces_a_cap(id)
+        cost.bucket_enforces_a_cap(id)
             || !c.live.idle()
             || c.dirty
             || c.flushing != 0
@@ -312,12 +305,11 @@ impl crate::governance::GovState {
     /// Off the request path: its callers are the shutdown drain and exit checks
     /// (`root::shutdown`), the upgrade candidate at boot (`root::boot_app`) and tests.
     pub fn has_unsettled_persistence(&self) -> bool {
-        if self.budget_flush_runner.is_running()
-            || !self
-                .deleting_budget_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
+        if !self
+            .deleting_budget_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
         {
             return true;
         }
@@ -328,16 +320,9 @@ impl crate::governance::GovState {
         // nothing writes the shared cells any more.
         for index in 0..crate::governance::GOV_SHARDS {
             let map = self.budget.shard_at(index).read();
-            if map
-                .values()
-                .any(|cell| cell.flushing != 0 || cell.correction.is_some())
-            {
+            if map.values().any(|cell| cell.flushing != 0) {
                 return true;
             }
-        }
-        let metering = &self.pending_metering;
-        if metering.flush_runner.is_running() {
-            return true;
         }
         // No correction custody after D4: a correction is one deduped candidate (C1).
         self.has_unsettled_ticket_operations()
@@ -493,18 +478,6 @@ fn state_durable_segments(
         );
     }
     Ok(cells)
-}
-
-/// `sharded`: the budget flush tick swaps every shard's flag to clean and answers the flagged
-/// shards as a mask (bit `i` = shard `i`).
-pub(crate) fn sharded_take_flags<'a>(flags: impl Iterator<Item = &'a AtomicBool>) -> u64 {
-    flags.enumerate().fold(0u64, |mask, (index, flag)| {
-        if flag.swap(false, Ordering::AcqRel) {
-            mask | (1u64 << index)
-        } else {
-            mask
-        }
-    })
 }
 
 /// `identity_runtime`: re-read the identity snapshot and swap it into the key caches in ticket

@@ -345,14 +345,8 @@ impl GovState {
 /// F4 "Progress").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrainRemaining {
-    /// Unit checkpoint entries in the book, running and terminal.
-    pub checkpoints: u64,
     /// The terminal backlog: `ended` entries the money driver must still persist and settle.
     pub terminal_checkpoints: u64,
-    /// Corrections held for persistence.
-    pub corrections: u64,
-    /// Budget flushes in flight.
-    pub budget_flights: u64,
     /// Metering cells pending or in flight.
     pub metering: u64,
 }
@@ -362,13 +356,7 @@ impl GovState {
     #[must_use]
     pub fn drain_remaining(&self) -> DrainRemaining {
         DrainRemaining {
-            // No unit custody after UNWIRE (SW-E6 points the drain line at the outbox).
-            checkpoints: 0,
             terminal_checkpoints: self.admissions.terminal(),
-            // No correction custody after D4: a correction is one deduped candidate (C1).
-            corrections: 0,
-            // No budget flight after D3: the counts ride the money tails.
-            budget_flights: 0,
             metering: u64::try_from(self.pending_metering.pending_cells()).unwrap_or(u64::MAX),
         }
     }

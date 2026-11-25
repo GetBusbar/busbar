@@ -458,7 +458,6 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     for _ in 0..3 {
         gov.record_metering(KEY, LANE, PROVIDER, Some(&usage), now);
     }
-    gov.flush_metering().await;
     // This case exercises a deployment with no history source for reads. The native listener
     // still opens its money book normally; only the optional dated-read source is absent.
     let rows = busbar_kernel::preflight::root_rows();
@@ -564,7 +563,6 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
         );
         gov.record_metering(KEY, "srv.read", plane, None, now);
     }
-    gov.flush_metering().await;
     let book = gov
         .usage_for_async(&app.cost, KEY, now)
         .await
@@ -783,7 +781,6 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
         }
     }
 
-    gov.flush_metering().await;
     let book = gov
         .usage_for_async(&cost, KEY, now)
         .await

@@ -262,7 +262,6 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             .expect("the actual enforcement book admits the posting");
         gov.record_usage_served(&cost, &key, "", &lane, Some(PROVIDER), &units, now);
     }
-    gov.flush_budgets().await;
     let group_bucket = &cost
         .group_named(GROUP)
         .expect("the actual day group")
@@ -302,7 +301,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     let admin = view["total"]["spend_micros"]
         .as_i64()
         .expect("the usage figure");
-    gov.hydrate_budgets_async(&cost, now)
+    gov.hydrate_node_budgets(&cost, 9_001, now)
         .await
         .expect("the key ledger hydrates");
 
