@@ -1300,6 +1300,50 @@ async fn past_the_per_instance_bound_the_excess_unopened_row_is_deleted() {
     );
 }
 
+/// The messages of the `plane_push_target_unopened` rows written so far.
+fn unopened_reports(rows: &Rows) -> Vec<String> {
+    rows.0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|row| row.action == "plane_push_target_unopened")
+        .map(|row| row.message.clone())
+        .collect()
+}
+
+/// Designer 2A D2/D3: a refresh writes its own report of the rows that did not open once, at its end, with its
+/// count: two rows judged by one refresh are one row naming both. A row kept across refreshes is counted once,
+/// when first judged: a later refresh (past the report window) that judges nothing new writes no row.
+#[tokio::test]
+async fn a_refresh_reports_its_unopened_rows_once_with_their_count_and_counts_each_row_once() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-unopened-report", 1);
+    let records = target_scope(&q, &who);
+    let expires = (clock() + 600_000).to_be_bytes();
+    for n in 0..2u8 {
+        let mut row = vec![1u8];
+        row.extend_from_slice(&expires);
+        row.extend_from_slice(b"no secret opens this row");
+        records
+            .put(held::TARGETS, &[n; 16], busbar_contract::Secret::new(row))
+            .await
+            .unwrap();
+    }
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 0);
+    let first = unopened_reports(&rows);
+    assert_eq!(first.len(), 1, "one report for the refresh: {first:?}");
+    assert!(first[0].starts_with("x2 "), "naming both rows: {first:?}");
+    advance(61);
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 0);
+    assert_eq!(
+        unopened_reports(&rows),
+        first,
+        "a row kept across refreshes is counted once, when first judged"
+    );
+}
+
 /// Designer 2A B2: durable, then forgotten. A store that refuses the batched write while the worker drains the
 /// held pushes loses none of them (every one is still held in memory, the later batches too), and the next
 /// round writes and delivers every one, once.
