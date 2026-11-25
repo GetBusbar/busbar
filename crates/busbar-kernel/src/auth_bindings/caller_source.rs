@@ -304,6 +304,15 @@ fn tally_caller_work() {
 #[derive(Clone)]
 pub struct AdmittedHead(std::sync::Arc<AdmittedInner>);
 
+/// The unit a Caller-source walk's head belongs to, for its one audit row (rule 8; designer 2A-sec Q1, Q3): the
+/// unit, its verified principal (anonymous when none) and the configured name of the member set the walk serves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallerUnit {
+    pub unit: u64,
+    pub principal: Box<str>,
+    pub set: Box<str>,
+}
+
 /// The held carrier lines (lowercase field, the line's value as wiped secret bytes), and the unit's one-time
 /// audit latch.
 struct AdmittedInner {
@@ -339,6 +348,14 @@ impl AdmittedHead {
             lines,
             audited: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// A test's admitted head of unit `unit` (RED STUB, byok audit Q1-Q3: the unit is not kept yet).
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_unit(head: http::HeaderMap, unit: CallerUnit) -> Self {
+        let _ = unit;
+        Self::new(head)
     }
 
     /// A test's admitted head: every field of `head`, captured as a walk captures its carriers.
@@ -839,9 +856,15 @@ pub fn warn_if_no_fingerprint_key() {
 /// line, a usage row or an error text. No deployment key: no fingerprint (the boot said so, [`warn_if_no_fingerprint_key`]).
 pub fn audit_unit(unit: u64, value: &[u8], principal: &str) {
     let key = FINGERPRINT_KEY.get();
+    let resource = audit_resource(unit, key, value);
+    #[cfg(test)]
+    CALLER_AUDIT_ROWS.with(|rows| {
+        rows.borrow_mut()
+            .push((resource.clone(), principal.to_owned()));
+    });
     crate::audit::auditlog::emit_unit_row_now(
         CALLER_CREDENTIAL_USED,
-        &audit_resource(unit, key, value),
+        &resource,
         crate::audit_ring::OUTCOME_APPLIED,
         principal,
     );
@@ -854,3 +877,16 @@ mod caller_source_tests;
 #[cfg(test)]
 #[path = "caller_source_audit_tests.rs"]
 mod caller_source_audit_tests;
+
+/// The caller-credential audit rows this thread wrote (test builds only): (resource, principal), in order.
+#[cfg(test)]
+thread_local! {
+    static CALLER_AUDIT_ROWS: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Take the caller-credential audit rows this thread wrote ([`CALLER_AUDIT_ROWS`]).
+#[cfg(test)]
+pub(crate) fn take_caller_audit_rows() -> Vec<(String, String)> {
+    CALLER_AUDIT_ROWS.with(|rows| std::mem::take(&mut *rows.borrow_mut()))
+}

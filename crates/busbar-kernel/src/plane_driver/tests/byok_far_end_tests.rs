@@ -699,3 +699,112 @@ fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
         "control: a Caller seat captures once per request"
     );
 }
+
+/// Designer 2A-sec Q2/Q3 (byok audit, through the door): a Caller-source unit resolved by the far end writes
+/// EXACTLY ONE `egress.caller_credential_used` row, under the unit's verified principal, naming the member set it
+/// served, never the key; a second attempt of the same unit writes none; an Operator unit writes none.
+#[tokio::test]
+async fn q2_a_caller_unit_writes_one_audit_row_under_its_principal_naming_its_set() {
+    use crate::auth_bindings::caller_source::{take_caller_audit_rows, CallerUnit};
+    let _ = take_caller_audit_rows();
+    let (caller, _) = caller_rig(&[
+        ("a.test", Script::Answer(200, None, vec![b"ok"])),
+        ("b.test", Script::Answer(200, None, vec![b"ok"])),
+    ]);
+    let base = route();
+    let unit = CallerUnit {
+        unit: base.unit.get(),
+        principal: "alice".into(),
+        set: POOL.into(),
+    };
+    let token = token();
+    let far = caller.egress.unit(UnitRoute {
+        subject: Some(Arc::from("alice")),
+        admitted: Some(AdmittedHead::for_unit(admitted(), unit)),
+        ..base
+    });
+    for attempt in 1..=2 {
+        assert!(matches!(
+            far.member(&token, attempt).await,
+            Pick::Member { .. }
+        ));
+        assert!(far.send(&token, request()).await);
+        let _ = drain(&far, &token).await;
+    }
+    drop(far);
+    let rows = take_caller_audit_rows();
+    assert_eq!(
+        rows.len(),
+        1,
+        "one row per unit, a second attempt says nothing: {rows:?}"
+    );
+    assert_eq!(rows[0].1, "alice", "under the unit's verified principal");
+    assert!(
+        rows[0].0.contains("source=caller") && rows[0].0.contains(&format!("set={POOL}")),
+        "the row names its source and its member set: {rows:?}"
+    );
+    assert!(!rows[0].0.contains(PROVIDER_KEY), "never the key: {rows:?}");
+
+    let operator = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let far = operator.egress.unit(admitted_route(route()));
+    assert!(matches!(far.member(&token, 1).await, Pick::Member { .. }));
+    assert!(far.send(&token, request()).await);
+    let _ = drain(&far, &token).await;
+    drop(far);
+    assert!(
+        take_caller_audit_rows().is_empty(),
+        "an Operator unit writes no caller row"
+    );
+}
+
+/// Designer 2A-sec Q2: two callers' different keys are told apart by their rows' fingerprints (one generation).
+#[tokio::test]
+async fn q2_two_callers_keys_are_told_apart_by_their_fingerprints() {
+    use crate::auth_bindings::caller_source::{
+        bind_fingerprint_key, take_caller_audit_rows, CallerUnit, FingerprintKey,
+    };
+    bind_fingerprint_key(FingerprintKey::new(
+        busbar_contract::redacted::Secret::new([9u8; 32]),
+        "g-test",
+    ));
+    let _ = take_caller_audit_rows();
+    let mut prints = Vec::new();
+    for key in ["sk-caller-one-0123456789", "sk-caller-two-9876543210"] {
+        let (caller, _) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+        let mut head = http::HeaderMap::new();
+        head.insert(
+            http::HeaderName::from_static("x-api-key"),
+            http::HeaderValue::from_static(key),
+        );
+        let base = route();
+        let unit = CallerUnit {
+            unit: base.unit.get(),
+            principal: "anonymous".into(),
+            set: POOL.into(),
+        };
+        let token = token();
+        let far = caller.egress.unit(UnitRoute {
+            admitted: Some(AdmittedHead::for_unit(head, unit)),
+            ..base
+        });
+        assert!(matches!(far.member(&token, 1).await, Pick::Member { .. }));
+        assert!(far.send(&token, request()).await);
+        let _ = drain(&far, &token).await;
+        drop(far);
+        let rows = take_caller_audit_rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let print = rows[0]
+            .0
+            .split(' ')
+            .find(|word| word.starts_with("fp="))
+            .unwrap_or_else(|| panic!("a bound key fingerprints: {rows:?}"))
+            .to_owned();
+        assert!(!rows[0].0.contains(key), "never the key: {rows:?}");
+        prints.push(print);
+    }
+    assert_ne!(prints[0], prints[1], "two keys, two fingerprints");
+}
