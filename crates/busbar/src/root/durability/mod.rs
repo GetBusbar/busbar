@@ -537,9 +537,15 @@ pub(crate) async fn node_book(
 /// Near-cap is not used as a trigger here (`near_cap` false): a bucket nobody touched is still
 /// read every `ColdReadPolicy::refresh_ticks` ticks, which bounds how stale others' spend can be.
 /// Ends on shutdown; the cold read carries no money of this node's, so ending it loses nothing.
+///
+/// Each tick first tracks every bucket budgeted since boot (a new group or key:
+/// `GovState::track_budgeted`, against the cost scheme of the generation `app` serves while it
+/// serves this governance), so such a bucket is read fleet-wide from that tick, not per node until
+/// a restart (designer 1A-SWITCH bar 2).
 pub(crate) async fn run_cold_reads(
     governance: Arc<busbar_kernel::governance::GovState>,
     mut reads: busbar_kernel::governance::batch::ColdReads,
+    app: Arc<busbar_kernel::state::AppHandle>,
     mut shutdown: tokio::sync::broadcast::Receiver<()>,
 ) {
     let policy = busbar_kernel::governance::batch::ColdReadPolicy::default();
@@ -551,6 +557,16 @@ pub(crate) async fn run_cold_reads(
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |since| since.as_secs());
+                {
+                    let snapshot = app.load();
+                    if snapshot
+                        .governance
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &governance))
+                    {
+                        governance.track_budgeted(&mut reads, &snapshot.cost);
+                    }
+                }
                 let tick = governance
                     .cold_read_tick(&mut reads, policy, |_, _| false, now)
                     .await;
