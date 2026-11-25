@@ -2002,9 +2002,9 @@ impl Answer {
                 op,
                 target,
                 reference,
-                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the money
-                // doctor's run ceiling (RUN-ONCE-BILLING D, step IX-*); nothing here reads it yet.
-                lifetime_s: _,
+                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the run's
+                // ceiling (RUN-ONCE-BILLING D): a WORK_OPEN stating it opens a billed run (RUN-ONCE-WIRE).
+                lifetime_s,
             } => {
                 let target = target.map(|t| self.lent.put(t.as_bytes()));
                 let reference = reference.map(|r| self.lent.put(r.as_bytes()));
@@ -2013,6 +2013,7 @@ impl Answer {
                     op,
                     target,
                     reference,
+                    lifetime_s,
                 });
             }
             PlaneOut::Push { ttl_s, recs } => self.intents.push(Intent::Push {
@@ -2986,6 +2987,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 self.data.as_ref().map(|data| data.selected().is_some()),
             );
             let held = &self.held;
+            // A run's durable work and final usage (WORK, RUN_USAGE) is the caller's own only on a
+            // route whose record keeps state per caller (CALLERS_DISTINCT,
+            // `NativeDataPending::owns_records`) and only for a verified subject: the anonymous
+            // caller's scope is a session handle, shared by whoever presents it. The resolver binds
+            // each to the verified principal and refuses it without one (`port_intents`'s `works`
+            // and `run_caller`); the pending screen holds it until admission. Anywhere else it
+            // stays refused below.
+            let custody = self.data.as_ref().is_some_and(|data| {
+                data.owns_records()
+                    && data.identity().subject() != crate::auth::native_chain::ANONYMOUS
+            });
             let refused = if answer.emitted {
                 Some("the answer EMITs to a carrier")
             } else if answer.ex_msgs.iter().any(|message| {
@@ -3049,6 +3061,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::PushTarget { .. }
                 ) && !(channels
                     && matches!(intent, Intent::Channel { .. } | Intent::ChReady { .. }))
+                    && !(custody && matches!(intent, Intent::Work { .. } | Intent::RunUsage { .. }))
                     && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {

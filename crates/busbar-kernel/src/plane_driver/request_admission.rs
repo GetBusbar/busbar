@@ -1145,6 +1145,33 @@ impl AdmittedRequest {
     pub fn charge(&self) -> &crate::governance::FeeCharge {
         &self.money.charge
     }
+    /// THE PAYER OF A RUN this request opens (RUN-ONCE-WIRE ruling (b)), decided once at create from the
+    /// ADMITTED chain itself (the admission's carried chain plan, never a bucket id parsed): each bucket the
+    /// admission charges on the unit's member set, with its window kind; the unit's lane; the member (the key id)
+    /// and its group at create (whoever opened the run pays); the metering provider (the lane's plane, as the
+    /// metering row of a plane lane with no served provider names it). In memory only. `None`: the unit charges
+    /// no money, its admission carried no chain, or a name is past its bound.
+    pub fn run_payer(&self) -> Option<crate::governance::batch::run_tail::RunBinding> {
+        if !self.charges {
+            return None;
+        }
+        let money = &self.money;
+        let key = &money.key;
+        let chain = money.cost.admitted_chain(key, money.charge.chain()?)?;
+        let (set_plane, set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        let (buckets, periods): (Vec<String>, Vec<String>) = chain
+            .iter()
+            .filter(|bucket| bucket.applies_to(set_plane, set))
+            .map(|bucket| (bucket.bucket_id.to_owned(), bucket.window.to_owned()))
+            .unzip();
+        let lane = money.lane.as_str();
+        let (provider, _) = busbar_kernel_ledger::cost::split_plane_lane(lane);
+        crate::governance::batch::run_tail::RunBinding::new(buckets, lane, &key.id)
+            .and_then(|binding| {
+                binding.billed(key.group.as_deref().unwrap_or(""), provider, periods)
+            })
+            .ok()
+    }
     pub(crate) fn matches_governance(&self, governance: &GovState) -> bool {
         std::ptr::eq(self.governance.as_ref(), governance)
     }

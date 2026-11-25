@@ -139,12 +139,12 @@
     {
       "repo": "busbar-store-sqlite",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite",
-      "commit": "19ea2ae3f05f5b7f701da533496b3cbeab2fd463",
+      "commit": "442b3cab58cd907a521bcc313a11f8ad3d68da98",
       "package": "busbar-store-sqlite-plugin",
       "kind": "store",
       "alias": "sqlite",
       "image": "libbusbar_store_sqlite_plugin.so",
-      "lock_sha256": "8f6c44f743d7ba442d3813774c0c5d4ad8d7661ae053defe68e143311f711800",
+      "lock_sha256": "0a81016bbfb97bffbb9f8425a1d42f72a7c9c5277f064835b03d47fb1974b1a2",
       "former_names": [
         "busbar-store-sqlite-plugin"
       ],

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M10 cold path, step C2 (dark until the SWITCH: only the dark hydrate facade and cold tick call
+//! M10 cold path, step C2 (live: only the hydrate facade and cold tick call
 //! it). CORRECTIONS ARE THEIR OWN SIGNED ROW KIND (designer M10-CORRECTION-ROWS, option 1; CN4
 //! hole 1). A node's line batch writes its own usage rows as blind Puts of absolute totals, so a
 //! correction written into that same row is erased by the next batch built before it (or by the

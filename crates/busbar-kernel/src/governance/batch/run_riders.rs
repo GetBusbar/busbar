@@ -27,8 +27,8 @@
 //!    committed and wakes its create (the create's paid dispatch waits on that), then settles every
 //!    run whose receipt committed (amendment E).
 //!
-//! DARK until the switch: nothing in production calls these yet (the flip wires them into the
-//! node's money tick).
+//! LIVE: the node's money tick (`root::durability::money_tails`) calls [`ride`], [`expire`] and the
+//! after-commit steps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

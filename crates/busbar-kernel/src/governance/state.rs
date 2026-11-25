@@ -2283,7 +2283,7 @@ impl GovState {
         let mut released = 0usize;
         for mut map in self.budget.sweep_each() {
             for cell in map.values_mut() {
-                if cell.dirty && cell.flushing == 0 && cell.dirtied < committed {
+                if cell.dirty && cell.dirtied < committed {
                     cell.acknowledge_tailed();
                     released = released.saturating_add(1);
                 }
