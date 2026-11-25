@@ -96,6 +96,10 @@ default = ["dtls"]
 dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-kernel/store-kit"]
+# An engine built for release (opt-in; RELEASE-ENGINE): the loader admits released contract lines only (pins/),
+# so a dev-stamped plugin is refused. busbar-release passes it for the tag builds and their rehearsal, as
+# dist/default's `release-engine` does for the default distribution; every other build is a dev engine.
+release-engine = ["busbar-plugin-loader/release-engine"]
 
 [build-dependencies]
 # Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
