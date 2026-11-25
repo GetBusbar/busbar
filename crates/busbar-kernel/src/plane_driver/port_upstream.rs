@@ -37,6 +37,7 @@ use busbar_ports::plane::TargetIn;
 use busbar_ports::{FactVal, PortError};
 
 use super::port_intents::Resolver;
+use super::port_serve::Books;
 use super::port_session::{
     hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, OutputWindow, SessionError,
     Task, ToClient, UpExchange, Violation,
@@ -734,13 +735,26 @@ fn failing(attempt: Option<&AttemptItem>) -> bool {
     attempt.is_some_and(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
 }
 
-/// What one answer on the reply gives the attempt: its client items, its needs, its verdict, and (an upgrade
-/// session's) what it asks of the message exchange.
+/// Every AUDIT row `answer` states (the plane's, and core's own: a rounded usage, `port_session`) on the
+/// session's books, once: the one place a walk's answers are booked.
+fn book(books: &dyn Books, answer: &super::port_session::Answer) {
+    for row in &answer.audits {
+        books.audit(row);
+    }
+}
+
+/// What one answer on the reply gives the attempt: its client items, its needs, its verdict, its AUDIT rows
+/// (booked on `books`), and (an upgrade session's) what it asks of the message exchange.
 fn take<K: Calls + ?Sized>(
     task: &Task<'_, K>,
     fed: &mut Fed,
     mut answer: super::port_session::Answer,
+    books: &dyn Books,
 ) {
+    // Booked once, here, before anything else reads the answer (as `port_serve::absorb` books a request
+    // answer's): an upgrade session's relay is handed none of them to book again.
+    book(books, &answer);
+    answer.audits.clear();
     if task.carries_messages() {
         // An upgrade session: what the answer asks of its message exchange is kept for the relay.
         fed.asked.take(&mut answer);
@@ -826,6 +840,7 @@ async fn screen<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     fed: &mut Fed,
     resolver: Option<&Resolver<'_>>,
+    books: &dyn Books,
     effects: &dyn Effects,
     ended: bool,
 ) -> Result<Screen, SessionError> {
@@ -851,7 +866,7 @@ async fn screen<K: Calls + ?Sized>(
     encode_refusal(&mut bytes, refusal.status, refusal.code, &refusal.text)
         .map_err(|_| SessionError::Encode)?;
     let answer = task.piece(FROM_UPSTREAM, fed.on, P_ERROR, bytes.as_bytes(), effects)?;
-    answered(task, fed, answer, resolver, effects).await?;
+    answered(task, fed, answer, resolver, books, effects).await?;
     Ok(Screen::Ended)
 }
 
@@ -862,6 +877,7 @@ async fn answered<K: Calls + ?Sized>(
     fed: &mut Fed,
     answer: super::port_session::Answer,
     resolver: Option<&Resolver<'_>>,
+    books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<(), SessionError> {
     match resolver {
@@ -870,11 +886,11 @@ async fn answered<K: Calls + ?Sized>(
             task.resolve(answer, &mut answers, resolver, effects)
                 .await?;
             for answer in answers.drain(..) {
-                take(task, fed, answer);
+                take(task, fed, answer, books);
             }
             task.hand_back_answers(answers);
         }
-        _ => take(task, fed, answer),
+        _ => take(task, fed, answer, books),
     }
     Ok(())
 }
@@ -888,11 +904,12 @@ async fn step<K: Calls + ?Sized>(
     flags: u32,
     bytes: &[u8],
     resolver: Option<&Resolver<'_>>,
+    books: &dyn Books,
     effects: &dyn Effects,
     released: impl FnOnce() + Send,
 ) -> Result<bool, SessionError> {
     let answer = task.piece(FROM_UPSTREAM, fed.on, flags, bytes, effects)?;
-    answered(task, fed, answer, resolver, effects).await?;
+    answered(task, fed, answer, resolver, books, effects).await?;
     if failing(fed.attempt.as_ref()) {
         return Ok(false);
     }
@@ -900,7 +917,7 @@ async fn step<K: Calls + ?Sized>(
     // attempt with nothing for the client), so it goes out at once when a sink takes it.
     fed.began |= !fed.client.is_empty();
     effects.observed_usage(task.usage());
-    let screening = screen(task, fed, resolver, effects, false).await?;
+    let screening = screen(task, fed, resolver, books, effects, false).await?;
     match screening {
         Screen::Held => return Ok(true),
         // Refused before anything went out: nothing is handed on and the far end is read no further, so the
@@ -928,9 +945,10 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
     reply: UpOpen<R>,
     resolver: Option<&Resolver<'_>>,
+    books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
-    feed_on(task, reply, Fed::default(), resolver, effects).await
+    feed_on(task, reply, Fed::default(), resolver, books, effects).await
 }
 
 /// [`feed`] for the reply to exchange `fed.on`: its answers are added to what `fed` already holds.
@@ -939,6 +957,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     mut reply: UpOpen<R>,
     mut fed: Fed,
     resolver: Option<&Resolver<'_>>,
+    books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
     let head = head_piece(reply.status, &reply.headers)?;
@@ -951,6 +970,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         P_HEAD,
         head.as_bytes(),
         resolver,
+        books,
         effects,
         || reply.rest.response_released(),
     )
@@ -963,15 +983,9 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     if let (Some(caller), true) = (caller, fed.asked.switched) {
         // The caller has its 101 (handed out by the step above): the rest of this attempt is the session.
         let asked = std::mem::take(&mut fed.asked);
-        let relayed = super::port_duplex::relay(
-            task,
-            &mut reply.rest,
-            caller,
-            asked,
-            effects,
-            resolver.and_then(Resolver::books),
-        )
-        .await?;
+        let relayed =
+            super::port_duplex::relay(task, &mut reply.rest, caller, asked, effects, Some(books))
+                .await?;
         fed.began = true;
         fed.gone = relayed.gone;
         return Ok(fed);
@@ -990,9 +1004,9 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
             ending = super::port_session::core_ending(effects) => {
                 reply.rest.close(false).await;
                 if let Some(last) = task.ending_with_drain(ending.reason, ending.remaining, effects) {
-                    answered(task, &mut fed, last, resolver, effects).await?;
+                    answered(task, &mut fed, last, resolver, books, effects).await?;
                     effects.observed_usage(task.usage());
-                    let screening = screen(task, &mut fed, resolver, effects, true).await?;
+                    let screening = screen(task, &mut fed, resolver, books, effects, true).await?;
                     if matches!(screening, Screen::Open | Screen::Ended) {
                         hand_out(effects, &mut fed.client).await;
                     }
@@ -1014,9 +1028,16 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         match next {
             Ok(Some(Chunk::Body(bytes))) => {
                 if !bytes.is_empty()
-                    && !step(task, &mut fed, P_BODY, &bytes, resolver, effects, || {
-                        reply.rest.response_released()
-                    })
+                    && !step(
+                        task,
+                        &mut fed,
+                        P_BODY,
+                        &bytes,
+                        resolver,
+                        books,
+                        effects,
+                        || reply.rest.response_released(),
+                    )
                     .await?
                 {
                     return Ok(fed);
@@ -1031,6 +1052,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                     P_TRAILERS,
                     bytes.as_bytes(),
                     resolver,
+                    books,
                     effects,
                     || reply.rest.response_released(),
                 )
@@ -1041,7 +1063,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 within_budget(effects)?;
             }
             Ok(None) => {
-                step(task, &mut fed, P_END, &[], resolver, effects, || {
+                step(task, &mut fed, P_END, &[], resolver, books, effects, || {
                     reply.rest.response_released()
                 })
                 .await?;
@@ -1063,6 +1085,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                         P_ERROR,
                         refusal.as_bytes(),
                         resolver,
+                        books,
                         effects,
                         || reply.rest.response_released(),
                     )
@@ -1084,6 +1107,7 @@ async fn connect_refused<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     url: &str,
     resolver: &Resolver<'_>,
+    books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<Option<Vec<ToClient>>, SessionError> {
     let refusal = crate::refusal::ClientRefusal {
@@ -1101,6 +1125,7 @@ async fn connect_refused<K: Calls + ?Sized>(
         P_ERROR,
         bytes.as_bytes(),
         Some(resolver),
+        books,
         effects,
         || {},
     )
@@ -1165,7 +1190,8 @@ pub(crate) fn attempts_driven(data: Option<bool>, selected_attempts: bool) -> bo
 }
 
 /// The attempt walk of one forwarded session (§8.6, §12.3). `resolver` is the session's own: the intents the
-/// plane states while it reads a reply are resolved in the caller's scope, as its other answers' are.
+/// plane states while it reads a reply are resolved in the caller's scope, as its other answers' are. `books`
+/// are the session's: every AUDIT row an answer of the walk states is written there, once ([`take`]).
 pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
@@ -1175,6 +1201,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     send: &mut S,
     resolver: &Resolver<'_>,
     effects: &dyn Effects,
+    books: &dyn Books,
 ) -> Result<Attempted, SessionError> {
     let data = task.data().map(|data| data.selected().is_some());
     if !attempts_driven(data, task.selected_attempts()) {
@@ -1244,7 +1271,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 Ok(reply) => {
                     task.answered_attempt()?;
                     routed(effects, Some(&*member.upstream));
-                    let fed = feed(task, reply, Some(resolver), effects).await?;
+                    let fed = feed(task, reply, Some(resolver), books, effects).await?;
                     // A selected attempt owns one prepared send: a further exchange has none to ride.
                     if !fed.follow.is_empty() {
                         return Err(SessionError::NotDriven);
@@ -1254,7 +1281,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 Err(_) => {
                     task.finish_attempt()?;
                     if let Some(url) = members.connect_required() {
-                        if let Some(client) = connect_refused(task, &url, resolver, effects).await?
+                        if let Some(client) =
+                            connect_refused(task, &url, resolver, books, effects).await?
                         {
                             return Ok(Attempted::Refused { client, attempts });
                         }
@@ -1268,6 +1296,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 let answer = member.with_target(attempts, wire_format, wire_name, |t| {
                     task.upstream(t, effects)
                 })?;
+                book(books, &answer);
                 if answer
                     .attempt
                     .as_ref()
@@ -1283,7 +1312,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 let (exchange, mut fed) = if datagram_leg(&exchange) {
                     let answer = dial_leg(task, &exchange, resolver, effects).await?;
                     let mut fed = Fed::default();
-                    answered(task, &mut fed, answer, Some(resolver), effects).await?;
+                    answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                     let next = fed.follow.pop_front();
                     if let Some(next) = next.as_ref() {
                         fed.on = next.id;
@@ -1302,7 +1331,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 else {
                     tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
                     if let Some(url) = members.connect_required() {
-                        if let Some(client) = connect_refused(task, &url, resolver, effects).await?
+                        if let Some(client) =
+                            connect_refused(task, &url, resolver, books, effects).await?
                         {
                             return Ok(Attempted::Refused { client, attempts });
                         }
@@ -1312,7 +1342,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 };
                 task.answered_attempt()?;
                 routed(effects, Some(&*member.upstream));
-                let mut fed = feed_on(task, reply, fed, Some(resolver), effects).await?;
+                let mut fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
                 // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
                 // each goes out once the one in hand has ended, and its reply is fed on its own id.
                 while let Some(next) = fed.follow.pop_front() {
@@ -1328,7 +1358,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     // its outcome on its own exchange.
                     if datagram_leg(&next) {
                         let answer = dial_leg(task, &next, resolver, effects).await?;
-                        answered(task, &mut fed, answer, Some(resolver), effects).await?;
+                        answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                         continue;
                     }
                     // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
@@ -1336,7 +1366,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     // never rides a window whose OUTPUT was stated for the reply before it.
                     if fed.client.iter().any(super::port_session::content) {
                         let screening =
-                            screen(task, &mut fed, Some(resolver), effects, true).await?;
+                            screen(task, &mut fed, Some(resolver), books, effects, true).await?;
                         if screening == Screen::Blocked {
                             break;
                         }
@@ -1360,7 +1390,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                         fed.broken = true;
                         break;
                     };
-                    fed = feed_on(task, reply, fed, Some(resolver), effects).await?;
+                    fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
                 }
                 fed
             }
@@ -1406,7 +1436,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         // An answer served without its END to the client is screened whole all the same: refused before any
         // window went out, the refusal is the unit's answer; after, what is left to hand on is the plane's
         // error event in the caller's wire format.
-        screen(task, &mut fed, Some(resolver), effects, true).await?;
+        screen(task, &mut fed, Some(resolver), books, effects, true).await?;
         if let Some(refusal) = fed.blocked.take() {
             return Ok(Attempted::Blocked {
                 refusal,
@@ -1443,18 +1473,20 @@ pub enum ProbeOutcome {
 /// One health probe of `member` (FB_PROBES): `probe`, send what it asked, feed the reply, `end`. A probe whose
 /// send fails is cancelled and unhealthy. The plane's reading of the answer is the finding: a failing ATTEMPT
 /// verdict first, then F_PROBE_OK; where it states neither, the carrier's own reading of the answer (unhealthy
-/// when the carrier keeps none).
+/// when the carrier keeps none). Every AUDIT row the probe's answers state is written on `books`, once.
 pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
     wire_format: &str,
     wire_name: &str,
     send: &mut S,
+    books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
     let (mut task, answer) = member.with_target(1, wire_format, wire_name, |t| {
         Task::probe(calls, t, effects)
     })?;
+    book(books, &answer);
     if answer
         .attempt
         .as_ref()
@@ -1466,8 +1498,9 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     let Ok(reply) = send.open(member, exchange).await else {
         return Ok(ProbeOutcome::Unhealthy);
     };
-    let fed = feed(&mut task, reply, None, effects).await?;
+    let fed = feed(&mut task, reply, None, books, effects).await?;
     let last = task.end(effects)?;
+    book(books, &last);
     if let Some(a) = fed
         .attempt
         .as_ref()

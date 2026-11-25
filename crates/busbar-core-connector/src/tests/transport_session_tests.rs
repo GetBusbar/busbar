@@ -2798,6 +2798,132 @@ async fn the_framer_s_close_hands_core_what_its_answer_read_before_it() {
     assert_eq!(closes(&s.seen), 0);
 }
 
+/// GEMINI-H1's session: an inbound lane of one to core, and a framer whose closing answer hands up
+/// a caller's two messages on its open stream and then closes (two messages and the close frame in
+/// one read). Core has taken the stream's head; after that it holds the lane and never reads it, as
+/// core does once it stops reading (a revocation, a deadline, a drain, the session ceiling) while
+/// the plane holds an item. The first message fits the lane; the hand-up must wait for the second.
+#[allow(clippy::type_complexity)]
+fn a_hand_up_core_never_reads(
+    drain_grace: Duration,
+) -> (
+    Scripted,
+    Wiring,
+    mpsc::Receiver<Inbound>,
+    oneshot::Sender<u32>,
+    mpsc::Sender<Feed>,
+    mpsc::Sender<RegisterResponse>,
+) {
+    let s = scripted(
+        Box::new(|call: &Seen| match call {
+            Seen::Ingest(bytes) if bytes == b"open" => vec![Out::Head(1)],
+            Seen::Ingest(bytes) if bytes == b"last" => vec![
+                Out::Body(1, b"one"),
+                Out::Body(1, b"two"),
+                Out::Close(false),
+            ],
+            _ => Vec::new(),
+        }),
+        None,
+        false,
+    );
+    let mut r = rig();
+    let (register, registrations) = mpsc::channel(1);
+    let (feeds, feed_rx) = mpsc::channel(1);
+    let (inbound_tx, inbound) = mpsc::channel(1);
+    r.wiring.lanes = SessionLanes::made(registrations, feed_rx, inbound_tx);
+    r.wiring.drain_grace = drain_grace;
+    (s, r.wiring, inbound, r.close, feeds, register)
+}
+
+fn body_of(stream: u64, bytes: &[u8]) -> Inbound {
+    Inbound::Body {
+        stream,
+        flags: 0,
+        bytes: bytes.into(),
+    }
+}
+
+/// GEMINI-H1 (designer 2A-sec): a framer's close that hands core more than its lane takes, while
+/// core never reads the lane again and never closes, ends the hand-up at the drain grace: the
+/// connection task finishes, and what the lane did not take is dropped. Before, it waited on the
+/// lane for ever: the connection task pinned on a caller's timing.
+#[tokio::test(start_paused = true)]
+async fn a_close_s_hand_up_core_never_reads_ends_within_the_drain_grace() {
+    let (s, wiring, mut inbound, close, feeds, register) = a_hand_up_core_never_reads(STALL_BOUND);
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let started = tokio::time::Instant::now();
+    let body = async move {
+        client.write_all(b"open").await.expect("write");
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        client.write_all(b"last").await.expect("write");
+        // The connection is let go before the hand-up waits on the lane.
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).await.expect("read");
+        (inbound, close, feeds, register)
+    };
+    let (outcome, (mut inbound, _close, _feeds, _register)) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(3600),
+            drive(s.conn, Vec::new(), server, wiring)
+        ),
+        body
+    );
+    let outcome = outcome.expect("the hand-up ends within the drain grace, not never");
+    let took = started.elapsed();
+    assert!(matches!(outcome, Outcome::Closed), "{outcome:?}");
+    assert!(
+        took >= STALL_BOUND && took < STALL_BOUND * 2,
+        "ended by the drain grace ({:?}), took {took:?}",
+        STALL_BOUND
+    );
+    assert_eq!(inbound.recv().await, Some(body_of(1, b"one")));
+    assert_eq!(
+        inbound.recv().await,
+        None,
+        "what the lane did not take is dropped"
+    );
+    assert_eq!(closes(&s.seen), 0);
+}
+
+/// GEMINI-H1 (designer 2A-sec): core's close ends a close's hand-up at once, however long the drain
+/// grace, while core holds the lane and never reads it.
+#[tokio::test(start_paused = true)]
+async fn core_s_close_ends_a_close_s_hand_up_at_once() {
+    let (s, wiring, inbound, close, feeds, register) =
+        a_hand_up_core_never_reads(Duration::from_secs(3600));
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let started = tokio::time::Instant::now();
+    let body = async move {
+        let mut inbound = inbound;
+        client.write_all(b"open").await.expect("write");
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        client.write_all(b"last").await.expect("write");
+        // The connection is let go before the hand-up waits on the lane; core closes then.
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).await.expect("read");
+        close
+            .send(CR_NORMAL)
+            .expect("the session still listens for core's close");
+        (inbound, feeds, register)
+    };
+    let (outcome, _keep) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            drive(s.conn, Vec::new(), server, wiring)
+        ),
+        body
+    );
+    let outcome = outcome.expect("core's close ends the hand-up at once");
+    assert!(matches!(outcome, Outcome::Closed), "{outcome:?}");
+    assert!(
+        started.elapsed() < STALL_BOUND,
+        "at once, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(closes(&s.seen), 0);
+}
+
 #[tokio::test]
 async fn peer_eof_with_nothing_left_ends_the_session_with_no_e_close() {
     let s = scripted(Box::new(|_: &Seen| Vec::new()), None, false);

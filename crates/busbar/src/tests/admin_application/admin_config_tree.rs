@@ -170,7 +170,11 @@ async fn serve(name: &str) -> Served {
     let anchor = prepared.core();
     let deploy = prepared.deploy();
     crate::root::records_capture::configure(&deploy.records);
-    let identity = busbar_kernel::persistence::boot_identity::BootIdentity::new(anchor).unwrap();
+    let identity = busbar_kernel::persistence::boot_identity::BootIdentity::new(anchor)
+        .unwrap()
+        .sealing_keyset_under(Some(std::sync::Arc::new(
+            busbar_kernel::governance::at_rest::AtRestKeys::from_signing_secret(SIGNING_KEY),
+        )));
     let deployment = identity.keep_deployment_id().await.unwrap();
     let seed = identity.stored_keyset().await.unwrap().unwrap();
     let signer = busbar_kernel_audit::AuditSigningKey::from_hex_seed(&seed).unwrap();

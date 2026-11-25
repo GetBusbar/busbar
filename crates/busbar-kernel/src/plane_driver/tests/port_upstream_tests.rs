@@ -50,6 +50,7 @@ fn run_attempts<K: Calls + ?Sized, M: Members, S: UpSend>(
         send,
         &Resolver::new(&NoIntents, None),
         effects,
+        &NoAudits,
     ))
 }
 
@@ -63,7 +64,7 @@ fn probe_member<K: Calls + ?Sized, S: UpSend>(
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
     finish(super::probe_member(
-        calls, member, dialect, model, send, effects,
+        calls, member, dialect, model, send, &NoAudits, effects,
     ))
 }
 use crate::retry::{Retry, RetryPolicy, RetrySite};
@@ -106,6 +107,24 @@ impl IntentHost for NoIntents {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
+
+/// The session's books where a test's plane states no AUDIT row: a row booked on them is one no answer stated, so
+/// it fails the test. Shared with the duplex and dial walks' tests.
+pub(crate) struct NoAudits;
+impl crate::plane_driver::port_serve::Books for NoAudits {
+    fn ended(
+        &self,
+        _: crate::plane_driver::usage::Ending,
+        _: &crate::plane_driver::usage::SessionUsage,
+    ) {
+    }
+    fn audit(&self, row: &crate::plane_driver::port_money::AuditRow) {
+        panic!(
+            "an AUDIT row no answer of this test stated: {} {}",
+            row.action, row.resource
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -1832,6 +1851,7 @@ async fn request_once(
         &mut walk.sender(),
         &Resolver::new(&NoIntents, None),
         &Quiet,
+        &NoAudits,
     ))
     .await
 }
