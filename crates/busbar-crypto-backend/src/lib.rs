@@ -59,8 +59,9 @@ pub const API: u32 = 4;
 /// (core #288). Only the facade's `dtls` feature reads it (its own pinned contract block); a backend
 /// without DTLS states nothing and builds the facade without that feature.
 /// 1: the provider, the per-session certificate and its `der` and `handle`.
+/// 2: the same items on dimpl 0.9.0 (1 was on dimpl 0.7.6).
 #[cfg(feature = "tls")]
-pub const DTLS_API: u32 = 1;
+pub const DTLS_API: u32 = 2;
 
 /// Whether a plugin that brings its own crypto (stamp `crypto = "external"`) may load under this
 /// backend. Required, with no default (IF §5.2 round 13): a backend that never states it fails the
