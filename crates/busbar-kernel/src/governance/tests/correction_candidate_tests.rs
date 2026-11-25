@@ -1183,3 +1183,310 @@ async fn the_candidate_matches_todays_path_for_a_table_of_cases() {
         }
     }
 }
+
+/// THE SWITCH (SW-CORR) against the FL race (money/FL, ledger_correction.rs): the FL test
+/// `minimum_signed_delta_and_full_unsigned_downward_net_keep_their_magnitudes` corrects counts
+/// served a moment ago while the flusher runs. A correction of counts this node holds in memory
+/// reads the committed rows, THEN the node's memory (`NodeCorrectionCells::usage`). The money
+/// writer's commit and the acknowledgement of it landing between the two leaves neither the stale
+/// rows nor the memory (its debt is acknowledged) holding the counts: a valid correction must not
+/// be refused (Unplaced, Exceeds) on a view the store no longer holds.
+mod flush_race {
+    use super::*;
+    use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
+    use crate::governance::batch::seam;
+    use crate::governance::state::ledger_adjust::KERNEL_TEST_NODE;
+    use crate::off_path::governance::correction_cells::{NodeCorrectionCells, RowsSeen};
+    use busbar_contract::persistence::{
+        BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Page,
+        PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
+    };
+    use std::sync::atomic::AtomicI64;
+    use std::time::Duration;
+
+    const FR_LANE: &str = "widget-lane";
+    const FR_GROUP: &str = "widgets";
+    const FR_POOL: &str = "widget-pool";
+    const FR_KEY: &str = "vk_widgets_race";
+
+    type Hook = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>;
+
+    /// The actual store, counting the reads and scans that complete and running a one-shot hook
+    /// right after the N-th of them counted from the moment it is armed.
+    struct Raced {
+        inner: Arc<dyn PersistenceBackend>,
+        counted: AtomicUsize,
+        remaining: AtomicI64,
+        hook: Mutex<Option<Hook>>,
+    }
+    impl Raced {
+        async fn after(&self) {
+            self.counted.fetch_add(1, Ordering::SeqCst);
+            if self.remaining.load(Ordering::SeqCst) > 0
+                && self.remaining.fetch_sub(1, Ordering::SeqCst) == 1
+            {
+                let hook = self.hook.lock().unwrap().take();
+                if let Some(hook) = hook {
+                    hook().await;
+                }
+            }
+        }
+    }
+    impl PersistenceBackend for Raced {
+        fn info(&self) -> BackendInfo {
+            self.inner.info()
+        }
+        fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+            Box::pin(async move {
+                let result = self.inner.read(request).await;
+                self.after().await;
+                result
+            })
+        }
+        fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+            Box::pin(async move {
+                let result = self.inner.scan(request).await;
+                self.after().await;
+                result
+            })
+        }
+        fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+            self.inner.clock(dataset)
+        }
+        fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+            self.inner.commit(prepared, key)
+        }
+    }
+
+    /// The node's cells, arming the hook at the first usage row the plan reads: it runs after the
+    /// last committed-rows read of that row's cell and before the node's memory is read.
+    struct RacedCells<'a> {
+        inner: NodeCorrectionCells<'a>,
+        backend: Arc<Raced>,
+        reads_of_one_cell: i64,
+        armed: AtomicBool,
+    }
+    impl CorrectionCells for RacedCells<'_> {
+        type Guard = RowsSeen;
+        async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+            self.inner.receipt(op).await
+        }
+        async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
+            self.inner.key_live(key_id).await
+        }
+        async fn metering(
+            &self,
+            day: u64,
+            key_id: &str,
+        ) -> RecordStoreResult<(Vec<MeteringRow>, RowsSeen)> {
+            self.inner.metering(day, key_id).await
+        }
+        async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, RowsSeen)> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.backend
+                    .remaining
+                    .store(self.reads_of_one_cell, Ordering::SeqCst);
+            }
+            let read = self.inner.usage(at).await;
+            self.backend.remaining.store(0, Ordering::SeqCst);
+            read
+        }
+        async fn commit(
+            &self,
+            candidate: &CorrectionCandidate<RowsSeen>,
+        ) -> RecordStoreResult<Commit> {
+            self.inner.commit(candidate).await
+        }
+        async fn settle(
+            &self,
+            candidate: Option<&CorrectionCandidate<RowsSeen>>,
+        ) -> RecordStoreResult<bool> {
+            self.inner.settle(candidate).await
+        }
+    }
+
+    fn per_day(amount: u64) -> Vec<LimitCfg> {
+        vec![LimitCfg {
+            selected: None,
+            of: None,
+            metric: LimitMetric::Requests,
+            amount,
+            per: Some(LimitWindow::Day),
+            scope: None,
+            on_exhaust: None,
+            downgrade_to: None,
+            on_exhaustion: None,
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_flush_landing_between_the_read_and_the_memory_does_not_refuse_a_valid_correction() {
+        let groups = BTreeMap::from([
+            (
+                FR_POOL.to_string(),
+                GroupCfg {
+                    parent: None,
+                    enabled: true,
+                    limits: per_day(1_000_000),
+                    ..Default::default()
+                },
+            ),
+            (
+                FR_GROUP.to_string(),
+                GroupCfg {
+                    parent: Some(FR_POOL.into()),
+                    enabled: true,
+                    limits: per_day(1_000_000),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
+        let key = Arc::new(VirtualKey {
+            id: FR_KEY.into(),
+            generation_hash: format!("h:{FR_KEY}"),
+            name: FR_KEY.into(),
+            enabled: true,
+            group: Some(FR_GROUP.into()),
+            revision: 1,
+            ..Default::default()
+        });
+        let backend = Arc::new(Raced {
+            inner: crate::real_store::native_backend().await,
+            counted: AtomicUsize::new(0),
+            remaining: AtomicI64::new(0),
+            hook: Mutex::new(None),
+        });
+        let store = crate::real_store::core_over(backend.clone()).await;
+        let gov = Arc::new(
+            GovState::new_with_core(Arc::clone(&store), None, None)
+                .await
+                .expect("native Store constructs"),
+        );
+        store.identity().put_key(&key).await.expect("the key");
+        let capture = seam::capture();
+        let now = crate::store::now();
+        let era = crate::rate_apply::effective_from_at(crate::store::now_ms());
+        gov.try_admit(&cost, &key, "", now).expect("admitted");
+        gov.record_counts_served_in_era(
+            &cost,
+            &key,
+            "",
+            FR_LANE,
+            None,
+            &BTreeMap::from([("widgets".to_string(), Count::from(100u64))]),
+            now,
+            RawRateEra::legacy(era),
+        )
+        .expect("accrued, in memory only");
+        store
+            .ledger()
+            .add_metering(&MeteringDelta {
+                pricing: None,
+                scale: 0,
+                key_id: FR_KEY.into(),
+                bucket: metering_bucket(now),
+                lane: FR_LANE.into(),
+                provider: String::new(),
+                requests: 1,
+                billable_requests: 1,
+                key_group_at_use: String::new(),
+                pricing_version: String::new(),
+                priced_from_ms: era,
+                usage_units: BTreeMap::from([("widgets".to_string(), 100)]),
+            })
+            .await
+            .expect("the day's metering");
+        let built: Vec<(TailId, crate::governance::batch::MoneyTail)> = capture
+            .take()
+            .into_iter()
+            .enumerate()
+            .map(|(at, built)| {
+                (
+                    TailId(u64::try_from(at).expect("a few tails")),
+                    built.tail.expect("the tail was built"),
+                )
+            })
+            .collect();
+        assert!(!built.is_empty(), "the counts left in money tails");
+        let writer = MoneyWriter::open(
+            Arc::clone(&store),
+            KERNEL_TEST_NODE,
+            MoneyLatch::new(
+                Duration::from_millis(100),
+                1_000_000,
+                tokio::time::Instant::now(),
+            ),
+        )
+        .await
+        .expect("a fresh node opens");
+        let targets = correction_targets(&cost, &key, "", now);
+        assert!(!targets.is_empty(), "the key's chain");
+        // How many reads and scans one cell's committed-rows read takes: the hook runs after the
+        // last of them, so the rows are those of before the flush and the memory is read after.
+        let first = at(&targets[0].0, targets[0].1);
+        backend.counted.store(0, Ordering::SeqCst);
+        NodeCorrectionCells::with_memory(Arc::clone(&store), KERNEL_TEST_NODE, &gov)
+            .usage(&first)
+            .await
+            .expect("a probe read of the first target");
+        let reads_of_one_cell = i64::try_from(backend.counted.load(Ordering::SeqCst)).unwrap();
+        assert!(reads_of_one_cell > 0, "a row read reads the store");
+        // The flush: the money writer commits the tails, and its commit is acknowledged to the
+        // cells (the release pass), as the money flusher does on each tick.
+        let flushing = Arc::clone(&gov);
+        *backend.hook.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let mut writer = writer;
+                writer.tick(built).await;
+                seam::mark_committed(seam::generation().saturating_add(1));
+                flushing.release_tailed_budgets();
+            })
+        }));
+        let cells = RacedCells {
+            inner: NodeCorrectionCells::with_memory(Arc::clone(&store), KERNEL_TEST_NODE, &gov),
+            backend: Arc::clone(&backend),
+            reads_of_one_cell,
+            armed: AtomicBool::new(true),
+        };
+        let delta = BTreeMap::from([("widgets".to_string(), Count::from_micros(-60_000_000))]);
+        let adj = Adjustment {
+            key_id: FR_KEY,
+            set: "",
+            lane: FR_LANE,
+            entry_era: era,
+            entry_id: None,
+            rate_card_epoch_ms: now * 1_000,
+            delta: &delta,
+            now,
+        };
+        let history = crate::rate_apply::dated_history();
+        let outcome = apply_correction_candidate(
+            &cells,
+            correction_op_id(None),
+            &adj,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await
+        .expect("the correction reads");
+        assert!(
+            backend.hook.lock().unwrap().is_none(),
+            "the flush landed between the read and the judgement"
+        );
+        match outcome {
+            Err(refused @ (AdjustRefused::Unplaced { .. } | AdjustRefused::Exceeds { .. })) => {
+                panic!(
+                    "a valid correction was refused for good on a view the store no longer \
+                     holds: {refused:?}"
+                )
+            }
+            other => assert!(
+                matches!(other, Ok(CorrectionOutcome::Applied(_))),
+                "the correction is applied on the rows the store holds: {other:?}"
+            ),
+        }
+        drop(capture);
+    }
+}
