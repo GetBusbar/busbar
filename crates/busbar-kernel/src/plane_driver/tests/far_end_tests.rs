@@ -881,6 +881,7 @@ fn rig(
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
         caller_fields: None,
+        described: Default::default(),
     };
     Rig {
         table,
