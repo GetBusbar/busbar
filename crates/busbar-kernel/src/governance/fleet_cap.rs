@@ -1297,3 +1297,11 @@ mod renewal_retry_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_cold_merge_cases.rs"]
 mod cold_merge_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_merge_bound_cases.rs"]
+mod merge_bound_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_cold_read_cases.rs"]
+mod cold_read_cases;
