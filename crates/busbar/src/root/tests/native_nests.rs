@@ -651,9 +651,9 @@ mod nest_custody {
             classes,
             billed,
         } = setup;
-        // Two requests at most, one of them Data: a second Data request is refused while one
-        // admitted request is held by anything.
-        let budget = ProcessAdmission::with_limits(2, 32, 8);
+        // Two requests at most, one of them Data (one Data place, the Operator reserve above it): a
+        // second Data request is refused while one admitted request is held by anything.
+        let budget = ProcessAdmission::with_limits(1, 32, 8);
         let plane = Arc::new(NestPlane {
             routes: [RouteInfo {
                 route: ROUTE,

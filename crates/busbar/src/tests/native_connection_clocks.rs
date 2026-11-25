@@ -25,10 +25,7 @@ const STEP: Duration = Duration::from_secs(10);
 /// The bare deployment (core's own public routes, the anonymous caller) with a one-second
 /// request deadline.
 fn deployment() -> Deployment {
-    let mut deployment = Deployment::bare(RateCard {
-        lanes: busbar_contract::json::json!({}),
-        per_request_fee: 0,
-    });
+    let mut deployment = Deployment::bare(RateCard::unpriced());
     deployment.sections.push_str(&format!(
         "limits:\n  request_body_read_timeout_secs: {}\n",
         LIMIT.as_secs()

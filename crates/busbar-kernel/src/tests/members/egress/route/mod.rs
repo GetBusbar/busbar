@@ -463,6 +463,7 @@ fn request(member: &str, member_set: &str, attempt_no: u32) -> OutboundRequest {
         scope: None,
         no_member_auth: false,
         open_body: false,
+        origin_path: false,
     }
 }
 

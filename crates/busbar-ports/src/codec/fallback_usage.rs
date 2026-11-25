@@ -13,6 +13,11 @@ use busbar_plugin_abi::plane::{self as p, tag};
 use busbar_plugin_abi::records::{RecErr, Records};
 
 use crate::plane::UsageClass;
+use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_abi::versions::{additions_of, revision_of, Additions};
+
+/// The ADDED plane items an image built at this engine's own plane revision may state.
+const ENGINE_ADDITIONS: Additions = additions_of(KindCode::Plane, revision_of(KindCode::Plane));
 
 /// Borrowed from the same admitted instance generation; never reconstructed from output facts.
 #[derive(Clone, Copy)]
@@ -31,6 +36,9 @@ pub struct Declaration<'a> {
     /// Who answers under this declaration, for the host's diagnostics only: the configured instance name
     /// and its count of projection-cap refusals (the rate limit of their WARN). `None`: nobody is named.
     who: Option<(&'a str, &'a core::sync::atomic::AtomicU64)>,
+    /// The ADDED plane items the answering image may state (INTERFACE-MOVE row 24 C, `Admitted::additions`):
+    /// assembled once at admission from the revision its stamp states. Default: this engine's own revision.
+    additions: Additions,
 }
 
 /// Host lifecycle facts. This validator does not mint the selected/prepared/committed seal.
@@ -61,6 +69,7 @@ impl<'a> Declaration<'a> {
             output_content_type: None,
             want_keys: &[],
             who: None,
+            additions: ENGINE_ADDITIONS,
         }
     }
 
@@ -95,6 +104,7 @@ impl<'a> Declaration<'a> {
             output_content_type: None,
             want_keys: &[],
             who: None,
+            additions: ENGINE_ADDITIONS,
         })
     }
 
@@ -137,6 +147,18 @@ impl<'a> Declaration<'a> {
     #[must_use]
     pub const fn with_wants(self, want_keys: &'a [Box<str>]) -> Self {
         Self { want_keys, ..self }
+    }
+
+    /// The same declaration for an image whose ADDED plane items are `additions` (`Admitted::additions`, assembled
+    /// once at admission from its stamp's revision): an ADDED tag outside it is one the image cannot state.
+    #[must_use]
+    pub const fn with_additions(self, additions: Additions) -> Self {
+        Self { additions, ..self }
+    }
+
+    /// The ADDED plane items the answering image may state ([`Self::with_additions`]).
+    pub const fn additions(self) -> Additions {
+        self.additions
     }
 
     /// Whether `name` is a capacity name (D_WANT_KEY) this plane declared.

@@ -696,8 +696,10 @@ accept backlog. A connection accepted past the cap is closed without a byte, cou
 `busbar_listener_cap_refusals_total`, logged as a warning (the listener, the peer and the cap), and
 the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted connection
 starts the sequence over). v1.5.5 had no connection cap on `listen` (it held 10,000 idle keep-alive
-connections): it bounded requests only (`limits.max_inbound_concurrent`, 8192, excess shed with
-503), which 1.6.0 keeps.
+connections): it bounded requests only (`limits.max_inbound_concurrent`, 8192 data requests in
+flight, excess shed with 503), which 1.6.0 keeps: the key counts data requests in flight, and the
+admin listener keeps up to 32 more (one per 16 data places, at least 1) so an operator is still
+served while data is full.
 
 
 ---

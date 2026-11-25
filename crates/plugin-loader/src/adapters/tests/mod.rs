@@ -3,6 +3,7 @@
 
 //! The 1.6 interface growth as the loader reads it (ARCH E01).
 
+mod added_by_revision;
 mod audit_stream;
 mod auth_login_offered;
 mod formats;
@@ -12,6 +13,7 @@ mod head_span;
 mod interface_move_plane;
 mod metric_labels;
 mod mount;
+mod origin_path;
 mod protocol_caller_carrier;
 mod pull_scopes;
 mod requires_section;
