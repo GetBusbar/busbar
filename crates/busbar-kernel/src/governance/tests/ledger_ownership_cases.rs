@@ -2,7 +2,12 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-#[tokio::test]
+// PORTED onto the switch (designer 1A-switch ruling, 24 Nov 20:5x): live money on the admin path.
+// Node 1's 100 units are committed by its money writer before either correction runs; then both
+// nodes' `adjust_usage_async` start at once (multi_thread) while that writer keeps ticking, so a
+// correction re-judged after a money commit is never stalled. No hook: the claim holds in every
+// interleaving (each candidate guards every row it read; the loser rebuilds on a fresh read).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     const INITIAL_INPUT_UNITS: u64 = 100;
     const CORRECTION_INPUT_UNITS: i64 = -60;
@@ -20,40 +25,33 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     );
     let cm = model(&[]);
     let now = crate::store::now();
-    // SW-ARMS CHANGE 1: the first node's correction leans on these counts while they are still in
-    // its memory, so it waits for its money writer to commit them (ticked below).
+    // Node 1 accrues the count; its money writer commits it (the tails its accrual built).
     let capture = seam::capture();
     first_node.record_usage(&cm, &key, "", MODEL, &toks(INITIAL_INPUT_UNITS, 0), now);
-    first_node.flush_budgets().await;
     metered(&first_node, &key.id, MODEL, INITIAL_INPUT_UNITS, now).await;
-    let second_node = GovState::new_with_core(store.core(), None, None)
-        .await
-        .unwrap();
+    let mut writer = money_writer(&first_node).await;
+    money_tick(&mut writer, tails(&capture)).await;
+    // Node 2 starts over the committed count.
+    let second_node = Arc::new(
+        GovState::new_with_core(store.core(), None, None)
+            .await
+            .unwrap(),
+    );
     second_node.hydrate_budgets_async(&cm, now).await.unwrap();
 
-    let (entered, observed) = tokio::sync::oneshot::channel();
-    let (release, resume) = tokio::sync::oneshot::channel();
-    *store.before_add.lock().unwrap() = Some(Box::new(move || {
-        Box::pin(async move {
-            entered.send(()).unwrap();
-            tokio::time::timeout(COORDINATION_TIMEOUT, resume)
-                .await
-                .unwrap()
-                .unwrap();
-        })
-    }));
-    let first_key = key.clone();
-    let correction_node = first_node.clone();
-    let first = tokio::spawn(async move {
-        let delta = BTreeMap::from([(
-            busbar_contract::test_units::UNIT_INPUT.to_string(),
-            CORRECTION_INPUT_UNITS,
-        )]);
-        correction_node
-            .adjust_usage_async(
+    let start = Arc::new(tokio::sync::Barrier::new(2));
+    let correct = |node: Arc<GovState>| {
+        let (key_id, start) = (key.id.clone(), start.clone());
+        tokio::spawn(async move {
+            let delta = BTreeMap::from([(
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
+                CORRECTION_INPUT_UNITS,
+            )]);
+            start.wait().await;
+            node.adjust_usage_async(
                 &model(&[]),
                 &super::super::Adjustment {
-                    key_id: &first_key.id,
+                    key_id: &key_id,
                     set: "",
                     lane: MODEL,
                     entry_era: era_now(),
@@ -64,46 +62,23 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
                 },
             )
             .await
-    });
-
-    let mut writer = money_writer(&first_node).await;
-    let paused = while_flushing(
-        tokio::time::timeout(COORDINATION_TIMEOUT, observed),
-        &mut writer,
-        &capture,
-    )
-    .await
-    .unwrap();
-    let delta = BTreeMap::from([(
-        busbar_contract::test_units::UNIT_INPUT.to_string(),
-        CORRECTION_INPUT_UNITS,
-    )]);
-    let second = if paused.is_ok() {
-        Some({
-            second_node
-                .adjust_usage_async(
-                    &cm,
-                    &super::super::Adjustment {
-                        key_id: &key.id,
-                        set: "",
-                        lane: MODEL,
-                        entry_era: era_now(),
-                        entry_id: None,
-                        rate_card_epoch_ms: card_epoch_millis(now),
-                        delta: &delta,
-                        now,
-                    },
-                )
-                .await
         })
-    } else {
-        None
     };
-    let _ = release.send(());
-    let first = first.await.unwrap();
-    paused.expect("the first correction reaches the store after its validation reads");
-    let first = first.unwrap();
-    let second = second.unwrap().unwrap();
+    let first = correct(first_node.clone());
+    let second = correct(second_node.clone());
+    // Node 1's money writer keeps ticking while both corrections run (nothing new to commit: an
+    // empty tick writes nothing, it only moves the committed watermark a re-judge waits for).
+    let deadline = tokio::time::Instant::now() + COORDINATION_TIMEOUT;
+    while !(first.is_finished() && second.is_finished()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both corrections answer within the coordination timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        money_tick(&mut writer, Vec::new()).await;
+    }
+    let first = first.await.unwrap().unwrap();
+    let second = second.await.unwrap().unwrap();
 
     assert!(
         matches!(
@@ -125,14 +100,13 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             .copied(),
         Some(i128::from(CORRECTION_INPUT_UNITS))
     );
-    first_node.flush_budgets().await;
-    second_node.flush_budgets().await;
+    // THE ONE reader (frozen shared base + every node's rows + every correction row), not the
+    // frozen shared row, which nothing writes on the switch.
     assert_eq!(
-        store
-            .ledger()
-            .get_usage(&key.id, 0)
+        crate::governance::batch::bucket_totals(&store.core(), &key.id, 0)
             .await
             .unwrap()
+            .plain
             .tokens_for_whole_test(MODEL),
         Some(u64::try_from(ACCEPTED_INPUT_UNITS).unwrap())
     );
