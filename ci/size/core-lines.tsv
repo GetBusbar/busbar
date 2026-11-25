@@ -33,7 +33,7 @@
 # pt1/round-n5: total 433252 -> 433272, the exact count at the round tip, no headroom; +20 = TRANSPORT-2 a7db0bdc8e + c5a77f553b +9 (core-connector framed_stream/session.rs), ACCEPT-BADRECORDS 516ce0c5e4 + a2 4c1db51086 +11 (kernel port_intents.rs); approved fixes, 19:42 standing term. NOTE (1B RULING 02:36): the 433252 base still holds the work-budget diag f59e2cb9d1 (dev 655e04f943; ~45 test-support-gated lines the counter cannot exclude, ~10 production); the whole diag leaves with its fix commit.
 # money switch landing (1A-switch APPROVED 3c3715583f; 1B core-lines APPROVED +616 with w1 exact row last commit, w2 lower than dev): total 433272 -> 416790, the exact count (cl.sh = count2.sh rule) at the landing tip = 3c3715583f merged with dev ae9549c97d, no headroom; -16482 = the money switch.
 # pt1/round-n7: total 416790 -> 416818, the exact count at the round tip, no headroom; +28 = IDEMPOTENCY-FROM-ROUTER 111d3a1017 (busbar-core-admin verb.rs +28: the router's one Idempotency-Key rule layer_replays + layer_idempotent; generation.rs net 0; 2A APPROVED 02:35); H1 9d15d3c945 is tools/openapi-gen only (0); approved fixes, 19:42 standing term.
-# money switch fix-forward (40767 rows; 1A-switch rulings 04:08 + delta read asked): total 416818 -> 416971, the exact count (cl.sh = count2.sh rule) at the fix tip on dev e1c509e8bd, no headroom; +153 = fixes of the switch's own reds (one-tail grouping, correction group owners, fleet lease fee + merge figures, admission place at settle, batched scrape reader read_ledger_cells, signer sender, audit/credential seals); approved fixes, 19:42 standing term.
+# money switch fix-forward (40767 rows; 1A-switch APPROVED f52ea82fd4 + FLEET-FIRST-LEASE addendum): total 416818 -> 417258, the exact count (cl.sh = count2.sh rule) at the fix tip on dev e1c509e8bd, no headroom; +440 = fleet first-lease share, warm-up and idle return (1A ruling 04:17), chunked scrape guards, and fixes of the switch's own reds (one-tail grouping, correction group owners, fleet lease fee + merge figures, admission place at settle, batched scrape reader read_ledger_cells, signer sender, audit/credential seals); approved fixes, 19:42 standing term.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -60,4 +60,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	416971
+total	417258
