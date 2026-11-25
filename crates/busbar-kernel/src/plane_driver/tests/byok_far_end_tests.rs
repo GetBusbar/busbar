@@ -342,9 +342,7 @@ async fn phase_b_a_caller_source_401_is_the_callers_fault_never_a_member_hard_do
     drop(far);
     let observed = rig.book.observed.lock().unwrap().clone();
     assert!(
-        observed
-            .iter()
-            .all(|(_, outcome)| *outcome == Outcome::RecordNothing),
+        observed.is_empty(),
         "the caller's own rejected key records nothing against the member: {observed:?}"
     );
 
@@ -595,4 +593,96 @@ impl LogLines {
             .filter(|line| line.contains(needle))
             .count()
     }
+}
+
+/// Designer 2A-sec T7: the dialled head of a Caller-source member never holds the lane key. The member's
+/// provider has a configured credential (the rig's `Bearer`, `sk-test`): a Caller attempt never asks it and no
+/// line the far end is sent carries it; nor the Busbar key the gate consumed.
+#[tokio::test]
+async fn t7_the_dialled_head_of_a_caller_member_never_holds_the_lane_key() {
+    const LANE_KEY: &str = "sk-test";
+    let (rig, _) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+    let t = token();
+    let far = rig.egress.unit(admitted_route(route()));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await, "the Caller attempt is sent");
+    let _ = drain(&far, &t).await;
+    assert_eq!(
+        rig.auth.calls.load(Ordering::SeqCst),
+        0,
+        "the lane's configured credential is never asked for a Caller attempt"
+    );
+    let opened = rig.table.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1, "dialled once");
+    let (target, head, body, _) = &opened[0];
+    assert!(!target.contains(LANE_KEY) && !contains(body, LANE_KEY));
+    for (name, value) in head {
+        assert!(
+            !contains(value, LANE_KEY) && !contains(value, BUSBAR_KEY),
+            "the lane key or the Busbar key reached the far end in `{name}`"
+        );
+    }
+}
+
+/// BYOK-MODEL rule 9 (designer 2A-sec T5), by the work counter (`caller_source::caller_work`): a request on a
+/// seat with no Caller-source member captures nothing of its head, whatever the head holds; the control, a seat
+/// with one, captures once per request.
+#[test]
+fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
+    use crate::auth_bindings::caller_source::caller_work;
+    use crate::plane_driver::port::{HttpHead, HttpIn};
+    use crate::plane_driver::port_egress::{PortEgress, PortUpstream, Targets};
+    let http = || {
+        HttpIn::new(
+            HttpHead::Parts {
+                method: "POST",
+                uri: http::Uri::from_static("/v1/chat"),
+                headers: admitted(),
+            },
+            bytes::Bytes::new(),
+            1,
+        )
+    };
+    let seat = |egress: Egress| {
+        let targets: Targets = Arc::new(|_: &str, _: &str| None);
+        PortEgress::new(
+            Arc::new(egress),
+            Arc::new(crate::teller::Kernel::new()),
+            POOL.into(),
+            busbar_plugin_abi::host_side::caller::Accept::default(),
+            targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, POOL),
+        )
+    };
+    let operator = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    assert!(
+        operator.egress.caller_fields.is_none(),
+        "assembly fixed no carrier"
+    );
+    let operator = seat(operator.egress);
+    let before = caller_work();
+    for _ in 0..3 {
+        assert!(
+            operator.caller_head(&http()).is_none(),
+            "nothing is captured"
+        );
+    }
+    assert_eq!(
+        caller_work() - before,
+        0,
+        "a seat with no Caller member does none of this"
+    );
+    let (caller, _) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+    let caller = seat(caller.egress);
+    let before = caller_work();
+    assert!(caller.caller_head(&http()).is_some());
+    assert_eq!(
+        caller_work() - before,
+        1,
+        "control: a Caller seat captures once per request"
+    );
 }

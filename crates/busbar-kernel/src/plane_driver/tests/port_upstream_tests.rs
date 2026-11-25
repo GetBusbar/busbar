@@ -1931,6 +1931,56 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
     }
 }
 
+/// Designer 2A-sec T7 (P3): a caller's own key the upstream answers rate-limited (FC_RATE_LIMIT, a 429) is that
+/// caller's limit, never the shared member's: after one caller's limited requests a second caller is still
+/// served by the member. The control: the same answers on the member's own configured credential bench it.
+/// Red until byok-request's P3 fix (the breaker table reads only a hard fault on a caller's key as the caller's).
+#[tokio::test]
+async fn a_second_caller_is_still_served_after_another_callers_key_is_rate_limited() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    const LIMITED: usize = 10;
+    let limited = || {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        queue(&plane, vec![head("chat")]);
+        pieces(
+            &plane,
+            vec![vec![It::Attempt(ATT_RETRY, FC_RATE_LIMIT, 60)]],
+        );
+        plane
+    };
+    for caller_owned in [true, false] {
+        let rig = ProbeEgress::answering(429);
+        let egress = caller_rig::egress(&rig, caller_owned);
+        for _ in 0..LIMITED {
+            let _ = Box::pin(request_once(&egress, &limited())).await;
+        }
+        let next = limited();
+        let _ = Box::pin(request_once(&egress, &next)).await;
+        let reached: Vec<String> = next
+            .targets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, u, _)| u.clone())
+            .collect();
+        if caller_owned {
+            assert_eq!(
+                reached.first().map(String::as_str),
+                Some("m0"),
+                "another caller's rate-limited key benched nothing: the next caller reaches m0"
+            );
+        } else {
+            assert!(
+                reached.is_empty(),
+                "control: the member's own rate-limited credential benches it: {reached:?}"
+            );
+        }
+    }
+}
+
 /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a screened unit holds a streamed answer
 /// back one window at a time (`output_window_bytes`, in client bytes), screens the window's OUTPUT deltas as
 /// one document led by the previous window's last delta (the overlap), and releases it; the END closes the

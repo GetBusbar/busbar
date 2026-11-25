@@ -396,6 +396,10 @@ struct Walk {
     wait: Option<u32>,
     /// Why the walk sent nothing (a `FACT_UNSENT` value), once it is exhausted.
     unsent: Option<u32>,
+    /// The refusal the walk's own judgement gives the unit once it is exhausted ([`Members::refusal`]).
+    refusal: Option<u32>,
+    /// The carrier the last member, a Caller source, found no key on ([`Members::caller_carrier`]).
+    carrier: Option<Box<str>>,
     /// The walk an admitted request resolves against (the egress walk's own, made for its unit).
     request: Option<crate::plane_driver::request_admission::RequestWalk>,
 }
@@ -426,6 +430,12 @@ impl Members for Walk {
     }
     fn unsent(&self) -> Option<u32> {
         self.unsent
+    }
+    fn refusal(&self) -> Option<u32> {
+        self.refusal
+    }
+    fn caller_carrier(&self) -> Option<Box<str>> {
+        self.carrier.clone()
     }
 }
 
@@ -1694,6 +1704,52 @@ fn an_exhausted_walk_s_wait_rides_on_the_refusal_the_client_gets() {
     };
     let ran = run(&unstated, Some(&mut Walk::default()), &Log::default()).unwrap();
     assert_eq!(retry_after_of(&ran.client), None, "no wait, no field");
+}
+
+/// BYOK-MODEL rule 7 (designer 2A-sec T7, P2): a walk whose last member, a Caller source, found no key on its
+/// carrier ends the unit R_AUTH_REQUIRED; the answer the client gets is a 401 whose BODY names the carrier and
+/// holds no key, and it carries NO Retry-After, read from the answer itself, even when the walk states a wait.
+/// Red until byok-request's P2 fix (port_serve stamps the wait whatever the code).
+#[test]
+fn a_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_after() {
+    const KEY: &str = "sk-provider-own-key";
+    let silent = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
+    let mut walk = Walk {
+        wait: Some(30),
+        refusal: Some(busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED),
+        carrier: Some("x-api-key".into()),
+        ..Walk::default()
+    };
+    let ran = run(&silent, Some(&mut walk), &Log::default()).unwrap();
+    assert!(ran.exhausted);
+    let status = ran.client.iter().find_map(|item| match item {
+        ToClient::Head { status, .. } => Some(*status),
+        _ => None,
+    });
+    assert_eq!(status, Some(401), "{:?}", ran.client);
+    let body: Vec<u8> = ran
+        .client
+        .iter()
+        .filter_map(|item| match item {
+            ToClient::Body(bytes) => Some(bytes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.contains("`x-api-key`") && body.contains("BUSBAR-4060"),
+        "the 401's one sentence names the carrier: {body}"
+    );
+    assert!(!body.contains(KEY), "never a key: {body}");
+    assert_eq!(
+        retry_after_of(&ran.client),
+        None,
+        "no Retry-After on a missing caller key"
+    );
 }
 
 #[test]
