@@ -2615,6 +2615,11 @@ async fn build_app_native(
 
                 if sealed {
                     let completed = rewrap_at_rest(&gs).await;
+                    // SA-16: decided once, here at boot. A completed pass left no legacy plain
+                    // row, so this keyed node refuses one from now on (a reload never decides it).
+                    if completed {
+                        gs.refuse_plain_at_rest();
+                    }
                     mark_sealing(marker.as_deref(), &kids, completed).await;
                 }
 

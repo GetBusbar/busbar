@@ -229,6 +229,7 @@ impl GovState {
             boot_caller_ref,
             signing: RwLock::new(keys.map(|k| Arc::new(SigningMaterial::new(k)))),
             at_rest: RwLock::new(at_rest),
+            plain_refused: std::sync::atomic::AtomicBool::new(false),
             denylist,
             delegate_rate: Default::default(),
             refresh_order,
@@ -954,7 +955,7 @@ impl GovState {
         let at_rest = keys.as_ref().map(|k| Arc::new(at_rest_keys_of(k)));
         let next = keys.map(|k| Arc::new(SigningMaterial::new(k)));
         *self.signing.write().unwrap_or_else(|e| e.into_inner()) = next;
-        *self.at_rest.write().unwrap_or_else(|e| e.into_inner()) = at_rest;
+        drop(self.install_at_rest(at_rest));
         self.refresh_caller_refs();
     }
 
@@ -963,14 +964,42 @@ impl GovState {
             k.map(|k| (k.kid(), k.previous_kid()))
         }
         let next = keys.map(Arc::new);
-        let mut slot = self.at_rest.write().unwrap_or_else(|e| e.into_inner());
-        let changed = kids(slot.as_deref()) != kids(next.as_deref());
-        *slot = next;
-        changed
+        let before = self.install_at_rest(next.clone());
+        kids(before.as_deref()) != kids(next.as_deref())
     }
 
-    /// SA-16 seam: the node's boot re-seal pass completed under its at-rest key.
-    pub fn refuse_plain_at_rest(&self) {}
+    /// Installs `next` as the at-rest keys, returning the keys it replaced; after the boot's decision
+    /// (SA-16) they refuse plain. Under the slot's lock, so a refusal decided meanwhile is never lost
+    /// by the swap.
+    fn install_at_rest(
+        &self,
+        next: Option<Arc<super::at_rest::AtRestKeys>>,
+    ) -> Option<Arc<super::at_rest::AtRestKeys>> {
+        let mut slot = self.at_rest.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(keys) = next.as_deref() {
+            if self
+                .plain_refused
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                keys.refuse_plain();
+            }
+        }
+        std::mem::replace(&mut *slot, next)
+    }
+
+    /// The node's boot re-seal pass completed under its at-rest key (SECRETS-AUDIT SA-16, ruling
+    /// 2A-sec 25 Nov 11:18): every legacy `v1:plain:` row it could re-seal is sealed, so from now
+    /// on, for this process's life, the keys installed refuse a plain row (counted, BUSBAR-8039,
+    /// never used). Decided once, at boot: a reload's pass never decides it. An unkeyed node keeps
+    /// plain as its form.
+    pub fn refuse_plain_at_rest(&self) {
+        let slot = self.at_rest.write().unwrap_or_else(|e| e.into_inner());
+        self.plain_refused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(keys) = slot.as_deref() {
+            keys.refuse_plain();
+        }
+    }
 
     pub fn at_rest_enabled(&self) -> bool {
         self.at_rest_keys().is_some()
