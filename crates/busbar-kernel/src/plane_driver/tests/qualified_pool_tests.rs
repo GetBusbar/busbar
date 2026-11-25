@@ -279,13 +279,15 @@ fn report(input: u64) -> [UnitCount; 3] {
 /// M10 B2b (designer 1A-switch RULING 20:29: the cold path owns it): what the checkpoint just
 /// taken handed on. A held session's accepted report publishes its delta (`input`, `bytes`: whole
 /// units) in exactly ONE tail-only Running tail, on every bucket of its chain; a request unit
-/// publishes nothing before its end.
+/// publishes nothing before its end. The tail it took is answered: the capture shares this
+/// thread's kept tails with the rig's cold commit (`ColdNode`), so what the check takes is never
+/// committed unless the caller hands it back.
 fn published(
     capture: &crate::governance::batch::seam::Capture,
     session: bool,
     input: u64,
     bytes: u64,
-) {
+) -> Option<crate::governance::batch::MoneyTail> {
     use crate::governance::batch::seam::{Built, TailEvent};
     let built = capture.take();
     if !session {
@@ -293,7 +295,7 @@ fn published(
             built.is_empty(),
             "a request unit's report publishes nothing"
         );
-        return;
+        return None;
     }
     assert_eq!(built.len(), 1, "one tail per accepted report: {built:?}");
     let Built { event, tail } = built.into_iter().next().expect("one tail");
@@ -314,6 +316,7 @@ fn published(
     for (cell, units) in stated {
         assert_eq!(units, delta, "the report's delta on {cell:?}");
     }
+    Some(tail)
 }
 
 fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
@@ -363,14 +366,17 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         Some(serving)
     );
 
-    // What each checkpoint hands on (the prior usage above was a tail of its own, not read).
+    // What each checkpoint hands on. The prior usage above was a tail of its own: committed
+    // first, since a new capture starts this thread's kept tails afresh.
+    rt.block_on(cold.commit());
     let capture = crate::governance::batch::seam::capture();
+    let mut ran = Vec::new();
     assert_eq!(
         r.money.checkpoint(&ctx(), &report(49_987)),
         Checkpoint::Continue,
         "the unrelated, depleted tier-b scope must not cut tier-a"
     );
-    published(&capture, session, 49_987, 3);
+    ran.extend(published(&capture, session, 49_987, 3));
     // SESSION-BUDGET-CUT: the checkpoint that dries tier-a's own remaining 49,994 micros cuts a live
     // session; a request unit finishes (W2f), its spend still billed once below.
     assert_eq!(
@@ -383,7 +389,7 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         "tier-a's own remaining 49,994 micros cut a live session (session: {session})"
     );
     // The cut report was taken: a session publishes it too (input 1 more, bytes unchanged).
-    published(&capture, session, 1, 0);
+    ran.extend(published(&capture, session, 1, 0));
     assert_eq!(
         counts(&r, A, serving).get("input").copied().unwrap_or(0),
         match (session, serving == lane) {
@@ -457,6 +463,10 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
     if pool.contains('\u{1f}') {
         assert_eq!(counts(&r, A, "tp\u{1f}")["per_request"], 2);
         assert_eq!(counts(&r, B, "tp\u{1f}")["per_request"], 1);
+        // The running tails the checks took go back to the commit, beside the end's tail.
+        for tail in ran {
+            crate::governance::batch::seam::add_held(Ok(tail));
+        }
         rt.block_on(cold.commit());
         let rows = ready(
             r.gov
