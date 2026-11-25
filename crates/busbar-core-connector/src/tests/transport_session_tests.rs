@@ -4981,6 +4981,79 @@ fn a_request_the_framer_resets_mid_body_never_serves_the_request_in_its_unread_b
     );
 }
 
+/// Row 18, A WIRE THAT MULTIPLEXES WITHOUT HAVING SAID SO AT BEGIN: an accepted cleartext connection
+/// (no ALPN) whose peer speaks HTTP/2 by prior knowledge. `begin` could not know it and stated one
+/// stream at a time; the framer then states a second request head while the first is still open, which
+/// a wire carrying one stream at a time never does. That wire frames every stream apart, so a request
+/// the peer resets part-way through its body leaves nothing that could be read as a request: the
+/// connection's other streams go on, and the session is not closed after the reset
+/// (e2e_http2_reset_credit, VERDICT 40752: GOAWAY NO_ERROR after the first reset upload).
+#[test]
+fn a_reset_upload_on_a_wire_that_shows_it_multiplexes_does_not_close_the_session() {
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(bytes) if bytes.as_slice() == b"sibling" => vec![Out::Head(1)],
+            Seen::Ingest(bytes) if bytes.as_slice() == b"upload" => vec![Out::Head(3)],
+            // The peer resets the upload (RST_STREAM) before its body was read to its end.
+            Seen::Ingest(bytes) if bytes.as_slice() == b"reset" => vec![Out::Reset(3)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn.ingest(b"sibling", now).expect("the sibling's head");
+    s.conn
+        .ingest(b"upload", now)
+        .expect("a second head while the first is open");
+    s.conn.ingest(b"reset", now).expect("the peer's reset");
+    assert!(
+        !s.conn.ends_after_answer(),
+        "a reset stream of a multiplexing wire leaves no unread request: the session goes on"
+    );
+    assert!(s.conn.is_live());
+    assert!(!s.conn.holds_input());
+    s.conn
+        .ingest(b"more", now)
+        .expect("the connection is still read for its other streams");
+}
+
+/// Row 18 T1, NEGATIVE CONTROL OF THE MULTIPLEXING PROOF (2A-sec REVIEW 02:30, t1): one write holds two
+/// PIPELINED HTTP/1.1 requests, an upload and a request behind it, and the framer states both heads at
+/// once, numbered as an HTTP/1.1 framer numbers its requests (1, then 2). Pipelining is not
+/// multiplexing: the second head beside the first proves nothing, the requests are still followed,
+/// and the upload the framer resets before its body was read to its end closes the session after its
+/// answer. A peer can never switch the reset-closes protection off.
+#[test]
+fn two_pipelined_http1_requests_in_one_write_keep_the_reset_upload_close() {
+    const UPLOAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\n\r\nzz";
+    const SECOND: &[u8] = b"GET /b HTTP/1.1\r\nhost: x\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            // Both pipelined heads in one answer; the upload is reset before its body was read.
+            Seen::Ingest(bytes) if bytes.starts_with(b"POST") => {
+                vec![Out::Head(1), Out::Head(2), Out::Reset(1)]
+            }
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    let read = [UPLOAD, SECOND].concat();
+    s.conn
+        .ingest(&read, now)
+        .expect("both heads and the upload's reset");
+    assert!(
+        s.conn.ends_after_answer(),
+        "a pipelined HTTP/1.1 wire is no multiplexing wire: the reset upload closes the session"
+    );
+    assert!(!s.conn.offers_input());
+    assert!(
+        s.conn.ingest(b"GET /third HTTP/1.1\r\n\r\n", now).is_err(),
+        "nothing more is read after the reset upload"
+    );
+    assert_eq!(seen(&s.seen), vec![Seen::Ingest(read)]);
+}
+
 /// Row 18 T2: a request head the framer states in a TIMER answer is followed as one stated in an
 /// `ingest` answer: core refuses it before its body is read, and the unread body (holding a second
 /// request) is never framed.
