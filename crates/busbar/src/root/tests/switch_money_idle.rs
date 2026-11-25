@@ -136,3 +136,96 @@ async fn idle_then_dead(stop: tokio::sync::watch::Sender<bool>) {
     assert!(node.tails.holds(), "the second tail is unsaved");
     assert_eq!(faults.applied(), 1, "a dead flusher commits nothing more");
 }
+
+/// A WRITER STUCK WITH UNSAVED TAILS STAYS STALLED (designer 1A, 15:56 review of SW-IDLE): the idle
+/// refresh above must never reach a writer that still holds money. Over a store that refuses every
+/// commit, the writer keeps its tail; each later tick takes an EMPTY outbox (nothing new handed),
+/// and `MoneyWriter::tick` with a held queue (or a sticky stuck end, which it returns first) never
+/// reaches the empty-queue `latch.committed(now)` (commit.rs ~880-895). So past the limit the
+/// latch trips, and further empty takes leave it stalled; only an applied commit clears it.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
+    use busbar_kernel::governance::batch::final_flush::Pass;
+    use std::sync::atomic::Ordering;
+
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let latch = crate::root::durability::money_tails::new_latch();
+    let writer = MoneyWriter::open(core, 9301, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    let node = Node::new();
+    node.tails
+        .bind(writer, Arc::clone(&latch))
+        .expect("bound once");
+    faults.clear_observations();
+    faults.refusing.store(true, Ordering::SeqCst);
+    let interval = crate::root::durability::money_tails::interval();
+    let limit = latch.limit();
+
+    // One billable unit's tail, taken by a tick the store refuses: the writer holds it unsaved.
+    node.tails.hand(tail());
+    assert!(
+        !matches!(node.tails.commit().await, Pass::Applied),
+        "the store refuses the commit"
+    );
+    assert!(node.tails.holds(), "the writer holds the tail unsaved");
+
+    // Every later tick is an empty take; past the limit the latch trips regardless.
+    let started = tokio::time::Instant::now();
+    while tokio::time::Instant::now() < started + limit + interval * 2 {
+        tokio::time::sleep(interval).await;
+        assert!(
+            !matches!(node.tails.commit().await, Pass::Applied),
+            "an empty take over a held, refused tail is not applied"
+        );
+    }
+    assert!(
+        latch.stalled(),
+        "past the limit the stuck writer stalls the latch"
+    );
+    node.money_gate(tokio::time::Instant::now())
+        .expect_err("a stalled writer refuses billable work");
+
+    // Many more empty takes and empty ticks: none refreshes the latch.
+    for _ in 0..(3 * limit.as_millis() / interval.as_millis().max(1)) {
+        tokio::time::sleep(interval).await;
+        assert!(
+            !matches!(node.tails.commit().await, Pass::Applied),
+            "still not applied"
+        );
+        assert!(
+            latch.stalled(),
+            "an empty take never clears a stalled writer"
+        );
+        assert!(
+            latch.observe(tokio::time::Instant::now()),
+            "the gate's own check still answers stalled"
+        );
+        let refused = node
+            .money_gate(tokio::time::Instant::now())
+            .expect_err("still refused while the tail is unsaved");
+        assert_eq!(refused.status, 503, "{refused:?}");
+    }
+    assert!(node.tails.holds(), "the tail is still unsaved");
+    assert_eq!(faults.applied(), 0, "nothing applied while refused");
+
+    // Only an applied commit of the held tail clears it.
+    faults.refusing.store(false, Ordering::SeqCst);
+    let mut applied = false;
+    for _ in 0..3 {
+        if matches!(node.tails.commit().await, Pass::Applied) {
+            applied = true;
+            break;
+        }
+        tokio::time::sleep(interval).await;
+    }
+    assert!(applied, "the store commits again");
+    assert!(!node.tails.holds(), "the tail committed");
+    assert_eq!(faults.applied(), 1, "applied exactly once");
+    assert!(!latch.stalled(), "the applied commit cleared the latch");
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "admitted again"
+    );
+}
