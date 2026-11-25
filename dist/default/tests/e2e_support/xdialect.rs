@@ -1988,7 +1988,54 @@ pub fn documented(
             return shapes.check(protocol, op, kind, &Value::from(struck));
         }
     }
+    if protocol == "openai" && op == "embeddings" && kind == MessageKind::Answer {
+        if let Some(read) = base64_embeddings_read(message) {
+            return shapes.check(protocol, op, kind, &read);
+        }
+    }
     shapes.check(protocol, op, kind, message)
+}
+
+/// OpenAI's pinned document contradicts itself on one message too: `CreateEmbeddingRequest` offers
+/// `encoding_format: base64`, yet `CreateEmbeddingResponse` types every `data[].embedding` as the float
+/// array alone (the plane's guard amends the same: busbar-plane-models `tests/xdialect_table.rs`
+/// `amend_openai_embeddings`). An answer whose embeddings are strings is checked with each one read as
+/// the vector it encodes, only when it is canonical standard base64 of whole little-endian f32s (else
+/// `None`: the answer is checked as published and fails). Everything else is checked as published.
+fn base64_embeddings_read(message: &Value) -> Option<Value> {
+    let items = message["data"].as_array()?;
+    let mut encoded = false;
+    let mut data = Vec::new();
+    for item in items.iter() {
+        let mut read = Map::new();
+        for (name, member) in item.as_object()?.iter() {
+            read.insert(name, member.clone());
+        }
+        if let Some(text) = item["embedding"].as_str() {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .ok()?;
+            if bytes.is_empty() || bytes.len() % 4 != 0 {
+                return None;
+            }
+            let vector: Vec<Value> = bytes
+                .chunks_exact(4)
+                .map(|f| Value::from(f64::from(f32::from_le_bytes([f[0], f[1], f[2], f[3]]))))
+                .collect();
+            read.insert("embedding", Value::from(vector));
+            encoded = true;
+        }
+        data.push(Value::from(read));
+    }
+    if !encoded {
+        return None;
+    }
+    let mut whole = Map::new();
+    for (name, member) in message.as_object()?.iter() {
+        whole.insert(name, member.clone());
+    }
+    whole.insert("data", Value::from(data));
+    Some(Value::from(whole))
 }
 
 /// CHECK 1. Every message the caller sends is valid against the caller's pinned request shape. A
