@@ -356,27 +356,6 @@ impl NativeBinding {
         }
     }
 
-    /// Rule 8, audit half: a Caller-source unit's one audit row (source, keyed fingerprint), written once per unit
-    /// (the latch lives on the unit's admitted head), under the unit's verified principal. Reads the carrier
-    /// value from the same head the resolution point read; a member of another source writes nothing.
-    pub fn audit_caller_unit(
-        &self,
-        admitted: Option<&super::caller_source::AdmittedHead>,
-        unit: u64,
-        principal: &str,
-    ) {
-        let (UpstreamCredentialSource::Caller(carrier), Some(admitted)) =
-            (&self.spec.source, admitted)
-        else {
-            return;
-        };
-        if let Some(value) = admitted.presented(carrier) {
-            if admitted.first_audit() {
-                super::caller_source::audit_unit(unit, value, principal);
-            }
-        }
-    }
-
     /// THE ONE RESOLUTION POINT (BYOK-MODEL rule 5): one native port call per mint, matched on the member's
     /// source. Operator: the binding's own credential, cached as its style allows. Caller: the value of the
     /// carrier assembly fixed, read in place from the walk's held carrier line `admitted`, here
@@ -403,8 +382,9 @@ impl NativeBinding {
             UpstreamCredentialSource::Connection => return Err(refused().into()),
         };
         if let Some(carrier) = carrier {
-            let value = admitted
-                .and_then(|head| head.presented(carrier))
+            let head = admitted.ok_or(CredentialRefusal::NoCallerKey)?;
+            let value = head
+                .presented(carrier)
                 .ok_or(CredentialRefusal::NoCallerKey)?;
             let lent = [busbar_plugin_abi::types::Pair {
                 name: busbar_plugin_abi::types::Str::new(carrier.field()),
@@ -426,6 +406,8 @@ impl NativeBinding {
                 .outbound(cx, &input)
                 .await
                 .map_err(caller_outbound_refusal)?;
+            // Rule 8, audit half (designer 2A-sec Q1): the unit's one row, here, where the value is in hand.
+            head.audit(value);
             return complete(answer, None)
                 .map(NativeCredential::Direct)
                 .map_err(CredentialRefusal::Port);
