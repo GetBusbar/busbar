@@ -335,28 +335,78 @@ fn phase_b_a_caller_refusal_is_counted_always_and_audited_once_a_minute_with_its
     );
 }
 
-/// Rule 6: the upstream refusing the caller's own key (401) is the caller's fault by the breaker table's owner
-/// column: relayed to the plane as it came, and the member is never charged a hard-down. The control: the same
-/// answer on the member's own configured credential is a hard-down.
+/// Rule 6 with rule 7 (designer 2A-sec ruling ~02:35): the upstream refusing the caller's own key (401) is the
+/// caller's fault by the breaker table's owner column, and its answer is never passed through: one upstream call,
+/// then core's own 401 (BUSBAR-4073) naming the carrier; the upstream's body never appears, no second member is
+/// dialled, nothing is recorded against the member. The control: the same answer on the member's own configured
+/// credential is a hard-down.
 #[tokio::test]
-async fn phase_b_a_caller_source_401_is_the_callers_fault_never_a_member_hard_down() {
-    let (rig, _) = caller_rig(&[("a.test", Script::Answer(401, None, vec![b"your key"]))]);
+async fn phase_b_an_upstream_401_to_the_callers_key_is_cores_401_never_a_member_fault() {
+    let (rig, ports) = caller_rig(&[
+        ("a.test", Script::Answer(401, None, vec![b"your key"])),
+        ("b.test", Script::Answer(200, None, vec![b"ok"])),
+    ]);
     let t = token();
     let far = rig.egress.unit(with_admitted_head(route(), &admitted()));
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(far.send(&t, request()).await);
-    let p = far.next(&t).await.expect("a piece");
-    assert!(!p.fail_over, "{p:?}");
-    assert_eq!(p.status, Some((401, 2)));
-    assert_eq!(p.bytes, b"your key");
-    far.judged(&t, FAULT_HARD);
+    let pieces = drain(&far, &t).await;
+    assert!(
+        pieces.iter().all(|p| !contains(&p.bytes, "your key")),
+        "the upstream's answer is never passed through: {pieces:?}"
+    );
+    assert!(
+        pieces.iter().all(|p| p.status.is_none()),
+        "no upstream status is relayed: {pieces:?}"
+    );
+    assert!(
+        matches!(far.member(&t, 2).await, Pick::Exhausted { .. }),
+        "the refused caller key ends the walk: no second member"
+    );
+    assert!(far.caller_key_refused(&t), "the cause is the refused key");
+    assert_eq!(
+        far.caller_carrier(&t).as_deref(),
+        Some("x-api-key"),
+        "the walk names the carrier"
+    );
+    assert!(
+        far.credential_refused(&t),
+        "no Retry-After is stated for it"
+    );
     drop(far);
+    assert_eq!(
+        rig.table.opened.lock().unwrap().len(),
+        1,
+        "one upstream call"
+    );
+    assert_eq!(
+        ports[0].calls.load(Ordering::SeqCst),
+        1,
+        "the key lent once"
+    );
+    assert_eq!(
+        ports[1].calls.load(Ordering::SeqCst),
+        0,
+        "the second member is never lent the key"
+    );
     let observed = rig.book.observed.lock().unwrap().clone();
-    // T6 (ruled 16:19): the one no-op reading `record_reading` always reports, nothing charged.
     assert_eq!(
         observed,
         vec![(DestinationId::new(1), Outcome::RecordNothing)],
-        "the caller's own rejected key records nothing against the member"
+        "the caller's own rejected key records nothing against the member (T6 pin: one reading, member 1)"
+    );
+    // Core's own 401 for that cause (the answer `port_serve` gives a walk ended so): its published code and the
+    // one sentence naming the carrier, never the upstream's body.
+    let text = crate::cold::far_end::caller_key_refused_text("x-api-key");
+    assert!(
+        text.contains("`x-api-key`") && text.contains("BUSBAR-4073") && !text.contains("your key"),
+        "{text}"
+    );
+    assert_eq!(
+        crate::refusal::CoreRefusals::default()
+            .for_core(0, busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL)
+            .status,
+        401
     );
 
     let control = rig_control_401().await;
@@ -963,35 +1013,15 @@ fn rc2_an_egress_with_a_caller_set_it_holds_no_route_for_is_refused_at_assembly(
 #[test]
 fn rc4_a_connection_source_429_is_its_callers_never_a_member_fault() {
     use busbar_kernel_breaker::classify::{classify, owned_fault, Disposition, Reading};
-    let cache = Arc::new(CredCache::new(
-        CredPolicy::DEFAULT,
-        |_, _| crate::retry::Retry::Stop,
-        |_, _| {},
-    ));
-    let binding = NativeBinding::new(
-        NativeBindingSpec {
-            key: SelectedRouteKey {
-                plane: "plane".into(),
-                member_set: POOL.into(),
-                member: "m0".into(),
-            },
-            destination: DestinationId::new(1),
-            upstream: "provider".into(),
-            auth_instance: 31,
-            credential_namespace: 1,
-            style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
-            source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Connection,
-            cache_max_s: None,
-        },
-        Arc::new(NativePort::caller_lending()),
-        cache,
-    )
-    .unwrap();
-    assert_eq!(binding.owner(), CredentialOwner::Caller);
+    // A native binding never holds a Connection source (`NativeBinding::new` refuses it: grant provenance is a
+    // separately held activation; the caller-mode route binding serves it), so the owner column is read from the
+    // source itself, as every binding of a source reads it (`NativeBinding::owner`).
+    let source = crate::auth_bindings::caller_source::UpstreamCredentialSource::Connection;
+    assert_eq!(source.owner(), CredentialOwner::Caller);
     assert_eq!(
         classify(Reading::Answered(owned_fault(
             Some(WireFault::RateLimit),
-            binding.owner()
+            source.owner()
         ))),
         Disposition::ClientFault,
         "a Connection-source 429 is its caller's grant's throttle"
