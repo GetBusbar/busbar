@@ -208,11 +208,11 @@ impl Node {
             key,
             call,
         };
-        let mut book = self
+        let mut lost = self
             .lost
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let book = book.as_mut().ok_or_else(|| failure(InputError::Invalid))?;
+        let book = lost.as_mut().ok_or_else(|| failure(InputError::Invalid))?;
         book.insert(
             class,
             key,
@@ -250,9 +250,22 @@ impl Node {
             .owner
             .as_mut()
             .expect("the just-installed entry holds its live owner");
-        owner
+        if owner
             .enter(&self.inflight, &self.door, arrived.ms())
-            .map_err(|_| held(InputError::Invalid))?;
+            .is_err()
+        {
+            // PLACE B2: INSTALL IS ALL OR NOTHING. An owner the in-flight table refused never
+            // entered, so no terminal can ever be elected on its entry (`freeze` asks for an
+            // entered owner) and the pulse would never retire it: the entry, and the request's
+            // place its lease holds, would be held for ever. The just-made entry is taken out
+            // again under this same lock and no handle is handed out; it is dropped after the
+            // lock, as a retired entry is: its lease and reserved bytes go back. Nothing was
+            // admitted (the money gate opens only after the install), so nothing bills.
+            let removed = book.remove(class, key);
+            drop(lost);
+            drop(removed);
+            return Err(failure(InputError::Invalid));
+        }
         let unit = billing
             .allocated_data_audited(allocation, owner, classes)
             .map_err(|_| held(InputError::Invalid))?;
