@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-8024
 
 ## What it means
 
-A boot or reload re-seals every stored recoverable credential stored in the clear before 1.6.0 under the key derived from auth.signing_key. Some rows were not re-sealed on this pass: another node held their claim, the store keeps no claims, or the store refused the write. They still authenticate.
+A boot or reload re-seals every stored recoverable credential stored in the clear before 1.6.0 under the key derived from auth.signing_key. Some rows were not re-sealed on this pass: another node held their claim, the store keeps no claims, or the store refused the write. They still authenticate. When it is the boot's pass that did not complete, the node also says that it keeps accepting recoverable credentials stored in the clear until its next boot: only a boot whose pass completes refuses them (BUSBAR-8039).
 
 ## How to fix it
 

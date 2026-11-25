@@ -1044,6 +1044,9 @@ pub struct GovState {
     signing: RwLock<Option<Arc<SigningMaterial>>>,
 
     at_rest: RwLock<Option<Arc<at_rest::AtRestKeys>>>,
+    /// This keyed node's boot re-seal pass completed (SA-16, decided once at boot): every at-rest
+    /// key installed from then on refuses a `v1:plain:` row ([`at_rest::AtRestKeys::refuse_plain`]).
+    plain_refused: std::sync::atomic::AtomicBool,
 
     pub(crate) denylist: Arc<revocation::RevocationSync>,
     /// The delegated-mint rate, per node, in memory (`delegate_mint::MintRate`).

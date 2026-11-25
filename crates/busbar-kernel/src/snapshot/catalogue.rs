@@ -688,6 +688,14 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason",
     ),
+    // SA-16: a plain credential row a keyed node refused after its boot re-seal pass.
+    row(
+        CREDENTIAL_AT_REST_PLAIN_REFUSED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Recoverable credential rows stored in the clear (v1:plain) that a keyed node refused after its boot re-seal pass completed; never used to authenticate (BUSBAR-8039)",
+    ),
     // Login.
     row(
         LOGIN_ATTEMPTS_TOTAL,

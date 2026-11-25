@@ -489,6 +489,31 @@ impl GovState {
         }
         Ok(())
     }
+    /// The boot's at-rest re-seal pass (SECRETS-AUDIT SA-16, ruling 2A-sec 25 Nov 11:18): the one
+    /// place the plain refusal is decided, once. A keyed node whose pass completed (every legacy
+    /// `v1:plain:` row re-sealed) refuses a plain row from now on (`refuse_plain_at_rest`). A pass
+    /// that did not complete leaves plain accepted until the next boot, said once (BUSBAR-8024).
+    /// An unkeyed node decides nothing: plain stays its form.
+    pub async fn boot_rewrap_credentials_async(
+        &self,
+        now: u64,
+    ) -> RecordStoreResult<super::at_rest::Rewrap> {
+        let pass = self.rewrap_credentials_async(now).await;
+        if self.at_rest_keys().is_none() {
+            return pass;
+        }
+        match &pass {
+            Ok(done) if done.pending == 0 => self.refuse_plain_at_rest(),
+            _ => crate::diagnostics::diag_warn!(
+                crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
+                "the boot re-seal pass did not complete, so this node still accepts recoverable \
+                 credentials stored in the clear (v1:plain) until its next boot; a boot whose pass \
+                 completes refuses them (BUSBAR-8039)"
+            ),
+        }
+        pass
+    }
+
     pub async fn rewrap_credentials_async(
         &self,
         now: u64,
