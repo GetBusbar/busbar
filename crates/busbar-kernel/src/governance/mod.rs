@@ -2383,7 +2383,9 @@ pub async fn run_budget_flusher(
                 // THE SWITCH (D2, one-way): money rides the node's money writer. This tick settles
                 // ticket operations, lets go of what the writer committed, renews fleet grants
                 // (their own candidate) and sweeps. No correction custody, no unit sink, no
-                // writer of the shared cells.
+                // writer of the shared cells. FC-r6: the renewal returns owed fleet credit first
+                // (`GovState::renew_fleet_grants`); it is the tick's ONE caller of that return
+                // (single flight: a second caller racing it would return the same credit twice).
                 let _settled = gov.settle_ticket_operations().await;
                 gov.release_tailed_budgets();
                 gov.release_tailed_metering();

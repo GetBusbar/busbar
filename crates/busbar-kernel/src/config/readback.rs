@@ -287,6 +287,7 @@ impl ConfiguredView {
                     })).collect::<Vec<_>>(),
                 },
                 "fetch": {"count": plugins.fetch.len(), "values": "hidden"},
+                "breakers": plugin_breakers_view(&cfg.plugin_breakers),
             })
         );
         Self {
@@ -354,6 +355,47 @@ pub fn config_digest(app: &crate::state::App) -> Option<String> {
     view.refresh_mutable_registries(app);
     let canonical = serde_json::to_vec(&view).ok()?;
     Some(hex::encode(crate::hashing::Sha256::digest(&canonical)))
+}
+
+/// PLUGIN-FAULT-POLICY N3 (designer 2, point 5): `plugins.breakers` as resolved. `instances`: each
+/// written block, by instance name, with its kind, the block as written (`null` where it omits a
+/// key) and the cell configuration it resolved to over its kind's default; `kind_defaults`: what
+/// an instance no block names runs, per kind. Numbers only: a breaker block holds no secret.
+fn plugin_breakers_view(breakers: &super::PluginBreakers) -> Value {
+    fn cell(cfg: &busbar_kernel_breaker::cfg::BreakerCfg) -> Value {
+        json!({
+            "base_cooldown_secs": cfg.base_cooldown_secs,
+            "max_cooldown_secs": cfg.max_cooldown_secs,
+            "consecutive_n": cfg.trip.consecutive_n,
+        })
+    }
+    let instances: Map<String, Value> = breakers
+        .resolved()
+        .map(|(kind, instance, block, resolved)| {
+            (
+                instance.to_owned(),
+                json!({
+                    "kind": kind.to_string(),
+                    "written": {
+                        "base_cooldown_secs": block.base_cooldown_secs,
+                        "max_cooldown_secs": block.max_cooldown_secs,
+                        "consecutive_n": block.trip.as_ref().and_then(|trip| trip.consecutive_n),
+                    },
+                    "resolved": cell(resolved),
+                }),
+            )
+        })
+        .collect();
+    let kind_defaults: Map<String, Value> = busbar_contract::plugin::Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            (
+                kind.to_string(),
+                cell(&busbar_kernel_breaker::cfg::plugin_cell_cfg(kind)),
+            )
+        })
+        .collect();
+    json!({"instances": instances, "kind_defaults": kind_defaults})
 }
 
 // Each projection names its fields explicitly. New config members remain hidden until reviewed.

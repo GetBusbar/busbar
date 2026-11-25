@@ -377,6 +377,12 @@ active probes and in-flight failover sit on top. The full reference is on its ow
 For triage: `/stats` shows each lane's `breaker_state`, `availability` and `dead_reason`; a rising
 `outcome="exhausted"` on `busbar_requests_total` means pools are running out of healthy members.
 
+A plugin instance has a breaker cell of its own ([Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)):
+a trip arms its kind's base cooldown (2 s for auth and store, 15 s for the other kinds) and each
+failed recovery probe doubles it to the 120 s ceiling. To tune one instance, write
+`plugins.breakers.<instance>` ([Configuration → `plugins.breakers`](configuration.md#pluginsbreakers));
+what it omits keeps the kind's default, and a name no section configures is refused.
+
 <a id="governance--the-admin-api"></a>
 
 ## Governance and the admin API
@@ -417,7 +423,9 @@ There is no break-glass credential: no spare account, role or configuration key.
 plugin that faults recovers on its own through the breaker probe, and while it is down the admin API
 answers `503` with a `Retry-After` header. If it cannot recover (it was stopped for an integrity
 failure, or its configuration is wrong), every admin call is refused, including
-`POST /config/reload` and `POST /plugins/reload`, because they need the admin API. The way out is on
+`POST /config/reload`, `POST /plugins/reload` and the reopen verb
+(`POST /api/v1/admin/plugins/{kind}/{name}/reopen`, which reopens an open instance and never a
+stopped one), because they need the admin API. The way out is on
 the host: stop the process, fix the cause, start it again.
 
 1. Read the cause. The audit row and the critical diagnostic written when the plugin stopped name
