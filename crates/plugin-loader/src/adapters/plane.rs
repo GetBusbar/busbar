@@ -1295,7 +1295,7 @@ struct Seen {
     projected: u32,
     /// DATA-PUSH-HELD-TARGET: a held PUSH was stated (at most one per answer).
     held_push: bool,
-    /// The WORK_OPENs stated: a `request` answer's FORWARD may carry ONE (ruling XD-REC259 (a)).
+    /// The WORK_OPENs stated: the session's FORWARD may carry ONE (ruling XD-REC259 (a), c1).
     work_opens: u8,
 }
 
@@ -1813,9 +1813,10 @@ fn walk<'o>(
     if s.raised && !s.continues_walk {
         return Err(misplaced(g::FACT_TEXT));
     }
-    // A `request` answer's FORWARD may carry ONE WORK_OPEN, held with the writes and made at the one admission on
-    // that walk (ruling XD-REC259 (a)); a second, or one beside a deferred FORWARD, is an intent beside it.
-    let opens_beside = s.work_opens > u8::from(call == Call::Request);
+    // The session's one FORWARD (a `request` or `piece(FROM_CORE)` answer) may carry ONE WORK_OPEN, held with the
+    // writes and made at the one admission on that walk (ruling XD-REC259 (a), c1); a second is an intent beside
+    // it. One after the response is the kernel's to refuse (it alone knows the response began).
+    let opens_beside = s.work_opens > 1;
     let late = s.forward && (s.intent || s.client || opens_beside);
     if late
         || (s.expect && !s.forward)
