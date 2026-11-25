@@ -45,6 +45,9 @@ pub struct AuthorizationOrigins {
     /// of the operator's values at the image's browser-redirect positions, else the stated one. Empty: none, and a
     /// redirect login of this instance is refused at bind.
     pub redirect: Arc<[Box<str>]>,
+    /// Why the endpoint the plugin stated pins nothing (core's words, never the URL), None when it pinned or
+    /// nothing was stated. Only that instance's browser login is then unserved; the instance opens and verifies.
+    pub unserved: Option<Box<str>>,
 }
 
 /// The longest stated text, in bytes.
@@ -192,6 +195,7 @@ impl Registry {
             return Ok(AuthorizationOrigins {
                 stated: None,
                 redirect: Arc::from(declared_origins(&held)),
+                unserved: None,
             });
         };
         let (module, _) = self.image_of(s.identity);
@@ -202,6 +206,7 @@ impl Registry {
         Ok(AuthorizationOrigins {
             redirect: Arc::from(vec![origin.clone()]),
             stated: Some(origin),
+            unserved: None,
         })
     }
 
@@ -317,4 +322,55 @@ pub(crate) fn remember(
     }
     remembered.push((instance.into(), stated.map(Box::from)));
     None
+}
+
+/// The memory [`StagedOrigins`] publishes into: per instance, the origin its last installed generation stated.
+pub(crate) type OriginMemory = Mutex<Vec<(Box<str>, Option<Box<str>>)>>;
+
+/// One generation's stated origins, staged at open and published only when that generation is installed (it
+/// serves): a candidate refused at any later step publishes nothing, so it neither writes the change row nor
+/// moves the memory the next generation is compared with.
+pub struct StagedOrigins {
+    memory: &'static OriginMemory,
+    staged: Mutex<Vec<(Box<str>, Box<str>, Option<Box<str>>)>>,
+    early: Mutex<Vec<(Box<str>, Box<str>, OriginChange)>>,
+}
+
+impl Default for StagedOrigins {
+    fn default() -> Self {
+        Self::over(&GENERATIONS)
+    }
+}
+
+impl StagedOrigins {
+    /// Staging over `memory` (the process memory in production; a test's own).
+    pub(crate) fn over(memory: &'static OriginMemory) -> Self {
+        StagedOrigins {
+            memory,
+            staged: Mutex::new(Vec::new()),
+            early: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// At open: instance `instance` of module `module` stated `stated` (None: it stated none).
+    pub fn stage(&self, instance: &str, module: &str, stated: Option<&str>) {
+        let mut memory = self.memory.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(change) = remember(&mut memory, instance, stated) {
+            self.early
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((instance.into(), module.into(), change));
+        }
+        let _ = &self.staged;
+    }
+
+    /// At install, once: every staged instance whose stated origin differs from its last installed generation's
+    /// is handed to `sink` (instance, module, change) and remembered. A second call publishes nothing.
+    pub fn publish(&self, sink: &mut dyn FnMut(&str, &str, &OriginChange)) {
+        let early =
+            core::mem::take(&mut *self.early.lock().unwrap_or_else(PoisonError::into_inner));
+        for (instance, module, change) in early {
+            sink(&instance, &module, &change);
+        }
+    }
 }
