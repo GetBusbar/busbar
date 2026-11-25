@@ -404,6 +404,72 @@ fn native_physical_owner_retirement_cancels_a_stream_whose_answer_ended() {
     );
 }
 
+/// MEDIA-OWNED (REALTIME-CALLS-CORE): a request whose call's life is its media session's is past
+/// its deadline's reach, and its answered stream outlives its connection's end; an unmarked
+/// request on the same deadline is not, and a cancel (a revocation, a drain, a reset) and the
+/// owner's retirement still cut a marked one.
+#[test]
+fn native_physical_a_media_owned_request_outlives_its_deadline_but_not_a_cancel() {
+    let f = fixture();
+    let conn = f.listener.connect(accepted());
+    let arrive_due = |stream| {
+        let arrival = crate::inbound::native::Arrival::at(
+            crate::store::monotonic_ns(),
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap();
+        conn.head(
+            stream,
+            head("/one"),
+            f.budget.try_enter(f.listener.class).unwrap(),
+            Some(arrival),
+        )
+        .unwrap()
+    };
+    let (owned, owned_owner) = arrive_due(1);
+    let (plain, _plain_owner) = arrive_due(3);
+    assert!(
+        !owned_owner.media_owned(),
+        "nothing is media-owned unmarked"
+    );
+    owned.binding().media_owns();
+    assert!(owned_owner.media_owned());
+    assert!(owned.binding().media_owned());
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(
+        plain.binding().check_live(),
+        Err(ArrivalRefusal::Deadline),
+        "an unmarked request is cut at its deadline"
+    );
+    assert!(
+        owned.binding().check_live().is_ok(),
+        "a media-owned request is past its deadline's reach"
+    );
+    assert!(owned.binding().check_live_now().is_ok());
+    owned_owner.answer_ended();
+    assert!(
+        conn.connection_ended(&owned_owner),
+        "its answered stream outlives its connection's end"
+    );
+    assert!(conn.cancel(&owned_owner), "a cancel still cuts it");
+    assert_eq!(owned.binding().check_live(), Err(ArrivalRefusal::Cancelled));
+}
+
+/// MEDIA-OWNED: the owner's retirement cancels a media-owned request, as any other.
+#[test]
+fn native_physical_owner_retirement_cancels_a_media_owned_request() {
+    let f = fixture();
+    let conn = f.listener.connect(accepted());
+    let (owned, owner) = arrive(&f, &conn, 1);
+    owned.binding().media_owns();
+    drop(owner);
+    assert_eq!(
+        owned.binding().check_live(),
+        Err(ArrivalRefusal::Cancelled),
+        "the owner's retirement still cancels it"
+    );
+}
+
 #[test]
 fn native_physical_old_owner_cannot_retire_reused_stream() {
     let f = fixture();

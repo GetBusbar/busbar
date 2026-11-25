@@ -2485,7 +2485,7 @@ fn openapi_every_mutating_operation_declares_a_request_body() {
         ("delete", "/overlay/{section}"),
         ("delete", "/plugins/{file}"),
     ];
-    const BODIED: usize = 29;
+    const BODIED: usize = 28;
     let doc = served_document();
     let schemas = doc["components"]["schemas"].as_object().expect("schemas");
     let mut declared = 0usize;

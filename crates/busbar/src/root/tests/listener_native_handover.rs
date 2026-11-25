@@ -476,6 +476,9 @@ fn a_credential_the_routes_chain_read_is_never_handed_to_the_adopting_transport(
 /// client's other credential carriers are still never handed to the adopting transport.
 #[test]
 fn client_credentials_never_forwarded_to_the_adopting_transport_on_an_anonymous_chain() {
+    // The fields beyond core's own are the distribution's, stated by the root at assembly.
+    crate::root::min3_auth::state_client_credentials()
+        .expect("the distribution states its client credential fields");
     let pairs: [(&str, &[u8]); 6] = [
         ("Authorization", b"Bearer secret"),
         ("X-Api-Key", b"secret"),

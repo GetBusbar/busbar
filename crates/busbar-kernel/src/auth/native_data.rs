@@ -24,7 +24,9 @@ use crate::inbound::native::{
     PhysicalExecutionOwner, RequestBinding, RouteBinding, RouteTarget,
 };
 pub(crate) use crate::off_path::auth::native_data::instance_challenge;
-pub use crate::off_path::auth::native_data::withheld_carriers;
+pub use crate::off_path::auth::native_data::{
+    gate_consumed, withheld_carriers, withheld_on_seat, GateReader,
+};
 use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_routes::Mounted;
@@ -550,7 +552,6 @@ impl NativeDataRoute {
         {
             return Err(DataRefused::Binding);
         }
-        let withheld = withheld_carriers(&owners.chain);
         let admission = admission_of(&record);
         // The desk is the seat's own: the one its plane's I_ISSUE_FOR_RESOURCE is bound through. `admits` above
         // refused a ticket route on a seat with none.
@@ -561,6 +562,9 @@ impl NativeDataRoute {
         {
             return Err(DataRefused::Binding);
         }
+        // What the seat's gate consumes (BYOK B5, the ONE derivation): the chain's readers, and core's ticket verifier
+        // where the seat's desk is open (it reads `authorization`).
+        let withheld = withheld_on_seat(&owners.chain, ticket.is_some());
         Ok(Arc::new(Self {
             ticket,
             root_term: seat.driver.root_term().map(Arc::from),
@@ -618,12 +622,24 @@ impl NativeDataRoute {
     /// key whose list of the seat's kind names no item the walk holds is refused the same way
     /// (DESIGN-REFINE GS-1, [`RequestRoutes::names_a_held_item`]): no request on it can reach
     /// anything, so its shape is never judged first.
+    /// On a walk route whose seat walks a Caller-source member set, a key whose caller-credential
+    /// grant names one of those sets passes both halves (BYOK K1): that grant is the one the set is
+    /// reached under ([`RequestRoutes::reaches_a_caller_set`]), and the walk admits it to that set alone.
     pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
+        // KC3: judged at most once per call, whichever half asks first.
+        let reached = std::cell::OnceCell::new();
+        let caller = || {
+            *reached.get_or_init(|| {
+                self.admission == Admission::Walk && self.owners.routes.reaches_a_caller_set(key)
+            })
+        };
         (super::native_keys::holds_record_scope(&self.record, key)
-            || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds))
+            || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds)
+            || caller())
             && (self.admission != Admission::Walk
                 || self.record.scope.is_none()
-                || self.owners.routes.names_a_held_item(key))
+                || self.owners.routes.names_a_held_item(key)
+                || caller())
     }
 
     /// Approve's reach half (DESIGN-REFINE GS-1): on a walk route, whether `key` may call some
@@ -633,7 +649,9 @@ impl NativeDataRoute {
     /// listing shows such a key its own list, and any other admission names no walk: neither is
     /// judged by reach.
     pub(crate) fn reaches(&self, key: &VirtualKey) -> bool {
-        self.admission != Admission::Walk || self.owners.routes.reaches_any(key)
+        self.admission != Admission::Walk
+            || self.owners.routes.reaches_any(key)
+            || self.owners.routes.reaches_a_caller_set(key)
     }
 
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane
@@ -707,6 +725,8 @@ impl NativeDataRoute {
             }
             let chain = &self.owners.chain;
             let audience = self.audience.as_deref();
+            // The seat's stored answer (BYOK B5a): its ticket verifier reads `authorization` where its desk is open.
+            let authorization = self.withheld_names.contains("authorization");
             // The sender constraint first ([`judge_sender`]). A chain that names `keys` lets a
             // core-signed token through to core's own verifier below.
             // The head is read once ([`super::native_keys::HeadCredentials`]) and every judge below
@@ -718,10 +738,11 @@ impl NativeDataRoute {
                 None,
                 self.proof_url(),
                 chain.admits_keys(),
+                authorization,
             )
             .await?;
             if let Some(audience) = audience {
-                refuse_foreign_audience(&head, chain, audience)?;
+                refuse_foreign_audience(&head, chain, authorization, audience)?;
             }
             // The engine's own credentials, judged by the engine alone ([`judge_by_core`]): no
             // instance of the chain is handed one.
@@ -1030,9 +1051,13 @@ pub(crate) fn governed_key(
 /// (`auth::carried_credential`): the bearer on `authorization`, and the value of every header a
 /// chain instance reads (its header D_CARRIER), so a plain key or a foreign token is never admitted
 /// by moving it to another carrier. Every occurrence is scanned, not a decoy first one.
+/// `authorization`: whether the gate of the SEAT the head is judged on consumes `authorization` (its stored set,
+/// BYOK B5a: a seat whose ticket desk is open reads it though its chain does not); where it does not, a
+/// caller's own key may ride the field and it is not scanned.
 pub(crate) fn refuse_foreign_audience(
     head: &super::native_keys::HeadCredentials,
     chain: &NativeChain,
+    authorization: bool,
     audience: &str,
 ) -> Result<(), DataRefused> {
     // An open chain reads no credential, so there is none to bind.
@@ -1040,6 +1065,11 @@ pub(crate) fn refuse_foreign_audience(
         return Ok(());
     }
     for line in head.credentials() {
+        // `authorization` is scanned where the seat's gate consumes it (BYOK B5/B5a: the seat's one stored
+        // set); a seat that reads none never admits through it, and a caller's own key may ride it there.
+        if line.authorization && !authorization {
+            continue;
+        }
         let token = if line.authorization {
             let Ok(value) = std::str::from_utf8(line.value) else {
                 continue;
@@ -1085,6 +1115,8 @@ pub(crate) fn refuse_foreign_audience(
 /// restated head of a proven presentation is read again, never judged by the lines it replaced),
 /// and, for a proven presentation, what core's issuer asserts about its grant: that credential is
 /// core's alone to admit ([`judge_by_core`]), never a chain instance's.
+/// `authorization`: whether the gate of the seat the head is judged on consumes `authorization` (its stored set, BYOK
+/// B5a; [`refuse_foreign_audience`]).
 pub(crate) async fn judge_sender(
     app: &App,
     snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
@@ -1094,6 +1126,7 @@ pub(crate) async fn judge_sender(
     _cred_header: Option<&str>,
     proof_url: Option<&str>,
     core_tokens_verified: bool,
+    authorization: bool,
 ) -> Result<
     (
         super::native_keys::HeadCredentials,
@@ -1109,7 +1142,7 @@ pub(crate) async fn judge_sender(
             Ok((head, Some(issued)))
         }
         super::native_sender::Sender::Unconstrained => {
-            scan_bound_carriers(&head, chain, !core_tokens_verified)?;
+            scan_bound_carriers(&head, chain, authorization, !core_tokens_verified)?;
             Ok((head, None))
         }
     }
@@ -1179,14 +1212,16 @@ pub(crate) async fn judge_by_core(
 /// scheme, a token bound to a key) is still refused, on every occurrence of every carrier. Only a
 /// data route's preparation proves a proof (`native_sender`); a presentation that reaches this
 /// check unproven is never accepted.
+/// `authorization`: as [`refuse_foreign_audience`], the seat's stored answer.
 pub(crate) fn refuse_sender_bound(
     head: &super::native_keys::HeadCredentials,
     chain: &NativeChain,
     // Retired (1.6.0, D_ROUTE_CRED_HEADER is gone): every caller passes `None`; the carriers are
     // the chain's own (D_CARRIER). Kept only until the callers outside this file drop it.
     _cred_header: Option<&str>,
+    authorization: bool,
 ) -> Result<(), DataRefused> {
-    scan_bound_carriers(head, chain, false)
+    scan_bound_carriers(head, chain, authorization, false)
 }
 
 /// The restrictive scan of every credential carrier a native route reads (`authorization`, the
@@ -1204,6 +1239,7 @@ pub(crate) fn refuse_sender_bound(
 fn scan_bound_carriers(
     head: &super::native_keys::HeadCredentials,
     chain: &NativeChain,
+    authorization: bool,
     refuse_core_signed: bool,
 ) -> Result<(), DataRefused> {
     // The open relay (`anonymous` alone) reads no credential, so no carrier is judged.
@@ -1211,6 +1247,11 @@ fn scan_bound_carriers(
         return Ok(());
     }
     for line in head.credentials() {
+        // `authorization` is scanned where the seat's gate consumes it (BYOK B5/B5a: the seat's one stored
+        // set); a seat that reads none never admits through it, and a caller's own key may ride it there.
+        if line.authorization && !authorization {
+            continue;
+        }
         let Ok(value) = std::str::from_utf8(line.value) else {
             continue;
         };
@@ -1791,6 +1832,7 @@ pub async fn judge_unrouted(
         None,
         app.public_url.as_deref(),
         chain.admits_keys(),
+        chain.consumes("authorization"),
     )
     .await
     {
@@ -1863,7 +1905,9 @@ impl NativeDataEffectGate {
     }
     pub(crate) fn effects_allowed(&self) -> bool {
         self.ready.load(Ordering::Acquire)
-            && Instant::now() < self.deadline
+            // MEDIA-OWNED: a call whose life is its media session's is not bounded by its request's
+            // deadline ([`RequestBinding::media_owns`]); a cancel still ends its effects.
+            && (self.binding.media_owned() || Instant::now() < self.deadline)
             && self.binding.check_executing().is_ok()
     }
     /// Whether core may call the route's hooks for this request
@@ -2335,11 +2379,19 @@ impl NativeDataPending {
     pub fn is_live(&self) -> bool {
         // The binding's liveness answers the reading it judged at (after its lock); the pending
         // deadline is judged at that same reading.
+        // MEDIA-OWNED: a call whose life is its media session's is past its request: neither the
+        // binding's deadline (`check_live_now`) nor the pending one bounds it; a cancel still does.
         self.context.is_live()
             && self
                 .binding
                 .check_live_now()
-                .is_ok_and(|live_at| live_at < self.deadline)
+                .is_ok_and(|live_at| self.binding.media_owned() || live_at < self.deadline)
+    }
+
+    /// MEDIA-OWNED: this request's call answered its caller first and holds an accepted media
+    /// session: its life is that media session's from here ([`RequestBinding::media_owns`]).
+    pub fn media_owns(&self) {
+        self.binding.media_owns();
     }
 
     pub fn binding(&self) -> &Arc<RequestBinding> {
@@ -2521,6 +2573,7 @@ pub async fn verify_core_key_for(
         None,
         app.public_url.as_deref(),
         chain.admits_keys(),
+        chain.consumes("authorization"),
     )
     .await?;
     let judged = if audiences.is_empty() {
@@ -2612,10 +2665,18 @@ pub async fn judge_head(
     {
         return Err(DataRefused::Binding);
     }
-    let (head, proven) =
-        judge_sender(app, snapshot, chain, None, proof_url, chain.admits_keys()).await?;
+    let (head, proven) = judge_sender(
+        app,
+        snapshot,
+        chain,
+        None,
+        proof_url,
+        chain.admits_keys(),
+        chain.consumes("authorization"),
+    )
+    .await?;
     if let Some(audience) = audience {
-        refuse_foreign_audience(&head, chain, audience)?;
+        refuse_foreign_audience(&head, chain, chain.consumes("authorization"), audience)?;
     }
     let now_s = head.snapshot().now_s();
     let judged = judge_by_core(app, chain, cx, &head, proven, audience).await?;

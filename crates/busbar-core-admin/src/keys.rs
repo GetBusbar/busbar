@@ -24,6 +24,8 @@ use crate::idempotency::Probe;
 use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::AdminError;
 use busbar_kernel::audit_ring as audit;
+use busbar_kernel::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND;
+use busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL;
 use busbar_kernel::config::parse::parse_duration_secs;
 use busbar_kernel::diagnostics::{
     diag_debug, diag_error, ADMIN_CREATEKEY_MALFORMED_BODY, ADMIN_STORE_OPERATION_FAILED,
@@ -405,7 +407,13 @@ fn stated_grants(k: &VirtualKey) -> std::collections::BTreeMap<String, Vec<&str>
     let mut by_field: std::collections::BTreeMap<String, Vec<&str>> =
         std::collections::BTreeMap::new();
     for s in k.allowed_scopes.iter().flatten() {
-        let Some(field) = busbar_kernel::plane_grants::grant::grant_field(&s.kind) else {
+        // BYOK K1: the caller-credential kind is stated under its own one word.
+        let field = if s.kind == CALLER_CREDENTIAL_KIND {
+            Some(ALLOW_CALLER_CREDENTIAL.to_owned())
+        } else {
+            busbar_kernel::plane_grants::grant::grant_field(&s.kind)
+        };
+        let Some(field) = field else {
             continue;
         };
         let values = by_field.entry(field).or_default();
@@ -513,7 +521,10 @@ fn fill_grants(meta: &mut Value, k: &VirtualKey) {
     if let Value::Object(fields) = meta {
         fields.remove(UNSCOPED);
     }
-    for field in busbar_kernel::plane_grants::grant::grant_fields() {
+    for field in busbar_kernel::plane_grants::grant::grant_fields()
+        .into_iter()
+        .chain([ALLOW_CALLER_CREDENTIAL.to_owned()])
+    {
         if meta.get(&field).is_none() {
             meta[field] = match k.allowed_scopes {
                 Some(_) => json!([]),
@@ -621,6 +632,81 @@ fn wildcard_refusal(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Opt
         })
 }
 
+/// BYOK K4: the refusal of a caller-credential grant naming no Caller-source member set of `live`
+/// (the running configuration's, [`live_caller_sets`]): each name is such a set or `*`, else the mint
+/// or PATCH is refused with BUSBAR-3188 naming it. Only names are written, never a value. A plane
+/// grant is not judged here.
+fn caller_grant_refusal(
+    live: &[&str],
+    plane: Option<&[busbar_contract::records::ScopeRef]>,
+) -> Option<String> {
+    let unknown = plane.into_iter().flatten().find(|scope| {
+        scope.kind == CALLER_CREDENTIAL_KIND
+            && scope.value != busbar_kernel::plane_grants::grant::ALL_ITEMS
+            && !live.contains(&scope.value.as_str())
+    })?;
+    Some(
+        busbar_kernel::diagnostics::KEY_CALLER_GRANT_UNKNOWN
+            .coded(format_args!(
+                "`{ALLOW_CALLER_CREDENTIAL}` names `{}`, which is no member set of the running \
+                 configuration whose members are `upstream_credentials: passthrough`; name such a \
+                 set, or `*`",
+                unknown.value
+            ))
+            .to_string(),
+    )
+}
+
+/// KC2 tail (designer 2A-sec 15:44 K5, 19:43): what a refused mint or PATCH row states of the caller-credential
+/// grant it asked for: the grant's word only (`{"asked": ["allow_caller_credential"]}`), never a set name; `None`
+/// when the body asked none.
+fn refused_grant_asked(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Option<Value> {
+    plane?
+        .iter()
+        .any(|scope| scope.kind == CALLER_CREDENTIAL_KIND)
+        .then(|| json!({ "asked": [ALLOW_CALLER_CREDENTIAL] }))
+}
+
+/// [`key_err`] for a refused mint or PATCH that asked a grant (KC2 tail): its one `rejected` row states `asked`
+/// ([`refused_grant_asked`]); with nothing asked it is [`key_err`]'s row.
+fn key_grant_err(who: KeyAudit<'_>, asked: Option<&Value>, e: &AdminError, cond: Cond) -> Response {
+    match (who, asked) {
+        (
+            KeyAudit::Mutation {
+                verb,
+                resource,
+                actor,
+            },
+            Some(asked),
+        ) => {
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: verb.to_string(),
+                resource: resource.to_string(),
+                outcome: audit::OUTCOME_REJECTED.to_string(),
+                principal: actor.to_string(),
+                data: grant_audit_data(asked),
+                ..Default::default()
+            });
+            crate::v1::json::err_json_cond(e, cond)
+        }
+        _ => key_err(who, e, cond),
+    }
+}
+
+/// The running configuration's Caller-source member sets, every seat alike: the names a key's
+/// `allow_caller_credential` may state (BYOK K4).
+fn live_caller_sets(app: &busbar_kernel::state::App) -> Vec<&str> {
+    let mut sets: Vec<&str> = Vec::new();
+    for seat in app.port_seats.iter() {
+        for set in seat.request_routes.caller_source_sets() {
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+        }
+    }
+    sets
+}
+
 pub(crate) fn lift_plane_grants(
     body: Value,
 ) -> Option<(Value, Option<Vec<busbar_contract::records::ScopeRef>>)> {
@@ -634,8 +720,25 @@ pub(crate) fn lift_plane_grants(
         })
         .collect();
     let mut plane: Option<Vec<busbar_contract::records::ScopeRef>> = None;
+    // BYOK K1: the caller-credential grant, the role binding's own word, lifted by this same lift
+    // into the one kind the reach check judges a Caller-source set by. `null` states nothing.
+    if let Some(value) = fields.remove(ALLOW_CALLER_CREDENTIAL) {
+        if !value.is_null() {
+            let list = plane.get_or_insert_with(Vec::new);
+            for name in value.as_array()? {
+                list.push(busbar_contract::records::ScopeRef {
+                    kind: CALLER_CREDENTIAL_KIND.to_owned(),
+                    value: name.as_str()?.to_string(),
+                });
+            }
+        }
+    }
     for (field, kinds) in grant_fields {
         let value = fields.remove(&field)?;
+        // J-K1: core's own field name is the reserved grant kind's only source; a plane term naming it is refused.
+        if kinds.iter().any(|kind| kind == CALLER_CREDENTIAL_KIND) {
+            return None;
+        }
         if !kinds
             .iter()
             .all(|kind| busbar_kernel::governance::plane_declares_kind(kind))
@@ -662,6 +765,8 @@ pub(crate) fn lift_plane_grants(
         list.sort_by(|a, b| {
             (a.kind.as_str(), a.value.as_str()).cmp(&(b.kind.as_str(), b.value.as_str()))
         });
+        // KC4: one entry per (kind, item), as every view shows it.
+        list.dedup_by(|a, b| a.kind == b.kind && a.value == b.value);
     }
     Some((Value::Object(fields), plane))
 }
@@ -1292,7 +1397,6 @@ async fn create_key_owned(
     if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
-
     // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
     let issued = match req.issued_kind(app.auth.issued_shapes()) {
         Ok(issued) => issued,
@@ -1392,10 +1496,29 @@ async fn create_key_owned(
         explicit,
         Some(requested_binding_mode),
     );
+    // KC2 tail: a refusal of this grant names it, by its word only.
+    let asked = refused_grant_asked(plane_scopes.as_deref());
     let exp = match app.mint_policy.check_mint(&mint_req) {
         Ok(ttl) => now.saturating_add(ttl),
-        Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
+        Err(msg) => {
+            return key_grant_err(
+                who,
+                asked.as_ref(),
+                &AdminError::Validation(msg),
+                Cond::KeyExpiryFields,
+            )
+        }
     };
+    // KC1: the 3188 check runs AFTER the ceiling: a capped minter never learns live set names from which refusal
+    // it gets.
+    if let Some(message) = caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref()) {
+        return key_grant_err(
+            who,
+            asked.as_ref(),
+            &AdminError::Validation(message),
+            Cond::MalformedBody,
+        );
+    }
 
     if req.group.is_none() && req.parent.is_some() {
         return key_err(
@@ -1429,6 +1552,11 @@ async fn create_key_owned(
         },
     }
 
+    // KC2: the grants this mint states, for every row that records it (the Applied path included).
+    let minted_grants = grant_view(&VirtualKey {
+        allowed_scopes: plane_scopes.clone(),
+        ..Default::default()
+    });
     let spec = NewKeySpec {
         name: req.name,
         plane_scopes,
@@ -1608,12 +1736,15 @@ async fn create_key_owned(
 
     let (key, token, issued_secret) = match minted {
         MintOutcome::Applied { key_id } => {
-            audit::AUDIT.record_by(
-                "key.create",
-                &format!("key:{key_id}"),
-                audit::OUTCOME_APPLIED,
-                &actor,
-            );
+            // KC2: this row grants the privilege too, so it states the grants.
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: "key.create".into(),
+                resource: format!("key:{key_id}"),
+                outcome: audit::OUTCOME_APPLIED.into(),
+                principal: actor.clone(),
+                data: grant_audit_data(&json!({ "after": minted_grants })),
+                ..Default::default()
+            });
             if let Some(r) = idem_reservation.take() {
                 r.clear();
             }
@@ -1651,12 +1782,16 @@ async fn create_key_owned(
             (key, token, Some((access_key_id, secret_access_key)))
         }
     };
-    audit::AUDIT.record_by(
-        "key.create",
-        &format!("key:{}", key.id),
-        audit::OUTCOME_APPLIED,
-        &actor,
-    );
+    // BYOK K5: the row states the grants the key was minted with, its `allow_caller_credential` list
+    // among them (names only).
+    audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+        action: "key.create".into(),
+        resource: format!("key:{}", key.id),
+        outcome: audit::OUTCOME_APPLIED.into(),
+        principal: actor.clone(),
+        data: grant_audit_data(&json!({ "after": grant_view(&key) })),
+        ..Default::default()
+    });
     // The mint is committed and its secret is returned once: a failed read of the credential index
     // must not lose it, so the view falls back to the row's own fields.
     let mut body = match key_view_of(&handle, &key).await {
@@ -1760,9 +1895,11 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
     };
     let mut kinds: Vec<String> = Vec::new();
     for (field, _) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        let caller = (field == ALLOW_CALLER_CREDENTIAL).then(|| CALLER_CREDENTIAL_KIND.to_owned());
         for kind in busbar_kernel::governance::plane_grant_kinds(field)
             .into_iter()
             .flatten()
+            .chain(caller)
         {
             if !kinds.contains(&kind) {
                 kinds.push(kind);
@@ -1772,8 +1909,16 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
     kinds
 }
 
-/// A key's grants, labels and expiry as its view states them: what a `key.patch` audit row
-/// carries before and after.
+/// A key's grants (its `allow_caller_credential` list among them), labels and expiry as its view
+/// states them: what a `key.patch` audit row carries before and after, and a `key.create` row after.
+/// KC2: a grant-stating row's data: the change as written, or `{"grants": "unavailable"}` when it cannot be encoded,
+/// never an empty statement that reads as "no grant".
+fn grant_audit_data(change: &Value) -> audit::AuditData {
+    audit::AuditData::from_json(&change.to_string()).unwrap_or_else(|_| {
+        audit::AuditData::from_json(r#"{"grants":"unavailable"}"#).unwrap_or_default()
+    })
+}
+
 fn grant_view(k: &VirtualKey) -> Value {
     let mut view = etag_basis(k);
     fill_grants(&mut view, k);
@@ -1784,7 +1929,10 @@ fn grant_view(k: &VirtualKey) -> Value {
         basis
             .into_iter()
             .filter(|(field, _)| {
-                field.starts_with("allowed_") || field == "labels" || field == "expires_at"
+                field.starts_with("allowed_")
+                    || field == ALLOW_CALLER_CREDENTIAL
+                    || field == "labels"
+                    || field == "expires_at"
             })
             .collect(),
     )
@@ -1887,6 +2035,17 @@ async fn update_key_owned(
     if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
+    let caller_refusal = {
+        let app = handle.load();
+        caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref())
+    };
+    // KC2 tail: a refusal of the caller-credential grant this PATCH asks names it, by its word only.
+    let asked = refused_grant_asked(plane_scopes.as_deref());
+    // KC2: the grants this PATCH states, for the row its Applied path writes.
+    let patched_grants = grant_view(&VirtualKey {
+        allowed_scopes: plane_scopes.clone(),
+        ..Default::default()
+    });
     if let Some(Err(msg)) = req.labels.as_ref().map(validate_mint_labels) {
         return key_err(who, &AdminError::Validation(msg), Cond::InvalidLabels);
     }
@@ -2012,6 +2171,10 @@ async fn update_key_owned(
                     if let Err(message) = effect_app.mint_policy.check_mint(&mint_req) {
                         return Ok(UpdateOutcome::Refused(message, Cond::KeyExpiryFields));
                     }
+                    // KC1: the 3188 check after the ceiling (no live set name to a capped minter).
+                    if let Some(message) = &caller_refusal {
+                        return Ok(UpdateOutcome::Refused(message.clone(), Cond::MalformedBody));
+                    }
                 }
                 let edit = busbar_kernel::governance::KeyEdit {
                     enabled,
@@ -2038,7 +2201,15 @@ async fn update_key_owned(
     .await;
     match res {
         Ok(UpdateOutcome::Applied) => {
-            audit::AUDIT.record_by("key.patch", &resource, audit::OUTCOME_APPLIED, &actor);
+            // KC2: this row changes the privilege too, so it states the grants the PATCH asked for.
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: "key.patch".into(),
+                resource: resource.clone(),
+                outcome: audit::OUTCOME_APPLIED.into(),
+                principal: actor.clone(),
+                data: grant_audit_data(&json!({ "stated": patched_grants })),
+                ..Default::default()
+            });
             applied_mutation("key.patch", &resource)
         }
         Ok(UpdateOutcome::Updated(edited)) => {
@@ -2049,7 +2220,7 @@ async fn update_key_owned(
                 resource: resource.clone(),
                 outcome: audit::OUTCOME_APPLIED.into(),
                 principal: actor.clone(),
-                data: audit::AuditData::from_json(&change.to_string()).unwrap_or_default(),
+                data: grant_audit_data(&change),
                 ..Default::default()
             });
             match key_view_of(&handle, &key).await {
@@ -2083,7 +2254,7 @@ async fn update_key_owned(
             key_err(who, &AdminError::Conflict(message), Cond::KeyRevoked)
         }
         Ok(UpdateOutcome::Refused(message, cond)) => {
-            key_err(who, &AdminError::Validation(message), cond)
+            key_grant_err(who, asked.as_ref(), &AdminError::Validation(message), cond)
         }
 
 
@@ -2815,3 +2986,7 @@ mod key_answer_wipe_tests;
 #[cfg(test)]
 #[path = "tests/key_grant_generated_tests.rs"]
 mod key_grant_generated_tests;
+
+#[cfg(test)]
+#[path = "tests/key_caller_grant_tests.rs"]
+mod key_caller_grant_tests;

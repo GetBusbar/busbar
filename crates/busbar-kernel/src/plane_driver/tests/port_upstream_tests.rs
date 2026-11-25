@@ -1754,15 +1754,18 @@ mod caller_rig {
     pub(super) const POOL: &str = "p";
 
     /// The far-end rig's walk over pool `p` and its one member `m0` (destination 1), which answers every
-    /// request 401, with the production breaker behind it. `caller_owned` configures the member
-    /// `upstream_credentials: passthrough`; otherwise it presents its own configured credential.
+    /// request 401, with the production breaker behind it. `caller_owned` binds the member to a Caller source
+    /// (`upstream_credentials: passthrough`: the caller's own key on `x-api-key`); otherwise it presents its own
+    /// configured credential.
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
         let e = &rig.egress;
-        let mut pools = e.member_sets.clone();
-        pools
-            .get_mut(POOL)
-            .unwrap()
-            .edit_members(|members| members[0].passthrough = caller_owned);
+        let pools = e.member_sets.clone();
+        let mut routes = e.routes.clone();
+        if caller_owned {
+            rig.secure();
+            routes.get_mut(&DestinationId::new(1)).unwrap().auth =
+                Some(crate::plane_driver::far_end::tests::byok_far_end_tests::caller_binding(0).0);
+        }
         Egress {
             caller: e.caller,
             conns: Arc::clone(&e.conns),
@@ -1775,27 +1778,21 @@ mod caller_rig {
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
             member_sets: pools,
-            routes: e.routes.clone(),
+            routes,
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
-            passthrough_admitted: e.passthrough_admitted,
+            caller_fields: e.caller_fields.clone(),
         }
     }
 
-    /// One unit's route over the pool, carrying the caller's verified key.
+    /// One unit's route over the pool, carrying the admitted head (the caller's own key on `x-api-key`).
     pub(super) fn route() -> UnitRoute {
-        UnitRoute {
+        crate::plane_driver::far_end::tests::byok_far_end_tests::admitted_route(UnitRoute {
             member_set: POOL.into(),
-            caller_credential: Some(
-                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                    b"caller-key".to_vec(),
-                ))
-                .foreign_to_busbar(),
-            ),
             ..UnitRoute::default()
-        }
+        })
     }
 
     pub(super) fn token() -> Pass<Route> {
@@ -1931,6 +1928,56 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
             assert!(
                 reached.is_empty(),
                 "control: the member's own refused credential benches it: {reached:?}"
+            );
+        }
+    }
+}
+
+/// Designer 2A-sec T7 (P3): a caller's own key the upstream answers rate-limited (FC_RATE_LIMIT, a 429) is that
+/// caller's limit, never the shared member's: after one caller's limited requests a second caller is still
+/// served by the member. The control: the same answers on the member's own configured credential bench it.
+/// Red until byok-request's P3 fix (the breaker table reads only a hard fault on a caller's key as the caller's).
+#[tokio::test]
+async fn a_second_caller_is_still_served_after_another_callers_key_is_rate_limited() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    const LIMITED: usize = 10;
+    let limited = || {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        queue(&plane, vec![head("chat")]);
+        pieces(
+            &plane,
+            vec![vec![It::Attempt(ATT_RETRY, FC_RATE_LIMIT, 60)]],
+        );
+        plane
+    };
+    for caller_owned in [true, false] {
+        let rig = ProbeEgress::answering(429);
+        let egress = caller_rig::egress(&rig, caller_owned);
+        for _ in 0..LIMITED {
+            let _ = Box::pin(request_once(&egress, &limited())).await;
+        }
+        let next = limited();
+        let _ = Box::pin(request_once(&egress, &next)).await;
+        let reached: Vec<String> = next
+            .targets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, u, _)| u.clone())
+            .collect();
+        if caller_owned {
+            assert_eq!(
+                reached.first().map(String::as_str),
+                Some("m0"),
+                "another caller's rate-limited key benched nothing: the next caller reaches m0"
+            );
+        } else {
+            assert!(
+                reached.is_empty(),
+                "control: the member's own rate-limited credential benches it: {reached:?}"
             );
         }
     }

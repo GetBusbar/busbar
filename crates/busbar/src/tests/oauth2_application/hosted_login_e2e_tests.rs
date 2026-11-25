@@ -25,6 +25,7 @@ use base64::Engine as _;
 use reqwest::header;
 
 use busbar_contract::json;
+use busbar_contract::json::JsonContainerTrait as _;
 
 use crate::distribution::rig::native_admin;
 use crate::root::test_plugins as plugins;
@@ -77,7 +78,7 @@ fn calls(dir: &Path, file: &str) -> usize {
 async fn serve(
     tag: &str,
     variable: &str,
-    providers: &[(&str, serde_json::Value)],
+    providers: &[(&str, json::Value)],
     edit: impl FnOnce(&mut json::Value),
 ) -> (String, native_admin::ServedAdmin) {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
@@ -114,10 +115,33 @@ async fn serve(
         "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
     });
     edit(&mut document);
-    let served = Box::pin(native_admin::serve(native_admin::AdminServing::new(
-        document,
-        trusted(),
-    )))
+    // The deployment boots from its configuration file, as `main` boots it: a hosted sign-in's
+    // key mint provisions the user's personal group by building a fresh generation over that file
+    // (8df037790e, T193), so a deployment with no file issues no key. The file states the very
+    // document served: its plugin policy, the plaintext data listener's acceptance the fixture
+    // gives the served configuration, and the `anonymous` data chain the fixture serves for an
+    // empty one (as `auth_dpop_tests` writes its file).
+    document["plugins"] = plugins::trusted_config_document(&directory);
+    document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture data listener" });
+    if document["auth"]["chain"]
+        .as_array()
+        .is_some_and(|chain| chain.is_empty())
+    {
+        document["auth"]["chain"] = json::json!(["anonymous"]);
+    }
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
+    let served = Box::pin(native_admin::serve(
+        native_admin::AdminServing::new(document, trusted())
+            .config_paths(Some(config_path), Some(providers_path)),
+    ))
     .await;
     (format!("http://{}", served.data_addr), served)
 }
@@ -270,20 +294,20 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
         &[
             (
                 FX,
-                serde_json::json!({
+                json::json!({
                     "subject": "alice", "group": "eng", "capture_to": fx_calls,
                     "authorize_url": AUTHORIZE,
                 }),
             ),
             (
                 STRANGER,
-                serde_json::json!({
+                json::json!({
                     "subject": "bob", "capture_to": stranger_calls, "authorize_url": AUTHORIZE,
                 }),
             ),
             (
                 ROGUE,
-                serde_json::json!({
+                json::json!({
                     "subject": "eve", "capture_to": rogue_calls,
                     "authorize_url": AUTHORIZE, "answer_url": ELSEWHERE,
                 }),
@@ -422,7 +446,7 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
         "a refused redirect begin is audited auth.login_failed on login:fx-rogue: {rows:?}"
     );
     assert!(
-        rows.iter().all(|row| !serde_json::to_string(row)
+        rows.iter().all(|row| !json::to_string(row)
             .expect("an audit row serializes")
             .contains("evil.test")),
         "the audit row carries no URL the plugin answered"
@@ -433,7 +457,7 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
     for begun in [&first, &second, &third, &stranger] {
         for secret in [&begun.state, &begun.nonce] {
             assert!(
-                rows.iter().all(|row| !serde_json::to_string(row)
+                rows.iter().all(|row| !json::to_string(row)
                     .expect("an audit row serializes")
                     .contains(secret.as_str())),
                 "no login audit row carries a login's state or nonce"
@@ -510,7 +534,7 @@ async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call(
     let (base, served) = serve(
         "hosted-login-e2e-credential",
         "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
-        &[(CRED, serde_json::json!({ "capture_to": cred_calls }))],
+        &[(CRED, json::json!({ "capture_to": cred_calls }))],
         |_| {},
     )
     .await;
@@ -573,7 +597,7 @@ async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call(
         .iter()
         .filter(|row| resources.contains(&row.resource.as_str()))
     {
-        let text = serde_json::to_string(row).expect("an audit row serializes");
+        let text = json::to_string(row).expect("an audit row serializes");
         assert!(
             !text.contains("wrong") && !text.contains("right"),
             "no login audit row carries a password: {text}"
@@ -605,7 +629,7 @@ async fn a_hosted_ldap_login_over_plaintext_is_refused_at_boot_with_busbar_3160(
         "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
         &[(
             CRED,
-            serde_json::json!({ "capture_to": cred_calls, "url": PLAIN_DIRECTORY }),
+            json::json!({ "capture_to": cred_calls, "url": PLAIN_DIRECTORY }),
         )],
         |_| {},
     )))
@@ -643,7 +667,7 @@ async fn a_hosted_ldap_login_over_plaintext_boots_under_insecure_transport() {
         "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
         &[(
             CRED,
-            serde_json::json!({ "capture_to": cred_calls, "url": PLAIN_DIRECTORY }),
+            json::json!({ "capture_to": cred_calls, "url": PLAIN_DIRECTORY }),
         )],
         |document| {
             document["identity-providers"][CRED]["insecure_transport"] = json::json!({
@@ -689,7 +713,7 @@ async fn a_flood_of_redirect_begins_from_one_source_is_throttled_before_the_plug
         "BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB",
         &[(
             FX,
-            serde_json::json!({
+            json::json!({
                 "subject": "alice", "group": "eng", "capture_to": fx_calls,
                 "authorize_url": AUTHORIZE,
             }),

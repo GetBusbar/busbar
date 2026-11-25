@@ -47,6 +47,7 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
         },
         want_keys: vec!["context_max".into()],
         settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+        caller_carriers: Vec::new(),
     }];
     let mut result = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
     let plan = result.catalogs.remove("chat").unwrap();
@@ -77,7 +78,21 @@ fn staged_member_policy_keeps_the_resolved_catalog_values() {
     for (key, row) in &staged.rows {
         let target = plan.target(&key.0, &key.1).unwrap();
         assert_eq!(row.attempt_timeout_ms, target.attempt_timeout_ms);
-        assert_eq!(row.credential_mode, target.credential_mode);
+        // The exact source for the exact mode (BYOK-MODEL, designer 2A-sec T6): a Connection or Caller
+        // mismatch fails, not only an Operator one.
+        use busbar_contract::config::UpstreamCreds;
+        use busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource;
+        let expected = match target.credential_mode {
+            UpstreamCreds::Own => UpstreamCredentialSource::Operator,
+            UpstreamCreds::Connection => UpstreamCredentialSource::Connection,
+            UpstreamCreds::Passthrough => UpstreamCredentialSource::Caller(
+                target
+                    .caller_carrier
+                    .clone()
+                    .expect("assembly fixed the carrier of a passthrough member"),
+            ),
+        };
+        assert_eq!(row.source, expected);
     }
     let fast = plan.select("fast").unwrap();
     let slow = plan.select("slow").unwrap();
