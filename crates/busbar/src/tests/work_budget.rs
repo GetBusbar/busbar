@@ -898,6 +898,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
     with_native_fixture(Deployment::bare(card()), |fixture| async move {
         let store = fixture
             .app
+            .load()
             .governance
             .as_ref()
             .expect("the fixture's App governs")

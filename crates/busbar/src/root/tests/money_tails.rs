@@ -262,6 +262,7 @@ async fn what_the_writer_commits_does_not_depend_on_which_worker_held_a_tail_or_
             .writer
             .lock()
             .await
+            .writer
             .stats()
             .halvings;
         assert!(
@@ -534,6 +535,7 @@ mod run_book_commit {
                 .writer
                 .lock()
                 .await
+                .writer
                 .pending(),
             0,
             "the handed tail committed"
