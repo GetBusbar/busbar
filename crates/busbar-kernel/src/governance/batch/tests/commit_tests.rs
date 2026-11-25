@@ -2042,8 +2042,8 @@ async fn a_writer_fault_cause_is_terminal_and_codes_every_held_tail_once() {
 
 /// REVIEW 17:15 HOLDS / TESTS owed (fenced is not unexplained): after one unexplained conflict the
 /// writer is taken over; the next send's answer is a FENCE, reported Fenced (sticky), never counted
-/// as the second unexplained conflict (the store-consistency refusal). Its held tail is logged once,
-/// coded BUSBAR-8036 (CHANGE 3).
+/// as the second unexplained conflict (the store-consistency refusal). Its held tail is logged
+/// once, coded BUSBAR-8036 (CHANGE 3).
 #[tokio::test]
 async fn a_fence_after_an_unexplained_conflict_is_fenced_and_not_a_store_fault() {
     let (logs, _guard) = capture();
@@ -2075,7 +2075,8 @@ async fn a_fence_after_an_unexplained_conflict_is_fenced_and_not_a_store_fault()
 
 /// TESTS owed (REVIEW 17:17): a riders-alone halving (one rider valid alone, tails beside it, the
 /// candidate invalid for an address cause) is undone by the riders-alone apply: `tail_cap` is
-/// `None` again, the tails commit in the same tick, and the next tick takes every tail in one batch.
+/// `None` again, the tails commit in the same tick, and the next tick takes every tail in one
+/// batch.
 #[tokio::test]
 async fn after_a_riders_alone_apply_the_tail_cap_is_none_again() {
     let faults = Faults::new(None);
