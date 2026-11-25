@@ -5072,6 +5072,11 @@ impl<'t> Matrix<'t> {
                 (_, Run::Whole) => {
                     let body = json::to_vec(&answer["body"]).unwrap_or_default();
                     scripted_messages.push(answer["body"].clone());
+                    // A far end answering a failure status answers its dialect's documented error
+                    // (as the plane's own table reads it: a status of 400 or more is an error).
+                    if status >= 400 {
+                        scripted_kind = MessageKind::Error;
+                    }
                     scripted_env = json!({ "body": answer["body"].clone() });
                     if headers.iter().all(|(n, _)| n != "content-type") {
                         headers.push(("content-type".to_owned(), "application/json".to_owned()));
@@ -5431,9 +5436,15 @@ impl<'t> Matrix<'t> {
                 body_member(&read.body).map(|body| json!({ "body": body })),
             ),
             (_, None) => match json::parse_value(&read.body) {
+                // A whole answer read under a failure status is the caller's documented error,
+                // never its success answer (its status is judged against the case's on its own).
                 Ok(body) => (
                     vec![body.clone()],
-                    MessageKind::Answer,
+                    if read.status >= 400 {
+                        MessageKind::Error
+                    } else {
+                        MessageKind::Answer
+                    },
                     Some(json!({ "body": body })),
                 ),
                 Err(_) => {
