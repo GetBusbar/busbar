@@ -140,6 +140,37 @@ fn main() {
     report("Scrub::text alone, 60 bytes, 1 thread", calls, || {
         black_box(scrub.text(black_box(REFUSED)));
     });
+    // 1A c1 (SA-10): the same count of bindings, every one sharing an issuer prefix (`sk-proj-`), against a
+    // text that repeats that prefix: the matcher's work per text byte must not grow with the count.
+    let shared = Scrub::new();
+    for slot in 0..BINDINGS {
+        let tail: String = (0..40)
+            .map(|i| char::from(b'A' + ((slot as usize * 7 + i * 13) % 26) as u8))
+            .collect();
+        shared.register(slot, &[format!("sk-proj-{slot:04}-{tail}").as_bytes()]);
+    }
+    let prefixes = "sk-proj-".repeat(512);
+    report(
+        "Scrub::text alone, 60 bytes, 1 thread, 1,024 shared-prefix bindings",
+        calls,
+        || {
+            black_box(shared.text(black_box(REFUSED)));
+        },
+    );
+    report(
+        "Scrub::holds, 4 KiB of the shared prefix, 1 thread, 1,024 shared-prefix bindings",
+        (calls / 64).max(1),
+        || {
+            black_box(shared.holds(black_box(&prefixes)));
+        },
+    );
+    report(
+        "Scrub::holds, 4 KiB of the shared prefix, 1 thread, the 1,024 bindings above",
+        (calls / 64).max(1),
+        || {
+            black_box(scrub.holds(black_box(&prefixes)));
+        },
+    );
 
     contended("fail_text", &scrub, calls, |scrub| {
         black_box(fail_text(scrub, black_box(REFUSED)));
