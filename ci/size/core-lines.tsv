@@ -58,6 +58,7 @@
 # pt1/round-n33: total 418723 -> 418730, the exact count at the round tip, no headroom; +7 = money R12-FILED-REQ 1cedb994c9 (kernel off_path/governance/test_recorders.rs +10, governance/state.rs -1, kernel-ledger cost/project.rs -2; reviewer 1 + 1B 08:40 in term). XD-SESSION-MS a4a887dc14, FLAKE-JSONRPC-ALLOC 9b125bdc77 (tests, 0), plane-streaming pin (0).
 # pt1/round-n36: total 418730 -> 418784, the exact count at the round tip, no headroom; +54 = XD-REC259-A aabb1ccea1 (kernel plane_driver port_intents.rs +45, port_session.rs +14, port_serve.rs -10; plugin-loader adapters/plane.rs +5; 1B 09:07 + 09:21 in term; 2A-move + 2A-sec, 1A).
 # pt1/round-n37: total 418784 -> 418801, the exact count at the round tip, no headroom; +17 = money R12-ZEROFEE 964d56d4f1 (busbar-core-admin v1/service_operations.rs; reviewer 1 09:27, standing term). YAML-SAPHYR-PIN abc8109ced (manifest/lock, 0).
+# pt1/round-n39: total 418801 -> 418856, the exact count at the round tip, no headroom; +55 = money R13-RUNBILL core 81805caa08 (kernel plane_driver port.rs +10, port_intents.rs +34, port_session.rs +11; r1 1A 10:14, 2A-move + 2A-sec 10:15; 1B 11:16 in term). Interface 04b2386abd + a1 4d74f5938b (doc), harness 8b3e97e516 (tests), plane-llm pin e1ce861081 (0).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -84,4 +85,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	418801
+total	418856
