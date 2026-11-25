@@ -17,7 +17,8 @@
 //!   an array of two or more literals, each a top-level directory of the repository scanned, is paths;
 //! - S4 auth-reads-no-plane-block: core's authn, ingress and validation code reads no key out of a plane's
 //!   block (it absorbs busbar-contract's `plane_agnostic_auth`, whose plane words S2 now covers everywhere);
-//! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list;
+//! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list
+//!   and the registry's `core_kind_items:` (the exact identifiers that name kinds core owns, G06b);
 //! - S6 one-authn-impl: a chain runner (`run_chain*`) is called only from `busbar-kernel/src/auth/native_*`.
 //! - S11 one-arrival: outside the loader's image-arrival code (admission and image identity, archive fetch,
 //!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
@@ -42,7 +43,12 @@
 //! Test code is never scanned: `tests/` trees, test files by name, `#[cfg(test)]` items and modules,
 //! `#[test]` fns. There is no allowlist: a finding is fixed in the code. One file is not read by S2, by
 //! a tested rule: the frozen-text home `FROZEN_TEXT_HOME` (frozen 1.5.5 customer text only, its shape
-//! checked instead).
+//! checked instead). S2 also leaves, each by a tested rule on registry data (`plugins.yaml`): the 1.5.5
+//! customer-contract metric label keys `contract_metric_labels:` (that key literal of that metric only, G09c).
+//! S2 does not read the config migrator's crate `MIGRATOR_HOME` (its input is 1.5.5 config, G08; KEEP),
+//! a retired `diagnostics!` row, or a `RETIRED_VALUES` table declaration (D9: a retired item keeps its name, G13),
+//! nor the segments of a `use` path into a third-party crate of the file's own `Cargo.toml` (that crate's API,
+//! which core cannot rename; an `as` alias is core's name and is read, G15).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -110,6 +116,11 @@ const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
 /// Exactly this path; it holds only `const NAME: &str = "text";` items (anything else is a finding there),
 /// and every other rule still reads it.
 pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-kernel/src/frozen_customer_text.rs";
+/// S2 migrator scope (boundary plan G08 / PT1 F3, recommended YES by the security doctor; KEEP): the migrator's
+/// INPUT is 1.5.5 config, so its 1.5.5 key names (`pools:`, `models:`) are the words it must read and report.
+/// S2 does not read the files under exactly this crate path; every other rule still reads them, and the same
+/// word in any other crate (the binary's `root/migrate.rs` included) is still a finding.
+pub(crate) const MIGRATOR_HOME: &str = "crates/busbar-migrate/";
 /// S7: authn words a plane never states (core authenticates, then calls the plane), beside each issuer entry's
 /// `resource_paths:`. The plane's former route credential items are retired: the loader refuses them
 /// (`describe.retired`), so S7 names none.
@@ -153,6 +164,14 @@ pub(crate) struct Vocab {
     /// them in [`Vocab::branch`]: a literal equal to one is still the claiming plane's key. Every other word of
     /// the claiming entry stays refused everywhere.
     pub kind_claimed: BTreeMap<String, String>,
+    /// S5: the plane kind's ABI identifiers that name kinds core owns (the registry's `core_kind_items:`,
+    /// designer 1 BOUNDARY-DESIGN-GROUPS G06b), exactly as written: an identifier equal to one is core's
+    /// vocabulary; any other authn word in the plane kind's ABI is still refused.
+    pub kind_items: BTreeSet<String>,
+    /// S2: the 1.5.5 customer-contract metric label keys (the registry's `contract_metric_labels:`, designer 1
+    /// BOUNDARY-DESIGN-GROUPS G09c) as `(metric, label key)`: that key literal of that metric's macro is not
+    /// read; the same word anywhere else, another metric's key included, is still refused.
+    pub contract_labels: BTreeSet<(String, String)>,
     /// S3: literal values (lower-case) that name a plugin or one of its words.
     pub branch: BTreeSet<String>,
     /// S8: the planes' names (their aliases), normalized.
@@ -209,6 +228,13 @@ impl Vocab {
                 .core_compounds
                 .iter()
                 .map(|c| normalize(c))
+                .collect(),
+            kind_items: registry.core_kind_items.iter().cloned().collect(),
+            contract_labels: registry
+                .contract_metric_labels
+                .iter()
+                .filter_map(|entry| entry.split_once(':'))
+                .map(|(metric, label)| (metric.trim().to_string(), label.trim().to_string()))
                 .collect(),
             ..Vocab::default()
         };
@@ -434,6 +460,42 @@ fn entry_is_retired(rest: &[TokenTree]) -> bool {
         && matches!(rest.get(10), Some(TokenTree::Ident(id)) if id == "true")
 }
 
+/// The lines of every `RETIRED_VALUES` table declaration (`RETIRED_VALUES: <type> = <entries>;`, in a kind's
+/// value list or a `const`) through its `;`: a retired value keeps its old name (D9, E01: a retired number
+/// with its old name), so S2 does not read the table, as it does not read a retired `diagnostics!` row. A
+/// use of the table (`plane::RETIRED_VALUES.len()`) and every live value beside it are read as any code.
+fn retired_value_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
+    for item in items.iter().filter(|item| !is_test(item_attrs(item))) {
+        retired_value_tokens(item.to_token_stream(), out);
+    }
+}
+
+fn retired_value_tokens(stream: TokenStream, out: &mut Vec<(usize, usize)>) {
+    let toks: Vec<TokenTree> = stream.into_iter().collect();
+    let colon = |at: usize| matches!(toks.get(at), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+    let mut at = 0;
+    while at < toks.len() {
+        match &toks[at] {
+            // The declaration's `NAME:` (a type follows), never a path's `NAME::`.
+            TokenTree::Ident(id) if id == "RETIRED_VALUES" && colon(at + 1) && !colon(at + 2) => {
+                let start = id.span().start().line;
+                let mut end = start;
+                while let Some(tok) = toks.get(at) {
+                    end = tok.span().end().line;
+                    if matches!(tok, TokenTree::Punct(p) if p.as_char() == ';') {
+                        break;
+                    }
+                    at += 1;
+                }
+                out.push((start, end));
+            }
+            TokenTree::Group(g) => retired_value_tokens(g.stream(), out),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
 fn span_lines(node: &impl Spanned) -> (usize, usize) {
     let span = node.span();
     (span.start().line, span.end().line)
@@ -442,16 +504,20 @@ fn span_lines(node: &impl Spanned) -> (usize, usize) {
 // ---- S2: concept words ----------------------------------------------------------------------------------------
 
 /// S2 over one file: `(line, word)` for every concept word in code, a literal or a comment outside test items.
+/// `masks` are the token spans S2 does not read (each one token on one line, see [`Mask`]); the rest of
+/// that line is read as any other.
 pub(crate) fn concept_hits(
     text: &str,
     file: Option<&syn::File>,
     list: &BTreeMap<String, String>,
     compounds: &[String],
+    masks: &[Mask],
 ) -> Vec<(usize, String)> {
     let mut skip = Vec::new();
     if let Some(file) = file {
         test_ranges(&file.items, &mut skip);
         retired_entry_ranges(&file.items, &mut skip);
+        retired_value_ranges(&file.items, &mut skip);
     }
     let mut hits = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -459,11 +525,181 @@ pub(crate) fn concept_hits(
         if skip.iter().any(|(a, b)| (*a..=*b).contains(&number)) {
             continue;
         }
-        for word in listed_in(&words_of(line), list, compounds) {
+        let line = masked_line(line, number, masks);
+        for word in listed_in(&words_of(&line), list, compounds) {
             hits.push((number, word));
         }
     }
     hits
+}
+
+/// One token S2 does not read: `(line, from, to)`, its line and its character columns `[from, to)`.
+pub(crate) type Mask = (usize, usize, usize);
+
+/// The mask of a token on one line (a token spanning lines is never masked: it is read).
+fn mask_of(span: proc_macro2::Span) -> Option<Mask> {
+    let (start, end) = (span.start(), span.end());
+    (start.line == end.line).then_some((start.line, start.column, end.column))
+}
+
+/// `line` (number `number`) with every character a mask covers blanked.
+fn masked_line<'t>(line: &'t str, number: usize, masks: &[Mask]) -> std::borrow::Cow<'t, str> {
+    let here: Vec<(usize, usize)> = masks
+        .iter()
+        .filter(|(at, _, _)| *at == number)
+        .map(|(_, from, to)| (*from, *to))
+        .collect();
+    if here.is_empty() {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    line.chars()
+        .enumerate()
+        .map(|(column, c)| {
+            if here.iter().any(|(from, to)| (*from..*to).contains(&column)) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .into()
+}
+
+/// The metrics macros whose label keys S2 may leave to a 1.5.5 customer contract.
+const METRIC_MACROS: [&str; 3] = ["counter", "gauge", "histogram"];
+
+/// The quoted text of a plain string literal token (`"pool"` is `pool`).
+fn unquoted(literal: &str) -> Option<&str> {
+    literal.strip_prefix('"')?.strip_suffix('"')
+}
+
+/// The token spans S2 does not read in one parsed file (production items only).
+struct S2Masks<'v> {
+    /// The registry's `contract_metric_labels:` as `(metric, label key)` (G09c).
+    labels: &'v BTreeSet<(String, String)>,
+    /// The third-party crates the file's own crate depends on, as code names them (G15).
+    external: &'v BTreeSet<String>,
+    masks: Vec<Mask>,
+}
+
+impl S2Masks<'_> {
+    /// G09c: a label key literal (`"key" => value`) of a metrics macro whose metric (the last identifier or
+    /// string literal before the first `,`) and key the registry lists as a 1.5.5 customer contract.
+    fn contract_labels(&mut self, mac: &syn::Macro) {
+        if !mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| METRIC_MACROS.iter().any(|m| s.ident == *m))
+        {
+            return;
+        }
+        let toks: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
+        let mut metric = None;
+        for tok in &toks {
+            match tok {
+                TokenTree::Punct(p) if p.as_char() == ',' => break,
+                TokenTree::Ident(id) => metric = Some(id.to_string()),
+                TokenTree::Literal(lit) => {
+                    metric = unquoted(&lit.to_string()).map(str::to_string);
+                }
+                _ => {}
+            }
+        }
+        let Some(metric) = metric else {
+            return;
+        };
+        let punct = |tok: Option<&TokenTree>, c: char| matches!(tok, Some(TokenTree::Punct(p)) if p.as_char() == c);
+        for (at, tok) in toks.iter().enumerate() {
+            let TokenTree::Literal(lit) = tok else {
+                continue;
+            };
+            if !(punct(toks.get(at + 1), '=') && punct(toks.get(at + 2), '>')) {
+                continue;
+            }
+            let Some(label) = unquoted(&lit.to_string()).map(str::to_string) else {
+                continue;
+            };
+            if self.labels.contains(&(metric.clone(), label)) {
+                self.masks.extend(mask_of(lit.span()));
+            }
+        }
+    }
+
+    /// G15: a `use` tree whose first segment is a third-party crate the file's crate depends on names that
+    /// crate's API (`windows_sys::Win32::System::Diagnostics::ToolHelp`), which core cannot rename: its
+    /// segments are not read. An `as` alias is core's own name and is still read; so is every other path.
+    fn external_use(&mut self, tree: &syn::UseTree) {
+        let first = match tree {
+            syn::UseTree::Path(path) => &path.ident,
+            syn::UseTree::Name(name) => &name.ident,
+            syn::UseTree::Rename(rename) => &rename.ident,
+            syn::UseTree::Group(group) => {
+                for inner in &group.items {
+                    self.external_use(inner);
+                }
+                return;
+            }
+            syn::UseTree::Glob(_) => return,
+        };
+        if self.external.contains(&first.to_string()) {
+            self.mask_use(tree);
+        }
+    }
+
+    fn mask_use(&mut self, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(path) => {
+                self.masks.extend(mask_of(path.ident.span()));
+                self.mask_use(&path.tree);
+            }
+            syn::UseTree::Name(name) => self.masks.extend(mask_of(name.ident.span())),
+            // The imported name is the crate's; the alias after `as` is core's and is read.
+            syn::UseTree::Rename(rename) => self.masks.extend(mask_of(rename.ident.span())),
+            syn::UseTree::Group(group) => {
+                for inner in &group.items {
+                    self.mask_use(inner);
+                }
+            }
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for S2Masks<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        self.contract_labels(node);
+        visit::visit_macro(self, node);
+    }
+
+    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        self.external_use(&node.tree);
+        visit::visit_item_use(self, node);
+    }
+}
+
+/// The token spans S2 does not read in `file`, from the registry data in `vocab` and the third-party crates
+/// `external` of the file's own crate.
+fn s2_masks(file: &syn::File, vocab: &Vocab, external: &BTreeSet<String>) -> Vec<Mask> {
+    let mut scan = S2Masks {
+        labels: &vocab.contract_labels,
+        external,
+        masks: Vec::new(),
+    };
+    scan.visit_file(file);
+    scan.masks
 }
 
 /// The concept words as S2 reads them inside an issuer crate: the protocol words core serves are its own.
@@ -508,7 +744,7 @@ pub(crate) fn issuer_blind(root: &Path, vocab: &Vocab) -> Outcome {
             let text =
                 std::fs::read_to_string(file).map_err(|error| format!("{relative}: {error}"))?;
             // No parse: test items and files are read too, so no test range is skipped.
-            for (line, word) in concept_hits(&text, None, &list, &vocab.compounds) {
+            for (line, word) in concept_hits(&text, None, &list, &vocab.compounds, &[]) {
                 findings.push(format!(
                     "{relative}:{line}: the plane word `{word}` in the issuer crate \
                      (S12 issuer-plane-blind)"
@@ -915,11 +1151,18 @@ fn word_list(list: &[&str]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// S5 over one parsed plane-kind ABI file.
-pub(crate) fn plane_abi_hits(file: &syn::File) -> Vec<(usize, String)> {
+/// S5 over one parsed plane-kind ABI file. An identifier exactly equal to one of `kind_items` (the registry's
+/// `core_kind_items:`: an item naming a kind core owns) is core's vocabulary and not read; a literal never is.
+pub(crate) fn plane_abi_hits(
+    file: &syn::File,
+    kind_items: &BTreeSet<String>,
+) -> Vec<(usize, String)> {
     let authn = word_list(&AUTHN_WORDS);
     let mut hits = Vec::new();
     for (line, text) in production_live(file) {
+        if kind_items.contains(&text) {
+            continue;
+        }
         for word in listed_in(&words_of(&text), &authn, &[]) {
             hits.push((line, format!("the authn word `{word}` in `{text}`")));
         }
@@ -1116,12 +1359,25 @@ fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule:
 }
 
 /// Every rule S1-S6 over one core source file (`rel` from the repository root); `roots` are the names of the
-/// repository's top-level directories (S3: a table of them is paths, not words).
+/// repository's top-level directories (S3: a table of them is paths, not words). The file's crate is taken
+/// to depend on no third-party crate (see [`core_file_findings_in`]).
 pub(crate) fn core_file_findings(
     rel: &str,
     text: &str,
     vocab: &Vocab,
     roots: &BTreeSet<String>,
+) -> Vec<String> {
+    core_file_findings_in(rel, text, vocab, roots, &BTreeSet::new())
+}
+
+/// [`core_file_findings`] for a file whose crate depends on the third-party crates `external` (as code names
+/// them, [`external_crates`]): S2 does not read a `use` path into one of them (G15).
+pub(crate) fn core_file_findings_in(
+    rel: &str,
+    text: &str,
+    vocab: &Vocab,
+    roots: &BTreeSet<String>,
+    external: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut findings = Vec::new();
     let parsed = syn::parse_file(text);
@@ -1164,11 +1420,17 @@ pub(crate) fn core_file_findings(
             "S2 frozen-text home",
             "the frozen-text home holds ",
         ),
+        // S2 migrator scope: the crate whose input is 1.5.5 config (G08).
+        _ if rel.starts_with(MIGRATOR_HOME) => {}
         _ => {
-            let concept: Vec<(usize, String)> = concept_hits(text, file, list, &vocab.compounds)
-                .into_iter()
-                .map(|(line, word)| (line, format!("`{word}`")))
-                .collect();
+            let masks = file
+                .map(|f| s2_masks(f, vocab, external))
+                .unwrap_or_default();
+            let concept: Vec<(usize, String)> =
+                concept_hits(text, file, list, &vocab.compounds, &masks)
+                    .into_iter()
+                    .map(|(line, word)| (line, format!("`{word}`")))
+                    .collect();
             emit(
                 &mut findings,
                 rel,
@@ -1199,7 +1461,7 @@ pub(crate) fn core_file_findings(
             emit(
                 &mut findings,
                 rel,
-                plane_abi_hits(file),
+                plane_abi_hits(file, &vocab.kind_items),
                 "S5 abi-kind-neutral",
                 "the plane kind's ABI carries ",
             );
@@ -1266,16 +1528,256 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
         test_modules.extend(scan_source(&file, &text).test_modules);
         texts.push((file, text));
     }
+    // G15: the third-party crates of each file's own crate, by its manifest (read once per manifest), against the
+    // workspace's first-party crates (read once, when the first crate manifest needs them; K2: an unreadable
+    // root manifest is an error of the check, never an empty workspace).
+    let mut workspace: Option<Workspace> = None;
+    let mut externals: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     for (file, text) in texts {
         let relative = rel(root, &file);
         if test_file(Path::new(&relative)) || test_modules.iter().any(|m| m.covers(&file)) {
             continue;
         }
-        findings.extend(core_file_findings(&relative, &text, vocab, &roots));
+        let manifest = file
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root))
+            .map(|dir| dir.join("Cargo.toml"))
+            .find(|manifest| manifest.is_file());
+        let external = match manifest {
+            Some(manifest) => {
+                if !externals.contains_key(&manifest) {
+                    let body = std::fs::read_to_string(&manifest)
+                        .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
+                    if workspace.is_none() {
+                        workspace = Some(Workspace::read(root)?);
+                    }
+                    if let Some(workspace) = &workspace {
+                        externals.insert(manifest.clone(), external_crates(&body, workspace));
+                    }
+                }
+                externals.get(&manifest).cloned().unwrap_or_default()
+            }
+            None => BTreeSet::new(),
+        };
+        findings.extend(core_file_findings_in(
+            &relative, &text, vocab, &roots, &external,
+        ));
     }
     findings.extend(foreign_kinds(root)?);
     findings.extend(issuer_blind(root, vocab)?);
     Ok(findings)
+}
+
+/// G15: one dependency as the first-party decision reads it: the package it names (its `package`, else its
+/// key), whether it has a `path` and its `git` source, if any.
+#[derive(Debug)]
+struct DepSource {
+    package: String,
+    path: bool,
+    git: Option<String>,
+}
+
+impl DepSource {
+    fn of(name: &str, spec: &toml_edit::Item) -> Self {
+        DepSource {
+            package: spec
+                .get("package")
+                .and_then(toml_edit::Item::as_str)
+                .unwrap_or(name)
+                .to_string(),
+            path: spec.get("path").is_some(),
+            git: spec
+                .get("git")
+                .and_then(toml_edit::Item::as_str)
+                .map(source_key),
+        }
+    }
+}
+
+/// A source URL as cargo compares it: case, a trailing `/` and a trailing `.git` do not make another source.
+fn source_key(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    url.strip_suffix(".git").map(str::to_string).unwrap_or(url)
+}
+
+/// G15 (review 2A-sec 16:10, K1 and K2): the first-party crates of this repository, from the root manifest.
+/// A crate is first-party when it is a workspace member (by package name), when it has a `path`, or when its
+/// `git` source is one the root manifest `[patch]`es to a `path` in this tree for that crate (busbar-crypto's
+/// `busbar-crypto-backend`). Path-ness alone does not decide it.
+#[derive(Debug, Default)]
+pub(crate) struct Workspace {
+    /// The workspace members' package names.
+    members: BTreeSet<String>,
+    /// The `members` entries, as written.
+    member_patterns: Vec<String>,
+    /// `[workspace.dependencies]`, by key.
+    deps: BTreeMap<String, DepSource>,
+    /// Each `[patch.'<source>']` table (by [`source_key`]): the crates it patches to a `path` in this tree.
+    patched: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Workspace {
+    /// The root manifest `Cargo.toml` under `root` and each member's manifest. K2: an unreadable or unparseable
+    /// manifest is an error, never an empty workspace (which would make every workspace dependency external).
+    pub(crate) fn read(root: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(root.join("Cargo.toml"))
+            .map_err(|error| format!("Cargo.toml: {error}"))?;
+        let mut workspace = Self::parse(&text)?;
+        for pattern in workspace.member_patterns.clone() {
+            for manifest in member_manifests(root, &pattern)? {
+                let body = std::fs::read_to_string(&manifest)
+                    .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
+                let doc = toml_edit::ImDocument::parse(body.as_str())
+                    .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
+                let name = doc
+                    .get("package")
+                    .and_then(|p| p.get("name"))
+                    .and_then(toml_edit::Item::as_str)
+                    .ok_or_else(|| format!("{}: no [package] name", rel(root, &manifest)))?;
+                workspace.members.insert(name.to_string());
+            }
+        }
+        Ok(workspace)
+    }
+
+    /// The root manifest's text: its own package, `members`, `[workspace.dependencies]` and `[patch.*]`.
+    /// Members' package names are [`Workspace::read`]'s. An unparseable manifest is an error (K2).
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let doc =
+            toml_edit::ImDocument::parse(text).map_err(|error| format!("Cargo.toml: {error}"))?;
+        let mut workspace = Workspace::default();
+        if let Some(name) = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(toml_edit::Item::as_str)
+        {
+            workspace.members.insert(name.to_string());
+        }
+        if let Some(members) = doc
+            .get("workspace")
+            .and_then(|w| w.get("members"))
+            .and_then(toml_edit::Item::as_array)
+        {
+            for member in members.iter() {
+                let member = member
+                    .as_str()
+                    .ok_or("Cargo.toml: a workspace member is not a string")?;
+                workspace.member_patterns.push(member.to_string());
+            }
+        }
+        if let Some(deps) = doc
+            .get("workspace")
+            .and_then(|w| w.get("dependencies"))
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            for (name, spec) in deps.iter() {
+                workspace
+                    .deps
+                    .insert(name.to_string(), DepSource::of(name, spec));
+            }
+        }
+        if let Some(patch) = doc.get("patch").and_then(toml_edit::Item::as_table_like) {
+            for (source, table) in patch.iter() {
+                let Some(table) = table.as_table_like() else {
+                    continue;
+                };
+                let local = table
+                    .iter()
+                    .filter(|(_, spec)| spec.get("path").is_some())
+                    .map(|(name, _)| name.to_string());
+                workspace
+                    .patched
+                    .entry(source_key(source))
+                    .or_default()
+                    .extend(local);
+            }
+        }
+        Ok(workspace)
+    }
+
+    fn first_party(&self, dep: &DepSource) -> bool {
+        dep.path
+            || self.members.contains(&dep.package)
+            || dep.git.as_ref().is_some_and(|source| {
+                self.patched
+                    .get(source)
+                    .is_some_and(|local| local.contains(&dep.package))
+            })
+    }
+}
+
+/// The manifests a `members` entry names: `dir/name`, or one `*` in its last segment (`crates/*`) over the
+/// directories holding a `Cargo.toml`. Any other glob is an error (the check does not guess a member set).
+fn member_manifests(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+    let (dir, last) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+    let glob = |c: char| matches!(c, '*' | '?' | '[' | ']' | '{' | '}');
+    if dir.contains(glob) || last.matches('*').count() > 1 || last.contains(|c| glob(c) && c != '*')
+    {
+        return Err(format!(
+            "Cargo.toml: workspace member `{pattern}`: only one `*` in the last segment is read"
+        ));
+    }
+    let Some((prefix, suffix)) = last.split_once('*') else {
+        return Ok(vec![root.join(pattern).join("Cargo.toml")]);
+    };
+    let mut out = Vec::new();
+    for entry in sorted_entries(&root.join(dir))? {
+        let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let manifest = entry.join("Cargo.toml");
+        if name.len() >= prefix.len() + suffix.len()
+            && name.starts_with(prefix)
+            && name.ends_with(suffix)
+            && manifest.is_file()
+        {
+            out.push(manifest);
+        }
+    }
+    Ok(out)
+}
+
+/// G15: the third-party crates a crate manifest depends on, as code names them (`windows-sys` is
+/// `windows_sys`), from every dependency table (`[dependencies]`, `[build-dependencies]`,
+/// `[dev-dependencies]` and each `[target.'cfg(..)'.*]`). A first-party crate ([`Workspace`]: a member, a
+/// `path`, or a `git` source the root patches to this tree), here or through `workspace = true`, is never
+/// one of them. An unreadable manifest names none.
+pub(crate) fn external_crates(manifest: &str, workspace: &Workspace) -> BTreeSet<String> {
+    let Ok(doc) = toml_edit::ImDocument::parse(manifest) else {
+        return BTreeSet::new();
+    };
+    let mut out = BTreeSet::new();
+    let mut group = |group: &toml_edit::Item| {
+        for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            let Some(deps) = group.get(kind).and_then(toml_edit::Item::as_table_like) else {
+                continue;
+            };
+            for (name, spec) in deps.iter() {
+                let inherited = spec
+                    .get("workspace")
+                    .and_then(toml_edit::Item::as_bool)
+                    .unwrap_or(false);
+                let first_party = if inherited {
+                    workspace
+                        .deps
+                        .get(name)
+                        .is_some_and(|dep| workspace.first_party(dep))
+                } else {
+                    workspace.first_party(&DepSource::of(name, spec))
+                };
+                if first_party {
+                    continue;
+                }
+                out.insert(name.replace('-', "_"));
+            }
+        }
+    };
+    group(doc.as_item());
+    if let Some(targets) = doc.get("target").and_then(toml_edit::Item::as_table_like) {
+        for (_, target) in targets.iter() {
+            group(target);
+        }
+    }
+    out
 }
 
 /// S5: the plugin interface speaks exactly core's seven kinds: every production module under
