@@ -3,9 +3,10 @@
 
 //! Cold, explicit principal continuity. No identity inference, aliases, or historical rewrites.
 //!
-//! This facility requires deployment-wide sender AND backend quiescence. A process restart or
-//! readback cannot establish that fact. Each apply process consumes a fresh attestation; after
-//! any uncertain write, a new attestation is required before a later process may resume.
+//! This facility requires deployment-wide sender AND backend quiescence. After the switch apply
+//! CHECKS the fleet is stopped (no other node's lease is live in the node registry,
+//! [`node_leases`]); each apply process still consumes a fresh attestation; after any uncertain
+//! write, a new attestation is required before a later process may resume.
 //!
 //! `governance::principal_transition` off-path code (see `crate::off_path::governance`): the whole
 //! facility runs only at boot (the native receipt guards and first-start baseline) or from the
@@ -236,6 +237,131 @@ impl ReaderRows {
     }
 }
 
+/// THE SWITCH (designer 1A-switch: freeze bar 1, SW-BRICK CHANGE, and SW-PT CHANGE 1): ONE fact,
+/// ONE function. "Another node's lease is live (unexpired) in the boot identity's node registry"
+/// is read here and nowhere else, by BOTH steps that are exact only with the fleet stopped: the
+/// one-way record-format step (`crates/busbar/src/root/boot.rs`, through
+/// [`node_leases_before_admission`]) and [`apply`] (through [`node_leases`]).
+///
+/// The registry is the boot identity's host-private records (`persistence/boot_identity.rs`:
+/// instance `busbar.boot`, schema `busbar.node.v1`). Its lease rows are a host lease
+/// `lease:<host>` and one writer lease per process `writer:<epoch><writer>`, each `LeaseRow` =
+/// holder (16 bytes) ‖ `expires_ms` (8, big-endian), stamped on the store's clock. A running node
+/// renews its rows every few seconds; a clean stop writes 0 on its host lease and leaves its writer
+/// lease to lapse [`crate::persistence::boot_identity::LEASE_TTL_MS`] after its last renewal. A row
+/// is LIVE while its `expires_ms` is later than the store's clock read AFTER the scan (a row live at
+/// the scan stays refused; a row seen lapsed that a node renews afterwards changes, and fails the
+/// exact predicate a guarded step carries). Neither caller holds a node of its own (the format step
+/// runs before any node is taken; the transition CLI never takes one), so every live lease is
+/// another node's. A row that does not decode refuses (never "no live node").
+pub struct NodeLeases {
+    /// The live lease rows' registry keys (`lease:<host>`, `writer:<hex>`), in key order.
+    pub live: Vec<String>,
+    /// Every lease row observed, as an exact predicate on its raw address and bytes: a step that
+    /// must not race a node commits under all of them, so a node that renews in between fails it.
+    pub observed: Vec<busbar_contract::persistence::Predicate>,
+}
+
+impl NodeLeases {
+    /// The refusal of `step` while another node's lease is live, `None` when none is.
+    #[must_use]
+    pub fn refusal(&self, step: &str) -> Option<String> {
+        (!self.live.is_empty()).then(|| {
+            format!(
+                "{step} refused: another node's lease is live in this store's node registry ({}); \
+                 stop every node of the older build first (a stopped node's lease lapses within \
+                 {} s), then retry; nothing was written",
+                self.live.join(", "),
+                crate::persistence::boot_identity::LEASE_TTL_MS / 1_000
+            )
+        })
+    }
+}
+
+/// [`NodeLeases`] of the store `core` is attached to: one generation-checked scan of the node
+/// registry, then the store's clock.
+///
+/// # Errors
+/// The scan or the clock failed, the registry changed between pages, or a lease row does not
+/// decode: refused, never read as "no live node".
+pub async fn node_leases(core: &Arc<CoreStore>) -> Result<NodeLeases, String> {
+    use crate::persistence::boot_identity::{INSTANCE, NODE_SCHEMA};
+    use crate::persistence::scoped::{migration_address, store_now, ScopedStore};
+    let registry = ScopedStore::host_private(core.clone(), INSTANCE, [NODE_SCHEMA])
+        .map_err(|e| format!("node registry: {e:?}"))?;
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    let mut generation = None;
+    loop {
+        let page = registry
+            .page(NODE_SCHEMA, b"", cursor.as_ref())
+            .await
+            .map_err(|e| format!("node registry scan: {e:?}"))?;
+        if generation.is_some_and(|seen| seen != page.generation) {
+            return Err("node registry scan: the registry changed between pages".into());
+        }
+        generation = Some(page.generation);
+        rows.extend(
+            page.rows
+                .into_iter()
+                .filter(|(key, _)| key.starts_with(b"lease:") || key.starts_with(b"writer:")),
+        );
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    let now_ms = store_now(core)
+        .await
+        .map_err(|e| format!("node registry clock: {e:?}"))?
+        .checked_mul(1_000)
+        .ok_or("node registry clock overflow")?;
+    let mut leases = NodeLeases {
+        live: Vec::new(),
+        observed: Vec::with_capacity(rows.len()),
+    };
+    for (key, value) in rows {
+        let bytes = value.expose(&crate::seal::lend());
+        if bytes.len() != 24 {
+            return Err(format!(
+                "node registry: lease row {} does not decode",
+                String::from_utf8_lossy(&key)
+            ));
+        }
+        let mut expires = [0u8; 8];
+        expires.copy_from_slice(&bytes[16..]);
+        if u64::from_be_bytes(expires) > now_ms {
+            leases.live.push(match key.strip_prefix(b"writer:") {
+                Some(writer) => format!("writer:{}", hex::encode(writer)),
+                None => String::from_utf8_lossy(&key).into_owned(),
+            });
+        }
+        leases
+            .observed
+            .push(busbar_contract::persistence::Predicate {
+                address: migration_address(true, INSTANCE, NODE_SCHEMA, &key)
+                    .map_err(|e| format!("node registry address: {e:?}"))?,
+                expected: busbar_contract::persistence::ExpectedValue::Exact(value),
+            });
+    }
+    Ok(leases)
+}
+
+/// [`node_leases`] of a store NOT YET ADMITTED (the record-format step's check, before it opens):
+/// read through a read-only attachment that holds no writer authority and cannot write. `limits`
+/// are the admission's read budgets.
+///
+/// # Errors
+/// As [`node_leases`]; also an attachment the backend's identity refuses.
+pub async fn node_leases_before_admission(
+    backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    limits: crate::persistence::facade::Limits,
+) -> Result<NodeLeases, String> {
+    let store = CoreStore::read_only(backend, limits)
+        .map_err(|e| format!("node registry attachment: {e:?}"))?;
+    node_leases(&Arc::new(store)).await
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
@@ -286,6 +412,9 @@ pub struct ColdAttestation {
     pub version: u32,
     pub epoch: String,
     pub plan_sha256: String,
+    /// The three quiescence flags are kept in the document (an attestation file stays valid and
+    /// reauthorization still reads them); [`apply`] no longer relies on them: it CHECKS that no
+    /// other node's lease is live ([`node_leases`]).
     pub sender_quiesced: bool,
     pub backend_quiesced: bool,
     pub recovery_and_corrections_settled: bool,
@@ -1776,13 +1905,21 @@ pub async fn apply(
         || epoch.len() != 16
         || epoch.iter().all(|b| *b == 0)
         || attestation.plan_sha256 != plan_sha256
-        || !attestation.sender_quiesced
-        || !attestation.backend_quiesced
-        || !attestation.recovery_and_corrections_settled
         || attestation.actor.trim().is_empty()
         || attestation.reason.trim().is_empty()
     {
         return Err("explicit fresh sender/backend quiescence attestation required".into());
+    }
+    // THE SWITCH (designer 1A-switch, SW-PT CHANGE 1): the transition is exact only with the
+    // fleet stopped (spend unsaved in a node's memory is in no row). That is CHECKED here, by the
+    // one function the record-format step's refusal uses, in place of the three attested flags
+    // (`sender_quiesced`, `backend_quiesced`, `recovery_and_corrections_settled`: still parsed,
+    // no longer what apply relies on). Refused before anything is written.
+    if let Some(refusal) = node_leases(&core)
+        .await?
+        .refusal("principal transition apply")
+    {
+        return Err(refusal);
     }
     let rows = native_receipt_snapshot(&core).await?;
     let previous = read_head(&rows)?;
