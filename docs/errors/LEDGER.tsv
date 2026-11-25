@@ -337,3 +337,6 @@ BUSBAR-3414	config-caller-carrier-consumed	1.6.0
 BUSBAR-3415	config-caller-member-set-mixed	1.6.0
 BUSBAR-3416	config-caller-grant-unknown	1.6.0
 BUSBAR-4060	caller-key-absent	1.6.0
+BUSBAR-3184	config-caller-fallback-crosses-source	1.6.0
+BUSBAR-3185	config-auth-instance-name-shared	1.6.0
+BUSBAR-3186	plane-declares-reserved-credential-word	1.6.0

@@ -1299,6 +1299,39 @@ A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), s
 
 **What to do:** Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).
 
+<a id="config-caller-fallback-crosses-source"></a>
+### BUSBAR-3184 — A member set's fallback crosses the credential source
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-caller-fallback-crosses-source`
+
+A member set whose members are `upstream_credentials: passthrough` falls back (`on_exhausted`, followed through every further fallback) to a member set that is not a passthrough set of the same provider read on the same carrier, or a member set of another credential source falls back into a passthrough set. A caller's key is never sent to another provider, a caller is never served on Busbar's own key when its own fails or is absent, and a lane's walk never spills into a set that sends the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names both member sets.
+
+**What to do:** Fall back from a passthrough member set only to a passthrough member set of the same provider, and from any other member set only to a set that is not passthrough; or set `on_exhausted` to reject.
+
+<a id="config-auth-instance-name-shared"></a>
+### BUSBAR-3185 — Two outbound auth instances would carry one name
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-auth-instance-name-shared`
+
+Core names the outbound auth instance it opens for a provider after the provider (`<provider>-outbound`, `<provider>-<protocol>-outbound`, `<provider>-<protocol>-caller-outbound` for a passthrough member's keyless one), and two of those names, or one of them and an authored `identity-providers:` instance, came out the same. Which instance a member is bound to must never depend on which of two same-named instances was opened last, so the configuration is refused at startup, on `--validate` and on every configuration apply. The message names the shared instance name.
+
+**What to do:** Rename one of the providers whose names run together (for example a provider named after another provider and its protocol), or the authored instance.
+
+<a id="plane-declares-reserved-credential-word"></a>
+### BUSBAR-3186 — A plane image declares a credential word core reserves
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `plane-declares-reserved-credential-word`
+
+A plane image's description declares, as a head field a caller may present its own upstream key on, a field core withholds from every plane because it carries a credential to Busbar or to a proxy (`cookie`, `proxy-authorization`, the admin token carrier, the proof-of-possession field); or it declares `caller_credential`, the grant kind core keeps for `allow_caller_credential`, as one of its scope kinds. Either would let plugin-written state widen what a caller's credential reaches. The image is refused when its description is read, at startup, on `--validate` and on every configuration apply. The message names the image and the word.
+
+**What to do:** Install a plane image that does not declare the reserved word; report the image to its publisher.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 

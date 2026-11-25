@@ -69,12 +69,38 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         if !names.insert(instance) {
             return Err("candidate plane aliases collide".into());
         }
+        // BYOK-MODEL B6: the caller-credential grant kind is core's. A plane image stating it among its scope kinds
+        // (a route's walk kind or a checked kind) is refused here, where every door reads every plane's describe,
+        // whether or not the plane serves providers.
+        if let Some(describe) = described.plane_describe() {
+            let kinds: Vec<&str> = (describe.route_admissions.iter())
+                .map(|admission| &*admission.walk_kind)
+                .chain(describe.checked_kinds.iter().map(|kind| &**kind))
+                .collect();
+            if let Some(refusal) =
+                auth_bindings::caller_source::reserved_kind_refusal(identity, &kinds)
+            {
+                return Err(refusal);
+            }
+        }
         let Some(schema) = described
             .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA)
             .next()
         else {
             continue;
         };
+        // BYOK-MODEL rule 1, B4: the head fields a caller may present its own upstream key on, per protocol word. A
+        // field core withholds from every plane for Busbar's or a proxy's own credential is a fault of the image,
+        // refused here, where every door reads a plane's describe, never left to a choice at assembly.
+        let caller_carriers = described
+            .plane_describe()
+            .map(|describe| describe.caller_carriers)
+            .unwrap_or_default();
+        if let Some(refusal) =
+            auth_bindings::caller_source::describe_refusal(instance, &caller_carriers)
+        {
+            return Err(refusal);
+        }
         out.push(ProviderPlane {
             instance: instance.clone(),
             image: identity.clone(),
@@ -101,11 +127,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
                 })
                 .unwrap_or_default(),
             settings_schema: described.schema.as_deref().map(str::to_owned),
-            // BYOK-MODEL rule 1: the head fields a caller may present its own upstream key on, per protocol word.
-            caller_carriers: described
-                .plane_describe()
-                .map(|describe| describe.caller_carriers)
-                .unwrap_or_default(),
+            caller_carriers,
         });
     }
     Ok(out)
@@ -325,10 +347,9 @@ pub(crate) fn capture(
         styles: &styles,
         operator: &operator_views,
     };
-    let mut bindings =
-        auth_bindings::bind_providers(&provider_plan).map_err(|errors| errors.join("; "))?;
     // BYOK-MODEL: each Caller-source member's attempt (its carrier fixed at assembly) is bound to its own
-    // keyless instance, opened below with the others: never the provider's keyed one. None without one.
+    // keyless instance, opened below with the others: never the provider's keyed one. None without one. No two
+    // instances, authored or implicit, may carry one name (B2): which one a member gets never depends on a race.
     let callers: BTreeSet<(&str, &str)> = catalogs
         .values()
         .flat_map(|plan| {
@@ -338,12 +359,10 @@ pub(crate) fn capture(
                 .map(move |target| (plan.instance.as_str(), target.member.as_str()))
         })
         .collect();
-    let caller = auth_bindings::caller_source::bind_caller(&provider_plan, &|member| {
+    let bindings = auth_bindings::caller_source::bind_with_callers(&provider_plan, &|member| {
         callers.contains(&(member.plane, member.member))
     })
     .map_err(|errors| errors.join("; "))?;
-    bindings.implicit.extend(caller.implicit);
-    bindings.by_caller = caller.by_attempt;
     let mut admitted = BTreeMap::new();
     let mut auth = Vec::new();
     for mut one in operators {
