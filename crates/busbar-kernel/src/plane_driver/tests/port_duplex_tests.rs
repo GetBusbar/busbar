@@ -65,6 +65,10 @@ enum It {
     Output(&'static [u8]),
     /// AUDIT (degraded): action, resource.
     Audit(&'static str, &'static str),
+    /// STORE of this key (a write the relay never applies).
+    Store(&'static [u8]),
+    /// EMIT of these bytes on line carrier 7.
+    Emit(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -108,6 +112,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 action,
                 resource,
             },
+            It::Store(key) => PlaneOut::Store {
+                flags: 0,
+                ttl_s: 30,
+                key,
+                value: b"s",
+            },
+            It::Emit(bytes) => PlaneOut::Emit { carrier: 7, bytes },
             It::Attempt(verdict, class) => PlaneOut::Attempt {
                 verdict: *verdict,
                 class: *class,
@@ -412,6 +423,8 @@ struct Fx<'a> {
     cut: bool,
     /// OUTPUT-GATE-SESSIONS: the output gate its selection holds, if any.
     gate: Option<Arc<Gate>>,
+    /// The bytes of every EMIT that left, in order.
+    emitted: Mutex<Vec<Vec<u8>>>,
 }
 
 /// OUTPUT-GATE-SESSIONS: an output gate that rejects every window whose output document carries `rejects`,
@@ -458,6 +471,7 @@ impl<'a> Fx<'a> {
             shown: Mutex::new(Vec::new()),
             cut: false,
             gate: None,
+            emitted: Mutex::new(Vec::new()),
         }
     }
 
@@ -482,7 +496,9 @@ fn totals(usage: &SessionUsage) -> Vec<(String, u64)> {
 }
 
 impl Effects for Fx<'_> {
-    fn emit(&self, _: u64, _: &[u8]) {}
+    fn emit(&self, _: u64, bytes: &[u8]) {
+        self.emitted.lock().unwrap().push(bytes.to_vec());
+    }
 
     fn client(&self) -> Option<&dyn ClientSink> {
         Some(self.side)
@@ -742,6 +758,8 @@ struct Ran {
     last_shown: Vec<(String, u64)>,
     /// The caller's steps queued and never read by the session.
     caller_unread: usize,
+    /// The bytes of every EMIT that left, in order.
+    emitted: Vec<Vec<u8>>,
 }
 
 impl Session {
@@ -805,6 +823,7 @@ impl Session {
             usage,
             last_shown,
             caller_unread: script.unread(),
+            emitted: fx.emitted.into_inner().unwrap(),
             plane,
         }
     }
@@ -2368,4 +2387,31 @@ fn every_end_of_a_session_ends_its_carrier_once() {
             "{case}: one count per close"
         );
     }
+}
+
+/// DESIGN-RULING EMIT-AFTER-WRITES (reviewers 2A-move + 2A-sec, 07:38, c3): the relay never applies a
+/// write, so a relayed answer that states one has its EMITs settled at once as not written: they drop,
+/// and an EMIT of a later answer still leaves (the session's EMITs never freeze behind it).
+#[test]
+fn a_relayed_writing_answers_emits_drop_and_a_later_emit_still_leaves() {
+    let ran = Session::new(
+        vec![
+            says(TEXT, b"hi"),
+            answers(TEXT, b"yo"),
+            Step::Caller(ClientEvent::Closed),
+        ],
+        vec![
+            [commit(), vec![It::UpMsg(TEXT, b"lock")]].concat(),
+            vec![It::Store(b"k"), It::Emit(b"a"), It::UpMsg(TEXT, b"hi")],
+            vec![It::Emit(b"b"), It::Msg(TEXT, b"yo")],
+            over(),
+        ],
+    )
+    .run();
+    assert!(
+        matches!(&ran.result, Ok(Attempted::Served { .. })),
+        "{:?}",
+        ran.result
+    );
+    assert_eq!(ran.emitted, [b"b".to_vec()]);
 }

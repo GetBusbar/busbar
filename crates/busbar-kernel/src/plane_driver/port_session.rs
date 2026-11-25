@@ -621,6 +621,9 @@ pub struct ExMsgItem {
 pub struct Answer {
     pub(super) command_channel: bool,
     emitted: bool,
+    /// Where the EMITs of an answer that states a write wait in its session until it applied that write
+    /// ([`Buffered::release_for`], [`EmitQueue::after_writes`]).
+    emits: Option<EmitTicket>,
     /// The answer stated an attempt's usage (ATTEMPT_USAGE): no admitted attempt takes it.
     attempt_usage: bool,
     attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
@@ -807,6 +810,108 @@ impl<'a> Buffered<'a> {
     pub(crate) fn release(&self) {
         for (carrier, bytes) in self.emits.take() {
             self.inner.emit(carrier, &bytes);
+        }
+    }
+
+    /// The one rule of an answer's EMITs (DESIGN-RULING EMIT-AFTER-WRITES, 2A-move + 2A-sec): core
+    /// never lets an EMIT of an answer go before that answer's STORE, DELETE and COMMIT are applied
+    /// (visible to the next LOOKUP), and a failed write keeps them from ever leaving. An answer that
+    /// states such a write keeps its EMITs in its session's `queue` until its session applied it
+    /// ([`EmitQueue::after_writes`], `Task::resolve`); the EMITs of a later answer queue behind them,
+    /// in answer order, so a line protocol reads them as the plane wrote them; any other answer's leave now.
+    pub(crate) fn release_for(&self, answer: &mut Answer, queue: &mut EmitQueue) {
+        let emits = self.emits.take();
+        if emits.is_empty() {
+            return;
+        }
+        if answer.intents.iter().any(writes) {
+            answer.emits = Some(queue.push(Slot::Waiting(emits)));
+        } else if queue.slots.is_empty() {
+            for (carrier, bytes) in emits {
+                self.inner.emit(carrier, &bytes);
+            }
+        } else {
+            queue.push(Slot::Ready(emits));
+        }
+    }
+}
+
+/// A STORE, DELETE or COMMIT: a write an answer's EMITs wait for ([`Buffered::release_for`]).
+fn writes(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Store { .. } | Intent::Delete { .. } | Intent::Commit { .. }
+    )
+}
+
+type Emits = Vec<(u64, busbar_contract::secure::SecureVec)>;
+
+/// One answer's EMITs in its session's [`EmitQueue`].
+#[derive(Debug)]
+enum Slot {
+    /// Behind its answer's writes, not yet applied.
+    Waiting(Emits),
+    /// Free to leave once every slot ahead of it has.
+    Ready(Emits),
+    /// Its answer's write failed: these never leave.
+    Dropped,
+}
+
+/// An answer's place in its session's [`EmitQueue`]: its EMITs wait there for its writes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EmitTicket(u64);
+
+/// A session's EMITs held behind a write, in answer order ([`Buffered::release_for`]): an EMIT leaves
+/// only once every answer's EMITs ahead of it have left or were dropped.
+#[derive(Debug, Default)]
+pub(crate) struct EmitQueue {
+    /// The ticket of `slots[0]`.
+    front: u64,
+    slots: std::collections::VecDeque<Slot>,
+}
+
+impl EmitQueue {
+    fn push(&mut self, slot: Slot) -> EmitTicket {
+        let ticket = EmitTicket(self.front + u64::try_from(self.slots.len()).unwrap_or(u64::MAX));
+        self.slots.push_back(slot);
+        ticket
+    }
+
+    /// `ticket`'s answer had its writes resolved: its EMITs are ready when every write was applied
+    /// (`written`), else dropped unsent; then every ready slot at the front leaves through `effects`,
+    /// in order. `None`: the answer held no EMIT. A site that never applies an answer's writes (a probe,
+    /// a message session's relay) settles its ticket at once as not written, so the session's later
+    /// EMITs never wait on it.
+    pub(crate) fn after_writes(
+        &mut self,
+        ticket: Option<EmitTicket>,
+        written: bool,
+        effects: &dyn Effects,
+    ) {
+        let Some(EmitTicket(at)) = ticket else {
+            return;
+        };
+        let waiting = usize::try_from(at.wrapping_sub(self.front))
+            .ok()
+            .and_then(|at| self.slots.get_mut(at))
+            .filter(|slot| matches!(**slot, Slot::Waiting(_)));
+        if let Some(slot) = waiting {
+            match (std::mem::replace(slot, Slot::Dropped), written) {
+                (Slot::Waiting(emits), true) => *slot = Slot::Ready(emits),
+                (Slot::Waiting(emits), false) => tracing::warn!(
+                    dropped = emits.len(),
+                    "an answer's EMITs were dropped: its writes were not applied"
+                ),
+                _ => {}
+            }
+        }
+        while matches!(self.slots.front(), Some(Slot::Ready(_) | Slot::Dropped)) {
+            if let Some(Slot::Ready(emits)) = self.slots.pop_front() {
+                for (carrier, bytes) in emits {
+                    effects.emit(carrier, &bytes);
+                }
+            }
+            self.front += 1;
         }
     }
 }
@@ -1435,6 +1540,11 @@ impl Answer {
             default_exchange: exchange,
             ..Self::default()
         }
+    }
+
+    /// Where this answer's EMITs wait for its writes, taken once, for its session to let them go after them.
+    pub(crate) fn emit_ticket(&mut self) -> Option<EmitTicket> {
+        self.emits.take()
     }
 
     fn begin_exchange(&mut self, id: u32) -> usize {
@@ -2167,6 +2277,8 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// What the resolver reads from the host for this session's intents (a LOOKUP's hits, a TRUST_STATE's
     /// items, a TRUST_VERIFY's named member), reused intent to intent; empty until the first such intent.
     pub(super) reads: super::port_intents::Reads,
+    /// The EMITs of this session's answers held behind their writes, in answer order ([`EmitQueue`]).
+    pub(super) emits: EmitQueue,
     /// The request answer's label facts, until the session's [`super::port_serve::Ran`] takes them.
     labels: super::port_serve::Labels,
 }
@@ -2345,9 +2457,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             queue: std::collections::VecDeque::new(),
             answers: Vec::new(),
             reads: super::port_intents::Reads::default(),
+            emits: EmitQueue::default(),
             labels,
         };
-        let answer = match task.checked(answer) {
+        let mut answer = match task.checked(answer) {
             Ok(answer) => answer,
             Err(error) => {
                 if let (SessionError::Violation(Violation::Usage(why)), Some(books)) =
@@ -2362,7 +2475,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 return Err(error);
             }
         };
-        buffered.release();
+        buffered.release_for(&mut answer, &mut task.emits);
         Ok((task, answer))
     }
 
@@ -2407,10 +2520,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             queue: std::collections::VecDeque::new(),
             answers: Vec::new(),
             reads: super::port_intents::Reads::default(),
+            emits: EmitQueue::default(),
             labels: super::port_serve::Labels::new(),
         };
-        let answer = task.checked(answer)?;
-        buffered.release();
+        let mut answer = task.checked(answer)?;
+        buffered.release_for(&mut answer, &mut task.emits);
         Ok((task, answer))
     }
 
@@ -2510,8 +2624,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if answer.intents.len() != 1 {
             answer.violation.get_or_insert(Violation::BadRecords);
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer, &mut self.emits);
         Ok(answer)
     }
 
@@ -2766,8 +2880,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .violation
                 .get_or_insert(Violation::ForwardBesideIntent);
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer, &mut self.emits);
         Ok(answer)
     }
 
@@ -2796,8 +2910,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         {
             return Err(SessionError::Port(error));
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer, &mut self.emits);
         Ok(answer)
     }
 
@@ -2812,8 +2926,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.take(&out, Origin::End, once, &buffered);
             })
             .map_err(SessionError::Port)?;
-        let answer = self.checked(answer)?;
-        buffered.release();
+        let mut answer = self.checked(answer)?;
+        buffered.release_for(&mut answer, &mut self.emits);
         Ok(answer.seal())
     }
 
@@ -2852,8 +2966,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if !declined && answer.resource_echo.as_ref().map(ResourceEcho::borrowed) != expected {
             answer.violation.get_or_insert(Violation::BadRecords);
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer, &mut self.emits);
         Ok(answer)
     }
 
