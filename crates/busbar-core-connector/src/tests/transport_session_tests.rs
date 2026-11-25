@@ -4981,6 +4981,42 @@ fn a_request_the_framer_resets_mid_body_never_serves_the_request_in_its_unread_b
     );
 }
 
+/// Row 18, A WIRE THAT MULTIPLEXES WITHOUT HAVING SAID SO AT BEGIN: an accepted cleartext connection
+/// (no ALPN) whose peer speaks HTTP/2 by prior knowledge. `begin` could not know it and stated one
+/// stream at a time; the framer then states a second request head while the first is still open, which
+/// a wire carrying one stream at a time never does. That wire frames every stream apart, so a request
+/// the peer resets part-way through its body leaves nothing that could be read as a request: the
+/// connection's other streams go on, and the session is not closed after the reset
+/// (e2e_http2_reset_credit, VERDICT 40752: GOAWAY NO_ERROR after the first reset upload).
+#[test]
+fn a_reset_upload_on_a_wire_that_shows_it_multiplexes_does_not_close_the_session() {
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(bytes) if bytes.as_slice() == b"sibling" => vec![Out::Head(1)],
+            Seen::Ingest(bytes) if bytes.as_slice() == b"upload" => vec![Out::Head(3)],
+            // The peer resets the upload (RST_STREAM) before its body was read to its end.
+            Seen::Ingest(bytes) if bytes.as_slice() == b"reset" => vec![Out::Reset(3)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn.ingest(b"sibling", now).expect("the sibling's head");
+    s.conn
+        .ingest(b"upload", now)
+        .expect("a second head while the first is open");
+    s.conn.ingest(b"reset", now).expect("the peer's reset");
+    assert!(
+        !s.conn.ends_after_answer(),
+        "a reset stream of a multiplexing wire leaves no unread request: the session goes on"
+    );
+    assert!(s.conn.is_live());
+    assert!(!s.conn.holds_input());
+    s.conn
+        .ingest(b"more", now)
+        .expect("the connection is still read for its other streams");
+}
+
 /// Row 18 T2: a request head the framer states in a TIMER answer is followed as one stated in an
 /// `ingest` answer: core refuses it before its body is read, and the unread body (holding a second
 /// request) is never framed.
