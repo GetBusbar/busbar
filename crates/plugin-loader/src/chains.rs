@@ -538,7 +538,7 @@ pub(crate) fn merge_patch(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> 
 /// The depth of the secret-instance chain a store's open may need (r6 §3 step 2a).
 const MAX_SECRET_DEPTH: usize = 4;
 
-fn plan_error(text: String) -> OpenError {
+pub(crate) fn plan_error(text: String) -> OpenError {
     OpenError::Config {
         code: R_CONFIG,
         text,
@@ -872,7 +872,7 @@ pub(crate) fn public_url_differs(name: &str, pointer: &str) -> OpenError {
     ))
 }
 
-fn core_value_slot<'v>(
+pub(crate) fn core_value_slot<'v>(
     v: &'v mut json::Value,
     pointer: &str,
     name: &str,
@@ -929,58 +929,6 @@ fn restore_upstream_facts(
         .map(SecureVec::from)
         .map(Some)
         .map_err(|_| plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name)))
-}
-
-/// PUBLIC-URL-ECHO-PERSISTED (F1): a core-written position is core's value, not the plane's bag. At every
-/// position core writes into a plane's bag before its open (D_PUBLIC_URL_PATH = core's `public_url`,
-/// D_ROUTE_AUTH_PATH = core's route auth facts) the settled answer may hold nothing, null or what the open held
-/// there (core's value, else the operator's own); another value refuses CONFIG naming the pointer, never the
-/// value. Then the position is put back to what the operator's bag held there (the key removed where he wrote
-/// none), as [`restore_upstream_facts`] does for D_CALLER_UPSTREAMS_PATH, so the write-back never carries a copy
-/// of core's value. A position whose parent the answer does not hold is left as answered. Whether `settled`
-/// changed.
-fn restore_core_values(
-    settled: &mut json::Value,
-    operator: Option<&json::Value>,
-    described: &Described,
-    s: &InstanceSpec<'_>,
-) -> Result<bool, OpenError> {
-    use busbar_plugin_abi::plane::tag::{D_PUBLIC_URL_PATH, D_ROUTE_AUTH_PATH};
-    if described.kind != KindCode::Plane {
-        return Ok(false);
-    }
-    let public_url = s.public_url.map(json::Value::from);
-    let written = [
-        (D_PUBLIC_URL_PATH, "public_url", public_url.as_ref()),
-        (D_ROUTE_AUTH_PATH, "route auth facts", s.route_auth),
-    ];
-    let mut restored = false;
-    for (wanted, what, core) in written {
-        for pointer in described.paths(wanted) {
-            let original = operator.and_then(|bag| json::pointer(bag, pointer));
-            let held = core.or(original);
-            let Ok((parent, key)) = core_value_slot(settled, pointer, s.name) else {
-                continue;
-            };
-            let answer = parent.get(&key);
-            if !answer.is_none_or(|answer| answer.is_null() || Some(answer) == held) {
-                return Err(plan_error(format!(
-                    "{}: open CONFIG changed core's {what} at {pointer}",
-                    s.name
-                )));
-            }
-            if answer == original {
-                continue;
-            }
-            if let Some(original) = original {
-                parent.insert(&key, original.clone());
-            } else {
-                parent.remove(&key);
-            }
-            restored = true;
-        }
-    }
-    Ok(restored)
 }
 
 /// LEGACY-KEYFILE-MARKER r2 (IF r35 M-1): core migration vocabulary, written by core alone.
@@ -1627,7 +1575,13 @@ impl Registry {
         {
             return Err(leaked(&pointer));
         }
-        let restored = restore_core_values(&mut settled, operator.as_ref(), described, s)?;
+        let restored = described.restore_core_values(
+            &mut settled,
+            operator.as_ref(),
+            s.public_url,
+            s.route_auth,
+            s.name,
+        )?;
         let config_json =
             match restore_upstream_facts(&mut settled, operator.as_ref(), described, s)? {
                 Some(bytes) => bytes,
