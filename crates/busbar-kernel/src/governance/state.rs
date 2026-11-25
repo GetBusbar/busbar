@@ -1559,9 +1559,6 @@ impl GovState {
         buckets.extend(chain.iter().filter(|b| b.applies_to(plane, set)));
         let groups = cost.groups();
 
-        #[cfg(test)]
-        admit_pause::reached();
-
         for &gi in chain.group_indices() {
             if !groups[gi].enabled {
                 return Err(LimitBlocked::Disabled(groups[gi].name_text.clone()));
@@ -2817,28 +2814,6 @@ fn install_cursor_keys(keys: Option<&SigningKeys>) {
     let mut materials: Vec<&[u8]> = vec![&signer[..]];
     materials.extend(keys.verify_only.iter().map(|key| &key[..]));
     crate::audit::cursor::install_keys(&materials);
-}
-
-/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
-/// and its first shard guard, so a test lands a concurrent step exactly there.
-#[cfg(test)]
-pub(crate) mod admit_pause {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-    }
-
-    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
-    pub(crate) fn once(step: impl FnOnce() + 'static) {
-        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
-    }
-
-    pub(super) fn reached() {
-        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
-            step();
-        }
-    }
 }
 
 #[cfg(test)]
