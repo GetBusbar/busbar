@@ -285,6 +285,7 @@ guarded! {
     guards_the_additions_pin_test: "crates/busbar-plugin-abi/tests/kind_additions.rs", "crates/busbar-plugin-abi/tests/kind_additions.rs";
     guards_the_fingerprint_function: "crates/busbar-plugin-abi/src/fp.rs", "crates/busbar-plugin-abi/src/fp.rs";
     guards_the_kind_macro: "crates/busbar-plugin-abi/src/kind.rs", "crates/busbar-plugin-abi/src/kind.rs";
+    guards_the_versions_and_floors: "crates/busbar-plugin-abi/src/versions.rs", "crates/busbar-plugin-abi/src/versions.rs";
     guards_the_c_header_asserts: "crates/busbar-plugin-abi/tests/c_header/asserts.rs", "crates/busbar-plugin-abi/tests/c_header/asserts.rs";
     guards_the_rule: "tools/ci-checks/src/abi_frozen.rs", "tools/ci-checks/src/abi_frozen.rs";
     guards_the_rules_tests: "tools/ci-checks/src/abi_frozen_tests.rs", "tools/ci-checks/src/abi_frozen_tests.rs";
