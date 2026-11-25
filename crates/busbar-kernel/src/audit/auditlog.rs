@@ -4620,20 +4620,21 @@ pub enum OperatorAudit {
     RefusedAmbiguous,
     /// A row whose Statement does not read.
     RefusedUnreadable,
-    /// A build or validate whose judged operator differs from the bound one.
-    RefusedChanged,
     /// An operator-backed definition held anywhere but config.yaml.
     RefusedFilePolicy,
     /// A 1.5 `token:` on the operator credential.
     RefusedToken,
 }
 
+/// The `auth.operator.refused` action: every refusal of the family, and the held-over row.
+const OPERATOR_REFUSED: &str = "auth.operator.refused";
+
 impl OperatorAudit {
     const fn action(self) -> &'static str {
         match self {
             Self::Accepted | Self::Reloaded => "auth.operator.accepted",
             Self::Inert => "auth.operator.inert",
-            _ => "auth.operator.refused",
+            _ => OPERATOR_REFUSED,
         }
     }
 
@@ -4653,7 +4654,6 @@ impl OperatorAudit {
             Self::RefusedThirdParty => "third_party",
             Self::RefusedAmbiguous => "ambiguous",
             Self::RefusedUnreadable => "unreadable",
-            Self::RefusedChanged => "changed",
             Self::RefusedFilePolicy => "file_policy",
             Self::RefusedToken => "token",
         }
@@ -4684,7 +4684,7 @@ pub fn record_operator(event: OperatorAudit, subject: &str, detail: &str) {
 fn open_operator_rows() {
     OPERATOR_ROWS.open(seal_refusal, |over| {
         emit_admin_hostless_now(
-            OperatorAudit::RefusedChanged.action(),
+            OPERATOR_REFUSED,
             &format!("operator:held/over#{over}"),
             busbar_contract::vocab::OUTCOME_REJECTED,
             PLUGIN_REFUSAL_PRINCIPAL,
