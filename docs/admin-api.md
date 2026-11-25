@@ -559,12 +559,11 @@ The 1.6.0 kernel verbs (each is served; every mutation, applied or refused, is a
 
 ### Ledger views (no retained-operation recovery)
 
-1.6.0 Removed (before release): `POST /api/v1/admin/ledger/recovery/list` and
-`POST /api/v1/admin/ledger/recovery/resolve`. Money is written as one batch per node per flush
-interval (and a correction as its own candidate with its receipt), so no ledger operation is ever
-left "landed or not": there is nothing to list or resolve. Both paths answer the ordinary unknown
-route refusal, and their audit actions (`recovery_list`, `recovery_resolve`) are no longer
-written. A store still holding custody from a pre-release 1.6.0 build refuses the boot
+1.6.0 serves no ledger recovery route (no list, no resolve). Money is written as one batch per
+node per flush interval (and a correction as its own candidate with its receipt), so no ledger
+operation is ever left "landed or not": there is nothing to list or resolve. A request for
+either answers the ordinary unknown route refusal, and no recovery audit action is written. A
+store still holding custody from one of the 1.6.0 pre-release builds refuses the boot
 (`BUSBAR-9029`).
 
 The ledger views and audit-chain reads:
