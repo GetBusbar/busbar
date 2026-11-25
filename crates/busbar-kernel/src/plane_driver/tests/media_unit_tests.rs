@@ -596,3 +596,125 @@ fn an_anonymous_caller_never_reaches_the_carrier() {
         .with_principal("alice", &[])
         .media_caller());
 }
+
+/// The production books' audit chain, split by how a row reaches it: `now` = written to the chain as it is
+/// stated ([`crate::plane_driver::AuditSink::record`]), `kept` = kept in the unit's custody until the unit
+/// retires ([`crate::plane_driver::AuditSink::record_unit`], PERF-1-AUDIT C.2).
+#[derive(Default)]
+struct Chain {
+    now: Mutex<Vec<String>>,
+    kept: Mutex<Vec<String>>,
+}
+
+impl crate::plane_driver::AuditSink for Chain {
+    fn record(&self, action: &str, resource: &str, _: &'static str, _: &str) {
+        self.now
+            .lock()
+            .unwrap()
+            .push(format!("{action} {resource}"));
+    }
+
+    fn record_unit(&self, _: busbar_contract::UnitKey, row: crate::audit::auditlog::UnitAuditRow) {
+        self.kept
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", row.action(), row.resource()));
+    }
+}
+
+/// A unit's money that asks nothing of a budget.
+struct NoMoney;
+
+impl crate::plane_driver::cancel::MoneySeam for NoMoney {
+    fn checkpoint(
+        &self,
+        _: &crate::teller::UnitCtx,
+        _: &[busbar_contract::measurement::UnitCount],
+    ) -> crate::plane_driver::cancel::Checkpoint {
+        crate::plane_driver::cancel::Checkpoint::Continue
+    }
+    fn cancelled(&self, _: &crate::teller::UnitCtx, _: &crate::plane_driver::cancel::CancelBill) {}
+    fn abandoned(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
+}
+
+/// 2A-sec (REALTIME-AUDIT): a media session's open is on the audit chain while its call is live. On the
+/// production books of a billed unit ([`crate::plane_driver::port_serve::UnitBooks`] over
+/// [`crate::plane_driver::port_money::PortMoney`]), `media_session_opened` is written to the chain when the
+/// session opens, not kept in the unit's custody until the unit retires (PERF-1-AUDIT C.2 keeps a unit's other
+/// rows there): a held call outlives its request by minutes or hours, and the operator reads its open while it
+/// lasts (`GET /audit?action=media_session_opened`, e2e_realtime_media).
+#[test]
+fn a_held_media_units_open_row_is_on_the_chain_while_its_call_is_live() {
+    let rig = Rig::new(0);
+    let chain = Arc::new(Chain::default());
+    let money = crate::plane_driver::port_money::PortMoney::new(
+        Arc::new(NoMoney),
+        Arc::from(Vec::<String>::new()),
+        Arc::clone(&chain) as Arc<dyn crate::plane_driver::AuditSink>,
+    );
+    let ctx = crate::teller::UnitCtx {
+        call: busbar_contract::caps::CallId::UNBOUND,
+        key: busbar_contract::UnitKey::new(11),
+        origin: busbar_contract::caps::OriginKind::Client,
+        session: None,
+        generation: crate::registry::Generation::FIRST,
+        admin_listener: false,
+        kernel_verb_only: false,
+    };
+    let books = crate::plane_driver::port_serve::UnitBooks::new(&money, &ctx, Some("alice"));
+    finish(async {
+        let session = async {
+            let session = rig.carrier.session();
+            let resolver = Resolver::new(&rig.host, None)
+                .with_route(ROUTE)
+                .with_books(&books)
+                .with_principal("alice", &[]);
+            let refusals = CoreRefusals::new();
+            let req = PlaneIn {
+                route: ROUTE,
+                flags: 0,
+                auth: 1,
+                method: "POST",
+                path: "/calls",
+                query: "",
+                headers: &[],
+                identity: &[],
+                request_id: 1,
+                carrier: 0,
+                work: "",
+                ticket_record: &[],
+            };
+            let drive: Drive<'_> = Drive {
+                resolver: &resolver,
+                members: None,
+                send: None,
+                protocol: "x",
+                refusals: &refusals,
+                effects: &Quiet,
+                books: &books,
+                carrier: Some(&session),
+            };
+            run_session(&rig.plane, &req, OFFER.as_bytes(), drive).await
+        };
+        let probe = async {
+            until_accepted(&rig).await;
+            let now = chain.now.lock().unwrap().clone();
+            let kept = chain.kept.lock().unwrap().clone();
+            assert_eq!(
+                now,
+                ["media_session_opened route=7 exchange=4"],
+                "the live call's open is on the chain (kept until the unit retires: {kept:?})"
+            );
+            assert!(
+                !kept
+                    .iter()
+                    .any(|row| row.starts_with("media_session_opened")),
+                "the open is not kept back until the unit retires: {kept:?}"
+            );
+            // The far end hangs up.
+            rig.leg.gone.notify_one();
+        };
+        let (ran, ()) = tokio::join!(session, probe);
+        ran.expect("the session ends once its bridge closed");
+    });
+}
