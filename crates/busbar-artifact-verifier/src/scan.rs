@@ -98,7 +98,7 @@ pub fn check(bytes: &[u8; STAMP_SIZE]) -> Result<Stamp, StampScanErr> {
         return Err(malformed(36, "an unknown flag is set"));
     }
     if let Some(i) = stamp._reserved2.iter().position(|&b| b != 0) {
-        return Err(malformed(64 + i as u32, "a reserved byte is not zero"));
+        return Err(malformed(68 + i as u32, "a reserved byte is not zero"));
     }
     if stamp.engine_min._reserved != 0 {
         return Err(malformed(78, "a reserved byte is not zero"));
@@ -182,7 +182,8 @@ fn decode(b: &[u8; STAMP_SIZE]) -> Stamp {
         core_layout: u64_at(48),
         kind_minor: u32_at(56),
         core_minor: u32_at(60),
-        _reserved2: array(b, 64),
+        kind_revision: u32_at(64),
+        _reserved2: array(b, 68),
         engine_min: engine(72),
         engine_max: engine(80),
         name: array(b, 88),

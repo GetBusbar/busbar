@@ -77,3 +77,10 @@ async fn no_growth_over_a_long_horizon() {
 async fn counter_wrap() {
     cases::counter_wrap(&MemoryBackend::default()).await;
 }
+
+/// M17, the atomic-commit fact (`FB_ATOMIC_COMMIT`), every store's case; this store declares no commit bound, so
+/// the at-the-bound part runs at 1 MiB.
+#[tokio::test]
+async fn atomic_commit() {
+    cases::atomic_commit(&MemoryBackend::default(), Some(1 << 20)).await;
+}

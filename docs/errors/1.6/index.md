@@ -135,6 +135,7 @@ The thousands digit is the area.
 | [BUSBAR-3160](/docs/1.6/errors/BUSBAR-3160/) | A plugin instance would connect without TLS | 1.6.0 |
 | [BUSBAR-3162](/docs/1.6/errors/BUSBAR-3162/) | A plugin instance runs with insecure_transport accepted | 1.6.0 |
 | [BUSBAR-3163](/docs/1.6/errors/BUSBAR-3163/) | An insecure_transport acceptance is invalid | 1.6.0 |
+| [BUSBAR-3164](/docs/1.6/errors/BUSBAR-3164/) | A plugin instance asks to reach a private host its settings do not name | 1.6.0 |
 | [BUSBAR-3170](/docs/1.6/errors/BUSBAR-3170/) | A configuration word, section or style changed its owner after it was read | 1.6.0 |
 | [BUSBAR-3171](/docs/1.6/errors/BUSBAR-3171/) | A reserved configuration key was written | 1.6.0 |
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
@@ -142,7 +143,12 @@ The thousands digit is the area.
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
 | [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
 | [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
+| [BUSBAR-3177](/docs/1.6/errors/BUSBAR-3177/) | Hosted login unserved: a redirect provider names no authorization endpoint | 1.6.0 |
+| [BUSBAR-3178](/docs/1.6/errors/BUSBAR-3178/) | Hosted login refused: the provider's plugin cannot serve it | 1.6.0 |
+| [BUSBAR-3179](/docs/1.6/errors/BUSBAR-3179/) | Hosted login refused: public_url cannot carry its redirect | 1.6.0 |
+| [BUSBAR-3180](/docs/1.6/errors/BUSBAR-3180/) | A store does not declare that one commit applies whole or not at all | 1.6.0 |
 | [BUSBAR-3181](/docs/1.6/errors/BUSBAR-3181/) | A credential carrier is named as the proof-of-possession field | 1.6.0 |
+| [BUSBAR-3182](/docs/1.6/errors/BUSBAR-3182/) | Hosted login refused: auth.signing_key is unset | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |
@@ -190,10 +196,10 @@ The thousands digit is the area.
 | [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4029](/docs/1.6/errors/BUSBAR-4029/) | update_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained credential refused | 1.6.0 |
-| [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Credential sign-in throttled: the client's source spent its budget | 1.6.0 |
+| [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Sign-in throttled (credential form or redirect start) | 1.6.0 |
 | [BUSBAR-4034](/docs/1.6/errors/BUSBAR-4034/) | Credential sign-in failures passed the global alarm threshold | 1.6.0 |
 | [BUSBAR-4035](/docs/1.6/errors/BUSBAR-4035/) | Login attempt limiter cannot reach the core store (sign-ins refused) | 1.6.0 |
-| [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: per-source login limits skipped | 1.6.0 |
+| [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: one shared per-source login budget | 1.6.0 |
 | [BUSBAR-4037](/docs/1.6/errors/BUSBAR-4037/) | A login attempt limiter is disabled | 1.6.0 |
 | [BUSBAR-4038](/docs/1.6/errors/BUSBAR-4038/) | Admin door: a source's refused-credential budget is spent | 1.6.0 |
 | [BUSBAR-4039](/docs/1.6/errors/BUSBAR-4039/) | Credential sign-in refused: no signing key to key the login limiter | 1.6.0 |
@@ -221,6 +227,15 @@ The thousands digit is the area.
 | [BUSBAR-4061](/docs/1.6/errors/BUSBAR-4061/) | Token-exchange refused: no self-serve grant for this identity | 1.6.0 |
 | [BUSBAR-4062](/docs/1.6/errors/BUSBAR-4062/) | Token-exchange refused: the key would be over the mint ceiling | 1.6.0 |
 | [BUSBAR-4063](/docs/1.6/errors/BUSBAR-4063/) | Token-exchange refused: the credential was already exchanged | 1.6.0 |
+| [BUSBAR-4064](/docs/1.6/errors/BUSBAR-4064/) | Hosted sign-in refused: the plugin's authorization URL is off the provider's origin | 1.6.0 |
+| [BUSBAR-4065](/docs/1.6/errors/BUSBAR-4065/) | Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser | 1.6.0 |
+| [BUSBAR-4066](/docs/1.6/errors/BUSBAR-4066/) | Hosted sign-in refused: the login plugin's state was not sealed | 1.6.0 |
+| [BUSBAR-4067](/docs/1.6/errors/BUSBAR-4067/) | Hosted sign-in refused: the login plugin's state does not fit the login cookie | 1.6.0 |
+| [BUSBAR-4068](/docs/1.6/errors/BUSBAR-4068/) | Hosted sign-in callback refused: the login plugin could not be started | 1.6.0 |
+| [BUSBAR-4069](/docs/1.6/errors/BUSBAR-4069/) | Login plugin step dropped at core's deadline (sign-in refused, retryable) | 1.6.0 |
+| [BUSBAR-4070](/docs/1.6/errors/BUSBAR-4070/) | Hosted sign-in begin throttled: the node's begin ceiling is spent | 1.6.0 |
+| [BUSBAR-4071](/docs/1.6/errors/BUSBAR-4071/) | Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget | 1.6.0 |
+| [BUSBAR-4072](/docs/1.6/errors/BUSBAR-4072/) | A provider-less self-serve key was adopted by the first provider to sign its subject in | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 
@@ -284,7 +299,7 @@ The thousands digit is the area.
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
-| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host or port the operator did not write | 1.6.0 |
+| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host, port or origin the operator did not write | 1.6.0 |
 
 ## 7xxx: Plane protocols
 
@@ -311,6 +326,15 @@ The thousands digit is the area.
 | [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
 | [BUSBAR-7113](/docs/1.6/errors/BUSBAR-7113/) | A plane nested into a route another plane instance claims (the nest is refused) | 1.6.0 |
 | [BUSBAR-7114](/docs/1.6/errors/BUSBAR-7114/) | A plane instance is past its JUDGE lookup rate (lookups past it are refused) | 1.6.0 |
+| [BUSBAR-7115](/docs/1.6/errors/BUSBAR-7115/) | A plane stated a word the plugin interface retired (its answer is refused) | 1.6.0 |
+| [BUSBAR-7116](/docs/1.6/errors/BUSBAR-7116/) | A plane opened work without a valid run lifetime (its answer is refused) | 1.6.0 |
+| [BUSBAR-7117](/docs/1.6/errors/BUSBAR-7117/) | A plane's final-usage statement for a run was refused (nothing is billed for it) | 1.6.0 |
+| [BUSBAR-7120](/docs/1.6/errors/BUSBAR-7120/) | A data unit's plane stated a push with its own address (the session is refused) | 1.6.0 |
+| [BUSBAR-7121](/docs/1.6/errors/BUSBAR-7121/) | A held push named a target reference this node does not hold (refused) | 1.6.0 |
+| [BUSBAR-7122](/docs/1.6/errors/BUSBAR-7122/) | A held push named a task its target was not set for (refused) | 1.6.0 |
+| [BUSBAR-7123](/docs/1.6/errors/BUSBAR-7123/) | A push target or held push is over its bound (refused) | 1.6.0 |
+| [BUSBAR-7124](/docs/1.6/errors/BUSBAR-7124/) | A push target's subject has no standing (refused, or its targets removed) | 1.6.0 |
+| [BUSBAR-7125](/docs/1.6/errors/BUSBAR-7125/) | A push target could not be set (its address, records or custody refused it) | 1.6.0 |
 
 ## 8xxx: Governance & cost
 

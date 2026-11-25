@@ -6,6 +6,7 @@
 //! token or doc change in a kind block fails here until the pin moves with it. A13 fills `BB_SECRET_FP` from the
 //! secret line.
 
+use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_abi::{auth, export, hook, plane, secret, store, transport};
 
 fn pinned(word: &str, abi: u32, fp: u64) {
@@ -65,4 +66,29 @@ fn no_two_kinds_share_a_fingerprint() {
     ];
     all.sort();
     assert!(all.windows(2).all(|w| w[0] != w[1]));
+}
+
+/// Z5 (designer 2A-move 15:52): the per-kind tests above are hand-written; this list is every kind's own
+/// `KIND`, `ABI` and `FP`, it must be `KindCode::ALL` in order (abi_frozen.rs holds ALL to the enum), and each
+/// is pinned: a new kind with no entry here, and so no pin line, fails.
+#[test]
+fn every_kind_code_has_its_fp_pinned() {
+    let kinds = [
+        (store::KIND, store::ABI, store::FP),
+        (secret::KIND, secret::ABI, secret::FP),
+        (auth::KIND, auth::ABI, auth::FP),
+        (hook::KIND, hook::ABI, hook::FP),
+        (export::KIND, export::ABI, export::FP),
+        (plane::KIND, plane::ABI, plane::FP),
+        (transport::KIND, transport::ABI, transport::FP),
+    ];
+    let codes: Vec<KindCode> = kinds.iter().map(|kind| kind.0).collect();
+    assert_eq!(
+        codes,
+        KindCode::ALL,
+        "every KindCode, in order, has its FP pinned here"
+    );
+    for (kind, abi, fp) in kinds {
+        pinned(kind.word(), abi, fp);
+    }
 }

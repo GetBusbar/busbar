@@ -2801,6 +2801,7 @@ pub mod exchange;
 pub mod delegate;
 
 pub mod login;
+pub mod login_seal;
 
 pub mod instances;
 pub mod login_limits;

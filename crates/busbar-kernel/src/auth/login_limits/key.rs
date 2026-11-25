@@ -19,6 +19,10 @@ const ACCOUNT_LABEL: &[u8] = b"busbar login-attempts v1";
 /// The HKDF label of the login-state cookie's MAC key.
 const STATE_LABEL: &[u8] = b"busbar login-state v1";
 
+/// The HKDF label of the key pair a redirect login's plugin STATE is sealed under
+/// ([`crate::auth::login_seal::LoginSeal`]).
+pub(crate) const PLUGIN_STATE_LABEL: &[u8] = b"busbar login-plugin-state v1";
+
 /// How many hex characters of the account HMAC name a record (128 bits).
 const FINGERPRINT_HEX: usize = 32;
 

@@ -9,14 +9,14 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{P_END, P_HEAD};
 
 use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
 use crate::channels::ChannelMsg;
 use crate::media::{DatagramCarrier, MediaBridge, Rendezvous};
-use crate::plane_grants::{Entitlements, HostSigner, Tickets};
+use crate::plane_grants::{Entitlements, Tickets};
 use crate::plugin_records::RecordsDenied;
 
 /// The services behind the intents. `Default` installs none.
@@ -28,8 +28,6 @@ pub struct Services {
     pub judge: Option<PlaneJudge>,
     /// I_ISSUE_FOR_RESOURCE (§12.11): the credential issuing store.
     pub tickets: Option<Arc<dyn Tickets>>,
-    /// SIGN (§12.11).
-    pub signer: Option<Arc<dyn HostSigner>>,
     /// The connections store behind RF_CONNECT_URL and connection status (§12.12).
     pub connections:
         Option<Arc<crate::connections::StoreConnections<Arc<crate::plugin_records::StoreRecords>>>>,
@@ -37,48 +35,8 @@ pub struct Services {
     pub trust: Option<Arc<crate::trust::plane_book::CoreTrustBook>>,
     /// RENDEZVOUS (§12.13).
     pub media: Option<Arc<Rendezvous<dyn DatagramCarrier>>>,
-    /// OBS_SCOPE and OBSERVE (§12.4).
-    pub observations: Option<Arc<dyn UsageObservations>>,
     /// Member-set health: the live lane state of the serving generation's member sets.
     pub sets: Option<Arc<super::LiveMemberSets>>,
-}
-
-/// Decoded from one OBSERVE (counts are (class, amount, scale) of declared classes).
-pub struct ObservationIn<'a> {
-    pub scope: [u8; 32],
-    pub event: &'a [u8],
-    pub component: &'a [u8],
-    pub revision: Option<(&'a [u8], u64)>,
-    pub state: u32,
-    pub counts: &'a [(&'a str, u64, u32)],
-    pub rated_subject: u32,
-    pub evidence: &'a [u8],
-}
-
-/// The kernel's observation custody behind one trait (IF §12.4; the adapter over `host_observations.rs` and
-/// `plane_driver/money/observations.rs` is the K8 owner's). Every call is durable before it returns (CoreStore
-/// commit). `principal` = the request's identity records (ID_*); ATTACH and CLOSE succeed only for the principal
-/// and price binding that created the scope.
-pub trait UsageObservations: Send + Sync + 'static {
-    /// OBS_SCOPE. Returns (OBS_READY | OBS_CLOSED | OBS_PENDING | OBS_REFUSED, the scope id for READY/CLOSED).
-    /// `require`: classes that must be priced in the (original) binding, else OBS_REFUSED.
-    fn scope<'a>(
-        &'a self,
-        plane: &'a Caller<'_>,
-        principal: &'a [u8],
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: &'a [&'a str],
-    ) -> BoxFut<'a, (u32, Option<[u8; 32]>)>;
-    /// OBSERVE. Returns (OBS_ACCEPTED with the receipt bytes | OBS_PENDING | OBS_REFUSED). Provisional
-    /// observations update evidence and never post; final ones settle the component, revisions ordered by
-    /// `revision_order` under operator policy.
-    fn observe<'a>(
-        &'a self,
-        plane: &'a Caller<'_>,
-        principal: &'a [u8],
-        o: &'a ObservationIn<'a>,
-    ) -> BoxFut<'a, (u32, Box<[u8]>)>;
 }
 
 /// A media session's bridge, held by the plane session under its exchange: dropping it closes the media session.
