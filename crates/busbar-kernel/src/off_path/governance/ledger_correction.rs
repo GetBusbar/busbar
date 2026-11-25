@@ -1577,6 +1577,9 @@ impl GovState {
             };
         }
         let lane = adj.lane;
+        // Re-judgements of a capacity refusal whose rows moved, bounded by the same limit as the
+        // candidate plan's rebuilds (`correction_candidate::PLAN_ATTEMPTS`).
+        let mut rejudged = 0usize;
         loop {
             let Some(key) = prepare!(self.core_store()?.identity().get_key(adj.key_id).await)
             else {
@@ -1881,6 +1884,15 @@ impl GovState {
                         }
                     }
                     if stale {
+                        // A view nobody could confirm is not a refusal: past the bound answer
+                        // the retryable conflict, never the final Unplaced or Exceeds.
+                        if rejudged >= super::correction_candidate::PLAN_ATTEMPTS {
+                            return Err(unresolved(
+                                "its rows kept changing and nothing was applied; \
+                                 retry with the same operation id",
+                            ));
+                        }
+                        rejudged += 1;
                         continue;
                     }
                     return Ok(Err(refused));
