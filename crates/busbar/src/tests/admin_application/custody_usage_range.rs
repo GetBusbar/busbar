@@ -151,12 +151,11 @@ impl Fixture {
             raw_era,
         );
         drop(_admitted);
-        // The served units reach the store before any correction or read: flush them here (or wait
-        // for the background flusher that may already be carrying them) until the row moves.
+        // The served units reach the store before any correction or read: wait for the node's
+        // money flusher that carries them until the row moves (FX-B8: no metering flush exists).
         if initial != 0 {
             let mut attempts = 0;
             loop {
-                let _ = gov.flush_metering().await;
                 let rows = gov.metering_for_async(day).await.expect("served metering");
                 if rows != seeded {
                     break;

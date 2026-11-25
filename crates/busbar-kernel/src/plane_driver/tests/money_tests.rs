@@ -106,6 +106,9 @@ struct Rig {
     key: Arc<VirtualKey>,
 
     unit: UnitMoney,
+    /// THE COLD COMMIT (FX-B8; the shared-cell flushes were no-ops since the switch and are
+    /// deleted): this thread's tails, committed by the money writer as journal node 1's rows.
+    cold: tokio::sync::Mutex<crate::governance::cold_commit::ColdNode>,
 }
 
 fn admit(r: &Rig) {
@@ -122,8 +125,10 @@ async fn rig(budget_cents: Option<u64>, fee: i64) -> Rig {
 }
 
 async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
+    let store = crate::real_store::core().await;
+    let cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let gov = Arc::new(
-        GovState::new_with_core(crate::real_store::core().await, None, None)
+        GovState::new_with_core(store, None, None)
             .await
             .expect("gov"),
     );
@@ -152,6 +157,7 @@ async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
         cost,
         key,
         unit,
+        cold: tokio::sync::Mutex::new(cold),
     }
 }
 
@@ -498,8 +504,9 @@ async fn the_fee_unit_is_one_per_delivered_request_that_routed_upstream() {
     }
 }
 
+/// The day's metering rows once this rig's tails are committed (the one reader).
 async fn metering_rows(r: &Rig) -> Vec<busbar_contract::records::MeteringRow> {
-    r.gov.flush_metering().await;
+    r.cold.lock().await.commit().await;
     r.gov
         .metering_for_async(crate::governance::metering_bucket(NOW))
         .await
@@ -551,7 +558,7 @@ async fn a_door_unit_arriving_at_a_bucket_boundary_is_metered_in_the_bucket_it_a
     let _ = r.money.checkpoint(&ctx(1), &reported(40));
     r.money.served(&ctx(1), "m", "acme");
     r.money.settle_end(UnitKey::new(1), 200);
-    r.gov.flush_metering().await;
+    r.cold.lock().await.commit().await;
     let rows_in = async |bucket| {
         r.gov
             .metering_for_async(bucket)
@@ -1391,7 +1398,6 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         }
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
-        gov.flush_budgets().await;
         let old_spend = if answered { 43 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
@@ -2592,7 +2598,6 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     }
     assert_eq!(total, Count::parse("1081.6").unwrap());
     let expected = tally.money().unwrap();
-    r.gov.flush_budgets().await;
     let metering = metering_rows(&r).await;
     assert_eq!(metering.len(), 1);
     let row = &metering[0];
@@ -2600,7 +2605,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     assert_eq!(metered(row, "input"), 1_081_600_000);
     assert_eq!(row.requests, 4);
     let store = r.gov.core_store_handle().unwrap();
-    let stored = store.ledger().get_usage(&r.key.id, 0).await.unwrap();
+    let stored = crate::governance::cold_commit::stored(&store, &r.key.id, 0).await;
     let lane = stored.lanes.iter().find(|held| held.lane == "m").unwrap();
     assert_eq!(lane.scale, 6);
     assert_eq!(lane.usage_units["input"], 1_081_600_000);

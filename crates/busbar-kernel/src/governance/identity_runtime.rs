@@ -443,13 +443,12 @@ impl GovState {
         // The key is gone from the cache: a live connection admitted on it is cut.
         self.denylist.cut_lapsed(id);
         // Pending money custody was settled before the confirmed tombstone.
-        // Only the local memo/cell is retired; historical ledgers stay durable. A cell a
-        // correction still owns stays until the sweep retires it.
+        // Only the local memo/cell is retired; historical ledgers stay durable.
         let mut cells = self.budget.write(id);
         if !cells.get(id).is_some_and(|cell| {
             // THE SWITCH: a cell changed after the flusher's committed watermark stays until
             // the release pass lets it go (RT F3).
-            cell.correction.is_some() || cell.dirty || !cell.live.idle()
+            cell.dirty || !cell.live.idle()
         }) {
             cells.remove(id);
         }

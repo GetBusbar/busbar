@@ -45,20 +45,14 @@ fn flushed_widgets(gov: &GovState, id: &str) -> Option<Count> {
 
 /// WAYS 5 AND 6 (boot_app.rs:794-796 `let _ = flush_budgets/flush_metering`, and any old flush left
 /// callable): after the switch the shared cells are never written. A write would sit beside the
-/// node rows every reader sums: every count twice.
+/// node rows every reader sums: every count twice. FX-B8 deleted the old flushes (the arch gate's
+/// UNW-13 and UNW-21 rows keep them gone); what is left to pin is that an accrual alone writes no
+/// shared cell and acknowledges nothing.
 #[tokio::test]
 async fn after_the_switch_the_old_budget_flush_writes_no_shared_cell() {
     let gov = gov().await;
     let _cold = seam::capture();
     accrue(&gov, "vk_widgets");
-    assert_eq!(
-        gov.flush_budgets().await,
-        0,
-        "nothing is flushed to the shared cell"
-    );
-    assert_eq!(gov.flush_budgets_final().await, 0);
-    assert_eq!(gov.flush_metering().await, 0);
-    assert_eq!(gov.flush_metering_final().await, 0);
     assert_eq!(
         flushed_widgets(&gov, "vk_widgets"),
         None,
@@ -720,14 +714,13 @@ async fn differential_the_cold_bill_equals_the_old_bill_for_every_cell_over_one_
     );
 }
 
-/// DESIGNER 1 POINT 1 (one-way): with NO flag on (no capture, no sink) the old flushes still
-/// write nothing and a dirty cell is still not unsaved spend: there is no old path left to run.
+/// DESIGNER 1 POINT 1 (one-way): with NO flag on (no capture, no sink) nothing acknowledges the
+/// count and a dirty cell is still not unsaved spend: there is no old path left to run (FX-B8
+/// deleted the old flushes).
 #[tokio::test]
 async fn one_way_with_no_flag_the_old_flushes_write_nothing_and_a_dirty_cell_is_not_unsaved() {
     let gov = gov().await;
     accrue(&gov, "vk_widgets");
-    assert_eq!(gov.flush_budgets().await, 0);
-    assert_eq!(gov.flush_metering().await, 0);
     assert_eq!(flushed_widgets(&gov, "vk_widgets"), None);
     assert!(!gov.has_unsettled_persistence());
     assert!(!gov.spend_custody().spend_unsaved());

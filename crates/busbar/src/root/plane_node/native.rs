@@ -795,8 +795,8 @@ enum Unjoined {
     Held,
 }
 
-/// A unit taken for its join, with the money owners its fee transfers resolve against.
-type JoinOwner = (Item, Arc<NativeOrdinaryTerminalSlot>, PortBilling);
+/// A unit taken for its join.
+type JoinOwner = Item;
 
 /// Where the journal marking of the chain order's front stopped.
 enum JournalFront {
@@ -883,7 +883,7 @@ fn join_owner(book: &mut super::terminal_book::TerminalBook, item: Item) -> Opti
         );
         return None;
     }
-    Some((item, native.ordinary.clone(), native.billing.clone()))
+    Some(item)
 }
 
 impl Node {
@@ -1026,10 +1026,9 @@ impl Node {
 
     /// Join the units both of whose chain joins hold (`joinable`, after the decided front of the
     /// chain order is moved there) or, on the tick (`awaiting`), the units money or their carrier
-    /// held at their join: at most the adopted 64 per lock hold. Each unit's fee transfers
-    /// resolve ONCE, outside every lock (after its journal confirmation, before its retirement),
-    /// then the join block of the sweep, unchanged; a unit a join still holds waits in
-    /// `awaiting` for the next tick.
+    /// held at their join: at most the adopted 64 per lock hold, then the join block of the
+    /// sweep; a unit a join still holds waits in `awaiting` for the next tick. No fee transfer
+    /// resolves here: a unit's fee rides its money tail (THE SWITCH, C2).
     async fn retire_joined(&self, awaiting: bool) -> usize {
         let mut retired = 0;
         // The tick re-examines each unit held when it began once: a unit held again goes back.
@@ -1071,16 +1070,10 @@ impl Node {
                     return retired;
                 }
             }
-            for (_, ordinary, billing) in owners.iter().flatten() {
-                #[cfg(test)]
-                self.retire_awaits
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                billing.resolve_fee_transfers(ordinary).await;
-            }
             let mut released = Vec::new();
             {
                 let mut guard = self.retire_lock();
-                for (item, ..) in owners.into_iter().flatten() {
+                for item in owners.into_iter().flatten() {
                     match self.join_native(&mut guard, item.class, item.key, item.call) {
                         Ok(unit) => {
                             retired += 1;
@@ -1429,7 +1422,7 @@ impl Node {
             native.journal_confirmed = true;
         }
         // Whether a receipt can still arrive: a stopped, exited or invalidated notary delivers none
-        // (the shutdown drain's case), and then fees resolve as before, receipt or not.
+        // (the shutdown drain's case), and then the entry is joined receipt or not.
         let receipts_live = self.book.get().is_some_and(|book| {
             book.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1437,17 +1430,15 @@ impl Node {
                 .original_ready()
                 .is_some()
         });
-        // Transferred fee obligations resolve against their exact pinned owners, outside locks.
-        let money_owner = {
+        // Every original join, then the single retirement of this exact entry.
+        let removed = {
             let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
             // PERF-1b: the notary's original receipt is a join this entry cannot retire without,
             // and nothing this sweep does produces it. Until it arrives the entry is left exactly
-            // as it is, before any awaited money work: a sweep then costs a lock per waiting entry,
-            // not a fee resolution per held entry. Its fee transfers resolve on the first sweep
-            // after the receipt, still after its journal confirmation and before its retirement.
+            // as it is: a sweep then costs a lock per waiting entry.
             let receipted = native
                 .staged
                 .as_ref()
@@ -1456,20 +1447,6 @@ impl Node {
             if receipts_live && !receipted {
                 return false;
             }
-            #[cfg(test)]
-            if native.original_receipt.is_none() {
-                self.fees_resolved_unreceipted
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            (native.ordinary.clone(), native.billing.clone())
-        };
-        #[cfg(test)]
-        self.retire_awaits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        money_owner.1.resolve_fee_transfers(&money_owner.0).await;
-        // Every original join, then the single retirement of this exact entry.
-        let removed = {
-            let mut guard = self.retire_lock();
             match self.join_native(&mut guard, class, key, call) {
                 Ok(removed) => removed,
                 Err(Unjoined::Gone | Unjoined::Held) => return false,

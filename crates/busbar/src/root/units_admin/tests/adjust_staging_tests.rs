@@ -165,7 +165,6 @@ impl Fixture {
             now,
             RawRateEra::legacy(era),
         );
-        gov.flush_budgets().await;
         store
             .ledger()
             .add_metering(&MeteringDelta {
@@ -285,7 +284,7 @@ impl Fixture {
                 .unwrap(),
         );
         restarted
-            .hydrate_budgets_async(&self.cost, self.now)
+            .hydrate_node_budgets(&self.cost, 9_001, self.now)
             .await
             .unwrap();
         *self.active.write().unwrap() = restarted;
