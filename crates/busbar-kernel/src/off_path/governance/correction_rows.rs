@@ -530,3 +530,7 @@ pub(crate) async fn repair_below_zero(
     }
     Err(changing())
 }
+
+#[cfg(test)]
+#[path = "tests/correction_rows_chunk_tests.rs"]
+mod chunk_tests;
