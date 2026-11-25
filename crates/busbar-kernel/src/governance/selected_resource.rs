@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLockWriteGuard};
 
 use busbar_contract::Count;
-use busbar_plugin_abi::fallback_usage::class_text;
+use busbar_ports::codec::fallback_wire::class_text;
 use foldhash::HashMap;
 
 use super::selected_policy::ResolvedSelectedRules;

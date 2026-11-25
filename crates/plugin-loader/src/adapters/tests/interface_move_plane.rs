@@ -7,10 +7,12 @@
 //! meant; a new record decodes exactly once per answer, with its stated bounds.
 
 use crate::adapters::plane::{
-    decode_answer, decode_describe, Call, DescribeInvalid, PlaneDescribe,
+    decode_answer, decode_describe, retired_word, Call, DescribeInvalid, PlaneDescribe,
+    RetiredRefusals, RetiredWord,
 };
+use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
 
 // Row 8: the SIGN intent (SignRec { check, flags } + payload), retired by the move.
@@ -28,6 +30,14 @@ const WK_LIFETIME: u16 = 0x0204;
 const ESTIMATED: u32 = 2;
 const FLOOR: u32 = 3;
 const THIRTY_DAYS_S: u32 = 2_592_000;
+// Row 1-I: the selected-session words, by number: SELECTED_RESOURCE, PREPARED_ESTIMATES, PREPARED_ESTIMATE,
+// ATTEMPT_USAGE, ATTEMPT_USAGE_END (answer records) and D_ATTEMPT_CLASS (describe); and the two fact bits.
+const SELECTED_SESSION_RECORDS: [u16; 5] = [0x0160, 0x0161, 0x0162, 0x0163, 0x0164];
+const D_ATTEMPT_CLASS: u16 = 0x0198;
+const FB_ATTEMPT_USAGE: u32 = 1 << 1;
+const FB_PREPARED_ESTIMATES: u32 = 1 << 2;
+/// The fault of a record the plane decoders refuse by its shape or bounds: FAULT BadRecords(Size).
+const SIZE: FaultReason = FaultReason::BadRecords(RecErr::Size);
 
 /// The number of items `r` decodes to as an answer of `call`, or the fault.
 fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_abi::fail::FaultReason> {
@@ -66,8 +76,9 @@ fn a_sign_intent_is_refused_as_retired() {
     body.extend_from_slice(&1u32.to_le_bytes());
     body.extend_from_slice(b"payload");
     r.put(SIGN, &body).unwrap();
-    assert!(
-        decoded(Call::Request, &r).is_err(),
+    assert_eq!(
+        decoded(Call::Request, &r),
+        Err(FaultReason::UnknownTag(SIGN)),
         "SIGN left the plane interface: a plane stating it is refused, never signed for"
     );
 }
@@ -77,8 +88,9 @@ fn usage_stating_a_retired_source_is_refused() {
     for source in [ESTIMATED, FLOOR] {
         let mut r = Reply::new();
         usage(&mut r, t::USAGE, source);
-        assert!(
-            decoded(Call::End, &r).is_err(),
+        assert_eq!(
+            decoded(Call::End, &r),
+            Err(SIZE),
             "source {source} is retired: usage is reported or it is marked unread"
         );
     }
@@ -97,7 +109,7 @@ fn an_expectation_states_source_zero_and_nothing_else() {
     };
     assert_eq!(expect(0), Ok(2), "EXPECT's source is reserved: 0");
     for source in [p::SRC_REPORTED, ESTIMATED, FLOOR] {
-        assert!(expect(source).is_err(), "EXPECT source {source}");
+        assert_eq!(expect(source), Err(SIZE), "EXPECT source {source}");
     }
 }
 
@@ -115,13 +127,17 @@ fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
     assert_eq!(unread(&[&[1]]), Ok(1), "unreadable");
     assert_eq!(unread(&[&[2]]), Ok(1), "truncated");
     for reason in [3u8, 4, 5] {
-        assert!(unread(&[&[reason]]).is_err(), "no wire reason {reason}");
+        assert_eq!(unread(&[&[reason]]), Err(SIZE), "no wire reason {reason}");
     }
-    assert!(unread(&[&[1], &[1]]).is_err(), "twice in one answer");
-    assert!(unread(&[&[0]]).is_err(), "no reason");
-    assert!(unread(&[&[6]]).is_err(), "a closed set");
-    assert!(unread(&[&[1, 0]]).is_err(), "one byte exactly");
-    assert!(unread(&[&[]]).is_err(), "one byte exactly");
+    assert_eq!(
+        unread(&[&[1], &[1]]),
+        Err(FaultReason::BadRecords(RecErr::Unknown(USAGE_UNREAD))),
+        "twice in one answer"
+    );
+    assert_eq!(unread(&[&[0]]), Err(SIZE), "no reason");
+    assert_eq!(unread(&[&[6]]), Err(SIZE), "a closed set");
+    assert_eq!(unread(&[&[1, 0]]), Err(SIZE), "one byte exactly");
+    assert_eq!(unread(&[&[]]), Err(SIZE), "one byte exactly");
 }
 
 fn run_usage(r: &mut Reply, run: &str, evidence: &[u8]) {
@@ -141,8 +157,9 @@ fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     let mut twice = Reply::new();
     run_usage(&mut twice, "run-1", &[7u8; 32]);
     run_usage(&mut twice, "run-2", &[7u8; 32]);
-    assert!(
-        decoded(Call::Piece(p::FROM_UPSTREAM), &twice).is_err(),
+    assert_eq!(
+        decoded(Call::Piece(p::FROM_UPSTREAM), &twice),
+        Err(FaultReason::BadRecords(RecErr::Unknown(RUN_USAGE))),
         "at most one per answer"
     );
     for (run, evidence) in [
@@ -152,15 +169,20 @@ fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     ] {
         let mut bad = Reply::new();
         run_usage(&mut bad, run, evidence);
-        assert!(
-            decoded(Call::Piece(p::FROM_UPSTREAM), &bad).is_err(),
+        assert_eq!(
+            decoded(Call::Piece(p::FROM_UPSTREAM), &bad),
+            Err(SIZE),
             "run {run:?}, evidence {} bytes",
             evidence.len()
         );
     }
     let mut long = Reply::new();
     run_usage(&mut long, &"r".repeat(129), &[7u8; 32]);
-    assert!(decoded(Call::Piece(p::FROM_UPSTREAM), &long).is_err());
+    assert_eq!(
+        decoded(Call::Piece(p::FROM_UPSTREAM), &long),
+        Err(SIZE),
+        "a run id is at most 128 bytes"
+    );
 }
 
 #[test]
@@ -170,7 +192,10 @@ fn an_observation_scope_is_refused_as_retired() {
     body.extend_from_slice(&1u32.to_le_bytes());
     body.extend_from_slice(&1u32.to_le_bytes());
     r.put(OBS_SCOPE, &body).unwrap();
-    assert!(decoded(Call::Request, &r).is_err());
+    assert_eq!(
+        decoded(Call::Request, &r),
+        Err(FaultReason::UnknownTag(OBS_SCOPE))
+    );
 }
 
 #[test]
@@ -198,16 +223,22 @@ fn a_work_open_states_its_run_lifetime_within_thirty_days() {
     };
     assert_eq!(open(Some(3_600)), Ok(1));
     assert_eq!(open(Some(THIRTY_DAYS_S)), Ok(1));
-    assert!(open(None).is_err(), "every run states its lifetime");
-    assert!(open(Some(0)).is_err(), "0 is no lifetime");
-    assert!(
-        open(Some(THIRTY_DAYS_S + 1)).is_err(),
+    assert_eq!(open(None), Err(SIZE), "every run states its lifetime");
+    assert_eq!(open(Some(0)), Err(SIZE), "0 is no lifetime");
+    assert_eq!(
+        open(Some(THIRTY_DAYS_S + 1)),
+        Err(SIZE),
         "past core's 30 days"
     );
 }
 
 /// A describe of one admitted route and one usage class whose reserved word is `word`.
 fn usage_class(word: u32) -> Result<PlaneDescribe, DescribeInvalid> {
+    decode_describe(Records::new(class_describe(word).as_bytes()), p::ALL, 0)
+}
+
+/// The items of [`usage_class`]'s describe.
+fn class_describe(word: u32) -> Reply {
     let mut r = Reply::new();
     r.put_pod(
         t::D_ROUTE_CALLER,
@@ -237,7 +268,7 @@ fn usage_class(word: u32) -> Result<PlaneDescribe, DescribeInvalid> {
     body.extend_from_slice(&f64::NAN.to_le_bytes());
     body.extend_from_slice(b"tokens.in");
     r.put(t::D_USAGE_CLASS, &body).unwrap();
-    decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
+    r
 }
 
 #[test]
@@ -251,4 +282,89 @@ fn a_usage_class_states_whether_its_price_is_optional() {
         DescribeInvalid("describe.usage_class"),
         "no other flag"
     );
+}
+
+/// Row 1-I: the selected-session words leave the plane interface. Their numbers are on the plane's retired lists
+/// (never reused), an answer stating one is refused as the plane fault it already is, and the refusal is coded as
+/// a retired word (BUSBAR-7115), never read as what it once meant.
+#[test]
+fn the_selected_session_words_are_retired_and_refused_as_retired() {
+    for tag in SELECTED_SESSION_RECORDS
+        .into_iter()
+        .chain([D_ATTEMPT_CLASS])
+    {
+        assert!(
+            p::RETIRED_TAGS.contains(&tag),
+            "{tag:#06x} is on the plane retired list"
+        );
+    }
+    assert!(p::RETIRED_VALUES.contains(&("FB_ATTEMPT_USAGE", FB_ATTEMPT_USAGE)));
+    assert!(p::RETIRED_VALUES.contains(&("FB_PREPARED_ESTIMATES", FB_PREPARED_ESTIMATES)));
+    for tag in SELECTED_SESSION_RECORDS {
+        let mut r = Reply::new();
+        r.put(tag, &[0u8; 24]).unwrap();
+        assert_eq!(
+            retired_word(Records::new(r.as_bytes())),
+            Some(RetiredWord::Tag(tag)),
+            "{tag:#06x} is coded as a retired word"
+        );
+    }
+    for tag in [0x0160u16, 0x0161, 0x0163, 0x0164] {
+        let mut r = Reply::new();
+        r.put(tag, &[0u8; 24]).unwrap();
+        assert_eq!(
+            decoded(Call::Piece(p::FROM_UPSTREAM), &r),
+            Err(FaultReason::BadRecords(RecErr::Unknown(tag))),
+            "{tag:#06x} is a plane fault"
+        );
+    }
+}
+
+/// Row 1-I: a describe stating D_ATTEMPT_CLASS is refused as a retired item, whatever else it states.
+#[test]
+fn a_describe_stating_an_attempt_class_is_refused_as_retired() {
+    let mut r = class_describe(0);
+    r.put(D_ATTEMPT_CLASS, b"tokens.in").unwrap();
+    assert_eq!(
+        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).err(),
+        Some(DescribeInvalid("describe.retired"))
+    );
+}
+
+/// J3: each plane instance counts its own coded refusals (BUSBAR-7115 / 7116), so one noisy plane hides no other
+/// instance's first refusal: an instance's first refusal is always logged, then each power of two of its count.
+#[test]
+fn each_instance_counts_its_own_coded_refusals_and_logs_its_first() {
+    let (noisy, quiet) = (RetiredRefusals::new(), RetiredRefusals::new());
+    let logged: Vec<bool> = (0..5).map(|_| noisy.count()).collect();
+    assert_eq!(
+        logged,
+        [true, true, false, true, false],
+        "the 1st, 2nd and 4th refusal of an instance are logged"
+    );
+    assert!(
+        quiet.count(),
+        "another instance's first refusal is always logged"
+    );
+    assert_eq!((noisy.total(), quiet.total()), (5, 1));
+}
+
+/// J3: a retired describe item or a retired fact bit is the retired-word refusal the registry codes at admission
+/// (BUSBAR-7115); any other describe refusal is not.
+#[test]
+fn a_retired_describe_word_is_coded_as_a_retired_word() {
+    let mut r = class_describe(0);
+    r.put(D_ATTEMPT_CLASS, b"tokens.in").unwrap();
+    let refused = decode_describe(Records::new(r.as_bytes()), p::ALL, 0).unwrap_err();
+    assert!(crate::adapters::plane::retired_describe(refused));
+    let fact = decode_describe(
+        Records::new(class_describe(0).as_bytes()),
+        p::ALL,
+        u64::from(FB_ATTEMPT_USAGE),
+    )
+    .unwrap_err();
+    assert!(crate::adapters::plane::retired_describe(fact));
+    assert!(!crate::adapters::plane::retired_describe(
+        usage_class(2).unwrap_err()
+    ));
 }

@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-7116
 
 ## What it means
 
-A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of 30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, because the run's billing ceiling follows it; core never borrows a number of its own. The answer is refused as a plane fault and nothing in it takes effect: no work is opened and nothing is dispatched. busbar logs this code with the instance name on the first refusal and on each power of two after it, with the running count.
+A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of 30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, because the run's billing ceiling follows it; core never borrows a number of its own. The answer is refused as a plane fault and nothing in it takes effect: no work is opened and nothing is dispatched. busbar logs this code with the instance name on each instance's first coded refusal and on each power of two of that instance's count after it, with the count; `busbar_plane_retired_word_refusals_total` counts the refused answer.
 
 ## How to fix it
 

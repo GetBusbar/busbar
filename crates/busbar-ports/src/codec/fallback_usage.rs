@@ -3,8 +3,9 @@
 
 //! Validation against one frozen plane declaration. No routing, mutable accounting or settlement.
 
-use busbar_plugin_abi::fallback_usage::{self as wire, MAX_CLASSES};
-pub use busbar_plugin_abi::fallback_usage::{
+use super::fallback_wire::words::{tag as retired, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES};
+use super::fallback_wire::{self as wire, MAX_CLASSES};
+pub use super::fallback_wire::{
     AttemptEnd, AttemptUsage, Completeness, Estimate, EstimateValue, PreparedEstimates,
     SelectedResource, UsageSource,
 };
@@ -68,9 +69,9 @@ impl<'a> Declaration<'a> {
         classes: &'a [UsageClass],
         attempt_classes: &'a [Box<str>],
     ) -> Result<Self, RecErr> {
-        let usage = facts & p::FB_ATTEMPT_USAGE != 0;
+        let usage = facts & FB_ATTEMPT_USAGE != 0;
         check(usage != attempt_classes.is_empty())?;
-        if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0 {
+        if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 {
             check(classes.len() <= MAX_CLASSES)?;
             for (index, class) in classes.iter().enumerate() {
                 wire::class_text(class.class.as_bytes())?;
@@ -193,19 +194,19 @@ impl<'a> Declaration<'a> {
         expected: Option<SelectedResource<'_>>,
         records: Records<'r>,
     ) -> Result<Option<PreparedEstimates<'r>>, RecErr> {
-        let enabled = self.facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0;
+        let enabled = self.facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0;
         let mut selected = None;
         let mut prepared = None;
         let mut declined = false;
         for record in records {
             let record = record?;
             match record.tag {
-                tag::SELECTED_RESOURCE => {
+                retired::SELECTED_RESOURCE => {
                     check(enabled && selected.is_none())?;
                     selected = Some(wire::decode_selected(record)?);
                 }
-                tag::PREPARED_ESTIMATES => {
-                    check(self.facts & p::FB_PREPARED_ESTIMATES != 0 && prepared.is_none())?;
+                retired::PREPARED_ESTIMATES => {
+                    check(self.facts & FB_PREPARED_ESTIMATES != 0 && prepared.is_none())?;
                     prepared = Some(wire::decode_prepared(record)?);
                 }
                 tag::ATTEMPT => {
@@ -222,7 +223,7 @@ impl<'a> Declaration<'a> {
         let expected = expected.ok_or(RecErr::Size)?;
         expected.validate()?;
         check(selected == Some(expected))?;
-        if self.facts & p::FB_PREPARED_ESTIMATES == 0 {
+        if self.facts & FB_PREPARED_ESTIMATES == 0 {
             return Ok(None);
         }
         let prepared = prepared.ok_or(RecErr::Size)?;
@@ -250,7 +251,7 @@ impl<'a> Declaration<'a> {
 
     fn validate_current(self, state: AttemptState, attempt: u32) -> Result<(), RecErr> {
         check(
-            self.facts & p::FB_ATTEMPT_USAGE != 0
+            self.facts & FB_ATTEMPT_USAGE != 0
                 && !state.sealed
                 && state.exchange == 0
                 && attempt == state.attempt,
