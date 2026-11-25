@@ -1,0 +1,11 @@
+# The Valkey store plugin installed, declaring `/url` its one `fetch` endpoint position (BND-OPERATOR-HOSTS (b)).
+operator_modules: [admin-tokens]
+env:
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+fetch_paths:
+  - words: [valkey]
+    pointers: [/url]
+# The shipped binary does not link the Valkey store plugin: its preflight refuses the module until it
+# is installed.
+real_binary_refuses: [BUSBAR-6009]

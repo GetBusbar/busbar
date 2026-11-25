@@ -99,6 +99,10 @@ pub struct Moves {
     /// `None` when no installed plane declares them (no grant is written, no 1.5.5 entry is routed).
     /// Apart from [`Moves::legacy`]: it moves nothing, it only names.
     pub reach: Option<LegacyReach>,
+    /// The `fetch` endpoint positions each installed module declares (`D_ENDPOINT_PATH`), under every
+    /// word it answers to: where the upgrade writes a portless non-web URL's port
+    /// ([`crate::FetchPaths`], BND-OPERATOR-HOSTS (b)). Empty: no position is read. It moves nothing.
+    pub fetch_paths: Vec<crate::FetchPaths>,
 }
 
 /// The 1.5.5 grant and routed entries of the plane that declares the 1.5.5 names (`D_LEGACY_CLASS`),
