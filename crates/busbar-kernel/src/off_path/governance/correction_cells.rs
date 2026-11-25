@@ -835,9 +835,13 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
             Some(candidate) => Self::leans_on_memory(candidate)?,
             None => self.held.load(Ordering::Acquire),
         };
-        // With no tail built (the kernel's own tests outside a capture: THE SWITCH is one-way,
-        // every other build builds), nothing will ever commit what memory holds: no wait.
-        if !leans || !crate::governance::batch::seam::building() {
+        if !leans {
+            return Ok(false);
+        }
+        // The kernel's own tests run no money writer outside a capture: nothing will ever commit
+        // what memory holds there, so such a test does not wait (test-only; every build waits).
+        #[cfg(test)]
+        if !crate::governance::batch::seam::capturing() {
             return Ok(false);
         }
         // A debit the committed rows alone cannot hold would take a stored total below zero until

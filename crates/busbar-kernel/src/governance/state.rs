@@ -2242,12 +2242,8 @@ impl GovState {
                     continue;
                 }
             }
-            // M10 dark seam: the refund as applied (a clamp adds nothing; off until SW).
-            let before = if super::batch::seam::building() {
-                Some(super::batch::build::FeeLeg::of(cell, lane, charge.era))
-            } else {
-                None
-            };
+            // M10 seam: the refund as applied (a clamp adds nothing).
+            let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     refund_in_place(cell, lane, charge.era);
@@ -2260,21 +2256,17 @@ impl GovState {
                     cell.mark_dirty();
                 }
             });
-            if let Some(before) = before {
-                let after = super::batch::build::FeeLeg::of(cell, lane, charge.era);
-                let (bucket, window, start) = (bucket_id.as_str(), *window, cell.window_start);
-                super::batch::seam::add(|tail| {
-                    if start == window {
-                        super::batch::build::refunded(
-                            tail, bucket, window, lane, charge.era, before, after,
-                        )
-                    } else if start > window {
-                        super::batch::build::refund_parked(tail, bucket, window, lane, charge.era)
-                    } else {
-                        Ok(())
-                    }
-                });
-            }
+            let after = super::batch::build::FeeLeg::of(cell, lane, charge.era);
+            let (bucket, at, start) = (bucket_id.as_str(), *window, cell.window_start);
+            super::batch::seam::add(|tail| {
+                if start == at {
+                    super::batch::build::refunded(tail, bucket, at, lane, charge.era, before, after)
+                } else if start > at {
+                    super::batch::build::refund_parked(tail, bucket, at, lane, charge.era)
+                } else {
+                    Ok(())
+                }
+            });
             Self::fee_refund_marker(observer, bucket_id, *window, cell);
         }
     }
@@ -2297,12 +2289,8 @@ impl GovState {
                 release_without_cell(bucket_id);
                 continue; // swept: nothing in memory holds the count any more
             };
-            // M10 dark seam: the release as applied (a zero count adds nothing; off until SW).
-            let before = if super::batch::seam::building() {
-                Some(super::batch::build::FeeLeg::of(cell, None, charge.era))
-            } else {
-                None
-            };
+            // M10 seam: the release as applied (a zero count adds nothing).
+            let before = super::batch::build::FeeLeg::of(cell, None, charge.era);
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     cell.requests = cell.requests.saturating_sub(1);
@@ -2319,21 +2307,12 @@ impl GovState {
                     cell.mark_dirty();
                 }
             });
-            if let Some(before) = before {
-                let after = super::batch::build::FeeLeg::of(cell, None, charge.era);
-                let (bucket, window, start) = (bucket_id.as_str(), *window, cell.window_start);
-                if start >= window {
-                    super::batch::seam::add(|tail| {
-                        super::batch::build::released(
-                            tail,
-                            bucket,
-                            window,
-                            before,
-                            after,
-                            start > window,
-                        )
-                    });
-                }
+            let after = super::batch::build::FeeLeg::of(cell, None, charge.era);
+            let (bucket, at, start) = (bucket_id.as_str(), *window, cell.window_start);
+            if start >= at {
+                super::batch::seam::add(|tail| {
+                    super::batch::build::released(tail, bucket, at, before, after, start > at)
+                });
             }
             Self::fee_refund_marker(observer, bucket_id, *window, cell);
         }

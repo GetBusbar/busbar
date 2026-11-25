@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE DARK SEAM (M10 B2): where a finished unit's [`MoneyTail`] is built, by value, from exactly
+//! THE SEAM (M10 B2): where a finished unit's [`MoneyTail`] is built, by value, from exactly
 //! what today's in-memory appliers apply.
 //!
 //! Every applier that moves a budget cell or a pending metering row (admission, settlement, a fee
@@ -10,10 +10,10 @@
 //! ([`unit_end`]: the plane driver's settle paths), which rides beside that unit's audit line; with
 //! no unit end open it is a tail of its own ([`TailEvent::Alone`]), a TAIL-ONLY outbox item.
 //!
-//! DARK: [`building`] is false in every build but the kernel's own tests until the switch (SW), so
-//! today the appliers report nothing, build nothing and touch no thread state: the pipeline is
-//! unchanged. A kernel test turns building on for its own thread (`capture`) and reads the tails
-//! the seam built; the switch replaces the capture with the core's outbox.
+//! THE SWITCH IS ONE-WAY: every applier reports and every finished tail goes to the node's sink
+//! ([`install_sink`], installed at boot before any admission); there is no old path to fall back
+//! to. A tail finished with no sink installed is refused, coded and counted ([`finish`]), never
+//! silently dropped. A kernel test reads the tails built on its own thread through a `capture`.
 
 use std::cell::RefCell;
 
@@ -46,25 +46,8 @@ struct Open {
 thread_local! {
     /// The unit ends open on this thread, innermost last.
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
-    /// The tails built on this thread while building is on; `None`: off.
+    /// The tails a kernel test's capture keeps on this thread; `None`: no capture.
     static BUILT: RefCell<Option<Vec<Built>>> = const { RefCell::new(None) };
-}
-
-/// Whether this thread builds tails. THE SWITCH IS ONE-WAY: outside the kernel's own tests every
-/// applier reports and every finished tail goes to the node's sink ([`install_sink`], installed at
-/// boot before any admission); there is no old path to fall back to. A tail finished with no sink
-/// installed is refused, coded and counted ([`finish`]), never silently dropped. In the kernel's
-/// tests a thread builds while it holds a capture.
-#[inline]
-pub fn building() -> bool {
-    #[cfg(not(test))]
-    {
-        true
-    }
-    #[cfg(test)]
-    {
-        BUILT.with(|built| built.borrow().is_some())
-    }
 }
 
 /// Where a finished tail goes: the node's tail book (root `durability::money_tails::TailBook::hand`),
@@ -141,11 +124,8 @@ fn finish(built: Built) {
 
 /// AN APPLIER'S REPORT: `apply` adds what was applied to the tail of the unit end open on this
 /// thread, or to a tail of its own. A refused add marks that tail refused (its unit's money can
-/// then not ride the cold path; the switch decides what that refuses). Nothing when not building.
+/// then not ride the cold path).
 pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
-    if !building() {
-        return;
-    }
     let alone = OPEN.with(|open| {
         let mut open = open.borrow_mut();
         match open.last_mut() {
@@ -176,29 +156,21 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
 /// A unit end open on this thread: what the appliers report until it is dropped is that unit's
 /// tail. Dropping it closes the tail.
 #[must_use = "the unit's tail closes when this is dropped"]
-pub struct UnitEnd {
-    open: bool,
-}
+pub struct UnitEnd(());
 
-/// Open unit `unit`'s end on this thread (a no-op when not building).
+/// Open unit `unit`'s end on this thread.
 pub fn unit_end(unit: u64) -> UnitEnd {
-    let open = building();
-    if open {
-        OPEN.with(|held| {
-            held.borrow_mut().push(Open {
-                event: TailEvent::UnitEnd { unit },
-                tail: Ok(MoneyTail::new()),
-            });
+    OPEN.with(|held| {
+        held.borrow_mut().push(Open {
+            event: TailEvent::UnitEnd { unit },
+            tail: Ok(MoneyTail::new()),
         });
-    }
-    UnitEnd { open }
+    });
+    UnitEnd(())
 }
 
 impl Drop for UnitEnd {
     fn drop(&mut self) {
-        if !self.open {
-            return;
-        }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
             finish(Built {
@@ -209,11 +181,19 @@ impl Drop for UnitEnd {
     }
 }
 
-/// A KERNEL TEST'S CAPTURE: building is on for this thread while it lives.
+/// A KERNEL TEST'S CAPTURE: the tails finished on this thread while it lives are kept for the test
+/// to take (a kernel test boots no node, so no sink is installed).
 #[cfg(test)]
 pub(crate) struct Capture(());
 
-/// Turn building on for this thread (kernel tests only).
+/// Whether this thread holds a capture (kernel tests only): a kernel test without one runs no
+/// money writer, so nothing will ever commit what memory holds.
+#[cfg(test)]
+pub(crate) fn capturing() -> bool {
+    BUILT.with(|built| built.borrow().is_some())
+}
+
+/// Start keeping this thread's finished tails (kernel tests only).
 #[cfg(test)]
 pub(crate) fn capture() -> Capture {
     BUILT.with(|built| *built.borrow_mut() = Some(Vec::new()));
