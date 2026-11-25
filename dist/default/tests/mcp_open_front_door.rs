@@ -56,16 +56,22 @@ fn write_config_with(
     with_plane: bool,
 ) -> PathBuf {
     std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
-    let catalog = if cfg!(linked_section_pools) {
-        "providers: {}\nmodels: {}\n"
-    } else {
-        ""
+    // An `auth:` block with no `chain:` is refused only in a 1.6 document: in a 1.5.5 (unstamped)
+    // one the upgrade opens the 1.5.5 empty chain as 1.5.5 ran it (designer 2A, YAML-3.0-MOVE r3:
+    // MATCH), and the tools section is 1.6's alone. So that document is stamped, and writes no root
+    // `models:` (1.5.5's place for them; 1.6 holds them in the llm plane's `pools:` block).
+    let stamped = auth_block == AUTH_OPEN;
+    let catalog = match (cfg!(linked_section_pools), stamped) {
+        (false, _) => "",
+        (true, false) => "providers: {}\nmodels: {}\n",
+        (true, true) => "providers: {}\n",
     };
+    let stamp = if stamped { "config_version: 1\n" } else { "" };
     let path = dir.join("config.yaml");
     std::fs::write(
         &path,
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"{stamp}listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 {catalog}pools: {{}}

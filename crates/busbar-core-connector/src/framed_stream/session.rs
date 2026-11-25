@@ -2452,13 +2452,20 @@ fn finished<S>(flow: Flow, mut conn: TransportConn, mut io: DeliveryIo<S>) -> Ou
 /// connection let go), and what core feeds the session is let go before the lane is waited on: nothing
 /// can be written now, so no answer core is producing waits on this session while core reads the lane.
 /// A stream the closing answer itself opened is not served: its head and items stay unread. A core
-/// that let the lane go takes nothing more.
+/// that let the lane go takes nothing more. The hand-up ends at the first of: every item taken, the
+/// lane let go, core's close, and the drain grace (one timer for the whole hand-up): core may never
+/// read the lane again (it stops at a revocation, a deadline, a drain or the session ceiling), and the
+/// connection task must not wait on it for ever. What is left then is dropped. A framer that aborts
+/// (`Flow::Aborted`, a bad frame) hands up the same way: the items before the bad frame were read
+/// validly.
 async fn finished_handing_up<S>(
     flow: Flow,
     conn: TransportConn,
     io: DeliveryIo<S>,
     task: &mut Task,
     lanes: &mut SessionLanes,
+    close: &mut oneshot::Receiver<u32>,
+    drain_grace: Duration,
 ) -> Outcome<S> {
     let closed = matches!(flow, Flow::Closed | Flow::Aborted);
     let outcome = finished(flow, conn, io);
@@ -2475,6 +2482,7 @@ async fn finished_handing_up<S>(
     ends.registrations.close();
     while ends.registrations.try_recv().is_ok() {}
     let mut opened: smallvec::SmallVec<[u64; 2]> = smallvec::SmallVec::new();
+    let mut grace = std::pin::pin!(tokio::time::sleep(drain_grace));
     while let Some(item) = task.pending.pop_front() {
         let stream = match &item {
             Inbound::Head { stream, .. } => {
@@ -2489,7 +2497,13 @@ async fn finished_handing_up<S>(
         if opened.contains(&stream) {
             continue;
         }
-        match ends.inbound.reserve().await {
+        let permit = tokio::select! {
+            biased;
+            _ = &mut *close => break,
+            () = &mut grace => break,
+            permit = ends.inbound.reserve() => permit,
+        };
+        match permit {
             Ok(permit) => permit.send(item),
             Err(_) => break,
         }
@@ -2676,7 +2690,16 @@ where
         match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
             Flow::Go => {}
             flow => {
-                return Box::pin(finished_handing_up(flow, conn, io, &mut task, &mut lanes)).await
+                return Box::pin(finished_handing_up(
+                    flow,
+                    conn,
+                    io,
+                    &mut task,
+                    &mut lanes,
+                    &mut close,
+                    drain_grace,
+                ))
+                .await
             }
         }
 
@@ -2968,7 +2991,13 @@ where
                             Flow::Go => continue,
                             flow => {
                                 return Box::pin(finished_handing_up(
-                                    flow, conn, io, &mut task, &mut lanes,
+                                    flow,
+                                    conn,
+                                    io,
+                                    &mut task,
+                                    &mut lanes,
+                                    &mut close,
+                                    drain_grace,
                                 ))
                                 .await
                             }
@@ -3018,8 +3047,16 @@ where
             match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
                 Flow::Go => {}
                 flow => {
-                    return Box::pin(finished_handing_up(flow, conn, io, &mut task, &mut lanes))
-                        .await
+                    return Box::pin(finished_handing_up(
+                        flow,
+                        conn,
+                        io,
+                        &mut task,
+                        &mut lanes,
+                        &mut close,
+                        drain_grace,
+                    ))
+                    .await
                 }
             }
         }

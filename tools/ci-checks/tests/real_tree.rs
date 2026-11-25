@@ -134,3 +134,178 @@ fn plugins_yaml_declares_names_no_retired_file() {
         found.join("\n")
     );
 }
+
+/// CS-C3: the OpenAPI generator is a build-time tool (`tools/openapi-gen`), not product source. The
+/// served document is the committed `dist/default/openapi.json`; the product crates carry no module
+/// that generates it (only the `openapi-schema` derive hooks on their own types), and the drift test
+/// that fails a stale served document runs against the tool crate's generator.
+#[test]
+fn product_crates_carry_no_openapi_generator_and_the_tool_crate_owns_the_drift_test() {
+    let root = engine_root();
+    let admin_src = root.join("crates/busbar-core-admin/src");
+    let mut found: Vec<String> = Vec::new();
+    for gone in [
+        "v1/schema.rs",
+        "v1/json/kernel_verbs.rs",
+        "v1/json/config_forms",
+        "v1/json/contract_metadata.rs",
+        "v1/json/evolution.rs",
+        "v1/json/replay_metadata.rs",
+    ] {
+        if admin_src.join(gone).exists() {
+            found.push(format!("crates/busbar-core-admin/src/{gone} still exists"));
+        }
+    }
+    let handlers = std::fs::read_to_string(admin_src.join("v1/json/handlers.rs"))
+        .expect("read core-admin handlers.rs");
+    for word in ["fn openapi_doc", "V1_GET_PATHS", "fn reasons_component"] {
+        if handlers.contains(word) {
+            found.push(format!("core-admin handlers.rs still defines `{word}`"));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the product crates still carry the OpenAPI generator:\n{}",
+        found.join("\n")
+    );
+
+    let tool = root.join("tools/openapi-gen");
+    let manifest =
+        std::fs::read_to_string(tool.join("Cargo.toml")).expect("tools/openapi-gen/Cargo.toml");
+    assert!(
+        manifest.contains("name = \"busbar-openapi-gen\""),
+        "{manifest}"
+    );
+    let lib =
+        std::fs::read_to_string(tool.join("src/lib.rs")).expect("tools/openapi-gen/src/lib.rs");
+    assert!(
+        lib.contains("pub fn openapi_doc"),
+        "the tool crate exports the generator"
+    );
+
+    // The drift test needs the planes the distribution links seated, so it lives in dist/default and
+    // calls the tool crate's generator; the tool crate's own `emit_openapi_artifact` regenerates the file.
+    let drift =
+        std::fs::read_to_string(root.join("dist/default/tests/product/admin_openapi_document.rs"))
+            .expect("read dist/default admin_openapi_document.rs");
+    assert!(
+        drift.contains("fn served_openapi_equals_committed_file")
+            && drift.contains("busbar_openapi_gen::openapi_doc"),
+        "the drift test must compare the committed file with busbar_openapi_gen::openapi_doc"
+    );
+
+    // schemars stays out of the product graph: optional in both product crates, off by default.
+    for krate in ["busbar-core-admin", "busbar-kernel"] {
+        let toml = std::fs::read_to_string(root.join(format!("crates/{krate}/Cargo.toml")))
+            .expect("read product Cargo.toml");
+        assert!(
+            toml.lines()
+                .any(|l| l.starts_with("schemars") && l.contains("optional = true")),
+            "{krate}: schemars must be an optional dependency"
+        );
+        assert!(
+            !toml
+                .lines()
+                .any(|l| l.starts_with("default") && l.contains("openapi-schema")),
+            "{krate}: openapi-schema must not be a default feature"
+        );
+    }
+}
+
+/// CS-C1/C2: the generator is never a dependency of a product crate, not even a dev-dependency (a
+/// dev edge from a product crate to the tool is a cycle that builds the product's own tests with
+/// `openapi-schema` on, so its shipped feature-off shape is tested nowhere). No manifest under
+/// `crates/` names `busbar-openapi-gen`; `dist/default` names it only as an optional dependency that
+/// the `openapi-schema` feature alone turns on.
+#[test]
+fn no_product_manifest_names_the_openapi_generator_and_dist_links_it_only_under_openapi_schema() {
+    const TOOL: &str = "busbar-openapi-gen";
+    fn manifests(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    manifests(&path, out);
+                }
+            } else if name == "Cargo.toml" {
+                out.push(path);
+            }
+        }
+    }
+    let root = engine_root();
+    let mut found: Vec<String> = Vec::new();
+    let mut product = Vec::new();
+    manifests(&root.join("crates"), &mut product);
+    assert!(
+        !product.is_empty(),
+        "no manifest found under crates/ (the walk is broken)"
+    );
+    for manifest in &product {
+        let text = std::fs::read_to_string(manifest).expect("read a product Cargo.toml");
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split('#').next().unwrap_or_default();
+            if code.contains(TOOL) {
+                found.push(format!(
+                    "{}:{}: {}",
+                    manifest
+                        .strip_prefix(&root)
+                        .unwrap_or(manifest.as_path())
+                        .display(),
+                    n + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+
+    let dist = std::fs::read_to_string(root.join("dist/default/Cargo.toml"))
+        .expect("read dist/default/Cargo.toml");
+    let mut dependency_rows = 0usize;
+    let mut feature_rows = 0usize;
+    for (n, line) in dist.lines().enumerate() {
+        let code = line.split('#').next().unwrap_or_default().trim();
+        if code.starts_with(&format!("{TOOL} ")) || code.starts_with(&format!("{TOOL}=")) {
+            dependency_rows += 1;
+            if !code.contains("optional = true") {
+                found.push(format!(
+                    "dist/default/Cargo.toml:{}: {TOOL} is not optional: {code}",
+                    n + 1
+                ));
+            }
+        } else if code.contains(&format!("dep:{TOOL}")) {
+            feature_rows += 1;
+            if !code.starts_with("openapi-schema ") && !code.starts_with("openapi-schema=") {
+                found.push(format!(
+                    "dist/default/Cargo.toml:{}: a feature other than openapi-schema links {TOOL}: {code}",
+                    n + 1
+                ));
+            }
+        } else if code.contains(TOOL) {
+            found.push(format!(
+                "dist/default/Cargo.toml:{}: {TOOL} named outside its optional row and the openapi-schema feature: {code}",
+                n + 1
+            ));
+        }
+        if code.starts_with("default ") && code.contains("openapi-schema") {
+            found.push(format!(
+                "dist/default/Cargo.toml:{}: openapi-schema is a default feature",
+                n + 1
+            ));
+        }
+    }
+    if dependency_rows != 1 || feature_rows != 1 {
+        found.push(format!(
+            "dist/default/Cargo.toml names {TOOL} in {dependency_rows} dependency row(s) and {feature_rows} feature row(s); want one of each"
+        ));
+    }
+    assert!(
+        found.is_empty(),
+        "the OpenAPI generator reaches a product build:\n{}",
+        found.join("\n")
+    );
+}

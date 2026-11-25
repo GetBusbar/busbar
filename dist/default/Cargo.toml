@@ -42,6 +42,9 @@ busbar-migrate = { path = "../../crates/busbar-migrate" }
 # `main` registers its mount seam unconditionally. Feature-neutral defaults off — the binary's own
 # feature forwards below turn on `busbar-admin`'s features in lock-step with busbar-core's.
 busbar-core-admin = { path = "../../crates/busbar-core-admin", default-features = false }
+# The admin OpenAPI generator (build-time tool): only the `openapi-schema` build links it, for the drift test and the
+# artifact that regenerates openapi.json. Never in a shipped build.
+busbar-openapi-gen = { path = "../../tools/openapi-gen", optional = true }
 # The core-side connection-security seam (DECISIONS #40): builds the opaque `ConnectionSecurity`
 # wrap (identity for a plaintext binding, TLS for a TLS one) the composition root hands
 # to `busbar::root::listener`. A mandatory sibling, like `busbar-admin`/`busbar-core-oauth2` above —
@@ -209,7 +212,7 @@ default = ["dtls"]
 dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-kernel/store-kit"]
-openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema"]
+openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema", "dep:busbar-openapi-gen"]
 loom = ["busbar-kernel/loom"]
 # The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
 crossing-witness = ["busbar-plugin-loader/crossing-witness"]
@@ -746,12 +749,12 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
-busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "b32b7f69e5bb4c95240ed2d918a78dff240489b8" }
+busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "29d82c5eb43fbfa7cf6527d6fc9fd824f8efc6ab" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
-busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "cba9ca6465273aeff91d2f9d0cd52b9dbb6668ff" }
+busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "bcd6e313b2424aff57deaacaa85840d6d02ac89c" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
@@ -760,13 +763,13 @@ busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "8c37424e02e505b64e50f51bbe37f692a8f4f673" }
+busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "0a487fedefe6bd677c0fd706918cce3636f66685" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "8c37424e02e505b64e50f51bbe37f692a8f4f673" }
+busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "0a487fedefe6bd677c0fd706918cce3636f66685" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"

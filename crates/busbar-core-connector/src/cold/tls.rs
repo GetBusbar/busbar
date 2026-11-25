@@ -38,10 +38,14 @@ pub(crate) fn handshake_refusal(e: &rustls::Error) -> String {
 /// verifier's refusal), or its certificate chains to no root the destination trusts (an unknown issuer:
 /// PM-DECIDES-1124 (6); rustls checks the chain before the name and the pinned verifier checks it before
 /// the pin, so a TLS-intercepting proxy with its own CA lands here even on a pinned destination, as does a
-/// chain whose intermediate the far end does not send and the dial does not hold). `None` for every other
-/// refusal (an expired or not-yet-valid certificate, a bad encoding, a protocol fault): those stay the
-/// destination's ordinary connection-security failure. Revocation is not checked on an upstream dial (no
-/// CRL or OCSP is configured), so a revoked certificate is never refused as such.
+/// chain whose intermediate the far end does not send and the dial does not hold). A certificate NOT SIGNED
+/// BY THE KEY OF ITS NAMED ISSUER (`BadSignature`) is an unknown issuer too: webpki reports it in place of
+/// `UnknownIssuer` when a trusted root carries the issuer name the forged chain claims, which an interceptor
+/// copies at will, so the same far end must never read as an ordinary failure for having copied a name
+/// (rustls also reports a far end that cannot prove its certificate's key so: not trusted alike).
+/// `None` for every other refusal (an expired or not-yet-valid certificate, a bad encoding, a protocol
+/// fault): those stay the destination's ordinary connection-security failure. Revocation is not checked on
+/// an upstream dial (no CRL or OCSP is configured), so a revoked certificate is never refused as such.
 ///
 /// [`PIN_REFUSED`]: crate::tls::client::PIN_REFUSED
 #[cold]
@@ -53,9 +57,9 @@ pub(crate) fn untrusted(e: &rustls::Error) -> Option<busbar_contract::conn::Untr
         Error::InvalidCertificate(
             CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
         ) => Some(Untrusted::NameMismatch),
-        Error::InvalidCertificate(CertificateError::UnknownIssuer) => {
-            Some(Untrusted::UnknownIssuer)
-        }
+        Error::InvalidCertificate(
+            CertificateError::UnknownIssuer | CertificateError::BadSignature,
+        ) => Some(Untrusted::UnknownIssuer),
         Error::General(text) if text == crate::tls::client::PIN_REFUSED => {
             Some(Untrusted::PinMismatch)
         }

@@ -145,9 +145,10 @@ pub(crate) fn registry_refusal_with(
 }
 
 /// Every reference in `refs` that boot would fail to resolve, one line each by config position: the admitted
-/// source axis checks the reference (an undeclared secret instance, a malformed source), and a reference a
-/// linked secret image serves (`env`, `file`) is resolved offline as boot's step 2a does. Used for the
-/// references a plane's registrations state (`upstreams::Declared::secret_refs`), which the root walk never sees.
+/// source axis checks the reference (an undeclared secret instance, a malformed source), and a reference an
+/// image the loader admitted as resolving offline serves (`env`, `file`) is resolved as boot's step 2a
+/// does. Used for the references a plane's registrations state (`upstreams::Declared::secret_refs`),
+/// which the root walk never sees.
 ///
 /// `resolver` is the one the caller resolves with: boot passes its own, so a refusal reads as the boot's; `--validate`
 /// passes the builtins.
@@ -167,7 +168,9 @@ pub fn unresolved_refs<'a>(
                 continue;
             }
         }
-        if !crate::config::secret::is_linked_secret(module) {
+        // Config time resolves only what the loader admitted as resolving offline (D_RESOLVES_OFFLINE, accepted
+        // only from a signer allowed to state it): the admitted fact, never the arrival (charter rule 8).
+        if !axis.resolves_offline(module) {
             continue;
         }
         if let Err(e) =
@@ -179,9 +182,10 @@ pub fn unresolved_refs<'a>(
     out
 }
 
-/// `--validate`'s last step: every reference boot resolves whose module is a LINKED secret image
-/// resolves through the native secret axis (the instances the caller opened for it), naming the
-/// first that does not. A reference served by a dropped-in secret plugin is not resolved here.
+/// `--validate`'s last step: every reference boot resolves whose module the loader admitted as
+/// resolving offline (D_RESOLVES_OFFLINE) resolves through the native secret axis (the instances the
+/// caller opened for it), naming the first that does not. Any other reference is not resolved here,
+/// whatever its image's arrival.
 ///
 /// # Errors
 /// The first reference that does not resolve, by its config position.
@@ -190,7 +194,7 @@ pub fn builtins_resolve(cfg: &RootCfg) -> Result<(), String> {
     for (what, r) in boot_resolved_secret_refs(cfg) {
         if !r
             .source_module()
-            .is_some_and(crate::config::secret::is_linked_secret)
+            .is_some_and(crate::config::secret::resolves_offline)
         {
             continue;
         }

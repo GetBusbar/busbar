@@ -14,8 +14,10 @@ use std::time::Duration;
 use busbar_ports::plane::PlanePort;
 
 use super::port_charge::charge;
+use super::port_serve::AuditOnly;
 use super::port_session::{Calls, Effects};
 use super::port_upstream::{probe_member, Candidate, ProbeOutcome, UpSend};
+use super::CoreAudit;
 
 /// What a probe needs of the member walk and the far end.
 pub trait ProbeFar: Send + Sync + 'static {
@@ -88,6 +90,12 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
         let Some(mut send) = self.far.sender(member, timeout) else {
             return;
         };
+        // A probe is no unit and has no session books: the AUDIT rows its answers state go on the kernel's own
+        // audit chain (`CoreAudit`), under no principal.
+        let books = AuditOnly {
+            sink: &CoreAudit,
+            principal: None,
+        };
         // The plane's calls are direct entries on this task; the far end is awaited between them.
         let ran = probe_member(
             &*self.calls,
@@ -95,6 +103,7 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
             &self.wire_format,
             &self.wire_name,
             &mut send,
+            &books,
             &*self.effects,
         )
         .await;

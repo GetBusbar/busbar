@@ -316,6 +316,23 @@ async fn input_refused(
     Ok((response, ResponseAuthority::Refused(physical), None))
 }
 
+/// A data answer whose registration failed: its settlement ends its unit unregistered
+/// (`DataSettlement::registration_failed`), and the connection's slot is handed the unit's node
+/// handle, whose carrier receipt the supervisor then sends. `error` is the registration's, kept
+/// unless the settlement's own end failed. The handle is taken only from that end, once it
+/// ended: an end cut short hands none, and its settlement retires its own carrier, so exactly
+/// one receipt is sent either way (SETTLE-ON-DROP-2).
+pub(super) async fn data_registration_failed(
+    settlement: data::DataSettlement,
+    error: InputError,
+) -> data::DataPrepareError {
+    let (ended, handle) = settlement.registration_failed().await;
+    data::DataPrepareError::HeldNode {
+        error: ended.err().unwrap_or(error),
+        handle,
+    }
+}
+
 pub(super) async fn prepare(
     ready: ReadyInput,
     native: Arc<NativeListener>,
@@ -640,16 +657,7 @@ pub(super) async fn prepare(
                 drop(response);
                 return Err(match settlement {
                     Some(Settlement::Data(settlement)) => {
-                        let handle = settlement.native_node_handle();
-                        let error = settlement
-                            .registration_failed()
-                            .await
-                            .err()
-                            .unwrap_or(error);
-                        match handle {
-                            Some(handle) => data::DataPrepareError::HeldNode { error, handle },
-                            None => data::DataPrepareError::Input(error),
-                        }
+                        data_registration_failed(settlement, error).await
                     }
                     Some(Settlement::Unbilled(work)) => {
                         work.finish().await;

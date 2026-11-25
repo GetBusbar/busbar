@@ -49,8 +49,9 @@ pub(crate) fn convert(text: &str, work: &mut Work<'_>) -> Result<String, Refusal
 /// document held (a pre-1.5.5 document, the 1.x shape, is refused UNSUPPORTED first); 1b and 1c
 /// fold the 1.5.5 overlay 1b read into the operator's text (itself a patch edit, checked by proof one), so core's passes read the folded document as template and
 /// interpolation alike; 1d runs core's own passes, the boundary moves the installed plugins declare
-/// ([`crate::moves`]), core's own key renames from data ([`crate::key_moves`]), writes the store 1.5.5 implied, reports a missing `auth:` block without
-/// writing one (#358) and writes the acceptance of each listener 1.5.5 served to the network in
+/// ([`crate::moves`]), core's own key renames from data ([`crate::key_moves`]), writes the store 1.5.5
+/// implied, writes the open chain (`auth.chain: [anonymous]`) 1.5.5 served for an
+/// empty data chain in any spelling and writes the acceptance of each listener 1.5.5 served to the network in
 /// plaintext ([`crate::carry_plaintext_listeners`], UD-22); 1k plans the providers catalog. The result is
 /// the patch writer's, over the operator's text, checked by proof one (in the writer) and proof two
 /// (interpolation parity); the boot's strict parse (proof three) judges it after the stamp. A

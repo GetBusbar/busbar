@@ -500,6 +500,9 @@ struct Book {
     /// The members put on their not-trusted hold, in order (`Breaker::hold_untrusted`); each held one is
     /// also in `cooldown`, so the walk passes it over until the hold is lifted.
     held: Mutex<Vec<DestinationId>>,
+    /// The member set each hold was put under, with its member: the breaker's cells are per member set
+    /// and destination, so `held_untrusted` answers for the member set it is asked about only.
+    held_in: Mutex<Vec<(String, DestinationId)>>,
     spent: AtomicU64,
     refunded: AtomicU64,
     on_refund: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -599,15 +602,20 @@ impl Breaker for Book {
         }
         self.probed.lock().unwrap().push((d, o));
     }
-    fn hold_untrusted(&self, _: &str, d: DestinationId, now: u64) {
+    fn hold_untrusted(&self, set: &str, d: DestinationId, now: u64) {
         self.held.lock().unwrap().push(d);
+        self.held_in.lock().unwrap().push((set.to_owned(), d));
         self.cooldown
             .lock()
             .unwrap()
             .insert(d, now.saturating_add(15));
     }
-    fn held_untrusted(&self, _: &str, d: DestinationId) -> bool {
-        self.held.lock().unwrap().contains(&d)
+    fn held_untrusted(&self, set: &str, d: DestinationId) -> bool {
+        self.held_in
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(held, at)| held == set && *at == d)
     }
     fn release_probe(&self, _: &str, _: DestinationId, _: u64, _: u64) {}
     fn spend_budget(&self, _: DestinationId) -> bool {
@@ -7280,6 +7288,217 @@ async fn a_walk_with_one_member_not_trusted_and_one_breaker_open_is_the_ordinary
     assert_eq!(
         refusal, None,
         "one member down for an ordinary reason: the ordinary 503, not 403"
+    );
+}
+
+/// UNTRUSTED-HOLD-SET (designer 2A-SEC: a per-set rule is not a per-walk rule): the not-trusted hold is
+/// put under the member set the member was taken from, so a walk that spills `on_exhausted: fallback`
+/// reads its exhaustion's holds under the member sets it walked, not only under the request's own. The
+/// request's member set holds m0, its fallback holds m1, both far ends not trusted. The first walk dials
+/// both (each held under its own member set); the next walk passes both over held and is refused not
+/// trusted (403), never the ordinary 503.
+#[tokio::test]
+async fn a_walk_that_falls_back_to_a_member_set_whose_member_is_held_not_trusted_is_refused_not_trusted(
+) {
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    let r = fallback_rig(&[("a.test", pin_moved()), ("b.test", pin_moved())], "fb");
+
+    assert_eq!(
+        walk_end_on(&r).await.0,
+        Some(R_NOT_TRUSTED),
+        "the first walk dials both members, each refused not trusted"
+    );
+    assert_eq!(r.table.opened.lock().unwrap().len(), 2, "two dials");
+    assert_eq!(
+        *r.book.held_in.lock().unwrap(),
+        vec![
+            (POOL.to_owned(), DestinationId::new(1)),
+            ("fb".to_owned(), DestinationId::new(2)),
+        ],
+        "each member is held under the member set it was taken from"
+    );
+    assert_eq!(
+        walk_end_on(&r).await.0,
+        Some(R_NOT_TRUSTED),
+        "a walk whose every member, the fallback's included, is held not trusted is refused not trusted, not 503"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        2,
+        "no held member is dialled again within its hold"
+    );
+    assert_eq!(
+        charged(&r),
+        Vec::<DestinationId>::new(),
+        "and none is charged to its breaker"
+    );
+}
+
+/// The rig over `hosts` (two), split over two member sets: the request's own (`POOL`) holds m0 and
+/// falls back (`on_exhausted: fallback`) to `fallback`, which holds m1.
+fn fallback_rig(hosts: &[(&'static str, Script)], fallback: &str) -> Rig {
+    let mut r = rig(hosts, OnExhausted::Status503, None);
+    let failover = || Failover {
+        timeout_secs: 30,
+        max_hops: 3,
+        exclusions: Vec::new(),
+    };
+    let mut primary = MemberSet::new(POOL, vec![Member::new(DestinationId::new(1), "m0", 1)]);
+    primary.set_failover(failover());
+    primary.on_exhausted = OnExhausted::FallbackMemberSet(fallback.into());
+    let mut spill = MemberSet::new(fallback, vec![Member::new(DestinationId::new(2), "m1", 1)]);
+    spill.set_failover(failover());
+    r.egress.member_sets.insert(POOL.into(), primary);
+    r.egress.member_sets.insert(fallback.into(), spill);
+    r
+}
+
+/// The WARN lines written while it is the thread's subscriber.
+#[derive(Clone, Default)]
+struct WarnLines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarnLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl WarnLines {
+    /// The written lines that carry every one of `needles`.
+    fn carrying(&self, needles: &[&str]) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| needles.iter().all(|needle| line.contains(needle)))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Make the WARN lines' subscriber the thread's for as long as the guard lives.
+    fn subscribe(&self) -> tracing::subscriber::DefaultGuard {
+        let writer = self.clone();
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .without_time()
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        )
+    }
+}
+
+/// UNTRUSTED-HOLD-SET sibling (designer 2A-SEC: a per-set rule follows `on_exhausted: fallback`): a
+/// member's wait is its breaker cell's cooldown, and the cell is the member set's the member was taken
+/// from. A member the walk took from its fallback has its wait read there, never missed because the
+/// request's own member set does not hold it.
+#[tokio::test]
+async fn a_fallback_members_wait_is_read_under_the_member_set_it_was_taken_from() {
+    let r = fallback_rig(
+        &[("a.test", Script::Refused), ("b.test", Script::Refused)],
+        "fb",
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(!attempt(&far, &t, 1).await, "m0 refuses its dial");
+    assert!(
+        !attempt(&far, &t, 2).await,
+        "m1, the fallback's, refuses its dial"
+    );
+    r.book
+        .cooldown
+        .lock()
+        .unwrap()
+        .insert(DestinationId::new(2), 40);
+    assert_eq!(
+        far.member_wait(&t, "m1"),
+        Some(40),
+        "the fallback member's wait is its own member set's cooldown"
+    );
+    assert_eq!(
+        far.member_wait(&t, "stranger"),
+        None,
+        "a member no walked member set holds has no wait"
+    );
+}
+
+/// UNTRUSTED-HOLD-SET sibling: a passthrough member taken from the fallback and refused at use (SEC-01,
+/// LOCK 1) is audited under the member set it came from, not the request's own.
+#[tokio::test]
+async fn a_fallback_members_passthrough_refusal_names_the_member_set_it_came_from() {
+    let lines = WarnLines::default();
+    let _logging = lines.subscribe();
+    let mut r = fallback_rig(
+        &[("a.test", Script::Refused), ("b.test", Script::Refused)],
+        "hold-set-pt-fb",
+    );
+    for route in r.egress.routes.values_mut() {
+        route.provider = "hsprov-pt".into();
+    }
+    r.egress.passthrough_admitted = false;
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(!attempt(&far, &t, 1).await, "m0 refuses its dial");
+    assert!(
+        !attempt(&far, &t, 2).await,
+        "m1, the fallback's passthrough member, is refused before the dial"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        1,
+        "only m0 was dialled"
+    );
+    assert_eq!(
+        lines
+            .carrying(&["egress.passthrough_refused", "hold-set-pt-fb"])
+            .len(),
+        1,
+        "the refusal's line names the fallback member set: {:?}",
+        lines.carrying(&["egress.passthrough_refused"])
+    );
+}
+
+/// UNTRUSTED-HOLD-SET sibling: a fallback member's plaintext dial that no acceptance covers is refused
+/// and audited `dest:<host>:<member set>` under the member set the member came from, not the
+/// request's own; the WARN line names the same resource the audit row is written under.
+#[tokio::test]
+async fn a_fallback_members_refused_plaintext_dial_names_the_member_set_it_came_from() {
+    let lines = WarnLines::default();
+    let _logging = lines.subscribe();
+    let mut r = fallback_rig(
+        &[("a.test", Script::Refused), ("b.test", Script::Refused)],
+        "hold-set-tls-fb",
+    );
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(2))
+        .unwrap()
+        .base_url = "http://plain.test/v1/".into();
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(!attempt(&far, &t, 1).await, "m0 refuses its dial");
+    assert!(
+        !attempt(&far, &t, 2).await,
+        "m1's plaintext dial is refused before it is made"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        1,
+        "only m0 was dialled"
+    );
+    assert_eq!(
+        lines
+            .carrying(&[
+                "egress.insecure_transport_refused",
+                "dest:plain.test:hold-set-tls-fb"
+            ])
+            .len(),
+        1,
+        "the refusal names the fallback member set: {:?}",
+        lines.carrying(&["egress.insecure_transport_refused"])
     );
 }
 

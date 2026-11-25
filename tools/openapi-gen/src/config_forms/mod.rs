@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 
 mod core;
 mod host;
-#[cfg(test)]
 mod integer_token;
 #[cfg(test)]
 mod store_secret_tests;
@@ -36,7 +35,7 @@ fn object(properties: Value) -> Value {
     json!({"type":"object","properties":properties,"additionalProperties":false})
 }
 
-pub(super) fn schema_document() -> Value {
+pub fn schema_document() -> Value {
     let mut definitions = tables::definitions();
     core::definitions(&mut definitions);
     host::definitions(&mut definitions);
@@ -149,7 +148,7 @@ pub(super) fn schema_document() -> Value {
             "mint_ceilings":dictionary(reference("MintCeiling"))
         })),
     );
-    let verb_names: Vec<_> = crate::verb::admin_grant_rows()
+    let verb_names: Vec<_> = busbar_core_admin::verb::admin_grant_rows()
         .map(|row| row.name)
         .collect();
     let mut binding = object(json!({
@@ -282,7 +281,7 @@ pub(super) fn extension() -> Value {
             .collect();
     let mut extension = json!({"version":1,"context":"user_configuration","reference_base":"schema","schema":schema_document(),
         "declared_plane_scope_kinds":scope_kinds,
-        "admin_verbs":crate::verb::admin_grant_rows().map(|row|json!({"name":row.name,"scope":row.scope.as_str()})).collect::<Vec<_>>(),
+        "admin_verbs":busbar_core_admin::verb::admin_grant_rows().map(|row|json!({"name":row.name,"scope":row.scope.as_str()})).collect::<Vec<_>>(),
         "ownership":{
             "plugins":"host PluginsCfg loader, trust/fetch policy; runtime-only first_party_floors excluded",
             "groups":"host GroupCfg, compact LimitCfg and ChildDefault; runtime validation owns tree and member-set references",
@@ -303,7 +302,6 @@ pub(super) fn extension() -> Value {
     extension
 }
 
-#[cfg(test)]
-pub(super) fn validator(schema: &Value) -> jsonschema::Validator {
+pub fn validator(schema: &Value) -> jsonschema::Validator {
     integer_token::validator(schema).expect("generated user-configuration schema compiles")
 }
