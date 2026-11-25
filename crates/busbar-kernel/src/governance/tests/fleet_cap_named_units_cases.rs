@@ -471,12 +471,27 @@ async fn a_unit_budget_spent_across_the_fleet_downgrades_before_admission() {
         other => panic!("expected the fleet's budget of the unit to block, got {other:?}"),
     }
     assert_eq!(
-        a.budget_downgrade(&cm, &k, "", "a", NOW).as_deref(),
+        a.budget_downgrade(
+            &cm,
+            &k,
+            "",
+            "a",
+            busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            NOW
+        )
+        .as_deref(),
         Some("b"),
         "the up-front read downgrades the walk admission would refuse"
     );
     assert_eq!(
-        a.budget_downgrade(&cm, &k, "", "b", NOW),
+        a.budget_downgrade(
+            &cm,
+            &k,
+            "",
+            "b",
+            busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            NOW
+        ),
         None,
         "the scope downgraded to is outside the scoped budget"
     );
@@ -532,7 +547,15 @@ async fn a_money_budget_spent_across_the_fleet_downgrades_before_admission() {
         other => panic!("expected the fleet's money budget to block, got {other:?}"),
     }
     assert_eq!(
-        a.budget_downgrade(&cm, &k, "", "a", NOW).as_deref(),
+        a.budget_downgrade(
+            &cm,
+            &k,
+            "",
+            "a",
+            busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            NOW
+        )
+        .as_deref(),
         Some("b"),
         "the up-front read downgrades the walk admission would refuse"
     );

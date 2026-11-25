@@ -133,11 +133,10 @@ pub struct RateCard {
     /// The flat fee per opened SESSION, in minor units (#44 `fees.per_session`). Zero on the flat
     /// rate card, whose one fee is 1.5.5's `per_request_fee:`.
     pub(crate) session_fee: i64,
-    /// **THE ADMISSION FEE** (R11-FEE, designer 1A DESIGN-RULING per_session fee), in minor units:
-    /// what one admission on this rate card's fee lane is charged, the sum of [`Self::fee_of`] over
-    /// the fee units it charges (`fee` + `session_fee`). Resolved once, wherever those fees are
-    /// set ([`Self::set_fees`]), never per request; every reader of the admission fee reads it here.
-    pub(crate) admission_fee: i64,
+    /// **THE ADMISSION FEES** (R11-FEE, designer 1A CHANGE (a)), in minor units, by the fee units a
+    /// route charges ([`FeeUnits`]): the sum of [`Self::fee_of`] over those units, for every set of
+    /// them. Resolved once, wherever the fees are set ([`Self::set_fees`]), never per request.
+    pub(crate) admission_fees: [i64; FeeUnits::SETS],
 }
 
 /// The rate card a plane with no rate card of its own resolves to: ABSENT, so its every class reads 0 (#42),
@@ -149,7 +148,7 @@ static NO_RATE_CARD: RateCard = RateCard {
     planes: BTreeMap::new(),
     measurements: BTreeMap::new(),
     session_fee: 0,
-    admission_fee: 0,
+    admission_fees: [0; FeeUnits::SETS],
 };
 
 /// A missing common measurement rate is unpriced, independently of legacy billing switches.
@@ -161,7 +160,7 @@ static NO_MEASUREMENT_RATE_CARD: RateCard = RateCard {
     planes: BTreeMap::new(),
     measurements: BTreeMap::new(),
     session_fee: 0,
-    admission_fee: 0,
+    admission_fees: [0; FeeUnits::SETS],
 };
 
 /// Host-reserved lane prefix. Configured legacy identifiers must not contain control characters.
@@ -185,6 +184,62 @@ pub fn split_measurement_lane(lane: &str) -> Option<(&str, &str)> {
 pub const PER_REQUEST: &str = "per_request";
 /// The reserved class a plane's SESSION fee units are counted under — one per opened session (#44
 pub const PER_SESSION: &str = "per_session";
+
+/// **THE FEE UNITS A ROUTE CHARGES** (designer 1A CHANGE (a)): which of core's fee units
+/// ([`PER_REQUEST`], [`PER_SESSION`]) one admission on the route charges. A route whose record
+/// states no charges charges every unit ([`Self::EVERY`], failing closed); a counted route charges
+/// none. Its admission fee is [`RateCard::admission_fee`] of this set, and its admission counts
+/// one of each unit in it on the plane's fee lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FeeUnits(u8);
+
+impl FeeUnits {
+    /// No fee unit: a route that charges none.
+    pub const NONE: Self = Self(0);
+    /// [`PER_REQUEST`] alone.
+    pub const REQUEST: Self = Self(1);
+    /// [`PER_SESSION`] alone.
+    pub const SESSION: Self = Self(2);
+    /// Every fee unit.
+    pub const EVERY: Self = Self(3);
+    /// How many sets there are: every set's admission fee is resolved once, by its index.
+    pub const SETS: usize = 4;
+    /// The units, in their one order, each with its bit.
+    const UNITS: [(&'static str, u8); 2] = [(PER_REQUEST, 1), (PER_SESSION, 2)];
+
+    /// The fee units among `names` (a route's stated charges); every other name is no fee unit.
+    pub fn of<'n>(names: impl IntoIterator<Item = &'n str>) -> Self {
+        Self(names.into_iter().fold(0, |bits, name| {
+            bits | Self::UNITS
+                .iter()
+                .find(|(unit, _)| *unit == name)
+                .map_or(0, |(_, bit)| *bit)
+        }))
+    }
+
+    /// The fee units in this set, in their one order.
+    pub fn units(self) -> impl Iterator<Item = &'static str> {
+        Self::UNITS
+            .into_iter()
+            .filter(move |(_, bit)| self.0 & bit != 0)
+            .map(|(unit, _)| unit)
+    }
+
+    /// Whether this set charges `unit`.
+    pub fn charges(self, unit: &str) -> bool {
+        Self::of([unit]).0 & self.0 != 0
+    }
+
+    /// This set's index among [`Self::SETS`].
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// The set at `index` (below [`Self::SETS`]).
+    pub fn at(index: usize) -> Self {
+        Self(u8::try_from(index).unwrap_or(0) & 3)
+    }
+}
 
 pub use crate::off_path::rate::plane_fee_lane;
 
@@ -279,7 +334,7 @@ impl RateCard {
             planes: BTreeMap::new(),
             measurements: BTreeMap::new(),
             session_fee: 0,
-            admission_fee: 0,
+            admission_fees: [0; FeeUnits::SETS],
         };
         rate_card.set_fees(per_request_fee, 0);
         rate_card
@@ -347,26 +402,33 @@ impl RateCard {
         self.fee
     }
 
-    /// **THE ADMISSION FEE**, in MINOR units: what one admission on this rate card's fee lane is
-    /// charged, the sum of [`Self::fee_of`] over the fee units it charges ([`PER_REQUEST`] and
-    /// [`PER_SESSION`]; a unit a plane does not declare carries no fee, BUSBAR-3118). Admission
-    /// judges a budget by it, the admission's one fee count prices at it, and a refund hands it
-    /// back (designer 1A DESIGN-RULING per_session fee: the session fee is no lost bill).
-    pub fn admission_fee(&self) -> i64 {
-        self.admission_fee
+    /// **THE ADMISSION FEE OF A ROUTE**, in MINOR units: what one admission on this rate card's fee
+    /// lane is charged by a route charging `units`, the sum of [`Self::fee_of`] over them (a unit a
+    /// plane does not declare carries no fee, BUSBAR-3118). Admission judges a budget by it, its
+    /// fee counts (one per unit charged) price at it, and a refund hands it back (designer 1A
+    /// CHANGE (a): a request route pays `per_request` alone, a session route the session fee).
+    pub fn admission_fee(&self, units: FeeUnits) -> i64 {
+        self.admission_fees[units.index()]
     }
 
-    /// Set this rate card's configured fees and resolve its admission fee from them: the one place
-    /// the admission fee is decided, at resolve, on a config apply or on a signed correction.
+    /// Set this rate card's configured fees and resolve every route's admission fee from them:
+    /// the one place an admission fee is decided, at resolve, on a config apply or on a signed
+    /// correction.
     pub(crate) fn set_fees(&mut self, per_request: i64, per_session: i64) {
         self.fee = per_request.max(0);
         self.session_fee = per_session.max(0);
-        self.admission_fee = self.fee.saturating_add(self.session_fee);
+        let fees = std::array::from_fn(|at| {
+            FeeUnits::at(at)
+                .units()
+                .filter_map(|unit| self.fee_of(unit))
+                .fold(0i64, i64::saturating_add)
+        });
+        self.admission_fees = fees;
     }
 
-    /// The admission fee as the unit price of its own usage line: minor units lifted to nano-units.
+    /// The flat fee as the unit price of its own usage line: minor units lifted to nano-units.
     pub fn fee_unit_price_nanos(&self) -> u128 {
-        u128::try_from(self.admission_fee)
+        u128::try_from(self.fee)
             .unwrap_or(0)
             .saturating_mul(crate::cost::NANOS_PER_CENT)
     }
@@ -447,11 +509,6 @@ impl LanePricing<'_> {
     /// What one class prices at on this lane. Every class on an unnamed lane is [`ClassPrice::Unpriced`].
     pub fn class_price(&self, class: &str) -> ClassPrice {
         match self.rule {
-            // A fee lane's `per_request` count is the admission's one fee count (governance
-            // charges one per admission and refunds that one): it prices at the admission fee.
-            LaneRule::Fees if class == PER_REQUEST => {
-                ClassPrice::FeeMinor(self.rate_card.admission_fee())
-            }
             LaneRule::Fees => match self.rate_card.fee_of(class) {
                 Some(fee_minor) => ClassPrice::FeeMinor(fee_minor),
                 None if self.rate_card.pricing_enabled() => ClassPrice::Unpriced,

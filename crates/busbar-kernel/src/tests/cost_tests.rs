@@ -574,7 +574,10 @@ fn flat_fee_refuses_an_overflow_and_zero_billable_requests_add_nothing() {
 #[test]
 fn negative_per_request_fee_clamps_to_zero() {
     let cm = resolve_card_fee(None, -5);
-    assert_eq!(cm.request_fee_on(""), 0);
+    assert_eq!(
+        cm.request_fee_on("", busbar_kernel_ledger::cost::FeeUnits::EVERY),
+        0
+    );
     assert_eq!(
         bucket_money(&cm, [("m", &toks(0, 0))], 100).and_then(Money::minor_i64),
         Ok(0),

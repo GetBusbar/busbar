@@ -508,14 +508,16 @@ impl CostBasis {
         self.rate_card.pricing_enabled()
     }
 
-    /// The fee one admission on `plane` is charged, in minor units: the plane's ADMISSION FEE, the
-    /// sum of its fee units' fees (`per_request` + `per_session`), resolved once when its fees were
-    /// set (designer 1A DESIGN-RULING per_session fee). Admission, the fleet lease, the spend
-    /// ceiling read this one figure, and a refund hands it back whole (it takes back the admission's one
-    /// fee count, which prices at it).
-    pub fn request_fee_on(&self, plane: &str) -> i64 {
+    /// The fee one admission on `plane` by a route charging `units` is charged, in minor units: the
+    /// sum of the plane's fees over those units, resolved once when its fees were set (designer
+    /// 1A CHANGE (a)). Admission, the liability check, the downgrade read, the fleet lease and the
+    /// spend ceiling read this one figure, and a refund hands it back whole (it takes back the
+    /// admission's fee counts, one per unit charged, each priced at its own fee).
+    pub fn request_fee_on(&self, plane: &str, units: busbar_kernel_ledger::cost::FeeUnits) -> i64 {
         // The plane's fee lane is priced by the rate card its key names: no lane is spelled to ask.
-        self.rate_card.plane_fee_rate_card(plane).admission_fee()
+        self.rate_card
+            .plane_fee_rate_card(plane)
+            .admission_fee(units)
     }
 
     #[must_use]

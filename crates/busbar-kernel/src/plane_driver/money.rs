@@ -2062,9 +2062,13 @@ impl MoneySeam for PlaneMoney {
                 let counts = reported(units);
                 let (plane, _) =
                     busbar_kernel_ledger::cost::split_plane_lane(open.money.lane.as_str());
-                let fee = u128::try_from(open.money.cost.request_fee_on(plane))
-                    .ok()
-                    .and_then(|n| n.checked_mul(busbar_kernel_ledger::cost::NANOS_PER_CENT));
+                let fee = u128::try_from(
+                    open.money
+                        .cost
+                        .request_fee_on(plane, open.money.charge.fee_units()),
+                )
+                .ok()
+                .and_then(|n| n.checked_mul(busbar_kernel_ledger::cost::NANOS_PER_CENT));
                 let total = named(
                     &open.money.classes,
                     usage_only(&open.money, counts.iter().copied()),

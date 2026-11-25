@@ -63,7 +63,7 @@ impl RateCard {
             planes: BTreeMap::new(),
             measurements: BTreeMap::new(),
             session_fee: 0,
-            admission_fee: 0,
+            admission_fees: [0; crate::cost::FeeUnits::SETS],
         };
         rate_card.set_fees(per_request_fee, 0);
         for (cell, nanos) in entries {
