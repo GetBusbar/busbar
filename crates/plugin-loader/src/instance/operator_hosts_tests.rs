@@ -293,7 +293,11 @@ fn a_url_setting_counts_by_its_host_and_its_stated_or_default_port() {
         &declared
     )
     .is_ok());
-    assert!(judge(r#"{"dsn":"postgres://db.internal/app"}"#, &declared).is_ok());
+    // Boundary ruling 2A-sec-A 16:07 (1): only a web scheme states a default port; this one states none.
+    refusal_text(
+        judge(r#"{"dsn":"postgres://db.internal/app"}"#, &declared),
+        "db.internal",
+    );
     refusal_text(
         judge(r#"{"dsn":"postgres://db.internal:6543/app"}"#, &declared),
         "db.internal",
