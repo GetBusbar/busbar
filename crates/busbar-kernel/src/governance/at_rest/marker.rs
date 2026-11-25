@@ -111,15 +111,30 @@ impl AtRestMarker {
     }
 
     /// Admit `keys` (the candidate config's resolved signing keys) over this store: one read of the
-    /// marker and [`judge`]. A refusal is logged as BUSBAR-8040 and audited once, and is the error
-    /// the apply (or the boot) answers with.
-    pub async fn admit(&self, keys: Option<&crate::governance::SigningKeys>) -> Result<(), String> {
+    /// marker and [`judge`]. A refusal is logged as BUSBAR-8040 and audited once naming `principal`,
+    /// who tried (Designer 2A 15:08 binding 5), and is the error the apply (or the boot) answers with.
+    pub async fn admit(
+        &self,
+        keys: Option<&crate::governance::SigningKeys>,
+        principal: &str,
+    ) -> Result<(), String> {
+        self.admit_into(keys, principal, ring_sink).await
+    }
+
+    /// [`Self::admit`], its refusal row handed to `sink` (the audit ring in production; a test
+    /// passes its own).
+    pub(crate) async fn admit_into(
+        &self,
+        keys: Option<&crate::governance::SigningKeys>,
+        principal: &str,
+        sink: RefusalSink,
+    ) -> Result<(), String> {
         let marked = self.marked().await?;
         let refusal = match judge(&marked, &config_kids(keys)) {
             Ok(()) => return Ok(()),
             Err(refusal) => refusal,
         };
-        refused(keys.is_none());
+        refused(sink, keys.is_none(), principal);
         Err(refusal)
     }
 
@@ -165,8 +180,21 @@ impl AtRestMarker {
     }
 }
 
+/// Where a refusal's one audit row goes: `(resource, principal)`, the action being [`REFUSED_ACTION`].
+pub(crate) type RefusalSink = fn(&str, &str);
+
+/// The production sink: the audit ring.
+fn ring_sink(resource: &str, principal: &str) {
+    crate::audit_ring::AUDIT.record_by(
+        REFUSED_ACTION,
+        resource,
+        crate::audit_ring::OUTCOME_REJECTED,
+        principal,
+    );
+}
+
 /// The refusal's log line and its one audit row.
-fn refused(removed: bool) {
+fn refused(sink: RefusalSink, removed: bool, principal: &str) {
     let change = if removed { "removed" } else { "replaced" };
     crate::diagnostics::diag_error!(
         crate::diagnostics::SIGNING_KEY_IN_USE,
@@ -174,12 +202,9 @@ fn refused(removed: bool) {
         "{}",
         REFUSAL
     );
-    crate::audit_ring::AUDIT.record_by(
-        REFUSED_ACTION,
-        change,
-        crate::audit_ring::OUTCOME_REJECTED,
-        "busbar",
-    );
+    // Red scaffolding: the row does not name who tried yet.
+    let _ = principal;
+    sink(change, "busbar");
 }
 
 /// The audit action of a refused signing-key change.
