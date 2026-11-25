@@ -206,6 +206,9 @@ async fn a_cold_read_tick_with_fleet_caps_on_moves_only_the_others_out_of_this_n
     let store = crate::real_store::core().await;
     let cm = rates();
     let (a, b) = (node(&store).await, node(&store).await);
+    // FLEET-FIRST-LEASE: a fleet of two live nodes, so each first ask takes its share of the room.
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
     let mut reads = a
         .hydrate_node_budgets(&cm, A_NODE, NOW)
         .await
@@ -249,6 +252,9 @@ async fn a_cell_reinstalled_under_a_live_lease_keeps_this_nodes_own_consumption(
     let store = crate::real_store::core().await;
     let cm = rates();
     let (a, b) = (node(&store).await, node(&store).await);
+    // FLEET-FIRST-LEASE: a fleet of two live nodes, so each first ask takes its share of the room.
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
     let mut reads = a
         .hydrate_node_budgets(&cm, A_NODE, NOW)
         .await
@@ -307,6 +313,9 @@ async fn a_cell_made_again_under_a_live_lease_moves_its_base_by_the_others_chang
     let store = crate::real_store::core().await;
     let cm = rates();
     let (a, b) = (node(&store).await, node(&store).await);
+    // FLEET-FIRST-LEASE: a fleet of two live nodes, so each first ask takes its share of the room.
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
     let mut reads = a
         .hydrate_node_budgets(&cm, A_NODE, NOW)
         .await
