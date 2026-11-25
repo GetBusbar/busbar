@@ -1816,8 +1816,7 @@ const ROSTER_HOLD: std::time::Duration =
     std::time::Duration::from_millis(crate::persistence::boot_identity::LEASE_TTL_MS);
 
 /// How many times a Store-path audit read lists the audit history before a list that keeps losing
-/// to another node's concurrent appends answers `Unavailable` ([`PlaneAuditLog::list_after_store`];
-/// this node's own drains are excluded for the list).
+/// to concurrent appends answers `Unavailable` ([`PlaneAuditLog::list_after_store`]).
 const STORE_LIST_ATTEMPTS: u32 = 3;
 
 /// The roster as audit reads use it: the ended chains and how many nodes serve.
@@ -2158,15 +2157,12 @@ impl PlaneAuditLog {
             return Err(AuditReadError::Unavailable);
         }
         // The list is not one snapshot: it reads the chain index, then each chain, each read
-        // generation-guarded. An append landing between those reads makes the list answer
-        // `Conflict` (or `Corrupt`, when the owner was still virgin at its first read), or a
-        // continued page `StaleScan`. Every append THIS node makes to the audit history is a
-        // drain's, made holding `driving`; the list holds it too, so none of this node's lands
-        // inside the list (the boot's queued rows, drained by the serve tick as the first admin
-        // read arrives, no longer can). Another node appending its own chain still can: that read
-        // lost a race, not an unavailable Store, and is read again a bounded number of times. A
-        // Store that keeps answering so is unavailable.
-        let driving = native.storage.driving.lock().await;
+        // generation-guarded. An append landing between those reads (a chain's FIRST row adds its
+        // index entry: on a fresh Store, the boot's own queued rows drained by the serve tick just
+        // as the first admin read arrives) makes the list answer `Conflict` (or `Corrupt`, when the
+        // owner was still virgin at its first read), or a continued page `StaleScan`. That is a
+        // read that lost a race, not an unavailable Store: it is read again, a bounded number of
+        // times. A Store that keeps answering so is unavailable.
         let mut attempts = 0;
         let records = loop {
             attempts += 1;
@@ -2187,7 +2183,6 @@ impl PlaneAuditLog {
                 Err(_) => return Err(AuditReadError::Unavailable),
             }
         };
-        drop(driving);
         let mut rows: Vec<AuditEntry> = records
             .iter()
             .filter(|record| record.kind == KIND_AUDIT)
@@ -3922,9 +3917,6 @@ struct NativeAuditStorage {
     /// retries against or interleaves with another node's.
     chain: String,
     heads: Mutex<std::collections::BTreeMap<String, (u64, String)>>,
-    /// Held by every drain across its appends (the only writes this node makes to the audit
-    /// history) and by every Store-path list across its reads, so no append of this node lands
-    /// inside a list.
     driving: tokio::sync::Mutex<()>,
     ready: AtomicBool,
 }
