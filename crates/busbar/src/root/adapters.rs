@@ -942,6 +942,14 @@ impl Breaker for BreakerAdapter {
         self.retained.as_ref()?.get(&destination)?.head.p95_ms()
     }
 
+    /// The generation's own budget binding, the one [`Self::spend_budget`] debits: one atomic load.
+    fn budget_remaining(&self, destination: DestinationId) -> Option<i64> {
+        match &self.retained {
+            Some(_) => self.budgets.get(&destination)?.remaining(),
+            None => self.unit.budget_remaining(destination),
+        }
+    }
+
     /// The cell the walk records the member's outcomes in for `group`, read once by the unit.
     fn member_reading(
         &self,
