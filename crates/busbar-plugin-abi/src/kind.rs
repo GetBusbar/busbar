@@ -1810,9 +1810,14 @@ pub mod tests {
             crate::versions::revision_of(fp_a::secret::KIND)
         );
         assert_eq!(fp_d::secret::REVISION, 2);
-        // A real kind's ADDED items come from its own block: the plane, at revision 2, states one
-        // (UP_ORIGIN_PATH, DESIGN-RULING XD-MCP-4); every other real kind is at 1 with nothing ADDED.
-        assert_eq!(crate::plane::REVISION, 2);
+        // A real kind's ADDED items come from its own block: the plane, at revision 3, states one ADDED tag
+        // (UP_ORIGIN_PATH, since 2, DESIGN-RULING XD-MCP-4) and one ADDED constant (the want W_PROVIDER, since 3,
+        // RULING S-LLM-PROVIDER-MISMATCH); every other real kind is at 1 with nothing ADDED.
+        assert_eq!(crate::plane::REVISION, 3);
+        assert_eq!(
+            (crate::plane::W_PROVIDER, crate::plane::W_PROVIDER_SINCE),
+            (0x10A, 3)
+        );
         assert_eq!(
             crate::plane::tag::ADDED,
             &[crate::versions::Added {

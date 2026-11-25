@@ -1277,6 +1277,11 @@ struct Seen {
     /// The record before this one was an H_PATH of the origin-relative form (`plane::origin_path_ok`): the one
     /// place its UP_ORIGIN_PATH may stand (plane revision 2, DESIGN-RULING XD-MCP-4).
     origin_slot: bool,
+    /// W_PROVIDER was stated after the FORWARD (at most once, plane revision 3).
+    provider: bool,
+    /// The answering image was built below W_PROVIDER's revision (its declaration's `Additions::revision`):
+    /// it cannot state the want (row 24 C), so one stated is a plane fault.
+    provider_unknown: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     raised: bool,
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
@@ -1742,6 +1747,8 @@ fn walk<'o>(
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
+        // Read once per answer from the image's Additions: placement judges W_PROVIDER by it.
+        provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         ..Seen::default()
     };
     for rec in recs {
@@ -2004,6 +2011,10 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::FACT | g::FACT_TEXT => {
             let (fact, text) = rec.pod_tail::<FactTextRec>().map_err(fault)?;
             let key = fact.key;
+            // The ADDED want W_PROVIDER (plane revision 3) from an image built below it: one it cannot state.
+            if key == p::W_PROVIDER && s.provider_unknown {
+                return bad;
+            }
             if is_want(key) {
                 // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
                 // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
@@ -2056,6 +2067,14 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                         }
                         s.accept_keys |= bit;
                     }
+                }
+                // W_PROVIDER (plane revision 3, RULING S-LLM-PROVIDER-MISMATCH): the walk's one provider
+                // constraint, stated after its FORWARD (beside an accept it is no want core reads, above), once,
+                // as text: never resolved to the first or the last word.
+                if key == p::W_PROVIDER
+                    && (tag != g::FACT_TEXT || core::mem::replace(&mut s.provider, true))
+                {
+                    return bad;
                 }
             }
         }

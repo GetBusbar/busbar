@@ -23,7 +23,7 @@
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
 
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
-use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NO_ROUTE};
+use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NOT_FOUND, R_NO_ROUTE};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED, W_UPSTREAM};
 use busbar_plugin_abi::records::{Reply, Writer as _};
@@ -1385,7 +1385,14 @@ async fn exhausted<K: Calls + ?Sized>(
         refusal.unwrap_or(R_NO_ROUTE)
     };
     ran.walk_refusal = Some(code);
-    let mut refusal = drive.refusals.for_core(req.route, code);
+    // A walk no member of which is served by the provider its request names (W_PROVIDER, `R_NOT_FOUND`) is
+    // answered as a name no route serves: 404 `no_destination`, as v1.5.5 answers an unknown member, never a
+    // failed request (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    let mut refusal = if code == R_NOT_FOUND {
+        super::port_admission::no_destination_refusal()
+    } else {
+        drive.refusals.for_core(req.route, code)
+    };
     // A Caller-source member was refused for the caller's own key (BYOK-MODEL rule 7): the one sentence names the
     // carrier (a configured field name, never a value) and the cause's published code: no key on it
     // (BUSBAR-4074), or the key on it refused (BUSBAR-4073).
