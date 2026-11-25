@@ -171,7 +171,8 @@ impl AtRestMarker {
     /// key and the previous one are added to what the marker names (as a pending pass adds them),
     /// so nothing is ever sealed under a key the marker does not name. An error is the refusal the
     /// apply or the boot answers with: the keys are then not installed. The re-seal pass and the
-    /// completed [`Self::keep`] follow the install as before.
+    /// completed [`Self::keep`] follow the install as before. Nothing is written when the marker
+    /// already names the current key (Designer 2A-sec 22:17 (b)).
     ///
     /// `Some` when this call wrote the marker: what it named before and after, for
     /// [`Self::unname`] should the build fail before the keys are installed (Designer 2A-sec 22:17
@@ -184,16 +185,18 @@ impl AtRestMarker {
         self.records.resume().await?;
         loop {
             let (held, marked) = self.read().await?;
+            // No write when the current key is already named (Designer 2A-sec 22:17 (b)): the
+            // previous key is not named again, so a completed rotation is not reported again.
+            if marked.contains(current) {
+                return Ok(None);
+            }
             let mut next = marked.clone();
             for kid in std::iter::once(current).chain(previous.first()) {
                 if !next.contains(kid) {
                     next.push(kid.clone());
                 }
             }
-            if held.is_some() && next == marked {
-                return Ok(None);
-            }
-            let before = held.is_some().then(|| marked.clone());
+            let before = held.is_some().then_some(marked);
             if self.put(held, Some(next.as_slice())).await? {
                 return Ok(Some(Named {
                     before,
