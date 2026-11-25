@@ -51,7 +51,6 @@ const COND_REASONS: &[&str] = &[
     "governance_off",
     "no_signing_key",
     "idempotency_in_flight",
-    "recovery_conflict",
     "at_key_cap",
     "key_revoked",
     "parent_without_group",
@@ -362,14 +361,16 @@ fn unit_reasons_cover_failures() {
 /// C5: the reason table is closed over what a handler raises. `read_budget` (no admin read budget
 /// exists), `currency_change` (cost is unitless, #66; a body naming `currency` is a 400), and
 /// `instance_not_configured` and `restart_required` (no handler names either) were published in the
-/// table, the generated document and the committed `openapi.json`, yet nothing raised them.
+/// table, the generated document and the committed `openapi.json`, yet nothing raised them. So was
+/// `recovery_conflict`, after the switch removed the ledger recovery routes and their `Cond`.
 #[test]
 fn no_reason_is_published_that_nothing_raises() {
-    const NEVER_RAISED: [&str; 4] = [
+    const NEVER_RAISED: [&str; 5] = [
         "read_budget",
         "currency_change",
         "instance_not_configured",
         "restart_required",
+        "recovery_conflict",
     ];
     let table = reasons_table();
     let committed: serde_json::Value = serde_json::from_slice(
