@@ -1768,6 +1768,84 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
     );
 }
 
+/// UP_ORIGIN_PATH (plane revision 2, 2A-sec DESIGN-RULING XD-MCP-4): the flag marks the exchange's path
+/// origin-relative, once, after a path of the one form (`plane::origin_path_ok`). The flag with no path, after a
+/// path of another form, twice, or a path stated after it (replacing the path it judged) is a broken answer.
+#[test]
+fn the_origin_relative_flag_marks_only_a_path_of_its_one_form_once() {
+    let fx = Emitted::default();
+    let run = |items: Vec<PlaneOut<'static>>| {
+        let mut answer = super::Answer::default();
+        let mut once = super::Once::default();
+        for out in items {
+            answer.take(&out, Origin::Upstream, &mut once, &fx);
+        }
+        answer.seal()
+    };
+    let flagged = run(vec![
+        PlaneOut::UpMethod("POST"),
+        PlaneOut::UpPath("/messages?sessionId=s1"),
+        PlaneOut::UpOriginPath,
+        PlaneOut::UpEnd,
+    ]);
+    assert_eq!(flagged.violation, None);
+    assert_eq!(flagged.exchanges.len(), 1);
+    assert!(flagged.exchanges[0].origin_path);
+    assert_eq!(
+        flagged.exchanges[0].path.as_deref(),
+        Some("/messages?sessionId=s1")
+    );
+    let unflagged = run(vec![PlaneOut::UpMethod("POST"), PlaneOut::UpPath("/x")]);
+    assert_eq!(unflagged.violation, None);
+    assert!(
+        !unflagged.exchanges[0].origin_path,
+        "absent = not stated: the path joins under the member's url"
+    );
+    for (what, items) in [
+        (
+            "the flag with no path",
+            vec![PlaneOut::UpMethod("POST"), PlaneOut::UpOriginPath],
+        ),
+        (
+            "the flag after an authority",
+            vec![
+                PlaneOut::UpPath("//evil.test/messages"),
+                PlaneOut::UpOriginPath,
+            ],
+        ),
+        (
+            "the flag after a dot segment",
+            vec![PlaneOut::UpPath("/a/../messages"), PlaneOut::UpOriginPath],
+        ),
+        (
+            "the flag after a relative path",
+            vec![PlaneOut::UpPath("messages"), PlaneOut::UpOriginPath],
+        ),
+        (
+            "the flag twice",
+            vec![
+                PlaneOut::UpPath("/messages"),
+                PlaneOut::UpOriginPath,
+                PlaneOut::UpOriginPath,
+            ],
+        ),
+        (
+            "a path after the flag",
+            vec![
+                PlaneOut::UpPath("/messages"),
+                PlaneOut::UpOriginPath,
+                PlaneOut::UpPath("//evil.test/x"),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            run(items).violation,
+            Some(Violation::BadRecords),
+            "{what} did not read back"
+        );
+    }
+}
+
 /// Media sessions are a declared route capability (D_ROUTE_MEDIA): the session gate (`Once::media`) over the
 /// RENDEZVOUS intents and the datagram legs one answer states, the same on every unit (DATA or not).
 mod media_sessions {

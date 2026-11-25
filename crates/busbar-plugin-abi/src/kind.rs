@@ -1810,8 +1810,19 @@ pub mod tests {
             crate::versions::revision_of(fp_a::secret::KIND)
         );
         assert_eq!(fp_d::secret::REVISION, 2);
-        // Every real kind: revision 1, nothing ADDED (all current items are BASE).
-        assert!(crate::plane::tag::ADDED.is_empty() && crate::plane::REVISION == 1);
+        // A real kind's ADDED items come from its own block: the plane, at revision 2, states one
+        // (UP_ORIGIN_PATH, DESIGN-RULING XD-MCP-4); every other real kind is at 1 with nothing ADDED.
+        assert_eq!(crate::plane::REVISION, 2);
+        assert_eq!(
+            crate::plane::tag::ADDED,
+            &[crate::versions::Added {
+                tag: crate::plane::tag::UP_ORIGIN_PATH,
+                since: 2,
+                absent: crate::versions::Absent::NotStated,
+            }]
+        );
+        assert_eq!(crate::plane::tag::ADDED_LIST, &[0x0205_u16]);
+        assert!(crate::secret::tag::ADDED.is_empty() && crate::secret::REVISION == 1);
     }
 
     // `fp_d` with its authority item read `not_stated` instead of `strict`: the downgrade d2A binding (b)
