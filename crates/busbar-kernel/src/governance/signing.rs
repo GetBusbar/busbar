@@ -178,7 +178,9 @@ impl TokenSigner {
         self.key.verifying_key()
     }
 
-    pub fn derived_subkey_seed(&self, domain: &str) -> [u8; 32] {
+    /// The domain subkey seed, returned in the wiping type: the caller never holds a plain copy.
+    #[must_use]
+    pub fn derived_subkey_seed(&self, domain: &str) -> busbar_contract::secure::SecureArray<32> {
         subkey_seed(self.key.seed(), domain)
     }
 
@@ -188,7 +190,7 @@ impl TokenSigner {
     }
 
     pub fn subkey_key_info_base64(&self, domain: &str) -> String {
-        let seed = busbar_contract::secure::SecureArray::from(self.derived_subkey_seed(domain));
+        let seed = self.derived_subkey_seed(domain);
         let key = signing_key(&seed);
         drop(seed);
         // The SubjectPublicKeyInfo DER is a fixed 44 bytes: built on the stack.
@@ -215,7 +217,7 @@ impl TokenSigner {
         #[cfg(test)]
         SUBKEY_DERIVATIONS.with(|c| c.set(c.get() + 1));
         // The seed is wiped when it drops, right after the key is built from it.
-        let seed = busbar_contract::secure::SecureArray::from(self.derived_subkey_seed(domain));
+        let seed = self.derived_subkey_seed(domain);
         let key = Arc::new(signing_key(&seed));
         drop(seed);
         if set.len() < MAX_SIGNING_DOMAINS {
@@ -231,8 +233,7 @@ impl TokenSigner {
     /// domain can sign as the engine.
     #[must_use]
     pub fn sign_engine_identity(&self, statement: &[u8]) -> ([u8; 32], [u8; 64]) {
-        let seed =
-            busbar_contract::secure::SecureArray::from(engine_identity_seed(self.key.seed()));
+        let seed = engine_identity_seed(self.key.seed());
         let key = signing_key(&seed);
         drop(seed);
         (key.verifying_key().to_bytes(), key.sign(statement))
@@ -544,22 +545,22 @@ const ENGINE_IDENTITY_LABEL: &[u8] = b"busbar/engine-identity/v1";
 /// sha256("busbar/engine-identity/v1" || secret): the engine identity key's seed. The key is a
 /// function of the configured `auth.signing_key` alone, so it is the same across restarts and
 /// a wiped Store, and every node of a fleet sharing the key states the same identity.
-fn engine_identity_seed(secret: &[u8; 32]) -> [u8; 32] {
+fn engine_identity_seed(secret: &[u8; 32]) -> busbar_contract::secure::SecureArray<32> {
     let mut digest = crate::hashing::Sha256::new();
     digest.update(ENGINE_IDENTITY_LABEL);
     digest.update(secret);
-    digest.finalize()
+    busbar_contract::secure::SecureArray::from(digest.finalize())
 }
 
 /// sha256("busbar/subkey/v1" || secret || domain), hashed as a stream so no heap copy of the root
 /// secret is left behind (the old `concat` was never wiped). Same bytes as before.
-fn subkey_seed(secret: &[u8; 32], domain: &str) -> [u8; 32] {
+fn subkey_seed(secret: &[u8; 32], domain: &str) -> busbar_contract::secure::SecureArray<32> {
     // SHA-256 over the three parts in order: the digest of their concatenation, without one.
     let mut digest = crate::hashing::Sha256::new();
     digest.update(b"busbar/subkey/v1");
     digest.update(secret);
     digest.update(domain.as_bytes());
-    digest.finalize()
+    busbar_contract::secure::SecureArray::from(digest.finalize())
 }
 
 #[cfg(test)]
