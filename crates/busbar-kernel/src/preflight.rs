@@ -823,9 +823,10 @@ pub fn plugins_preflight(
 
     // The admitted planes' described data-listener routes are claims here too, as they are when
     // the boot assembles the routes with the seated planes: the check and the boot agree.
-    crate::plugin_routes::build_route_table_beside_described(crate::export::route_decls(
-        export_cfg,
-    ))
+    crate::plugin_routes::build_route_table_beside_described(
+        crate::export::route_decls(export_cfg),
+        &|_| true,
+    )
     .map_err(|e| format!("plugin route registration conflict: {e}"))?;
 
     Ok(registry)
