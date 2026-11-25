@@ -19,6 +19,7 @@ fn stub<'a>(instance: &'a str, protocols: &'a [&'a str]) -> DescribedPlane<'a> {
         instance,
         section: instance,
         kinds: &[],
+        price_optional: &[],
         classes: &[],
         legacy: false,
         required_sections: &[],

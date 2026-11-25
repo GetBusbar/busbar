@@ -350,6 +350,44 @@ impl RateCardFields {
     }
 }
 
+/// INTERFACE-MOVE row 10, read ONCE at config apply: the composed card `card` with, on every lane it
+/// names, each class the lane's plane (of `planes`) declared price-optional that the lane leaves
+/// unpriced stated at an explicit 0. So the class costs nothing and the money layer never meets it
+/// unpriced: no request-path conditional reads the flag. A price-required class is never filled
+/// (validation refuses a card leaving one unpriced), a class the lane prices (itself or through a
+/// sum) keeps its rate, and an absent card stays absent (usage pricing off).
+#[must_use]
+pub fn with_optional_zeros(
+    card: Option<BTreeMap<String, RateEntryCfg>>,
+    planes: &[&crate::plane_driver::registry::PlaneDeclaration],
+) -> Option<BTreeMap<String, RateEntryCfg>> {
+    let mut card = card?;
+    for (key, entry) in card.iter_mut() {
+        let (plane, lane) = busbar_kernel_ledger::cost::split_plane_lane(key);
+        if lane.is_empty() {
+            continue;
+        }
+        // The plane owning the lane: its key qualifies it; the fallback plane owns an unqualified one.
+        let Some(owner) = planes
+            .iter()
+            .find(|d| d.key == plane || (d.fallback && plane.is_empty()))
+        else {
+            continue;
+        };
+        let priced = entry.priced_on(key);
+        let free: Vec<&'static str> = (owner.price_optional.iter().copied())
+            .filter(|class| !priced.iter().any(|(priced, _)| priced == class))
+            .collect();
+        for class in free {
+            entry.units.insert(
+                class.to_owned(),
+                busbar_kernel_ledger::cost::UnitRate::from_nanos(0),
+            );
+        }
+    }
+    Some(card)
+}
+
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     busbar_contract::crypto::sha256(bytes)

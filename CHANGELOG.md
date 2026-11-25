@@ -1123,14 +1123,16 @@ each dialect translates, field by field, is listed in the
 - **A present `rate_card` must name every configured model and lane, or boot refuses.** Startup,
   `--validate` and `PUT /api/v1/admin/config/settings` (400 `invalid_request`) refuse a card that
   leaves out a configured model, and print a paste-ready zero stub of exactly the missing entries,
-  as 1.5.5 did. A named entry missing an open class (`search_units`, `classifications`,
-  `web_fetch_requests`, `unitemized_tokens`, `images`, `audio_ms` and the nine Bedrock
-  `guardrail_*` units) only warns (BUSBAR-3026), so a 1.5.5 card boots unchanged. The count is
-  still ledgered and the class is unpriced, never billed 0. **Once a named entry's missing open
-  class is hit, usage and cost reads that cover it refuse with 409 `unpriced_class` until a rate
-  is configured (`units: { <class>: 0 }` for free).** Before upgrading a 1.5.5 card, add `units:`
-  for every open class your models can produce (for example Anthropic `web_fetch_requests`,
-  Cohere `classifications`, Bedrock `guardrail_*`).
+  as 1.5.5 did. A named entry must also price every class the plane requires, or boot refuses
+  (BUSBAR-3118, naming the entry and the classes; `units: { <class>: 0 }` makes a class free): a
+  required class nobody priced is never served at no charge. A class the plane declares
+  price-optional may stay unpriced and costs nothing. The upgrade writes a 1.5.5 card with an
+  explicit price for every class a 1.5.5 entry left unstated, each named in the upgrade report: 0
+  for `search_units`, `classifications`, `web_fetch_requests`, `unitemized_tokens`, `images`,
+  `audio_ms`, the nine Bedrock `guardrail_*` units and the other open classes (1.5.5 billed them
+  at nothing, so 0 keeps the same money), and the cache-write TTL classes at the entry's write
+  rate, so a 1.5.5 card boots. With no rate card a plane's usage pricing is off, as in 1.5.5
+  (BUSBAR-3026, a warning).
 - **Every count a provider reports is ledgered under its own class** (owner ruling LEDGER-100).
   Beside its tokens, a turn now ledgers Cohere's billed `classifications`, Anthropic's
   `web_fetch_requests`, the tokens a provider's stated total counts above its itemized buckets

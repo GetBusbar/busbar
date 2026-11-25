@@ -59,6 +59,12 @@ pub struct PlaneDeclaration {
     /// adding priced raw components. When the plane's section carries a rate card, the rate card must
     /// configure every class listed here. `&[]` for a plane that bills nothing.
     pub billable_classes: &'static [BillableClass],
+    /// The classes of [`Self::billable_classes`] this plane declared price-optional
+    /// (`UC_PRICE_OPTIONAL`, INTERFACE-MOVE row 10): a present rate card may leave one unpriced on a
+    /// lane it names, and it then costs nothing. Every other class is price-required: a present card
+    /// that names a lane and leaves one unpriced is refused at config apply. `&[]`: every class is
+    /// price-required.
+    pub price_optional: &'static [&'static str],
     /// Generic derived reporting/cap parent edges; raw counts and prices remain disjoint.
     pub class_parents: &'static [ClassParent],
     /// The fee units this plane counts — [`PER_REQUEST`] and/or [`PER_SESSION`]. A nonzero fee

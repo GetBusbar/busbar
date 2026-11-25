@@ -512,16 +512,32 @@ fn move_rate_card(
             LEGACY_FEE,
         ));
     }
-    if let Some(table) = table {
+    if let Some((table, zeroed)) = table {
         remove_kept(root, RATE_CARD);
         let block = map_at(root, term, true, term)?;
         block.insert_key(RATE_CARD, table);
         report.push(format!(
             "rate_card moved to `{}.rate_card`: each lane field is now `units.<class>` at the same \
-             figure, by the classes the plane declares for its 1.5.5 names, and each such class a \
-             lane did not price is written at 0, as 1.5.5 billed an omitted tier",
+             figure, by the classes the plane declares for its 1.5.5 names",
             escape_control(term)
         ));
+        // INTERFACE-MOVE row 10: 1.6.0 refuses a present card that leaves a price-required class
+        // unpriced, so each class a 1.5.5 lane left unstated is stated at 0 (what 1.5.5 billed it),
+        // one report line per class.
+        for (class, lanes) in zeroed {
+            report.push(format!(
+                "`{}.rate_card` units.{}: written at 0 on lane(s) {} (1.5.5 billed this class at \
+                 nothing where a lane left it unstated, so 0 keeps the same money; 1.6.0 refuses a \
+                 present rate card that leaves a price-required class unpriced)",
+                escape_control(term),
+                escape_control(&class),
+                lanes
+                    .iter()
+                    .map(|lane| escape_control(lane))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
     }
     if has_fee {
         let fee = remove_kept(root, LEGACY_FEE).unwrap_or(Value::Null);
@@ -565,12 +581,19 @@ fn keep_legacy_open(
     Ok(())
 }
 
-/// The 1.5.5 rate card in the 1.6.0 lane form. `Err` for a lane 1.5.5 never wrote (a qualified one), a
-/// field the plane's map names no class for, a templated or inexact rate, or a class priced twice.
-fn price_table(table: &Value, legacy: &LegacyPlane) -> Result<Value, Refusal> {
+/// The 1.5.5 rate card in the 1.6.0 lane form, and each class it wrote at 0 with the lanes it was
+/// written on (in the plane's class order, each lane in card order). `Err` for a lane 1.5.5 never
+/// wrote (a qualified one), a field the plane's map names no class for, a templated or inexact
+/// rate, or a class priced twice.
+fn price_table(table: &Value, legacy: &LegacyPlane) -> Result<(Value, ZeroedClasses), Refusal> {
+    let mut zeroed: ZeroedClasses = legacy
+        .classes()
+        .into_iter()
+        .map(|class| (class.to_owned(), Vec::new()))
+        .collect();
     let Value::Map(lanes) = table else {
         // Not a mapping: 1.5.5 refused it, and so does the strict parse, in its own words.
-        return Ok(table.clone());
+        return Ok((table.clone(), Vec::new()));
     };
     let mut out = Pairs::with_capacity(lanes.len());
     for (lane, entry) in lanes {
@@ -586,18 +609,29 @@ fn price_table(table: &Value, legacy: &LegacyPlane) -> Result<Value, Refusal> {
             out.push((lane.clone(), entry.clone()));
             continue;
         };
-        out.push((
-            lane.clone(),
-            Value::Map(lane_units(lane_text, fields, legacy)?),
-        ));
+        let (units, written_at_0) = lane_units(lane_text, fields, legacy)?;
+        for class in written_at_0 {
+            if let Some((_, on)) = zeroed.iter_mut().find(|(zero, _)| *zero == class) {
+                on.push(lane_text.to_owned());
+            }
+        }
+        out.push((lane.clone(), Value::Map(units)));
     }
-    Ok(Value::Map(out))
+    zeroed.retain(|(_, on)| !on.is_empty());
+    Ok((Value::Map(out), zeroed))
 }
+
+/// Each class the price table wrote at 0 for a lane that left it unstated, with those lanes.
+type ZeroedClasses = Vec<(String, Vec<String>)>;
 
 /// One lane: every field but `units` becomes `units.<class>` (the exact rate, as the rate card holds it)
 /// by the plane's map; each class the map names that the lane leaves unpriced is written at 0; the
-/// open classes the lane already priced follow.
-fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs, Refusal> {
+/// open classes the lane already priced follow. With the lane's units, the classes written at 0.
+fn lane_units(
+    lane: &str,
+    fields: &Pairs,
+    legacy: &LegacyPlane,
+) -> Result<(Pairs, Vec<String>), Refusal> {
     let lane_shown = escape_control(lane);
     let mut units: Pairs = match fields.get_key("units") {
         Some(Value::Map(open)) => open.clone(),
@@ -643,9 +677,11 @@ fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs,
         }
         priced.push((class.to_owned(), rate));
     }
+    let mut written_at_0 = Vec::new();
     for class in legacy.classes() {
         if !priced.iter().any(|(written, _)| written == class) && !units.contains_key(class) {
             priced.push((class.to_owned(), Value::from(0)));
+            written_at_0.push(class.to_owned());
         }
     }
     let mut ordered: Pairs = priced
@@ -653,7 +689,10 @@ fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs,
         .map(|(class, rate)| (Value::from(class), rate))
         .collect();
     ordered.append(&mut units);
-    Ok(vec![(Value::from("units"), Value::Map(ordered))])
+    Ok((
+        vec![(Value::from("units"), Value::Map(ordered))],
+        written_at_0,
+    ))
 }
 
 /// Where each installed plane keeps its member sets, from the document root: its root term followed
