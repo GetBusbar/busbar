@@ -2669,10 +2669,10 @@ pub fn unheld_admitted(
 /// The task id an `unheld` row's verb names: one no send created (RULING XD-A2A-GRPC-REST (ii)).
 pub const UNHELD_TASK: &str = "unheldXdialectTask0001";
 
-/// The count of `unheld` rows in each plane's table, pinned (RULING XD-A2A-GRPC-REST (ii): the four
-/// JSON callers' GetTask, CancelTask and SubscribeToTask to the grpc-only agent). Another plane's
-/// table holds none.
-const UNHELD_CELLS: &[(&str, usize)] = &[("a2a", 12)];
+/// The count of `unheld` rows in each plane's table, pinned (RULING XD-A2A-GRPC-REST (ii), 15 by
+/// designer 2A-sec 15:40 on XD-STACK: the four JSON callers' and the grpc-v10 caller's GetTask,
+/// CancelTask and SubscribeToTask to the grpc-only agent). Another plane's table holds none.
+const UNHELD_CELLS: &[(&str, usize)] = &[("a2a", 15)];
 
 /// The pinned count of `unheld` rows for `plane`.
 pub fn unheld_pinned(plane: &str) -> usize {
