@@ -347,7 +347,8 @@ to the store as a group, every `advanced.usage_flush_interval_ms` (see
 
 - At the first failed flush, one warning: `audit flusher could not commit; retrying each tick`,
   with the reason.
-- Once the last good commit is older than 2 seconds: one error `BUSBAR-2060`
+- Once the last good commit is older than the stall limit (the larger of 2 seconds and three
+  `advanced.usage_flush_interval_ms` intervals): one error `BUSBAR-2060`
   (`durability-stalled`). From then on, new requests that create a record are refused with the
   "durability unavailable" refusal (HTTP 503) and are not run. Health checks still answer. Requests
   already admitted finish. Lines already handed over stay in memory and are retried every tick; none
@@ -355,6 +356,9 @@ to the store as a group, every `advanced.usage_flush_interval_ms` (see
 - If the journal refuses to stage a line after accepting staging (its custody failed), that line is
   lost and `BUSBAR-2060` says so, with `reason=stage` and the count. Nothing from that flush is
   reported as committed.
+- The node's money writer has the same stall limit: once money has waited unsaved for longer than
+  it with no money batch committed, it logs its own `BUSBAR-2060` (with `limit_ms`) once per stall
+  and refuses new billable requests with the same 503 until a money batch commits again.
 
 **How to recover:** fix the store (free disk space, restore its reachability). No restart is needed.
 At the next good commit the flusher logs `audit flusher committed again; durable service resumed`,
