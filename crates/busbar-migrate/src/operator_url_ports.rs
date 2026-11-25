@@ -13,7 +13,9 @@
 //! Only a plain string at a position an installed module declares ([`FetchPaths`], from the admitted
 //! images) is rewritten, inside an instance block (`{module: <word>, settings: {...}}`, the pointer read
 //! from its `settings`), and only for a scheme [`DEFAULT_PORTS`] names. A value written with `${VAR}` is
-//! not decided (nothing here reads an interpolated value): one report line names its position. The URL
+//! not decided (nothing here reads an interpolated value): one report line names its position. A URL
+//! whose authority lists more than one host (`postgres://a,b:5433/db`, a mongodb seed list) is left
+//! byte-identical, never one host of it rewritten, and one report line names its position. The URL
 //! is never printed: a report line names the position, the scheme and the port only.
 
 use busbar_contract::yaml::{Pairs, Value, ValueExt as _};
@@ -241,6 +243,19 @@ fn portless(text: &str) -> Option<(usize, &'static str, u16)> {
     ))
 }
 
+/// The scheme's name when `text` is a URL of a [`DEFAULT_PORTS`] scheme whose authority lists more than
+/// one host (a comma after the last `@`, as `postgres://a,b:5433/db` or a mongodb seed list). Such a URL
+/// is never rewritten, not even one host of it (designer 2A-sec 21:46, h1).
+fn host_list(text: &str) -> Option<&'static str> {
+    let (scheme, rest) = text.trim().split_once("://")?;
+    let (name, _) = default_port(scheme)?;
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    let hosts = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    hosts.contains(',').then_some(name)
+}
+
 /// One value at a declared `fetch` position: its port written in when it is a portless URL of a table
 /// scheme. A `${VAR}` value is never decided; when it starts with a table scheme, a line names it.
 fn rewrite(text: &mut String, at: &[String], report: &mut Vec<String>) {
@@ -258,6 +273,15 @@ fn rewrite(text: &mut String, at: &[String], report: &mut Vec<String>) {
                  after its host"
             ));
         }
+        return;
+    }
+    if let Some(name) = host_list(text) {
+        report.push(format!(
+            "{path}: a {name} URL listing more than one host, so the upgrade left it as written and \
+             wrote no port into it. 1.6.0 reads one host and its port at this endpoint setting and \
+             states a default port only for an http, https, ws or wss URL (BUSBAR-3164): check this \
+             setting before 1.6.0 starts"
+        ));
         return;
     }
     let Some((insert, name, port)) = portless(text) else {
