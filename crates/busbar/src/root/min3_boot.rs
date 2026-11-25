@@ -534,7 +534,7 @@ fn admit_dropped_images(
     scanned: &super::loader::PluginRegistry,
     admitted: &mut Vec<(Admitted, String)>,
 ) -> Result<(), String> {
-    let policy = super::boot::trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = super::boot::trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|error| format!("plugins.trust is invalid: {error}"))?;
     // Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted
     // and ignored, with one notice per carrier. It is never admitted, and never a refusal of the boot.

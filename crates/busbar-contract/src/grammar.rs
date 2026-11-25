@@ -250,17 +250,6 @@ impl ArrivalLocation {
             Self::HandshakeFrames { .. } => MaskKind::BoundedPrefix,
         }
     }
-
-    /// Whether resolving this location requires the whole body to have been spooled.
-    #[must_use]
-    pub const fn needs_whole_body(&self) -> bool {
-        matches!(
-            self,
-            Self::Signed {
-                over: SignedOver::Body | SignedOver::Both
-            }
-        )
-    }
 }
 
 /// Where a value can be found, either at arrival or in the decoded unit.

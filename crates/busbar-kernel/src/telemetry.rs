@@ -618,6 +618,19 @@ pub fn upstream_failure_on(
     );
 }
 
+/// One upstream dial refused as not trusted (OWNER RULING 6): `busbar_upstream_untrusted_total` under the
+/// member set (under plane `plane`'s member-set label word, as `busbar_failovers_total`), its lane and
+/// the `trigger` (`pin_mismatch`, `name_mismatch`, `unknown_issuer`). Each is a possible interception, rare by nature,
+/// so the series is resolved on each event and no handle is kept.
+pub fn upstream_untrusted_on(
+    plane: &str,
+    member_set_label: &str,
+    lane_label: &str,
+    trigger: &'static str,
+) {
+    crate::cold::host::telemetry_upstream_untrusted(plane, member_set_label, lane_label, trigger);
+}
+
 pub fn outcome_of(status: u16) -> &'static str {
     match status {
         200..=299 => "ok",

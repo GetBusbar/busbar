@@ -19,7 +19,7 @@
 use std::sync::atomic::AtomicBool;
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-use busbar_core_admin::GovernanceError;
+use busbar_core_admin::governance::GovernanceError;
 use busbar_kernel::host_services::KernelServices;
 use busbar_kernel::trust::book::{KeyRow, Reviewed, Ruling};
 

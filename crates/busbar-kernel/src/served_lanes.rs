@@ -61,12 +61,18 @@ pub struct ServedLane {
     pub breaker: ServedBreaker,
     /// The operator diagnostic from a suppressed member's stated hard-down.
     pub reason: Option<String>,
+    /// Why a member is on its not-trusted hold (its key moved from its pin, its certificate does not name
+    /// the host, or it chains to no root the destination trusts), while the hold stands: named in
+    /// `dead_reason` under its own word (`untrusted (<trigger>): ...`), never "upstream hard-down", so a
+    /// possible interception is never read as an outage.
+    pub untrusted: Option<String>,
 }
 
 impl ServedLane {
     /// `snap`'s breaker reading replaced by this one at `t`. A hard-down is recoverable (its
     /// sticky cooldown ends in a probe), so it never sets the permanent `dead` latch: while no
-    /// member is usable, `dead_reason` gives the host's label for a reported hard-down. The plane's
+    /// member is usable, `dead_reason` gives the host's label for a reported hard-down (else, while
+    /// a member is on its not-trusted hold, that hold's words). The plane's
     /// reason is an operator diagnostic. Availability follows the lane store's precedence: dead
     /// and budget gates, then the served breaker, then capacity.
     pub fn overlay(self, snap: &mut LaneSnapshot, t: u64) {
@@ -75,6 +81,8 @@ impl ServedLane {
         snap.dead_reason.clear();
         if self.breaker.dead() {
             snap.dead_reason.push_str("upstream hard-down");
+        } else if let Some(untrusted) = self.untrusted {
+            snap.dead_reason.push_str(&untrusted);
         }
         snap.cooldown_remaining_s = self.breaker.cooldown_remaining_s;
         snap.breaker_state = state;
@@ -136,6 +144,9 @@ impl<'s> ServedLanes<'s> {
                     .fold(lane.suppressed_since.is_none(), reported.destination, &lane);
                 if held.reason.is_none() {
                     held.reason = lane.reason;
+                }
+                if held.untrusted.is_none() {
+                    held.untrusted = lane.untrusted;
                 }
             });
         }

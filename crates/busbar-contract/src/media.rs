@@ -15,16 +15,6 @@ pub fn base64_encode(input: &[u8]) -> String {
     STANDARD.encode(input)
 }
 
-/// [`base64_encode`], APPENDED to a buffer the caller holds: the same bytes, with no allocation when
-pub fn base64_encode_into(input: &[u8], out: &mut Vec<u8>) {
-    let start = out.len();
-    out.resize(start + input.len().div_ceil(3) * 4, 0);
-    let written = STANDARD
-        .encode_slice(input, &mut out[start..])
-        .expect("the buffer holds the padded length");
-    out.truncate(start + written);
-}
-
 /// The decoder's reading: the standard alphabet, trailing padding already cut, and non-zero trailing
 /// bits in the last symbol accepted, as this function always has.
 const LENIENT: GeneralPurpose = GeneralPurpose::new(

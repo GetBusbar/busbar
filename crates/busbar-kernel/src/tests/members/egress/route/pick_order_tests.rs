@@ -4,7 +4,7 @@
 use super::harness::Health;
 use super::{member, Node};
 use busbar_contract::caps::Pass;
-use busbar_contract::DestinationId;
+use busbar_contract::dest::DestinationId;
 use busbar_kernel_egress::ports::Unavailable;
 
 fn three_lanes() -> (Node, Vec<busbar_kernel_egress::member_set::Member>) {

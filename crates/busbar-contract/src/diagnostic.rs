@@ -197,6 +197,29 @@ pub const PLUGIN_ERROR_NUMBER_UNDECLARED: Diagnostic = Diagnostic {
     retired: false,
 };
 
+/// R1-CHECK-ENDPOINTS 3a: an open's settled CONFIG answer named a host the operator's own settings for that
+/// instance do not write. The write-back is refused (the instance does not open); the refusal names the
+/// instance and the JSON pointer, never the value. Emitted by the plugin loader's settle, which names no
+/// kernel catalog.
+pub const PLUGIN_SETTLED_HOST_REFUSED: Diagnostic = Diagnostic {
+    code: 6020,
+    class: Class::Plugins,
+    slug: "plugin-settled-host-refused",
+    title: "A plugin's settled configuration names a host the operator did not write",
+    severity: Severity::Fatal,
+    summary: "A plugin instance's open answered a settled configuration (the bag busbar writes back to \
+              config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do \
+              not write. The settled bag becomes the operator's bag on the next start, where a host it names \
+              grants the instance private reach, so a plugin could grant itself reach to an address the \
+              operator never chose. Nothing is written back and the instance does not open. A conversion may \
+              rewrite the operator's own host, for example join a host and a port setting into one URL; it \
+              may not introduce a host.",
+    action: "Write the host the instance must reach in its own settings, or report the plugin to its author \
+             with the instance name and the pointer shown: its settled configuration introduced a host.",
+    since: "1.6.0",
+    retired: false,
+};
+
 /// Usage tap: read_response could not decode a same-protocol 2xx body. Warn-once (latched).
 pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
     code: 5029,

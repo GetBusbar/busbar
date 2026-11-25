@@ -85,7 +85,7 @@ fn image_output_is_additive_b64_and_url_coexist() {
 }
 
 #[test]
-fn base64_encode_into_appends_rfc4648_vectors() {
+fn base64_encode_matches_the_rfc4648_vectors() {
     for (raw, enc) in [
         (&b""[..], ""),
         (b"f", "Zg=="),
@@ -95,31 +95,7 @@ fn base64_encode_into_appends_rfc4648_vectors() {
         (b"fooba", "Zm9vYmE="),
         (b"foobar", "Zm9vYmFy"),
     ] {
-        let mut out = b"prefix:".to_vec();
-        base64_encode_into(raw, &mut out);
-        assert_eq!(
-            out,
-            [&b"prefix:"[..], enc.as_bytes()].concat(),
-            "encode {raw:?}"
-        );
         assert_eq!(base64_encode(raw), enc, "base64_encode {raw:?}");
-    }
-}
-
-#[test]
-fn base64_encode_into_reuses_capacity_without_reallocating() {
-    let mut out = Vec::with_capacity(64);
-    let ptr = out.as_ptr();
-    for _ in 0..4 {
-        out.clear();
-        base64_encode_into(b"foobar", &mut out);
-        assert_eq!(out, b"Zm9vYmFy");
-        assert_eq!(
-            out.as_ptr(),
-            ptr,
-            "buffer must not reallocate when capacity suffices"
-        );
-        assert_eq!(out.capacity(), 64);
     }
 }
 
@@ -150,16 +126,6 @@ fn base64_decode_keeps_its_leniencies() {
     assert_eq!(base64_decode("=Zm9v"), None);
     assert_eq!(base64_decode("Zm9vA==="), None);
     assert_eq!(base64_decode("Zm9vYmFy\u{e9}"), None);
-}
-
-#[test]
-fn base64_encode_into_appends() {
-    let mut out = b"Basic ".to_vec();
-    base64_encode_into(b"Aladdin:open sesame", &mut out);
-    assert_eq!(out, b"Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
-    let mut out = Vec::new();
-    base64_encode_into(&[0xff, 0xfe, 0xfd, 0xfc], &mut out);
-    assert_eq!(out, b"//79/A==");
 }
 
 #[test]

@@ -14,7 +14,7 @@ use crate::slice::LeaseCell;
 use crate::teller::Kernel;
 use crate::Millis;
 
-pub use busbar_contract::MAX_SESSION_UPSTREAMS;
+pub use busbar_contract::bounded::MAX_SESSION_UPSTREAMS;
 
 pub const SHARDS: usize = 16;
 

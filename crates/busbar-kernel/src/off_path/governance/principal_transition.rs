@@ -1065,7 +1065,7 @@ fn chunks(prefix: &[u8], bytes: &[u8]) -> Result<Vec<Mutation>, String> {
         return Err("principal transition document exceeds its bounded journal capacity".into());
     }
     Ok(bytes
-        .chunks(busbar_contract::MAX_RECORD_BYTES)
+        .chunks(busbar_contract::bounded::MAX_RECORD_BYTES)
         .enumerate()
         .map(|(index, value)| Mutation::Put {
             schema: SCHEMA.as_str().into(),
@@ -1080,12 +1080,14 @@ fn read_body(rows: &dyn RecordRows, prefix: &[u8], length: usize) -> Result<Vec<
         return Err("invalid principal journal length".into());
     }
     let mut body = Vec::with_capacity(length);
-    for index in 0..length.div_ceil(busbar_contract::MAX_RECORD_BYTES) {
+    for index in 0..length.div_ceil(busbar_contract::bounded::MAX_RECORD_BYTES) {
         let chunk = rows
             .record_get(SCHEMA, &chunk_key(prefix, index))
             .map_err(|e| error_text(&e))?
             .ok_or("incomplete principal transition journal")?;
-        if chunk.as_slice().len() != (length - body.len()).min(busbar_contract::MAX_RECORD_BYTES) {
+        if chunk.as_slice().len()
+            != (length - body.len()).min(busbar_contract::bounded::MAX_RECORD_BYTES)
+        {
             return Err("invalid principal transition journal chunk".into());
         }
         body.extend_from_slice(chunk.as_slice());

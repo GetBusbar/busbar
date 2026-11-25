@@ -6,25 +6,6 @@
 pub use crate::json::parse_value;
 pub use busbar_count::json_span::{resolve_pointer, scan_frontier, Resolved, Span, MAX_JSON_DEPTH};
 
-use crate::bounded::{PlaneAlloc, PlaneAllocBudget, MAX_KEYS};
-
-/// Resolve a plane's declared pointers over a body, into a table the unit can hold.
-pub fn resolve<'a>(
-    body: &[u8],
-    pointers: &[&'a str],
-    arena: &'a dyn PlaneAlloc,
-) -> Result<&'a [(&'a str, Span)], PlaneAllocBudget> {
-    let mut found: [(&'a str, Span); MAX_KEYS] = [("", Span::new(0, 0)); MAX_KEYS];
-    let mut len = 0usize;
-    for pointer in pointers.iter().take(MAX_KEYS) {
-        if let Resolved::Found(span) = resolve_pointer(body, pointer) {
-            found[len] = (*pointer, span);
-            len += 1;
-        }
-    }
-    arena.alloc_spans(&found[..len])
-}
-
 pub use busbar_json::exceeds_max_depth;
 
 use std::borrow::Cow;
