@@ -467,6 +467,9 @@ mod billing_tests;
 #[path = "tests/breaker_tests.rs"]
 mod breaker_tests;
 #[cfg(test)]
+#[path = "tests/run_once_failure_tests.rs"]
+mod run_once_failure_tests;
+#[cfg(test)]
 #[path = "tests/transport_tests.rs"]
 mod transport_tests;
 pub mod trust;

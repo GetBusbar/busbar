@@ -872,3 +872,102 @@ async fn plugin_records_operations_stay_within_their_clock_read_budget() {
          never raise perf/work-budget.toml: {over:?}"
     );
 }
+
+/// [run_create] (RUN-ONCE B, IX-J): a run's CREATE makes NO store call on its request, by the work
+/// counter. On the fixture's real application Store (the native store plugin, whose adapter counts
+/// `Work::StoreRoundTrip`), the create's request work (the run opened, its binding held for the
+/// money candidate) is counted; the tick's store work after it is counted too, to prove the counter
+/// sees this Store (the tick does store work; the request does none).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_create_makes_no_store_call_on_its_request() {
+    use crate::native_listener_fixture::{with_native_fixture, Deployment};
+    use busbar_kernel::governance::batch::run_tail::{RunBinding, RunBook, RunId};
+    use busbar_kernel::host_work::{RecoveryBinding, Reference};
+    use busbar_kernel::plane_driver::port_work::StoreWork;
+    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use busbar_plugin_abi::records::{tag, Reply, Writer};
+    use std::sync::Arc;
+
+    const SECTION: &str = "run_create";
+    with_native_fixture(Deployment::bare(card()), |fixture| async move {
+        let store = fixture
+            .app
+            .governance
+            .as_ref()
+            .expect("the fixture's App governs")
+            .core_store_handle()
+            .expect("the application Store");
+        let work = StoreWork::new(
+            Arc::clone(&store),
+            Arc::new(
+                |subject: &str, _now_s: u64| -> Result<RecoveryBinding, &'static str> {
+                    Ok(RecoveryBinding {
+                        principal: subject.to_owned(),
+                        generation: "g1".into(),
+                        created_at: 7,
+                        expires_at: None,
+                    })
+                },
+            ),
+            Arc::new(|| 1_000_000),
+        );
+        work.set_recovery_ready(true);
+        let who = Caller {
+            plugin: "plane-widgets",
+            kind: busbar_plugin_abi::types::KindCode::Plane,
+            name: "widgets",
+            instance: 7,
+            slot: 0,
+            chain: 1,
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+            stack: CallStack::default(),
+            out_of_process: false,
+            mono_ns: 0,
+            limits: InstanceLimits::default(),
+        };
+        let mut identity = Reply::new();
+        identity
+            .put_text(tag::ID_SUBJECT, "alice")
+            .expect("a subject identity");
+        let mut book = RunBook::new();
+        let binding = RunBinding::new(vec!["group:widgets@day".into()], "widgets/runs", "alice")
+            .expect("a binding");
+
+        let before = Tally::now();
+        let opening = work
+            .open_run(&who, identity.as_bytes(), "/runs/1", 60)
+            .expect("a run opens on the request");
+        book.bind(
+            RunId::new("widgets", opening.run()).expect("a run id"),
+            binding,
+        );
+        let create = Tally::now().since(before);
+
+        let before = Tally::now();
+        let _ = work.flush_runs(&|_: &str, _: &Reference| true).await;
+        let tick = Tally::now().since(before);
+
+        println!(
+            "WORK-COUNT section={SECTION} store_round_trips={}",
+            create.store_round_trips
+        );
+        println!(
+            "WORK-COUNT section={SECTION} tick_store_round_trips={}",
+            tick.store_round_trips
+        );
+        let max = kind_budget(SECTION, "store_round_trips").unwrap_or_else(|| {
+            panic!("perf/work-budget.toml: [{SECTION}] has no `store_round_trips` line")
+        });
+        assert!(
+            create.store_round_trips <= max,
+            "[{SECTION}]: a run create made {} store calls on its request (budget {max}); the \
+             request never touches a store, the tick does",
+            create.store_round_trips
+        );
+        assert!(
+            tick.store_round_trips > 0,
+            "[{SECTION}]: the counter sees this Store (the tick's run row work counted none)"
+        );
+    })
+    .await;
+}

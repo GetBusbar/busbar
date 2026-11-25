@@ -93,3 +93,9 @@ refused_claim_clock_reads = 0
 refused_claim_until_clock_reads = 0
 winning_claim_clock_reads = 1
 winning_claim_until_clock_reads = 1
+
+[run_create]
+# RUN-ONCE B (IX-J): a run's create opens its work and holds its binding for the money candidate
+# with NO store call on the request; the tick writes the rows. Read by
+# a_run_create_makes_no_store_call_on_its_request (work_budget.rs). Zero by rule, never raised.
+store_round_trips = 0

@@ -3256,6 +3256,17 @@ A money step at the end of a governed unit (a native ordinary terminal transfer,
 
 **What to do:** The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.
 
+<a id="run-receipt-refused"></a>
+### BUSBAR-8035 — A run's stated usage was refused and nothing was billed by it
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `run-receipt-refused`
+
+A run's stated usage, binding or close was refused and nothing was billed by it. The cause is one of: no billing binding for the run id (Unbound: the run was not opened through this gateway, or its binding is gone); a second binding naming another payer (Rebound); a different final for a run that already has a receipt (Restated: the digest of run id, class and count differs); a final that arrived after the run was closed unread at its ceiling and the 10-minute margin (a late final); a final its binding cannot bill (Unstatable: another payer, a payer bucket with no window, or no pricing version); a stored run row that does not decode (Corrupt); or a run row the money candidate refused alone (Unwritable). Each refusal is counted, and the log line names the run instance and reference and the cause.
+
+**What to do:** The log line names the run (instance and reference) and the cause. A single Unbound, Rebound or Restated refusal needs no action; a repeated one means the plane reports a run it did not open, or states two different finals for one run: fix the plane. Unstatable or Corrupt means the payer or the stored row needs inspection. Unwritable and a late final are bills not written for a run already served: the line carries the cells, the deltas and the pricing version; enter them as a usage correction.
+
 <a id="money-tail-refused"></a>
 ### BUSBAR-8036 — One unit's money tail was refused and its money was not billed
 
