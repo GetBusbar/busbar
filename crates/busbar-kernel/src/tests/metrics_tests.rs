@@ -1488,3 +1488,25 @@ fn the_recorder_install_failure_line_names_no_plugin() {
         );
     }
 }
+
+/// LOADSMOKE-FIX: a recorder histogram (`busbar_plane_request_duration_seconds`, one sample per
+/// served request) queues each raw sample until the maintenance thread drains it, and a drained
+/// queue keeps its capacity. Drained once a summary bucket, a third of the 300 s default retention,
+/// the queue held every request of 100 s: under e2e_load_smoke's load it grew with the request count
+/// (a 3 MiB queue in the node's heap profile) and that high-water capacity was never given back.
+/// Each sample carries its own instant, so the drain cadence moves no summary window; it only bounds
+/// the queue to about a second of requests.
+#[test]
+fn recorder_histogram_queues_are_drained_every_second_not_once_a_summary_bucket() {
+    let default_bucket =
+        Duration::from_secs(crate::config::limits::DEFAULT_TELEMETRY_RETENTION_SECONDS)
+            / SUMMARY_BUCKETS.get();
+    assert!(
+        drain_interval(default_bucket) <= Duration::from_secs(1),
+        "raw samples wait {:?} for a drain under the default retention, not at most 1 s",
+        drain_interval(default_bucket)
+    );
+    // A bucket narrower than a second is drained at its own width.
+    let narrow = Duration::from_millis(250);
+    assert_eq!(drain_interval(narrow), narrow);
+}
