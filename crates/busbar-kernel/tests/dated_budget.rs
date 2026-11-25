@@ -29,6 +29,7 @@ mod cold {
         MoneyLatch, MoneyWriter, TailId, TickEnd,
     };
     use busbar_kernel::governance::batch::seam::{self, Built};
+    use busbar_kernel::governance::GovState;
     use busbar_kernel::persistence::boot_identity::{live, publish_live, BootIdentity};
     use busbar_kernel::persistence::facade::CoreStore;
 
@@ -82,9 +83,15 @@ mod cold {
             Self { writer, next: 0 }
         }
 
-        /// THE COLD COMMIT: one tick of the money writer over every tail handed since the last;
-        /// all of it is committed (none refused, the tick applied).
-        pub async fn commit(&mut self) {
+        /// THE COLD COMMIT, as a running node makes it: ONE MONEY TICK (`money_tails` commit: a
+        /// new money generation begins, every tail handed since the last tick is committed, none
+        /// refused, and the committed watermark passes every change stamped before the tick), then
+        /// the housekeeping tick's release on `gov` (`GovState::release_tailed_budgets`): the
+        /// cells' committed counts are no longer this node's debt. A correction leaning on counts
+        /// still in memory waits for exactly this watermark (SW-CORR), so a commit that skipped it
+        /// would leave every later correction waiting past the money stall limit.
+        pub async fn commit(&mut self, gov: &GovState) {
+            let closed = seam::advance_generation();
             let built = std::mem::take(
                 &mut *TAILS
                     .lock()
@@ -109,6 +116,8 @@ mod cold {
                 "every tail committed: {outcome:?}"
             );
             assert_eq!(self.writer.pending(), 0, "nothing held uncommitted");
+            seam::mark_committed(closed.saturating_add(1));
+            gov.release_tailed_budgets();
         }
     }
 }
@@ -362,7 +371,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
 
     // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): the node's money writer commits
     // the window's spend; the store answers it through the one reader.
-    node.commit().await;
+    node.commit(&gov).await;
     let window = busbar_kernel::governance::budget_window(team.window, now);
     let totals = busbar_kernel::governance::batch::bucket_totals(&store, &team.bucket_id, window)
         .await
@@ -440,7 +449,7 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
     let seen = reads(&gov, &after).await;
     assert_eq!((seen.0, seen.1), (1_500, 1_500), "the dated figure");
     // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): the node commits the spend.
-    node.commit().await;
+    node.commit(&gov).await;
     drop(gov);
 
     let gov = GovState::new_with_core(store.clone(), None, None)
@@ -490,7 +499,7 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
     gov.try_admit(&cost, &key, "", now).expect("admits");
     gov.record_usage(&cost, &key, "", "m", &input(300_000), now);
     // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip).
-    node.commit().await;
+    node.commit(&gov).await;
     drop(gov);
 
     let gov = GovState::new_with_core(store.clone(), None, None)
@@ -732,7 +741,7 @@ async fn a_fee_refund_returns_the_fee_of_the_era_its_request_was_charged_in() {
     // is reported at its grant's drop, net at end), and the node commits A's charge and refund
     // and B's charge.
     drop(a);
-    node.commit().await;
+    node.commit(&gov).await;
     drop(gov);
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -875,7 +884,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     gov.record_usage(&card_a, &key, "", "m", &input(300_000), yesterday);
     metered(store.as_ref(), &key.id, yesterday, 300_000, 0).await;
     // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): yesterday's spend is committed.
-    node.commit().await;
+    node.commit(&gov).await;
 
     let edit_ms = busbar_kernel::store::now_ms();
     {
@@ -911,7 +920,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         .expect("the store reads")
         .expect("the correction lands in its unit's own window and card entry");
     // THE COLD COMMIT (was `flush_budgets`): today's spend is committed too.
-    node.commit().await;
+    node.commit(&gov).await;
 
     let team = &card_b.group_named("team").expect("configured").buckets[0];
     let window = async |at: u64| {
@@ -969,6 +978,8 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
     let (_holder, _serial) = holder_opening(history_card(20.0)).await;
 
     let store = real_store::core().await;
+    // THE NODE (boot takes one and publishes it; a correction is written as the live node).
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), "vk_gone_epoch").await;
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -981,6 +992,12 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
 
     gov.record_usage(&card, &key, "", "m", &input(1_000), today);
     metered(store.as_ref(), &key.id, today, 1_000, 0).await;
+    // THE COLD COMMIT: today's spend is committed before the correction is judged, as a running
+    // node's money flusher commits it within one interval. On the switch a refusal judged while
+    // this node still holds uncommitted counts of a bucket it read waits for one money commit and
+    // is judged again (SW-CORR, correction_cells `settle`), and this case runs no flusher beside
+    // the correction: what it proves (the refusal, nothing moved) is judged on committed rows.
+    node.commit(&gov).await;
 
     let team = &card.group_named("team").expect("configured").buckets[0];
     let reads = async |gov: &GovState| {

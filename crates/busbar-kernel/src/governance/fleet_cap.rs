@@ -166,6 +166,17 @@ impl std::fmt::Debug for Merged {
     }
 }
 
+/// FX-FLEET2: a merge's cell as a lease holds it ([`Merged::pending`]): its figures only, never its
+/// instance. A held copy sharing the cell's live-admissions handle would keep that instance alive
+/// after the cell is gone, so [`Lease::lost_cell`] could not see it lost and the lease would adopt
+/// a cell made again in the window (holding none of the window's committed rows) as its own.
+fn figures_only(cell: &BudgetCell) -> BudgetCell {
+    BudgetCell {
+        live: Arc::default(),
+        ..cell.clone()
+    }
+}
+
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
 /// no more credit to grant (`true`) or this node has yet to top its lease up (`false`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,8 +508,8 @@ impl FleetCaps {
                 }
             }
         }
-        let after = after.cloned().unwrap_or_else(|| BudgetCell::fresh(window));
-        lease.merged.pending.push((before.cloned(), after));
+        let after = after.map_or_else(|| BudgetCell::fresh(window), figures_only);
+        lease.merged.pending.push((before.map(figures_only), after));
     }
 
     /// FX-FLEET2: whether this node's lease of `window` on `bucket` lost the cell it measures and

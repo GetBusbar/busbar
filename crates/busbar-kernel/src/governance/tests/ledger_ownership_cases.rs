@@ -90,6 +90,17 @@ impl busbar_contract::persistence::PersistenceBackend for PausedCorrection {
     }
 }
 
+/// ONE TICK of node `gov` as a running node makes it: the money flusher's tick (`money_tick`: a
+/// new generation, the tails committed, the watermark raised), then the housekeeping tick's
+/// release of every cell changed only before that watermark (`GovState::release_tailed_budgets`,
+/// governance/mod.rs `run_budget_flusher`): its counts are committed, so they are no longer this
+/// node's debt. Without the release a cell keeps reading its committed counts as still in memory,
+/// and a correction re-judged on a fresh read leans on them past every commit it waits for.
+async fn node_tick(writer: &mut MoneyWriter, gov: &GovState, built: Vec<(TailId, MoneyTail)>) {
+    money_tick(writer, built).await;
+    gov.release_tailed_budgets();
+}
+
 // PORTED onto the switch (designer 1A-switch ruling, 24 Nov 20:5x): live money on the admin path.
 // Node 1's 100 units are committed by its money writer before either correction runs. The
 // source's FORCED interleaving is kept (B9B): node 1's correction reads the shared count and
@@ -97,7 +108,8 @@ impl busbar_contract::persistence::PersistenceBackend for PausedCorrection {
 // lands; node 2's correction then runs to the end over the same count and lands (100 - 60); only
 // then is node 1's commit released. It must not land on the count it read: its guards fail, it
 // rebuilds from a fresh read (40 left) and is refused `Exceeds`. Node 1's money writer keeps
-// ticking throughout, so a correction re-judged after a money commit is never stalled.
+// ticking throughout, so a correction re-judged after a money commit is never stalled; each tick
+// also releases what it committed (`node_tick`), as the running node's housekeeping tick does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     const INITIAL_INPUT_UNITS: u64 = 100;
@@ -129,7 +141,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     first_node.record_usage(&cm, &key, "", MODEL, &toks(INITIAL_INPUT_UNITS, 0), now);
     metered(&first_node, &key.id, MODEL, INITIAL_INPUT_UNITS, now).await;
     let mut writer = money_writer(&first_node).await;
-    money_tick(&mut writer, tails(&capture)).await;
+    node_tick(&mut writer, &first_node, tails(&capture)).await;
     // Node 2 starts over the committed count.
     let second_node = Arc::new(
         GovState::new_with_core(store.core(), None, None)
@@ -183,7 +195,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
                     !first.is_finished(),
                     "the first correction answered before its commit reached the store"
                 );
-                money_tick(&mut writer, Vec::new()).await;
+                node_tick(&mut writer, &first_node, Vec::new()).await;
             }
         }
     }
@@ -195,7 +207,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             "the second correction answers while the first is held"
         );
         tokio::time::sleep(TICK).await;
-        money_tick(&mut writer, Vec::new()).await;
+        node_tick(&mut writer, &first_node, Vec::new()).await;
     }
     assert!(!first.is_finished(), "the first correction is still held");
     let second = second.await.unwrap().unwrap();
@@ -209,7 +221,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             "the released correction answers within the coordination timeout"
         );
         tokio::time::sleep(TICK).await;
-        money_tick(&mut writer, Vec::new()).await;
+        node_tick(&mut writer, &first_node, Vec::new()).await;
     }
     let first = first.await.unwrap().unwrap();
 
@@ -290,7 +302,25 @@ async fn correction_only_hydration_registers_its_group_for_reclamation() {
     .unwrap()
     .unwrap();
 
-    assert_eq!(gov.reclaim_group_cells(GROUP), 1);
+    // THE COLD PATH (blocker 8's cure, SWITCH-FULL-READ-2300.md:115-116: ported to
+    // `hydrate_node_budgets` and cold-path assertions). The correction is committed as this node's
+    // correction rows and makes no cell (SW-CORR round 2, ledger_adjust `correct_usage_cold`: a
+    // cell holding another window, or none, takes it at the next cold read); the cell holding the
+    // correction alone is made by hydration (a restarted node, fresh journal node 9_001), which
+    // registers its group, so the group's delete reclaims it.
+    assert_eq!(
+        gov.reclaim_group_cells(GROUP),
+        0,
+        "the correction made no cell in memory"
+    );
+    let restarted = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    restarted
+        .hydrate_node_budgets(&cm, 9_001, now)
+        .await
+        .unwrap();
+    assert_eq!(restarted.reclaim_group_cells(GROUP), 1);
 }
 
 #[tokio::test]
@@ -332,6 +362,10 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
     let original_key = key("vk_correction_original_owner", Some(ORIGINAL_GROUP));
     let corrected_key = key("vk_correction_second_owner", Some(CORRECTED_GROUP));
     let now = crate::store::now();
+    // THE COLD PATH (blocker 8's cure, SWITCH-FULL-READ-2300.md:115-116): the deleted no-op
+    // `flush_budgets` is replaced by what a running node does: its money writer commits the
+    // admission's tail and the housekeeping tick releases the cell (clean and idle).
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
     gov.try_admit(&original, &original_key, ORIGINAL_POOL, now)
         .unwrap();
     store.identity().put_key(&corrected_key).await.unwrap();
@@ -354,6 +388,8 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
     .await
     .unwrap()
     .unwrap();
+    node.commit().await;
+    gov.release_tailed_budgets();
 
     assert_eq!(gov.reclaim_group_cells(ORIGINAL_GROUP), 0);
     assert!(gov.try_admit(&corrected, &corrected_key, "", now).is_err());
