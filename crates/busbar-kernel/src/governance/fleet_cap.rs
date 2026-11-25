@@ -218,7 +218,10 @@ pub(crate) struct FleetCaps {
     /// Keyed by the bucket id; one lease per bucket, for the window it last served.
     leases: Mutex<HashMap<String, Lease>>,
     /// One preparation through admission at a time: credit seen by a preparation must still
-    /// cover that request when its synchronous admission runs.
+    /// cover that request when its synchronous admission runs. The tick's renewal holds it
+    /// too, from its first lease read through the adoption of its answers
+    /// ([`GovState::renew_fleet_grants`]), so no preparation reads a lease between the store commit
+    /// of a grant to this node and its adoption.
     claiming: Arc<tokio::sync::Mutex<()>>,
     /// M10 cold path: the tick's renewal left in doubt, with the asks it was planned for, re-driven
     /// identically by the next tick before anything new is planned
@@ -1324,6 +1327,14 @@ impl GovState {
         if !self.fleet.enabled() {
             return Ok(0);
         }
+        // FLAKE-MCP-STDIO: the ONE claim lock, held from the first lease read through the adoption
+        // of every answer. A request-path top-up (the stdio line admission,
+        // `prepare_fleet_admission`) claims under the same lock, so it never reads a lease whose
+        // grant this renewal has committed to the fleet ledger but not yet adopted: it would find
+        // the lease short, claim, be answered "exhausted" by room this node already holds, and
+        // refuse. It waits for this renewal instead and judges the lease as adopted. Outermost,
+        // as on the request path: shard locks and the leases are taken under it, never around it.
+        let _claiming = self.fleet.claiming.lock().await;
         // R10-LEASE (FLEET-FIRST-LEASE (i)): every capped bucket of the scheme holds a lease of the
         // current window before anything is planned, so this tick claims for each: a bucket no
         // request reached yet is warm before its first request.
