@@ -327,6 +327,26 @@ impl Drop for Digest {
         self.bytes.zeroize();
     }
 }
+// DIGEST-INTO (gate A3): `Digest` is neither `Clone` nor `Copy`, checked by the compiler, not by a text search (a
+// derive writes no hand impl a text search could find). Each trait below has one blanket impl and a second only for
+// types with the bound, so naming `<Digest as ..<_>>::some_item` is ambiguous, and does not compile, exactly when
+// `Digest` has it. (`Copy` implies `Clone`; both are checked by name.) A derived or hand-written impl alike fails the
+// build, so no runtime test can be red for it.
+const _: fn() = || {
+    trait AmbiguousIfClone<A> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+    impl<T: ?Sized + Clone> AmbiguousIfClone<u8> for T {}
+    let _ = <Digest as AmbiguousIfClone<_>>::some_item;
+
+    trait AmbiguousIfCopy<A> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfCopy<()> for T {}
+    impl<T: ?Sized + Copy> AmbiguousIfCopy<u8> for T {}
+    let _ = <Digest as AmbiguousIfCopy<_>>::some_item;
+};
 
 impl Hash {
     /// The digest alg, its output length, and the HMAC alg (none for MD5: digest only).
@@ -1091,8 +1111,9 @@ mod tests {
     /// DIGEST-INTO: a `Digest` is never moved by value once it holds secret bytes. Every move of its 65 bytes is a
     /// `memcpy` that stages them in vector registers and leaves a stale stack copy (residue
     /// `host_digest_first_unwind_leaves_no_secret_on_the_stack`, loop 40369), so the host writes each digest
-    /// once into a caller-owned `&mut Digest` and nothing returns or clones one: no `Result<Digest, _>`, no
-    /// `Clone`, and the only `-> Digest` is the empty value a caller fills.
+    /// once into a caller-owned `&mut Digest` and nothing returns or clones one: no `Result<Digest, _>`, and the
+    /// only `-> Digest` is the empty value a caller fills. No `Clone` and no `Copy` is a compile-time check beside
+    /// `Digest` (gate A3: a text search for the impl missed a derive).
     #[test]
     fn no_host_method_returns_or_clones_a_digest_by_value() {
         let source = include_str!("host.rs");
@@ -1102,10 +1123,6 @@ mod tests {
         assert!(
             !production.contains("Result<Digest"),
             "a digest is written into the caller's `&mut Digest`, never returned"
-        );
-        assert!(
-            !production.contains("impl Clone for Digest"),
-            "a digest is copied in place (`Digest::copy_into`), never cloned by value"
         );
         let by_value: Vec<&str> = production
             .lines()
