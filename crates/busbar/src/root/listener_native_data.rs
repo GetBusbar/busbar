@@ -187,9 +187,10 @@ impl DataSettlement {
 
 /// The end a unit cut short is billed with, the one form every cut of this owner states: answered
 /// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut. A
-/// settlement dropped before its terminal bills this cut also when its answer had gone out whole:
-/// its finish's checks never passed, so no fee is charged on an end nobody verified, while the usage
-/// the far end reported is charged (designer 1A-reds, 16:03).
+/// settlement dropped before its terminal bills this cut also when its answer had gone out whole.
+/// The cut decides the end only, never the fee: the plane's fee-unit report is the one fee decider,
+/// so a fee the plane stated with its 2xx head is kept, as in 1.5.5, and the usage the far end
+/// reported is charged (designer 1, RULING DROPPED-SETTLEMENT-FEE 20:29, confirmed 21:31).
 fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     let mut end = end_of(502, ran);
     end.cut = true;
