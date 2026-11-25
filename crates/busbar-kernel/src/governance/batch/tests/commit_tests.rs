@@ -68,6 +68,9 @@ struct Faults {
     /// Apply the next commit and answer a condition conflict (a store that retried its own write
     /// internally and saw it): the batch IS in the Store, the answer says it is not.
     conflict_after_apply: AtomicBool,
+    /// A script of the next commits: `true` answers `Failure::Overloaded` (the host is busy, NOT a
+    /// size answer) before the Store sees it, `false` forwards it; empty: every commit forwards.
+    overload: Mutex<Vec<bool>>,
 }
 
 impl Faults {
@@ -86,6 +89,7 @@ impl Faults {
             released: tokio::sync::Notify::new(),
             attempt_timeout: Mutex::new(None),
             conflict_after_apply: AtomicBool::new(false),
+            overload: Mutex::new(Vec::new()),
         })
     }
     fn commits(&self) -> usize {
@@ -132,6 +136,14 @@ impl PersistenceBackend for Faults {
     }
     fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
         Box::pin(async move {
+            let overloaded = {
+                let mut script = self.overload.lock().unwrap();
+                !script.is_empty() && script.remove(0)
+            };
+            if overloaded {
+                self.refused.lock().unwrap().push(prepared);
+                return Err(Failure::Overloaded);
+            }
             let exhausted = {
                 let mut allow = self.allow.lock().unwrap();
                 match allow.as_mut() {
@@ -1509,30 +1521,165 @@ async fn a_rider_that_is_not_a_valid_commit_is_refused_alone_and_the_writer_live
     assert_eq!(money.tick(ids(&[unit(6)])).await.end, TickEnd::Applied);
 }
 
-/// Designer 1A MW CHANGE 2 (liveness): with NO declared bound the encoding proves nothing, and the
-/// store accepts less than one tail needs. A ONE-item chunk the store refuses for size with no
-/// effect, W read unchanged, is proven too large BY THE STORE: refused alone, counted; the rest
-/// commit and the writer never stalls on it.
+/// FREEZE BLOCKER 6 (designer 1A-switch, ruling on SW-MW a9d6b91b55; replaces CHANGE 2's store
+/// proof): only a SIZE answer proves one item too large. With NO declared bound a store that
+/// accepts less than one tail needs answers a plain refusal, which is not a size answer: the tail
+/// is never refused alone (it is a served unit's bill). It is re-sent as it is, the writer is
+/// never terminal (the money latch is what protects the node), and once the store accepts it,
+/// everything commits exactly once.
 #[tokio::test]
-async fn a_single_tail_the_store_refuses_for_size_is_refused_alone_and_the_rest_commit() {
+async fn a_single_tail_the_store_refuses_without_a_size_answer_is_never_refused_alone() {
     let faults = Faults::new(None);
     faults.accept.store(16 * 1024, Ordering::SeqCst);
     let store = writer(&faults).await;
     let mut money = open(&store, 241).await;
     let huge = spread_with(1, 100, 1_000);
     let small = vec![unit(3), unit(4)];
-    let tagged = ids(&[huge, small[0].clone(), small[1].clone()]);
+    let all_tails = vec![huge, small[0].clone(), small[1].clone()];
+    let tagged = ids(&all_tails);
+    let mut outcomes = vec![money.tick(tagged.clone()).await];
+    for _ in 0..12 {
+        outcomes.push(money.tick(Vec::new()).await);
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| o.refused.is_empty() && !o.terminal()),
+        "{outcomes:?}"
+    );
+    assert_eq!(money.stats().refused_tails, 0);
+    assert_eq!(money.pending(), 3, "every tail is still held");
+    faults.accept.store(0, Ordering::SeqCst);
+    outcomes.extend(settle(&mut money, Vec::new()).await);
+    assert!(
+        outcomes.iter().all(|o| o.refused.is_empty()),
+        "{outcomes:?}"
+    );
+    let mut all = committed(&outcomes);
+    all.sort();
+    let mut want: Vec<TailId> = tagged.iter().map(|(id, _)| *id).collect();
+    want.sort();
+    assert_eq!(all, want);
+    assert_eq!(
+        stored(&store).await,
+        expected(all_tails.iter()),
+        "billed once"
+    );
+}
+
+/// FREEZE BLOCKER 6: `Overloaded` is the host being busy, not a size answer. A store answering
+/// Overloaded between accepted commits never makes a served unit's small tail refused alone: the
+/// same tail is re-sent until it commits, exactly once. Then a run of Overloaded answers: the same.
+#[tokio::test]
+async fn an_overloaded_store_never_proves_a_tail_too_large() {
+    let faults = Faults::new(Some(256 * 1024));
+    let store = writer(&faults).await;
+    let mut money = open(&store, 271).await;
+    // Busy on every other commit: Overloaded, accepted, Overloaded, accepted, ...
+    *faults.overload.lock().unwrap() = (0..16).map(|i| i % 2 == 0).collect();
+    let first = vec![unit(7)];
+    let tagged = ids(&first);
+    let mut outcomes = settle(&mut money, tagged.clone()).await;
+    assert!(
+        outcomes.iter().all(|o| o.refused.is_empty()),
+        "{outcomes:?}"
+    );
+    assert_eq!(committed(&outcomes), vec![tagged[0].0]);
+    assert_eq!(stored(&store).await, expected(first.iter()), "billed once");
+    // Busy for six commits in a row.
+    *faults.overload.lock().unwrap() = vec![true; 6];
+    let second = vec![unit(8)];
+    let later = ids(&second);
+    let more = settle(&mut money, later.clone()).await;
+    assert!(more.iter().all(|o| o.refused.is_empty()), "{more:?}");
+    assert_eq!(committed(&more), vec![later[0].0]);
+    outcomes.extend(more);
+    assert_eq!(money.stats().refused_tails, 0);
+    assert_eq!(
+        stored(&store).await,
+        expected(first.iter().chain(&second)),
+        "billed once each"
+    );
+}
+
+/// FREEZE BLOCKER 6: a tail that alone encodes over the store's DECLARED bound (the bound
+/// `RuntimeJournal::commit_limits` is decided from) is positively too large: refused alone before
+/// any send and CODED BUSBAR-8036 exactly once, even while the store is busy for the tail behind
+/// it, which commits once.
+#[tokio::test]
+async fn a_tail_over_the_declared_bound_is_refused_alone_and_coded_8036_once() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(Some(80 * 1024));
+    let store = writer(&faults).await;
+    let mut money = open(&store, 281).await;
+    *faults.overload.lock().unwrap() = vec![true; 2];
+    let huge = spread_with(1, 100, 1_000);
+    let small = vec![unit(3)];
+    let tagged = ids(&[huge, small[0].clone()]);
     let outcomes = settle(&mut money, tagged.clone()).await;
     let refused: Vec<(TailId, Refusal)> = outcomes
         .iter()
         .flat_map(|outcome| outcome.refused.iter().cloned())
         .collect();
     assert_eq!(refused, vec![(tagged[0].0, Refusal::TooLarge)]);
-    let mut all = committed(&outcomes);
-    all.sort();
-    assert_eq!(all, vec![tagged[1].0, tagged[2].0]);
+    assert_eq!(committed(&outcomes), vec![tagged[1].0]);
     assert_eq!(money.stats().refused_tails, 1);
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert_eq!(lines.len(), 1, "one refusal, one code: {lines:?}");
+    assert!(
+        lines[0].contains(&format!("unit={}", tagged[0].0 .0)),
+        "{}",
+        lines[0]
+    );
     assert_eq!(stored(&store).await, expected(small.iter()));
+}
+
+/// FREEZE BLOCKER 6 (one refusal, one code): a RUN rider over the declared bound is refused alone
+/// and handed to its owner ([`RiderEnd::Refused`], `TooLarge`) exactly once; the writer codes TAILS
+/// only (8036), so it never codes the rider as a tail: its owner codes it once (IX-D
+/// `RunBook::rode`: BUSBAR-8035). The tail beside it commits.
+#[tokio::test]
+async fn a_run_rider_over_the_declared_bound_is_handed_to_its_owner_and_never_coded_as_a_tail() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(Some(80 * 1024));
+    let store = writer(&faults).await;
+    let mut money = open(&store, 291).await;
+    let receipt = Address {
+        namespace: RECEIPT,
+        key: b"run-over-the-bound".to_vec(),
+    };
+    money.ride(Rider {
+        id: RiderId(7),
+        kind: RiderKind::Receipt,
+        predicates: vec![(receipt.clone(), Expect::Absent)],
+        puts: vec![(receipt, Secret::new(vec![0x5a; 100 * 1024]))],
+        money: Some(only("run-widgets", 40)),
+    });
+    let held = vec![unit(9)];
+    let tagged = ids(&held);
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(
+        outcome.riders,
+        vec![RiderEnd::Refused {
+            id: RiderId(7),
+            refusal: Refusal::TooLarge,
+        }]
+    );
+    assert!(outcome.refused.is_empty(), "a rider is not a tail");
+    assert_eq!(outcome.committed, vec![tagged[0].0]);
+    assert_eq!(money.stats().refused_riders, 1);
+    assert_eq!(money.stats().refused_tails, 0);
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert!(
+        lines.is_empty(),
+        "the rider's owner codes it (8035), never the writer as a tail: {lines:?}"
+    );
+    assert_eq!(
+        stored(&store).await,
+        expected(held.iter()),
+        "nothing of the rider is written"
+    );
 }
 
 /// Designer 1A MW CHANGE 5: a tail refused alone is a bill LOST for a request already served. Its
