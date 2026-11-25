@@ -4,7 +4,7 @@
 //! Agreement at load (DESIGN-interface-revision C.4, C.6, D.1; owner rulings B1, B6, B12).
 //!
 //! A contract (the core, or one kind) has a two-part version `first.second`: the first number breaks,
-//! the second adds. An image's stamp (format 3) states, for the core and for its own kind, the version
+//! the second adds. An image's stamp (format 1) states, for the core and for its own kind, the version
 //! it was built for and the fingerprint of exactly that version's wire. The contract crate holds what
 //! this engine speaks of each contract and the check of one contract (`versions::Contract::agree`); this
 //! module is the loader's half: it reads the stamp's claims, runs the check for the core and then for
