@@ -1121,10 +1121,14 @@ async fn mark_sealing(
 }
 
 /// Re-seal under the installed at-rest key; whether the pass completed (every stale row re-sealed).
-async fn rewrap_at_rest(gs: &governance::GovState) -> bool {
-    let pass = gs
-        .rewrap_credentials_async(busbar_kernel::store::now())
-        .await;
+/// `boot`: the boot's pass, which also decides the plain refusal (SA-16).
+async fn rewrap_at_rest(gs: &governance::GovState, boot: bool) -> bool {
+    let now = busbar_kernel::store::now();
+    let pass = if boot {
+        gs.boot_rewrap_credentials_async(now).await
+    } else {
+        gs.rewrap_credentials_async(now).await
+    };
     let completed = matches!(&pass, Ok(pass) if pass.pending == 0);
     if pass.is_err() {
         // Reconcile a lost native rewrap reply before the candidate's readiness
@@ -2543,7 +2547,7 @@ async fn build_app_native(
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
                 rotate_gov_credentials = Some(Box::pin(async move {
                     if install_gov_signing_keys(&gs, signer) {
-                        let completed = rewrap_at_rest(&gs).await;
+                        let completed = rewrap_at_rest(&gs, false).await;
                         mark_sealing(marker.as_deref(), &kids, completed).await;
                     }
                 }));
@@ -2614,12 +2618,7 @@ async fn build_app_native(
                 let gs = Arc::new(gs);
 
                 if sealed {
-                    let completed = rewrap_at_rest(&gs).await;
-                    // SA-16: decided once, here at boot. A completed pass left no legacy plain
-                    // row, so this keyed node refuses one from now on (a reload never decides it).
-                    if completed {
-                        gs.refuse_plain_at_rest();
-                    }
+                    let completed = rewrap_at_rest(&gs, true).await;
                     mark_sealing(marker.as_deref(), &kids, completed).await;
                 }
 
