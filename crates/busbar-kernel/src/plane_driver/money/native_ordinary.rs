@@ -382,7 +382,11 @@ impl PlaneMoney {
         drop(removed);
         // The local grant clone goes inside the end, too.
         drop(settling);
-        drop(tail);
+        // R40490 (restored on the switch): the transfer's ONE tail is handed even when it nets to
+        // zero (a request released and its fee refunded in the end that reports the charge): every
+        // unit end emits its one tail. Kept only here, once transferred: a refused transfer above
+        // applied nothing and hands nothing.
+        drop(tail.kept());
         Ok(true)
     }
 }

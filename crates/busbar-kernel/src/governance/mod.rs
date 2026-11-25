@@ -1262,6 +1262,7 @@ pub mod mint_policy;
 pub mod group_provision;
 
 pub(crate) mod state;
+mod session_returned;
 pub use state::admitted_view::{
     AdmissionViewUnavailable, AdmittedView, SessionRemaining, UnitRemaining,
 };
