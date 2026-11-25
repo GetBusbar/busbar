@@ -531,6 +531,59 @@ mod run_book_commit {
         );
     }
 
+    /// FX-B2 (designer full read 23:15, area 1 CHANGE): a run final stated and waiting for its
+    /// binding read is money no batch has committed, so the book HOLDS it: every exit reads
+    /// `holds` (a stop with it waiting exits 70, never 0).
+    #[tokio::test]
+    async fn a_final_stated_and_waiting_for_its_binding_is_money_the_book_holds() {
+        let (faults, core, book) = run_book(9_409).await;
+        attach(&book, &core).await;
+        let run = RunId::new("widget-plane", *b"run-of-widgets-9").expect("a run id");
+        let target = binding_address(&run).expect("its binding address");
+        *faults.on_read.lock().unwrap() = Some(Arc::new(move |read: Arc<Read>| -> ReadAnswer {
+            if read.addresses.contains(&target) {
+                Box::pin(std::future::pending())
+            } else {
+                Box::pin(async { Ok(()) })
+            }
+        }));
+        {
+            let mut ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert!(ticker.runs.state(
+                RunUsage {
+                    run,
+                    evidence: [9; 32],
+                    units: [(
+                        "widgets".to_string(),
+                        busbar_contract::count::Count::from_micros(1_000_000),
+                    )]
+                    .into_iter()
+                    .collect(),
+                },
+                RunReading::default(),
+            ));
+        }
+        let limit = book.latch().expect("bound").limit();
+        let pass = tokio::time::timeout(limit, book.commit()).await;
+        assert!(matches!(pass, Ok(FlushPass::Applied)));
+        assert_eq!(
+            book.bound
+                .get()
+                .expect("bound")
+                .writer
+                .lock()
+                .await
+                .runs
+                .stated(),
+            1,
+            "the final waits for its binding"
+        );
+        assert!(
+            book.holds(),
+            "a final stated and waiting for its binding is money not yet committed"
+        );
+    }
+
     #[tokio::test]
     async fn a_tick_with_no_run_makes_no_store_call_for_the_run_book() {
         let reads = |faults: &Arc<NativeFaults>| {
