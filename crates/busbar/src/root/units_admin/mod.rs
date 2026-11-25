@@ -2684,14 +2684,6 @@ pub(crate) async fn route(
                     .chain_break(admin, &actor, granted, request.at())
                     .await
             }
-            RecoveryVerb::StoreRestore => {
-                // Validated inside, after admission: a body naming no `backup_ref` spends its
-                // budget unit and is refused 400 like every other refused write.
-                let backup_ref = backup_ref_of(request.body());
-                verbs
-                    .store_restore(admin, &actor, granted, request.at(), backup_ref.as_deref())
-                    .await
-            }
         };
         ran.map(|()| applied_answer())
     } else {
@@ -2703,21 +2695,20 @@ pub(crate) async fn route(
     Ok(())
 }
 
-/// The two verbs whose effect lands on the store rather than on a handler.
+/// The verb whose effect lands on the store rather than on a handler (`chain_break`; the engine has
+/// no store restore: NO-STORE-BACKUP-RESTORE).
 ///
-/// Named as a closed enumeration of its own rather than matched inline, so "these two and no
-/// others" is a fact with a test on it. The verbs unit draws the same line from the other side: it
-/// gives each of them a method, and gives `execute` no arm that could reach one.
+/// Named as a closed enumeration of its own rather than matched inline, so "this one and no
+/// other" is a fact with a test on it. The verbs unit draws the same line from the other side: it
+/// gives it a method, and gives `execute` no arm that could reach it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryVerb {
     ChainBreak,
-    StoreRestore,
 }
 
 fn recovery_verb(verb: KernelVerb) -> Option<RecoveryVerb> {
     match verb {
         KernelVerb::ChainBreak => Some(RecoveryVerb::ChainBreak),
-        KernelVerb::StoreRestore => Some(RecoveryVerb::StoreRestore),
         _ => None,
     }
 }
@@ -2728,43 +2719,6 @@ fn applied_answer() -> AdminAnswer {
         headers: Vec::new(),
         body: Vec::new(),
     }
-}
-
-fn backup_ref_of(body: &[u8]) -> Option<String> {
-    const FIELD: &str = "\"backup_ref\"";
-    let text = std::str::from_utf8(body).ok()?;
-    let after = &text[text.find(FIELD)? + FIELD.len()..];
-    let after = after.trim_start();
-    let after = after.strip_prefix(':')?.trim_start();
-    let mut chars = after.strip_prefix('"')?.chars();
-    let mut value = String::new();
-    loop {
-        match chars.next()? {
-            '"' => break,
-            '\\' => match chars.next()? {
-                '"' => value.push('"'),
-                '\\' => value.push('\\'),
-                '/' => value.push('/'),
-                'n' => value.push('\n'),
-                'r' => value.push('\r'),
-                't' => value.push('\t'),
-                'b' => value.push('\u{08}'),
-                'f' => value.push('\u{0c}'),
-                'u' => {
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        hex.push(chars.next()?);
-                    }
-                    value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-                }
-
-                _ => return None,
-            },
-            c => value.push(c),
-        }
-    }
-
-    (!value.is_empty()).then_some(value)
 }
 
 fn mints_its_own_identity(verb: KernelVerb) -> bool {
