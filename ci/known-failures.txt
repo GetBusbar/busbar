@@ -14,4 +14,3 @@ busbar-default::e2e_xdialect::e2e_xdialect_a2a
 busbar-default::e2e_xdialect::e2e_xdialect_llm
 busbar-default::e2e_xdialect::e2e_xdialect_mcp
 busbar-default::e2e_xdialect::e2e_xdialect_streaming
-busbar-default::secret_source_scan::every_linked_door_plane_is_driven
