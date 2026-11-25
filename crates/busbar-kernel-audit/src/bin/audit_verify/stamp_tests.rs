@@ -330,7 +330,7 @@ fn a_cover_only_page_cannot_authenticate_the_requested_window() {
 fn a_mixed_window_preserves_the_legacy_line_signature() {
     let mut lines = lines();
     lines[0]["recipe"] = json::json!(DIGEST_RECIPE_V7);
-    let hash = record_digest(&lines[0], DIGEST_RECIPE_V7).unwrap();
+    let hash = record_digest(&lines[0]).unwrap();
     lines[0]["hash"] = json::json!(hash);
     lines[0]["signature"] = json::json!(signer().sign_digest(&hash));
     lines[0]["key_id"] = json::json!(signer().key_id());

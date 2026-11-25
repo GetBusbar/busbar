@@ -3,6 +3,12 @@
 
 # The busbar audit chain, `busbar.audit.digest.v2`
 
+> **Retired in 1.6.0 (FORMATS-PUBLISHED-NAMES).** No release sealed this recipe: only 1.6.0
+> development builds did, and 1.6.0 refuses their stores at boot. 1.6.0 neither reads nor verifies
+> a record under it (`busbar-audit-verify` refuses it as an unknown recipe). This page is kept as
+> history; the recipes 1.6.0 publishes are [`v7`](audit-chain-digest-v7.md),
+> [`link.v1`](audit-link-v1.md) and [`billing_link.v1`](audit-billing-link-v1.md).
+
 **`v2` is `v1` less three priced fields. `v1` was never published as a page; this page is the oldest, and it is verify-only (records this build seals are link lines, [`audit-link-v1`](audit-link-v1.md) or, for a unit carrying selected billing, [`audit-billing-link-v1`](audit-billing-link-v1.md); [`v7`](audit-chain-digest-v7.md) is the newest per-record-signed recipe and is also verify-only).** A record stores COUNTS
 and the inputs a price is computed from — the tier, the fee count, the rate card version — never a
 priced figure: money is computed when it is read, from the counts and the rate card in force. So
