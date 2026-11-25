@@ -995,10 +995,10 @@ async fn a_held_row_rewritten_in_the_store_does_not_open_and_nothing_is_dialled(
 }
 
 /// Designer 2A L2' (binding; amends L2): a stored row of this build's version or an earlier one that does not
-/// open (its MAC fails: rewritten in the store; or an earlier build's version) is counted and audited and never
-/// loaded. While its stated expiry can be live it may be another node's, so it is KEPT; once that expiry has
-/// passed it is live for no node and is DELETED (conditionally, on the exact bytes read). A later refresh finds
-/// nothing.
+/// open (its MAC fails: rewritten in the store; or it states an earlier version than this build's) is
+/// counted and audited and never loaded. While its stated expiry can be live it may be another node's, so
+/// it is KEPT; once that expiry has passed it is live for no node and is DELETED (conditionally, on the
+/// exact bytes read). A later refresh finds nothing.
 #[tokio::test]
 async fn a_held_row_that_does_not_open_is_audited_kept_while_it_can_be_live_then_deleted() {
     for (name, old_version) in [
@@ -1036,7 +1036,7 @@ async fn a_held_row_that_does_not_open_is_audited_kept_while_it_can_be_live_then
         };
         let unopened = if old_version {
             let mut out = raw.clone();
-            out[0] = 1;
+            out[0] = held::ROW_VERSION - 1;
             out
         } else {
             rewritten(&raw, b"hook.example", b"evil.example")
@@ -1283,8 +1283,8 @@ async fn past_the_per_instance_bound_the_excess_unopened_row_is_deleted() {
     };
     let expires = (clock() + 600_000).to_be_bytes();
     for n in 0..=held::PER_INSTANCE {
-        // An earlier build's version, a live stated expiry, nothing that opens.
-        let mut row = vec![1u8];
+        // An earlier version than this build's, a live stated expiry, nothing that opens.
+        let mut row = vec![held::ROW_VERSION - 1];
         row.extend_from_slice(&expires);
         row.extend_from_slice(b"no secret opens this row");
         records
