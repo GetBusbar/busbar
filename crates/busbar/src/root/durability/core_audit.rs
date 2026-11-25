@@ -21,11 +21,14 @@ use busbar_kernel_audit::AuditInputs;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-/// How old the last good flush may be before requests that create a record are refused with the
-/// catalogue's "durability unavailable" (A8). A health check is never judged by it.
+/// The floor of [`stall_limit`] (2 s): how old the last good flush may be, at the default
+/// interval, before requests that create a record are refused with the catalogue's "durability
+/// unavailable" (A8). A health check is never judged by it. TEST ONLY (designer full read 23:15,
+/// BLOCKER 1): production reads [`stall_limit`], the one function.
+#[cfg(test)]
 pub(crate) const STALL_LIMIT: Duration = Duration::from_secs(2);
 
-/// THE ONE STALL LIMIT (audit and money alike): [`STALL_LIMIT`], or three flush intervals when
+/// THE ONE STALL LIMIT (audit and money alike): 2 s, or three flush intervals when
 /// `advanced.usage_flush_interval_ms` is longer, so a slow interval is never judged a stall.
 /// Read at each judgement: a live interval change applies at once.
 #[must_use]
@@ -259,7 +262,7 @@ impl CoreFlusher {
         self.good(now);
     }
 
-    /// Whether the last good flush is older than [`STALL_LIMIT`] at `now`. A flusher that never
+    /// Whether the last good flush is older than [`stall_limit`] at `now`. A flusher that never
     /// started (a process with no serving node) is not judged.
     #[must_use]
     pub(crate) fn stalled(&self, now: Instant) -> bool {

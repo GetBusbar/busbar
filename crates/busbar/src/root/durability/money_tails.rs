@@ -337,6 +337,9 @@ pub(crate) fn new_latch() -> Arc<MoneyLatch> {
 /// THE MONEY INTERVAL: the one effective flush interval of the published configuration
 /// (`config::limits::flush_interval`, decided at config apply, never clamped again; 15:33 point
 /// 4). The money flusher ticks on it and the latch's limit is derived from it.
+/// TEST ONLY (designer full read 23:15, BLOCKER 1): production reads the interval where it is
+/// used (the flusher, `config::limits::flush_interval`; the latch, [`MoneyLatch::limit`]).
+#[cfg(test)]
 pub(crate) fn interval() -> Duration {
     busbar_kernel::config::limits::flush_interval()
 }
