@@ -2367,6 +2367,13 @@ impl NativeDataPending {
     pub fn route(&self) -> u32 {
         self.route.binding.line().route.rung
     }
+    /// Whether the route this request was admitted on keeps state per caller: its record states
+    /// CALLERS_DISTINCT ([`super::route_record::CallerState::Distinct`]). Only there does the
+    /// plane own records of its caller's own beyond keyed writes: a run's durable work and usage
+    /// custody (`port_session`'s DATA answer check). A shared route's plane owns none.
+    pub(crate) fn owns_records(&self) -> bool {
+        self.route.record.caller_state == super::route_record::CallerState::Distinct
+    }
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         self.prepared.identity()
     }
