@@ -450,9 +450,6 @@ pub struct PortDriver {
     pub(crate) caller: Caller,
     pub(crate) refusals: Arc<dyn RefusalMap>,
     pub(crate) audit: Arc<dyn AuditSink>,
-    /// The instance's stated-audit limiter: every rejected row its plane states passes it
-    /// ([`super::stated_audit`]).
-    pub(crate) stated: Arc<super::stated_audit::StatedAudits>,
     pub(crate) routes: PortRoutes,
     /// The data, upgrade and admin routes by id (`off_path::plane_port`): what a request is served on.
     pub(crate) mounted: BTreeMap<u32, Arc<Mounted>>,
@@ -875,7 +872,6 @@ impl PortDriver {
             &self.spans,
             &*self.refusals,
             &*self.audit,
-            &self.stated,
             self.caller.namespace(),
             LineEffects {
                 carriers: self.services.line_carriers(),
@@ -1271,7 +1267,6 @@ struct Seated<'s> {
     spans: &'s super::timing::Spans,
     refusals: &'s dyn RefusalMap,
     audit: &'s dyn AuditSink,
-    stated: &'s super::stated_audit::StatedAudits,
     services: &'s KernelServices,
     owner: &'s Incarnation,
     intents: &'s dyn IntentHost,
@@ -1312,7 +1307,6 @@ impl Seated<'_> {
             spans: self.spans,
             refusals: self.refusals,
             audit: self.audit,
-            stated: self.stated,
             effects,
             intents: self.intents,
             upstream: self.upstream,
@@ -1337,7 +1331,6 @@ impl PortSeat {
             spans: &self.driver.spans,
             refusals: &*self.driver.refusals,
             audit: &*self.driver.audit,
-            stated: &*self.driver.stated,
             services: &self.driver.services,
             owner: self.driver.caller.incarnation(),
             intents: &*self.intents,
@@ -2240,7 +2233,6 @@ async fn serve_session(
     spans: &super::timing::Spans,
     refusals: &dyn RefusalMap,
     audit: &dyn AuditSink,
-    stated: &super::stated_audit::StatedAudits,
     plane: &Arc<str>,
     lines: LineEffects<'_>,
     serving: Serving,
@@ -2453,7 +2445,6 @@ async fn serve_session(
             spans,
             refusals,
             audit,
-            stated,
             effects: &effects,
             intents: &*intents,
             upstream: upstream.as_ref(),
@@ -2477,8 +2468,6 @@ struct Driving<'a> {
     spans: &'a super::timing::Spans,
     refusals: &'a dyn RefusalMap,
     audit: &'a dyn AuditSink,
-    /// The instance's stated-audit limiter: the session's books are wrapped in it ([`super::stated_audit::Stated`]).
-    stated: &'a super::stated_audit::StatedAudits,
     effects: &'a ServeEffects<'a>,
     intents: &'a dyn IntentHost,
     upstream: Option<&'a Arc<dyn PortUpstream>>,
@@ -2503,7 +2492,6 @@ async fn drive_session(
         spans,
         refusals,
         audit,
-        stated,
         effects,
         intents,
         upstream,
@@ -2572,20 +2560,11 @@ async fn drive_session(
             sink: audit,
             principal,
         };
-        let inner: &dyn Books = match (&unit_books, effects.admission.as_deref()) {
+        let books: &dyn Books = match (&unit_books, effects.admission.as_deref()) {
             (_, Some(pending)) => pending,
             (Some(books), None) => books,
             (None, None) => &audit_books,
         };
-        // Every row the plane states passes its instance's limiter (designer 2, FINISH-g5-agui): a refusal
-        // stated before any credential is judged is written once per window, its repeats counted.
-        let limited = super::stated_audit::Stated {
-            books: inner,
-            limiter: stated,
-            sink: audit,
-            principal,
-        };
-        let books: &dyn Books = &limited;
         // The session's media rows (opened, refused) go on the same books as its end (`media_session_closed`).
         let resolver = resolver.with_books(books);
         let run = SessionRun {
@@ -3194,7 +3173,6 @@ mod forward_span {
             spans: &driver.spans,
             refusals: &*driver.refusals,
             audit: &*driver.audit,
-            stated: &*driver.stated,
             services: &driver.services,
             owner: driver.caller.incarnation(),
             intents: &NoIntents,
@@ -3226,7 +3204,6 @@ mod forward_span {
             spans: &driver.spans,
             refusals: &*driver.refusals,
             audit: &*driver.audit,
-            stated: &*driver.stated,
             services: &driver.services,
             owner: driver.caller.incarnation(),
             intents: &NoIntents,
