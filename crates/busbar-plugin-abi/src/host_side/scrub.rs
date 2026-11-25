@@ -10,7 +10,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use aho_corasick::{AhoCorasick, MatchKind};
 use arc_swap::ArcSwap;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -22,13 +21,17 @@ use crate::fail::FAIL_TEXT_WIRE_MAX;
 /// What every masked run becomes.
 const MASK: &str = "***";
 
-/// One instance's scrub set. Lock-free reads (ArcSwap of an aho-corasick automaton). Keyed by **slot**: one
-/// entry per bound secret handle (≤ `MAX_BINDINGS` = 1,024 per instance, §12.7) plus the kernel's own slots for
-/// that instance (`slot >= 0x1_0000`: upstream client identities, stdio env secrets; ≤ 64), so its size is
-/// bounded by config, never by how often secrets rotate (round 18: each slot holds at most two generations, the
-/// current values and the ones they replaced, so ≤ 2 × (MAX_BINDINGS + 64) value sets per instance). Round 8 correction: the **pattern map** holds only
-/// wiped-on-free copies ([`Needle`]); the **automaton** does not (§12.16's stated residual).
-/// Round 16: `live` holds one immutable snapshot per version, the automaton **and** the flat list of the needles it
+/// One instance's scrub set. Lock-free reads (ArcSwap of a snapshot: the needles and an index into them). Keyed
+/// by **slot**: one entry per bound secret handle (≤ `MAX_BINDINGS` = 1,024 per instance, §12.7) plus the
+/// kernel's own slots for that instance (`slot >= 0x1_0000`: upstream client identities, stdio env secrets;
+/// ≤ 64), so its size is bounded by config, never by how often secrets rotate (round 18: each slot holds at most
+/// two generations, the current values and the ones they replaced, so ≤ 2 × (MAX_BINDINGS + 64) value sets per
+/// instance). Round 8 correction: the **pattern map** holds only wiped-on-free copies ([`Needle`]). SA-10 (rule
+/// 4): the matcher holds **no** copy of any secret: [`Index`] stores only needle indices and hash-bucket offsets
+/// (wiped on free too) and compares every candidate against the [`Needle`] bytes themselves, so once a
+/// snapshot's needles are wiped nothing in the set can match, or reveal, the secret (§12.16's former residual,
+/// an aho-corasick automaton holding unwiped copies, is gone).
+/// Round 16: `live` holds one immutable snapshot per version, the index **and** the flat list of the needles it
 /// was built from (the same [`Needle`]s the slots hold, shared, so the snapshot adds no copy), so every reader,
 /// the FAIL tail check included, is one `ArcSwap::load` (round 17: = 2 RMWs on the
 /// reader's own debt slot, I5's fourth stated exception) and takes no lock. `state` is the writers' lock only.
@@ -36,7 +39,7 @@ const MASK: &str = "***";
 /// every `store` goes through `ArcSwap::swap`, and the writer pushes the returned old `Arc<Snap>` onto
 /// `ScrubState::retired` before releasing `state`. So after the swap the writer's copy keeps every replaced
 /// snapshot alive; a reader whose debt the swap paid (arc-swap `wait_for_readers`) drops its now-owned `Arc` to a
-/// count ≥ 1, never 0. Old snapshots are freed (needles zeroed, automaton freed) **only on a writer thread**:
+/// count ≥ 1, never 0. Old snapshots are freed (needles zeroed, index wiped) **only on a writer thread**:
 /// at the start of every `register`/`forget` (under `state`, `retired.retain(|s| Arc::strong_count(s) > 1)`) and
 /// on `reclaim`, which the loader's watchdog thread calls every scan tick (100 ms, §10.6) for each live slot
 /// record with `state.try_lock()` (skips the instance if a writer holds it; never blocks). `Drop for Scrub` (after
@@ -47,12 +50,196 @@ pub struct Scrub {
     state: Mutex<ScrubState>,
 }
 
-/// One published version: the automaton and the needles it was built from (every slot's two generations).
-/// `ac` is `None` only for an empty set, or if the automaton could not be built, which masks every text whole
+/// One published version: the needles (every slot's two generations) and the index into them.
+/// `index` is `None` only for an empty set, or if the index could not be built, which masks every text whole
 /// (fail closed, never open).
 struct Snap {
-    ac: Option<AhoCorasick>,
+    index: Option<Index>,
     needles: Box<[Arc<Needle>]>,
+}
+
+impl Snap {
+    fn over(needles: Vec<Arc<Needle>>) -> Snap {
+        let index = if needles.is_empty() {
+            None
+        } else {
+            Index::build(&needles)
+        };
+        Snap {
+            index,
+            needles: needles.into_boxed_slice(),
+        }
+    }
+
+    /// The leftmost-longest needle match starting at or after `from`, as `(start, end)` byte offsets.
+    fn find(&self, hay: &[u8], from: usize) -> Option<(usize, usize)> {
+        self.index.as_ref()?.find(&self.needles, hay, from)
+    }
+}
+
+/// SA-10: the one leftmost-longest matcher, an index into a snapshot's needles that holds no needle byte.
+/// **Tiers** (1A c1): a needle of length L is filed in tier `t = min(L, WINDOW_MAX) / 4 − 1`, under a hash of its
+/// first `4 × (t + 1)` bytes (its *window*: all of it rounded down to 4 bytes when shorter than `WINDOW_MAX`, else
+/// its first `WINDOW_MAX` = 32 bytes); within a bucket, longest first. Each tier has `2^bits ≥ 2 × its needles`
+/// buckets. `find`, at each text offset, hashes the text's first 4, 8, …, 32 bytes in one pass (one mix per 4
+/// bytes, only up to the highest non-empty tier) and walks the non-empty tiers from the longest window down,
+/// comparing that bucket's needles, longest first, against the text. Tiers partition needles by length, so the
+/// first that fits is the longest match at the leftmost offset: the semantics of the aho-corasick
+/// `LeftmostLongest` automaton this replaces (non-overlapping; the next search starts at the previous match's end).
+/// **Bound.** Per text offset: ≤ 8 mixes plus, per non-empty tier, the needles in one bucket. A bucket's needles
+/// are hash collisions (expected ≤ 1/2 per tier at the load above) plus the needles whose whole window equals the
+/// text's: for needles ≥ 32 bytes, those that share their first 32 bytes; shorter, those that share all but at most
+/// 3 of their bytes. Secrets that share only a prefix (`sk-proj-…`, an issuer's key format) therefore do not
+/// share a bucket, and the work per offset does not grow with their number (C-SCRUB guard
+/// `c_scrub_matcher_work_is_bounded_under_many_shared_prefix_secrets`). What can share one is the encodings of one
+/// value (padded and unpadded base64): a constant per value. Each compare is ≤ the needle's length. Cost: build
+/// O(N log N); memory `4 × (N + Σ (2^bits_t + 1))` bytes; scan no allocation. Every array is wiped on drop: a
+/// bucket offset reflects a hash of a needle's bytes.
+struct Index {
+    tiers: [Tier; TIERS],
+    /// One more than the highest non-empty tier: `find` hashes no further.
+    top: usize,
+}
+
+/// One tier of [`Index`]: bucket `b`'s needles are `order[starts[b]..starts[b + 1]]`. Empty when no needle has
+/// this tier's length (`order` empty, `starts` empty).
+#[derive(Default)]
+struct Tier {
+    starts: Box<[u32]>,
+    order: Box<[u32]>,
+    /// `64 - bits`: a window's bucket is the top `bits` bits of its hash.
+    shift: u32,
+}
+
+/// The longest window a needle is filed under, and the number of tiers (windows 4, 8, …, 32 bytes).
+const WINDOW_MAX: usize = 32;
+const TIERS: usize = WINDOW_MAX / MIN_NEEDLE;
+
+/// Bucket count bounds per tier: at least 16, at most 2^20 (4 MiB of offsets); above that, buckets hold more.
+const INDEX_BITS_MIN: u32 = 4;
+const INDEX_BITS_MAX: u32 = 20;
+
+/// The window hash: one multiply-mix per 4 bytes, in order, so a text's 4-, 8-, …, 32-byte hashes come from one
+/// pass. The top bits of the last multiply depend on every word.
+fn mix(hash: u64, word: &[u8]) -> u64 {
+    let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+    (hash.rotate_left(32) ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// The hash of `bytes` (a multiple of 4 long, ≤ `WINDOW_MAX`).
+fn window_hash(bytes: &[u8]) -> u64 {
+    bytes.chunks_exact(MIN_NEEDLE).fold(0, mix)
+}
+
+impl Index {
+    /// None (the snapshot then masks every text whole) only if a needle is shorter than `MIN_NEEDLE` or there are
+    /// more than `u32::MAX` of them; neither happens (every needle is filtered to ≥ `MIN_NEEDLE`).
+    fn build(needles: &[Arc<Needle>]) -> Option<Index> {
+        if u32::try_from(needles.len()).is_err() || needles.iter().any(|n| n.len() < MIN_NEEDLE) {
+            return None;
+        }
+        let tier_of = |needle: &[u8]| needle.len().min(WINDOW_MAX) / MIN_NEEDLE - 1;
+        let mut counts = [0_usize; TIERS];
+        for needle in needles {
+            counts[tier_of(&needle[..])] += 1;
+        }
+        let mut tiers: [Tier; TIERS] = Default::default();
+        let mut top = 0;
+        for (t, tier) in tiers.iter_mut().enumerate() {
+            if counts[t] == 0 {
+                continue;
+            }
+            top = t + 1;
+            let window = (t + 1) * MIN_NEEDLE;
+            let bits = counts[t]
+                .saturating_mul(2)
+                .next_power_of_two()
+                .trailing_zeros()
+                .clamp(INDEX_BITS_MIN, INDEX_BITS_MAX);
+            let buckets = 1_usize << bits;
+            let shift = 64 - bits;
+            let members = || {
+                needles
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, needle)| tier_of(&needle[..]) == t)
+            };
+            let bucket = |needle: &[u8]| (window_hash(&needle[..window]) >> shift) as usize;
+            let mut starts: Box<[u32]> = vec![0; buckets + 1].into_boxed_slice();
+            for (_, needle) in members() {
+                starts[bucket(&needle[..]) + 1] += 1;
+            }
+            let mut sum = 0;
+            for start in starts.iter_mut() {
+                sum += *start;
+                *start = sum;
+            }
+            let mut fill: Box<[u32]> = Box::from(&starts[..buckets]);
+            let mut order: Box<[u32]> = vec![0; counts[t]].into_boxed_slice();
+            for (i, needle) in members() {
+                let b = bucket(&needle[..]);
+                order[fill[b] as usize] = i as u32;
+                fill[b] += 1;
+            }
+            fill.zeroize();
+            for bounds in starts.windows(2) {
+                let group = &mut order[bounds[0] as usize..bounds[1] as usize];
+                if group.len() > 1 {
+                    // Stable: equal lengths keep needle order (the buffer it may take holds indices only).
+                    group.sort_by_key(|&i| core::cmp::Reverse(needles[i as usize].len()));
+                }
+            }
+            *tier = Tier {
+                starts,
+                order,
+                shift,
+            };
+        }
+        Some(Index { tiers, top })
+    }
+
+    /// The leftmost-longest match at or after `from`. Reads `needles` (the snapshot's own), never a copy.
+    fn find(&self, needles: &[Arc<Needle>], hay: &[u8], from: usize) -> Option<(usize, usize)> {
+        let mut hashes = [0_u64; TIERS];
+        let mut at = from;
+        while at + MIN_NEEDLE <= hay.len() {
+            let rest = &hay[at..];
+            let reach = (rest.len() / MIN_NEEDLE).min(self.top);
+            let mut hash = 0;
+            for (slot, word) in hashes[..reach]
+                .iter_mut()
+                .zip(rest.chunks_exact(MIN_NEEDLE))
+            {
+                hash = mix(hash, word);
+                *slot = hash;
+            }
+            for (tier, &hash) in self.tiers[..reach].iter().zip(&hashes[..reach]).rev() {
+                if tier.order.is_empty() {
+                    continue;
+                }
+                let b = (hash >> tier.shift) as usize;
+                for &i in &tier.order[tier.starts[b] as usize..tier.starts[b + 1] as usize] {
+                    let needle: &[u8] = &needles[i as usize];
+                    #[cfg(test)]
+                    tests::compared();
+                    if rest.starts_with(needle) {
+                        return Some((at, at + needle.len()));
+                    }
+                }
+            }
+            at += 1;
+        }
+        None
+    }
+}
+
+impl Drop for Index {
+    fn drop(&mut self) {
+        for tier in &mut self.tiers {
+            tier.starts.zeroize();
+            tier.order.zeroize();
+        }
+    }
 }
 
 /// Round 8: everything a rebuild reads, behind the one per-instance Mutex. `version` bumps on every change.
@@ -88,10 +275,7 @@ impl Default for Scrub {
 impl Scrub {
     pub fn new() -> Self {
         Scrub {
-            live: ArcSwap::from_pointee(Snap {
-                ac: None,
-                needles: Box::default(),
-            }),
+            live: ArcSwap::from_pointee(Snap::over(Vec::new())),
             state: Mutex::new(ScrubState::default()),
         }
     }
@@ -109,15 +293,15 @@ impl Scrub {
     /// `values` (round 17: a plain SecretRef passes one value; a template passes the rendered text first, then
     /// every fill value, §12.2 step 5), `scrub::needles(value)` (each ≥ 4 bytes; a value shorter than that is not
     /// matched, and custody audits `secret_too_short_to_scrub`), deduplicated across values; then rebuilds the
-    /// automaton once, over every slot's current **and** previous patterns, and swaps it in (the snapshot's `needles`
+    /// index once, over every slot's current **and** previous patterns, and swaps it in (the snapshot's `needles`
     /// list is the same union, so `text_tail` covers both). The digest is SHA-256 over the length-prefixed values in order. Rebuilds are
     /// therefore bounded by value changes, not by resolves.
-    /// **Round 8, normative (linearizable)**: the digest compare, the map update, the automaton rebuild **from the
+    /// **Round 8, normative (linearizable)**: the digest compare, the map update, the index rebuild **from the
     /// whole map** and the `ArcSwap::store` all happen while holding `state`'s Mutex, in that order; the lock is
     /// released only after the store. The digest of the needles is computed before taking the lock (so the
     /// critical section does no hashing), and the equal-digest early return also happens under the lock. Two
     /// concurrent misses of one instance (two chains, or open plus a request) are therefore serialized: the
-    /// second rebuild always sees the first's patterns, and no store can overwrite a newer automaton with an
+    /// second rebuild always sees the first's patterns, and no store can overwrite a newer snapshot with an
     /// older one. Readers (`text`, `text_tail`, `scrub::fail_text`) never take the lock: one `ArcSwap::load` of
     /// the current `Snap` (round 16: `text_tail` included). `forget` follows the same rule.
     /// C-SCRUB-RACE (§14) pins it. Round 19: custody publishes a resolved value only after this call returns
@@ -177,7 +361,7 @@ impl Scrub {
         state.retire();
     }
 
-    /// Rebuilds the automaton from the whole map and swaps it in, under `state`; the replaced snapshot is
+    /// Rebuilds the index from the whole map and swaps it in, under `state`; the replaced snapshot is
     /// retired, never dropped here (a reader may still hold it).
     fn publish(&self, state: &mut ScrubState) {
         state.version = state.version.wrapping_add(1);
@@ -185,18 +369,7 @@ impl Scrub {
         for slot in state.slots.values() {
             all.extend(slot.current.iter().chain(&slot.previous).cloned());
         }
-        let ac = if all.is_empty() {
-            None
-        } else {
-            AhoCorasick::builder()
-                .match_kind(MatchKind::LeftmostLongest)
-                .build(all.iter().map(|needle| &needle[..]))
-                .ok()
-        };
-        let old = self.live.swap(Arc::new(Snap {
-            ac,
-            needles: all.into_boxed_slice(),
-        }));
+        let old = self.live.swap(Arc::new(Snap::over(all)));
         state.retired.push(old);
     }
 
@@ -209,14 +382,14 @@ impl Scrub {
     }
 
     /// Whether `text` holds a value registered here (or one of its encodings), the needles alone: no
-    /// URL-userinfo, query or header heuristic. A set whose automaton could not be built holds everything
+    /// URL-userinfo, query or header heuristic. A set whose index could not be built holds everything
     /// (fail closed). The settled write-back's leak guard (#430).
     pub fn holds(&self, text: &str) -> bool {
         let snap = self.live.load();
         if snap.needles.is_empty() {
             return false;
         }
-        snap.ac.as_ref().is_none_or(|ac| ac.is_match(text))
+        snap.index.is_none() || snap.find(text.as_bytes(), 0).is_some()
     }
 
     /// A scrub set from explicit needles, not bound to an instance (config_validate's per-credential redaction).
@@ -252,7 +425,7 @@ impl Scrub {
     /// when the text can be the shim's char-boundary cut (§4.1, §7.8 `bb_fail`: a cut lands in
     /// `[FAIL_TEXT_WIRE_MAX − 3, FAIL_TEXT_WIRE_MAX]`). Only a cut text can end in a split needle: a plugin passes
     /// upstream text whole and never slices it (§4.1). Every shorter text costs exactly `text`. An auth `verify`
-    /// REFUSED on every request of a credential-stuffing flood is therefore one load plus one automaton scan of
+    /// REFUSED on every request of a credential-stuffing flood is therefore one load plus one index scan of
     /// its (short) text on the worker, with no lock (B-SYNC's REFUSED arm).
     pub fn text_tail<'t>(&self, text: &'t str) -> Cow<'t, str> {
         let snap = self.live.load();
@@ -442,10 +615,10 @@ pub fn fail_text<'t>(scrub: &Scrub, text: &'t str) -> Cow<'t, str> {
 fn scrubbed<'t>(snap: &Snap, text: &'t str) -> Cow<'t, str> {
     let mut out = Cow::Borrowed(text);
     if !snap.needles.is_empty() {
-        let Some(ac) = &snap.ac else {
+        if snap.index.is_none() {
             return Cow::Borrowed(MASK);
-        };
-        if let Some(masked) = mask_needles(ac, text) {
+        }
+        if let Some(masked) = mask_needles(snap, text) {
             out = Cow::Owned(masked);
         }
     }
@@ -462,21 +635,25 @@ fn scrubbed<'t>(snap: &Snap, text: &'t str) -> Cow<'t, str> {
 }
 
 /// Every needle match -> `***`, widened to char boundaries (a needle need not end on one). None when nothing
-/// matched.
-fn mask_needles(ac: &AhoCorasick, text: &str) -> Option<String> {
-    let mut matches = ac.find_iter(text).peekable();
-    matches.peek()?;
+/// matched. Matches come from [`Snap::find`], left to right, non-overlapping (each search starts at the previous
+/// match's end); the output is built only once a first match is found.
+fn mask_needles(snap: &Snap, text: &str) -> Option<String> {
+    let hay = text.as_bytes();
+    let (mut start, mut end) = snap.find(hay, 0)?;
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    for found in matches {
-        let end = ceil_boundary(text, found.end());
-        if end <= copied {
-            continue;
+    loop {
+        let widened = ceil_boundary(text, end);
+        if widened > copied {
+            let from = floor_boundary(text, start).max(copied);
+            out.push_str(&text[copied..from]);
+            out.push_str(MASK);
+            copied = widened;
         }
-        let start = floor_boundary(text, found.start()).max(copied);
-        out.push_str(&text[copied..start]);
-        out.push_str(MASK);
-        copied = end;
+        match snap.find(hay, end) {
+            Some(next) => (start, end) = next,
+            None => break,
+        }
     }
     out.push_str(&text[copied..]);
     Some(out)
@@ -934,6 +1111,213 @@ mod tests {
         // A template with the same rendered value but a different fill is a change.
         s.register(1, &[b"value-two-2", b"fill-1"]);
         assert_eq!(s.lock().version, built + 2);
+    }
+
+    /// SA-10 (rule 4): the matcher holds no copy of any secret. Every other owner of the needles is dropped,
+    /// the snapshot's needles (the only copies) are wiped in place, and the snapshot is put back: a matcher that
+    /// reads the needles no longer finds the secret; one that kept its own copy (an automaton) still masks it.
+    #[test]
+    fn c_scrub_matcher_holds_no_copy_of_a_secret() {
+        use zeroize::Zeroize as _;
+        let secret = "wiped-secret-value-0123";
+        let probe = format!("before {secret} after");
+        let s = Scrub::from_needles([secret.as_bytes()]);
+        assert_eq!(s.text(&probe), "before *** after");
+        assert!(s.holds(&probe));
+
+        let Scrub { live, state } = s;
+        let mut state = state.into_inner().unwrap_or_else(PoisonError::into_inner);
+        state.slots.clear();
+        state.retired.clear();
+        let Ok(mut snap) = Arc::try_unwrap(live.into_inner()) else {
+            panic!("the snapshot has another owner");
+        };
+        assert!(!snap.needles.is_empty());
+        for needle in snap.needles.iter_mut() {
+            let needle = Arc::get_mut(needle).expect("the snapshot is the needle's only owner");
+            needle.0.zeroize();
+        }
+        let s = Scrub {
+            live: ArcSwap::from_pointee(snap),
+            state: Mutex::new(state),
+        };
+        assert_eq!(
+            s.text(&probe),
+            probe,
+            "the matcher masked a secret whose every needle is wiped: it holds its own copy"
+        );
+        assert!(!s.holds(&probe), "the matcher holds its own copy");
+    }
+
+    /// The leftmost-longest contract the matcher keeps (the semantics of every scrub output above).
+    #[test]
+    fn c_scrub_matcher_is_leftmost_longest() {
+        // A needle that is a prefix of another: the longer wins where both start; the shorter alone elsewhere.
+        let s = Scrub::from_needles([b"abcd".as_slice(), b"abcdefgh".as_slice()]);
+        assert_eq!(
+            s.text("xx abcdefgh yy abcd zz abcdefg"),
+            "xx *** yy *** zz ***efg"
+        );
+        // Leftmost beats longer: the match that starts first is taken, even when a longer one starts inside it.
+        let s = Scrub::from_needles([b"abcdef".as_slice(), b"cdefghijkl".as_slice()]);
+        assert_eq!(s.text("abcdefghijkl"), "***ghijkl");
+        assert_eq!(s.text("zcdefghijkl"), "z***");
+        // Overlapping needles: the first is masked, the overlap is consumed, the rest of the second stays.
+        let s = Scrub::from_needles([b"1234abcd".as_slice(), b"abcd5678".as_slice()]);
+        assert_eq!(s.text("1234abcd5678"), "***5678");
+        assert_eq!(s.text("1234abc abcd5678"), "1234abc ***");
+        // Adjacent and repeated matches are masked each; matches are non-overlapping, left to right.
+        let s = Scrub::from_needles([b"abcd".as_slice()]);
+        assert_eq!(s.text("abcdabcd"), "******");
+        assert_eq!(s.text("aabcdabcdd"), "a******d");
+        // Empty, shorter-than-a-needle, whole-text and at either edge of the buffer.
+        assert!(matches!(s.text(""), Cow::Borrowed("")));
+        assert!(!s.holds(""));
+        assert_eq!(s.text("abc"), "abc");
+        assert_eq!(s.text("abcd"), "***");
+        assert_eq!(s.text("abcd tail"), "*** tail");
+        assert_eq!(s.text("head abcd"), "head ***");
+        assert_eq!(s.text("head abc"), "head abc");
+        assert!(s.holds("head abcd"));
+        assert!(!s.holds("head abc"));
+        // A needle that ends inside a char is widened to the char's end; one that starts inside a char, to its start.
+        let s = Scrub::from_needles([b"abcd\xC3".as_slice(), b"\xA9wxyz".as_slice()]);
+        assert_eq!(s.text("xabcd\u{e9}y"), "x***y");
+        assert_eq!(s.text("q\u{e9}wxyz!"), "q***!");
+        // Many needles sharing their first bytes: each is found, the longest at each start.
+        let values: Vec<String> = (0..64).map(|i| format!("same-prefix-{i:03}")).collect();
+        let s = Scrub::from_needles(values.iter().map(|v| v.as_bytes()));
+        let text = values.join(" ");
+        assert_eq!(s.text(&text), vec!["***"; 64].join(" "));
+        let s = Scrub::from_needles([
+            b"same".as_slice(),
+            b"same-prefix".as_slice(),
+            b"same-p".as_slice(),
+        ]);
+        assert_eq!(s.text("same-prefix-9 same-pr same-"), "***-9 ***r ***-");
+    }
+
+    /// The matcher against a naive leftmost-longest reference over random needles and texts on a small alphabet
+    /// (many shared prefixes and overlaps). Deterministic: a fixed xorshift seed.
+    #[test]
+    fn c_scrub_matcher_equals_a_naive_leftmost_longest_reference() {
+        fn reference(needles: &[Vec<u8>], text: &str) -> String {
+            let hay = text.as_bytes();
+            let mut out = String::new();
+            let (mut copied, mut at) = (0, 0);
+            while at < hay.len() {
+                let longest = needles
+                    .iter()
+                    .filter(|n| hay[at..].starts_with(n))
+                    .map(Vec::len)
+                    .max();
+                match longest {
+                    Some(len) => {
+                        let end = ceil_boundary(text, at + len);
+                        if end > copied {
+                            let start = floor_boundary(text, at).max(copied);
+                            out.push_str(&text[copied..start]);
+                            out.push_str(MASK);
+                            copied = end;
+                        }
+                        at += len;
+                    }
+                    None => at += 1,
+                }
+            }
+            out.push_str(&text[copied..]);
+            out
+        }
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        const ALPHABET: [char; 4] = ['a', 'b', '\u{e9}', 'c'];
+        for _ in 0..400 {
+            let count = 1 + next(12);
+            let needles: Vec<Vec<u8>> = (0..count)
+                .map(|_| {
+                    let len = 1 + next(8);
+                    let word: String = (0..len).map(|_| ALPHABET[next(4)]).collect();
+                    word.into_bytes()
+                })
+                .filter(|n| n.len() >= MIN_NEEDLE)
+                .collect();
+            if needles.is_empty() {
+                continue;
+            }
+            let s = Scrub::from_needles(needles.iter().map(Vec::as_slice));
+            for _ in 0..8 {
+                let len = next(40);
+                let text: String = (0..len).map(|_| ALPHABET[next(4)]).collect();
+                let want = reference(&needles, &text);
+                assert_eq!(s.text(&text), want, "needles {needles:?} text {text:?}");
+                assert_eq!(
+                    s.holds(&text),
+                    want != text,
+                    "needles {needles:?} text {text:?}"
+                );
+            }
+        }
+    }
+
+    std::thread_local! {
+        /// Needle candidates `Index::find` compared against the text on this thread (the test build only).
+        static COMPARES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    pub(super) fn compared() {
+        COMPARES.with(|c| c.set(c.get() + 1));
+    }
+
+    /// The candidates one `holds` scan of `text` compares, on this thread.
+    fn compares_of(s: &Scrub, text: &str) -> usize {
+        COMPARES.with(|c| c.set(0));
+        let _ = s.holds(text);
+        COMPARES.with(core::cell::Cell::get)
+    }
+
+    /// 1A c1: the matcher's work per text offset does not grow with the number of secrets that share a prefix.
+    /// `count` keys `sk-proj-<n>-<tail>` (each registered whole, so ~7 needles apiece: raw, base64 ×4, percent,
+    /// hex, which share their first bytes across keys) and texts that repeat the shared prefix (the worst
+    /// window for a first-bytes index), at 8 and at 1,024 keys: the compares stay ≤ 4 per text byte at either,
+    /// and every key is still found.
+    #[test]
+    fn c_scrub_matcher_work_is_bounded_under_many_shared_prefix_secrets() {
+        let key = |n: usize, tail: usize| {
+            let filler: String = (0..tail)
+                .map(|i| char::from(b'A' + ((n * 7 + i * 13) % 26) as u8))
+                .collect();
+            format!("sk-proj-{n:04}-{filler}")
+        };
+        for tail in [40, 12] {
+            for count in [8, 1_024] {
+                let s = Scrub::new();
+                for n in 0..count {
+                    s.register(n as u32, &[key(n, tail).as_bytes()]);
+                }
+                for text in [
+                    "sk-proj-".repeat(128),
+                    format!("{}{}", "sk-proj-00".repeat(100), "sk-proj-"),
+                    "c2stcHJvai".repeat(100),
+                    "736b2d70726f6a2d".repeat(64),
+                ] {
+                    let compares = compares_of(&s, &text);
+                    assert!(
+                        compares <= 4 * text.len(),
+                        "{count} keys (tail {tail}): {compares} compares over {} bytes",
+                        text.len()
+                    );
+                    assert!(!s.holds(&text));
+                }
+                let last = key(count - 1, tail);
+                let text = format!("{} {last} end", "sk-proj-".repeat(16));
+                assert_eq!(s.text(&text), format!("{} *** end", "sk-proj-".repeat(16)));
+            }
+        }
     }
 
     std::thread_local! {
