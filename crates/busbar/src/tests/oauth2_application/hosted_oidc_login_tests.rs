@@ -860,3 +860,79 @@ async fn a_1_5_5_hosted_login_document_upgrades_boots_whole_and_signs_in() {
     );
     println!("{WITNESS}");
 }
+
+/// 2B-features 19:02 J3: an ISSUER-ONLY 1.5.5 hosted-login document (no authorization endpoint
+/// among its provider's settings; 1.5.5 found it by discovery), upgraded by the boot's own step 1,
+/// boots WHOLE: that login alone is left unserved (it has no origin core may send a browser to,
+/// BUSBAR-3177), and a sign-in begun on it answers 404 naming that published code, never a bare
+/// 404 a user or operator cannot look up.
+#[tokio::test]
+async fn an_issuer_only_1_5_5_hosted_login_document_boots_whole_with_its_login_unserved() {
+    const CHILD: &str = "BUSBAR_HOSTED_OIDC_1_5_5_ISSUER_ONLY_CHILD_7D19";
+    const WITNESS: &str = "actual root case \
+                           an_issuer_only_1_5_5_hosted_login_document_boots_whole_with_its_login_unserved \
+                           completed";
+    isolated!(CHILD, WITNESS);
+    let idp = serve_mock_idp();
+    let staged = stage("oauth-hosted-oidc-1-5-5-issuer-only");
+
+    // The 1.5.5 document with its provider's authorization endpoint left out, and 1.5.5's
+    // judgement of it.
+    let full = source_1_5_5(&staged, &idp.issuer);
+    let named = format!(
+        "authorization_endpoint: {}, ",
+        scalar(&format!("{}/authorize", idp.issuer))
+    );
+    assert!(
+        full.contains(&named),
+        "the 1.5.5 document names its authorization endpoint once: {full}"
+    );
+    let source = full.replace(&named, "");
+    let refusals = v155::refusals(&source, &[staged.oidc_module.as_str()]);
+    assert!(
+        refusals.is_empty(),
+        "1.5.5 accepts the issuer-only document:\n{}\n---\n{source}",
+        refusals.join("\n")
+    );
+
+    // The boot's own upgrade of it, as its write writes it.
+    let directory = super::plugins::scratch("oauth-hosted-oidc-1-5-5-issuer-only-config");
+    std::fs::write(directory.join("providers.yaml"), "{}\n").expect("the 1.5.5 catalog");
+    let config = directory.join("config.yaml");
+    std::fs::write(&config, &source).expect("the 1.5.5 config.yaml");
+    let no_probe = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
+    let plan = crate::root::migrate::step1(&config, false, false, &no_probe)
+        .unwrap_or_else(|refusal| panic!("the issuer-only 1.5.5 hosted login upgrades: {refusal}"))
+        .expect("an unstamped 1.5.5 config is planned");
+    let written = plan
+        .planned_with_operator_digest()
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 operator token resolves: {refusal}"))
+        .unwrap_or_else(|| plan.planned().to_owned());
+    let mut migrated: busbar_contract::json::Value =
+        busbar_contract::yaml::from_str(&written).expect("the upgraded document parses");
+
+    // The same test plumbing as the 1.5.5 document's boot above, and nothing else.
+    migrated["plugins"] = super::plugins::config_document(&staged.trusted);
+    if migrated.get("outbound").is_none() {
+        migrated["outbound"] = json!({});
+    }
+    migrated["outbound"]["block_private_addresses"] = json!(false);
+    let hosted = boot(&staged, migrated).await;
+
+    let response = super::client()
+        .get(format!("{}/auth/token?method={METHOD}", hosted.base))
+        .send()
+        .await
+        .expect("the begin answers");
+    let status = response.status();
+    let page = response.text().await.unwrap_or_default();
+    assert_eq!(
+        status, 404,
+        "the unserved login's begin is not found: {page}"
+    );
+    assert!(
+        page.contains("BUSBAR-3177"),
+        "the unserved login's begin names its published code: {page}"
+    );
+    println!("{WITNESS}");
+}
