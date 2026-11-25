@@ -2944,6 +2944,10 @@ mod strip_declared_carriers;
 #[path = "tests/begin_lent_carriers.rs"]
 mod begin_lent_carriers;
 
+#[cfg(test)]
+#[path = "tests/core_names_no_vendor_carrier.rs"]
+mod core_names_no_vendor_carrier;
+
 /// THE KERNEL'S `forward` SPAN (docs/observability.md, the request path's spans): every admitted
 /// session the driver dispatches opens one, carrying its `request_id`, beneath the arrival's entry
 /// span where the route states one and as the root where it states none.
