@@ -1316,9 +1316,6 @@ async fn an_attempt_timeout_while_parked_resends_the_identical_attempt_and_appli
     assert_eq!(watermark_of(&store, 201).await.map(|w| w.seq), Some(1));
 }
 
-/// A correction rider family's rows (a stand-in for C2X's NODE_CORRECTION rows).
-const CORRECTION: [u8; 16] = *b"test.correct.v1\0";
-
 /// Everything a test's log capture saw (designer 1A MW CHANGE 5: the refused tail's line).
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
@@ -1357,23 +1354,6 @@ fn capture() -> (Logs, tracing::subscriber::DefaultGuard) {
     let guard = tracing::subscriber::set_default(subscriber);
     tracing::callsite::rebuild_interest_cache();
     (logs, guard)
-}
-
-/// A row written behind the writer's back (a correction's judged row).
-async fn put_row(store: &CoreStore, address: &Address, value: &[u8]) {
-    let candidate = PreparedCandidate::new(Candidate {
-        id: store.next_id().unwrap(),
-        codec: CANDIDATE_VERSION,
-        predicates: Vec::new(),
-        mutations: vec![Mutation::Put {
-            address: address.clone(),
-            value: Secret::new(value.to_vec()),
-        }],
-        time: None,
-        result: Secret::new(Vec::new()),
-    })
-    .unwrap();
-    store.submit(candidate).await.unwrap();
 }
 
 /// Designer 1A MW CHANGE 1 (rider poison): two receipts with ONE operation id ridden before the
@@ -1430,71 +1410,6 @@ async fn two_riders_with_one_operation_id_apply_once_and_the_writer_lives() {
         stored(&store).await,
         expected(first.iter().chain(&later).chain(&run_money))
     );
-}
-
-/// Designer 1A MW CHANGE 1: two corrections that judged the SAME row ride one tick. The second
-/// is deferred to the next chunk (one address per candidate); the row did not move, so both commit,
-/// in two chunks, and the writer lives.
-#[tokio::test]
-async fn two_corrections_on_one_row_commit_in_two_chunks() {
-    let faults = Faults::new(None);
-    let store = writer(&faults).await;
-    let mut money = open(&store, 221).await;
-    let judged = Address {
-        namespace: CORRECTION,
-        key: b"judged-total".to_vec(),
-    };
-    put_row(&store, &judged, b"total 7").await;
-    let correction = |id: u64| {
-        let own = Address {
-            namespace: CORRECTION,
-            key: format!("correction-{id}").into_bytes(),
-        };
-        Rider {
-            id: RiderId(id),
-            kind: RiderKind::Correction,
-            predicates: vec![
-                (own.clone(), Expect::Absent),
-                (judged.clone(), Expect::Exact(b"total 7".to_vec())),
-            ],
-            puts: vec![(own, Secret::new(format!("delta {id}").into_bytes()))],
-            money: None,
-        }
-    };
-    money.ride(correction(1));
-    money.ride(correction(2));
-    let from = faults.commits();
-    let outcome = money.tick(Vec::new()).await;
-    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
-    assert_eq!(
-        outcome.riders,
-        vec![
-            RiderEnd::Committed(RiderId(1)),
-            RiderEnd::Committed(RiderId(2))
-        ]
-    );
-    assert_eq!(outcome.chunks, 2, "one chunk per correction of the row");
-    assert_eq!(faults.commits() - from, 2);
-    let rows = read_rows(
-        &store,
-        vec![
-            Address {
-                namespace: CORRECTION,
-                key: b"correction-1".to_vec(),
-            },
-            Address {
-                namespace: CORRECTION,
-                key: b"correction-2".to_vec(),
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        rows,
-        vec![Some(b"delta 1".to_vec()), Some(b"delta 2".to_vec())]
-    );
-    assert_eq!(watermark_of(&store, 221).await.map(|w| w.seq), Some(2));
 }
 
 /// Designer 1A MW CHANGE 1: a rider whose rows are not a valid commit (Prepare::Invalid: here a
@@ -2189,10 +2104,11 @@ async fn a_rider_check_alone_not_stamped_is_retried_and_one_denied_authority_is_
     assert_eq!(naming(&lines, tagged_later[0].0), 1, "{lines:?}");
 }
 
-/// IX-D CHANGE 5b: a rider whose id and kind disagree (an id at or above `RUN_RIDER_IDS` that is
-/// not a Receipt, or a Receipt below it) is refused ALONE as `Invalid` and counted; the honest
-/// rider and the tail beside it commit. Driven through `ride_release_path`, the release behaviour
-/// of `ride` (the `debug_assert` is skipped), because a debug test build would panic at the assert.
+/// IX-D CHANGE 5b: a rider whose id and kind disagree (a Receipt below `RUN_RIDER_IDS`; designer
+/// ruling 16:09 deleted the only other kind, `Correction`) is refused ALONE as `Invalid` and
+/// counted; the honest rider and the tail beside it commit. Driven through `ride_release_path`, the
+/// release behaviour of `ride` (the `debug_assert` is skipped), because a debug test build would
+/// panic at the assert.
 #[tokio::test]
 async fn a_rider_whose_id_and_kind_disagree_is_refused_alone_and_the_others_commit() {
     let faults = Faults::new(None);
@@ -2201,11 +2117,8 @@ async fn a_rider_whose_id_and_kind_disagree_is_refused_alone_and_the_others_comm
     let (honest, honest_receipt) = run_rider(RUN_RIDER_IDS | 1, b"run-honest", 40);
     let (mut low_receipt, low_address) = run_rider(5, b"run-low-id", 60);
     low_receipt.id = RiderId(5);
-    let (mut high_correction, high_address) = run_rider(RUN_RIDER_IDS | 2, b"run-high-id", 70);
-    high_correction.kind = RiderKind::Correction;
     money.ride(honest);
     money.ride_release_path(low_receipt);
-    money.ride_release_path(high_correction);
     let held = vec![unit(7)];
     let tagged = ids(&held);
     let outcomes = settle(&mut money, tagged.clone()).await;
@@ -2218,25 +2131,18 @@ async fn a_rider_whose_id_and_kind_disagree_is_refused_alone_and_the_others_comm
     assert!(
         ends.contains(&RiderEnd::Refused {
             id: RiderId(5),
-            refusal: why.clone()
-        }),
-        "{ends:?}"
-    );
-    assert!(
-        ends.contains(&RiderEnd::Refused {
-            id: RiderId(RUN_RIDER_IDS | 2),
             refusal: why
         }),
         "{ends:?}"
     );
-    assert_eq!(ends.len(), 3, "{ends:?}");
+    assert_eq!(ends.len(), 2, "{ends:?}");
     assert_eq!(committed(&outcomes), vec![tagged[0].0]);
-    assert_eq!(money.stats().refused_riders, 2);
+    assert_eq!(money.stats().refused_riders, 1);
     assert_eq!(
-        read_rows(&store, vec![honest_receipt, low_address, high_address])
+        read_rows(&store, vec![honest_receipt, low_address])
             .await
             .unwrap(),
-        vec![Some(b"run-done".to_vec()), None, None],
+        vec![Some(b"run-done".to_vec()), None],
         "only the honest rider's rows are written"
     );
     assert_eq!(
