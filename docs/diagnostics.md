@@ -1361,20 +1361,20 @@ Core names the outbound auth instance it opens for a provider after the provider
 - **Since:** 1.6.0
 - **Slug:** `plane-declares-reserved-credential-word`
 
-A plane image's description declares, as a head field a caller may present its own upstream key on, a field core withholds from every plane because it carries a credential to Busbar or to a proxy (`cookie`, `proxy-authorization`, the admin token carrier, the proof-of-possession field); or it declares `caller_credential`, the grant kind core keeps for `allow_caller_credential`, as one of its scope kinds. Either would let plugin-written state widen what a caller's credential reaches. The image is refused when its description is read, at startup, on `--validate` and on every configuration apply. The message names the image and the word.
+A plane image's description declares, as a head field a caller may present its own upstream key on, a field core never lends upstream: one that frames or routes the upstream request (`host`, `content-length`, `transfer-encoding`, `connection`, `te`, `upgrade`, `trailer`, `keep-alive`), a forwarding field (`forwarded`, any `x-forwarded-*`), any `proxy-*` field, or one that carries a credential to Busbar (`cookie`, the admin token carrier `x-admin-token`, the proof-of-possession field); or it declares `caller_credential`, the grant kind core keeps for `allow_caller_credential`, as a scope kind (a route's walk kind, a checked kind or a resource kind a route selects). Lending a framing or forwarding field would let a declaration smuggle a request; the others would let plugin-written state widen what a caller's credential reaches. The image is refused when its description is read, at startup, on `--validate` and on every configuration apply. The message names the image and the word.
 
 **What to do:** Install a plane image that does not declare the reserved word; report the image to its publisher.
 
 <a id="caller-key-refused"></a>
-### BUSBAR-3187 — The key a caller brought on its passthrough carrier was refused
+### BUSBAR-3187 — The key a caller brought on its passthrough carrier was refused — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `caller-key-refused`
 
-A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), and the key the caller presented on the carrier assembly fixed for it was refused, by the upstream (401 or 403) or by the member's outbound auth. The upstream's own answer is not relayed: the request is answered 401 (`the credential was not accepted`), naming the carrier and never the key, with no Retry-After, and nothing is charged to the member. Another member of the same set may be tried with the same key before the answer.
+RETIRED. Nothing emits this code: the refusal of the key a caller brought on its passthrough carrier is a runtime authentication refusal, reported as BUSBAR-4070. The number is kept so a log line from a pre-release build still resolves to this page; it is never reused.
 
-**What to do:** Have the caller present a valid key for the member's provider on the named carrier. The key is the caller's own: no Busbar setting makes a refused key valid.
+**What to do:** Nothing emits this code. See BUSBAR-4070.
 
 <a id="key-caller-grant-unknown"></a>
 ### BUSBAR-3188 — A key's caller-credential grant names no passthrough member set
@@ -1388,15 +1388,15 @@ A `POST /keys` or `PATCH /keys/{id}` body's `allow_caller_credential` names a me
 **What to do:** Name a member set of the running configuration whose members are `upstream_credentials: passthrough`, or `*` for every such set. A key that must reach no such set states `allow_caller_credential: []` or leaves it out.
 
 <a id="caller-key-absent"></a>
-### BUSBAR-3190 — A caller brought no upstream key on its passthrough carrier
+### BUSBAR-3190 — A caller brought no upstream key on its passthrough carrier — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `caller-key-absent`
 
-A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.
+RETIRED. Nothing emits this code: a caller that brings no upstream key on its passthrough carrier is refused at run time as an authentication refusal, reported as BUSBAR-4071. The number is kept so a log line from a pre-release build still resolves to this page; it is never reused.
 
-**What to do:** Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.
+**What to do:** Nothing emits this code. See BUSBAR-4071.
 
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
@@ -2246,6 +2246,28 @@ A verified identity asked `POST /auth/token` for a self-serve key that `auth.pol
 A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).
 
 **What to do:** Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.
+
+<a id="auth-caller-key-refused"></a>
+### BUSBAR-4070 — The key a caller brought on its passthrough carrier was refused
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `auth-caller-key-refused`
+
+A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), and the key the caller presented on the carrier assembly fixed for it was refused, by the upstream (401 or 403) or by the member's outbound auth. The upstream's own answer is not relayed: the request is answered 401 (`the credential was not accepted`), naming the carrier and never the key, with no Retry-After, and nothing is charged to the member. The walk ends at that member: no other member of the set is tried with the same key. Each refusal is counted (`busbar_caller_credential_refused_total`, cause `refused`) and audited (`egress.caller_credential_refused`, under the caller's verified principal) at most once per member set per minute, with that set's repeats counted.
+
+**What to do:** Have the caller present a valid key for the member's provider on the named carrier. The key is the caller's own: no Busbar setting makes a refused key valid.
+
+<a id="auth-caller-key-absent"></a>
+### BUSBAR-4071 — A caller brought no upstream key on its passthrough carrier
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `auth-caller-key-absent`
+
+A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`, cause `absent`) and audited (`egress.caller_credential_refused`, under the caller's verified principal) at most once per member set per minute, with that set's repeats counted.
+
+**What to do:** Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.
 
 ## 5xxx — Proxy & routing
 
