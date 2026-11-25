@@ -193,6 +193,34 @@ fn public_pool_readback_exposes_typed_routing_without_opaque_tags() {
     assert!(!view.to_string().contains("TAG_SECRET_CANARY"));
 }
 
+/// docs/admin-api.md: a member set's readback carries its authored `hooks:` list in written order
+/// and spelling, beside (not replaced by) the resolved ordering and gates.
+#[test]
+fn member_set_readback_keeps_the_authored_hooks_list_verbatim() {
+    let implicit = crate::tests::read_pool(
+        &json!({"hooks":["guard", {"strategy":"fastest"}, "audit"]}).to_string(),
+    )
+    .unwrap();
+    let view = member_set_view(&implicit, crate::tests::LLM_SETS.words);
+    assert_eq!(
+        view["hooks"],
+        json!(["guard", {"strategy":"fastest"}, "audit"])
+    );
+    assert_eq!(view["ordering_strategy"], "fastest");
+    assert_eq!(view["ordering_explicit"], true);
+    assert_eq!(view["gates"], json!(["guard", "audit"]));
+
+    let bare = crate::tests::read_pool(&json!({"hooks":["audit", "fastest"]}).to_string()).unwrap();
+    let view = member_set_view(&bare, crate::tests::LLM_SETS.words);
+    assert_eq!(view["hooks"], json!(["audit", "fastest"]));
+    assert_eq!(view["gates"], json!(["audit"]));
+
+    let unwritten = crate::tests::read_pool(&json!({}).to_string()).unwrap();
+    let view = member_set_view(&unwritten, crate::tests::LLM_SETS.words);
+    assert_eq!(view["hooks"], Value::Null);
+    assert_eq!(view["ordering_explicit"], false);
+}
+
 #[test]
 fn public_catalog_readback_keeps_urls_references_and_options_hidden() {
     let def = super::super::ProviderDef {

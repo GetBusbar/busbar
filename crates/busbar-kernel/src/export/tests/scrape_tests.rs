@@ -4,16 +4,20 @@
 use super::*;
 use crate::config::{ExportCfg, ExportDefs};
 
+/// The whole-registry read the scrape sink's `/metrics` dispatch makes (`Served` ->
+/// [`app_families`]): while a request capture holds the recorder's workspace it refuses as not
+/// ready, never a partial registry, and the next read recovers.
 #[test]
 fn a_busy_request_capture_refuses_the_whole_granted_scrape_and_recovers() {
     let _serial = crate::telemetry::drain_serial::lock();
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let app = crate::inbound::native::tests::app();
     let captured = crate::snapshot::request_store::with_workspace_held(|| {
-        futures::executor::block_on(lend(None, || read(SNAPSHOT_SCOPE_WHOLE)))
+        futures::executor::block_on(app_families(&app))
     });
-    assert_eq!(captured, Snapshot::NotReady);
-    let recovered = futures::executor::block_on(lend(None, || read(SNAPSHOT_SCOPE_WHOLE)));
-    assert!(matches!(recovered, Snapshot::Families(_)));
+    assert_eq!(captured.map(|_| ()), Err(ScrapeRefusal::NotReady));
+    let recovered = futures::executor::block_on(app_families(&app));
+    assert!(matches!(recovered, Ok(_)));
 }
 
 #[test]
@@ -74,47 +78,6 @@ fn an_explicit_neutral_declaration_selects_the_recorder_consumer() {
 #[test]
 fn no_scrape_instance_declares_no_route() {
     assert!(crate::export::route_decls(&ExportCfg::default()).is_empty());
-}
-
-#[tokio::test]
-async fn an_ungranted_crossing_reads_no_snapshot() {
-    assert_eq!(read(0).await, Snapshot::Refused(NOT_GRANTED));
-    assert_eq!(
-        read(SNAPSHOT_SCOPE_HOOKS).await,
-        Snapshot::Refused(NOT_GRANTED)
-    );
-}
-
-#[tokio::test]
-async fn the_snapshot_lend_is_captured_inside_the_crossing() {
-    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let outside = read(SNAPSHOT_SCOPE_HOOKS);
-    let (whole, hooks, unknown) = lend(None, || {
-        (
-            read(SNAPSHOT_SCOPE_WHOLE),
-            read(SNAPSHOT_SCOPE_HOOKS),
-            read(7),
-        )
-    });
-    assert!(matches!(whole.await, Snapshot::Families(_)));
-    assert_eq!(hooks.await, Snapshot::Families(Vec::new()));
-    assert_eq!(unknown.await, Snapshot::Refused(UNKNOWN_SCOPE));
-    assert_eq!(outside.await, Snapshot::Refused(NOT_GRANTED));
-    assert_eq!(read(0).await, Snapshot::Refused(NOT_GRANTED));
-}
-
-#[tokio::test]
-async fn nested_and_panicking_crossings_restore_the_prior_lend() {
-    let (unknown, hooks) = lend(None, || {
-        let panic = std::panic::catch_unwind(|| {
-            lend(None, || panic!("a crossing unwinds"));
-        });
-        assert!(panic.is_err());
-        (read(7), read(SNAPSHOT_SCOPE_HOOKS))
-    });
-    assert_eq!(unknown.await, Snapshot::Refused(UNKNOWN_SCOPE));
-    assert_eq!(hooks.await, Snapshot::Families(Vec::new()));
-    assert_eq!(read(0).await, Snapshot::Refused(NOT_GRANTED));
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::route::RouteMethod;
 use busbar_contract::services::Caller;
 use busbar_kernel::host_records::QUEUE_CAP;
-use busbar_kernel::host_services::{DestJudge, KernelServices, OffloadWorkers, SignKey};
+use busbar_kernel::host_services::{DestJudge, KernelServices, OffloadWorkers};
 use busbar_kernel::limits::process_admission::RequestLease;
 use busbar_kernel::plane_routes::PlaneReqCtx;
 
@@ -47,7 +47,6 @@ fn kernel(
     app: &busbar_kernel::state::App,
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
 ) -> KernelServices {
-    let signer = app.governance.clone().map(|gov| gov as Arc<dyn SignKey>);
     let tickets = app.governance.as_ref().map(|governance| {
         Arc::new(GenerationTickets {
             governance: Arc::clone(governance),
@@ -60,7 +59,6 @@ fn kernel(
             tokio::runtime::Handle::current(),
             QUEUE_CAP,
         )),
-        signer,
         demotions: Arc::clone(&app.demotion_record),
         demotion_owner: None,
         tickets,
@@ -70,7 +68,6 @@ fn kernel(
         ),
         judge: dest,
     })
-    .with_mono_clock(Arc::new(busbar_kernel::store::monotonic_ns))
 }
 
 /// Mint authority retained by the serving generation that admitted the unit.

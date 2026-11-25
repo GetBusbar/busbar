@@ -125,11 +125,11 @@ impl PluginAdmission for RootAdmission {
     }
 
     fn policy_resolves(&self, cfg: &PluginsCfg) -> Result<(), String> {
-        policy(cfg, env!("CARGO_PKG_VERSION")).map(|_| ())
+        policy(cfg, busbar_contract::release::RELEASE).map(|_| ())
     }
 
     fn inventory(&self, dir: &Path, cfg: &PluginsCfg) -> Result<Vec<Inventoried>, String> {
-        let policy = policy(cfg, env!("CARGO_PKG_VERSION"))?;
+        let policy = policy(cfg, busbar_contract::release::RELEASE)?;
         Ok(crate::root::loader::try_inventory_tarballs(dir, &policy)?
             .into_iter()
             .map(|row| Inventoried {
@@ -149,7 +149,8 @@ impl PluginAdmission for RootAdmission {
         tarball: &[u8],
         cfg: &PluginsCfg,
     ) -> Result<Admitted, Refusal> {
-        let policy = install_policy(cfg, env!("CARGO_PKG_VERSION")).map_err(Refusal::Validation)?;
+        let policy =
+            install_policy(cfg, busbar_contract::release::RELEASE).map_err(Refusal::Validation)?;
         let unpacked = unpack_checked(tarball, "")?;
         let manifest = &unpacked.manifest;
         let (verdict, verification) =
@@ -220,7 +221,8 @@ impl PluginAdmission for RootAdmission {
         tarball: &[u8],
         cfg: &PluginsCfg,
     ) -> Result<(Stated, Judged, busbar_contract::plugin_rows::Verification), Refusal> {
-        let policy = install_policy(cfg, env!("CARGO_PKG_VERSION")).map_err(Refusal::Validation)?;
+        let policy =
+            install_policy(cfg, busbar_contract::release::RELEASE).map_err(Refusal::Validation)?;
         inspect_with_policy(tarball, &policy)
     }
 
@@ -229,7 +231,7 @@ impl PluginAdmission for RootAdmission {
         tarball: &[u8],
         cfg: &PluginsCfg,
     ) -> Result<(Stated, Judged, busbar_contract::plugin_rows::Verification), Refusal> {
-        let policy = policy(cfg, env!("CARGO_PKG_VERSION")).map_err(Refusal::Validation)?;
+        let policy = policy(cfg, busbar_contract::release::RELEASE).map_err(Refusal::Validation)?;
         inspect_with_policy(tarball, &policy)
     }
 
@@ -241,9 +243,9 @@ impl PluginAdmission for RootAdmission {
         principal: &str,
     ) -> busbar_kernel::admission::Inspection {
         let policy = if installed {
-            policy(cfg, env!("CARGO_PKG_VERSION"))
+            policy(cfg, busbar_contract::release::RELEASE)
         } else {
-            install_policy(cfg, env!("CARGO_PKG_VERSION"))
+            install_policy(cfg, busbar_contract::release::RELEASE)
         };
         match policy {
             Ok(policy) => inspect_by(tarball, &policy, principal),

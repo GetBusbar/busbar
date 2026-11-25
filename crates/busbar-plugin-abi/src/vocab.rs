@@ -84,6 +84,9 @@ pub mod identity1 {
 /// The protocol-neutral conversation, version 1: produced by planes and read by hooks (and the REWRITE a hook
 /// returns, consumed by the plane). UTF-8 JSON, exactly this shape:
 /// `{"system": string?, "messages": [{"role": string, "content": string | array}], "<extra>": [object]?}`.
+/// At most ONE per request answer, never beside a plane CONTENT; a second is a plane fault. Its size is held by
+/// the plane's whole-answer limit (`request_body_max_bytes` bounds what it carries), not by 4 MiB. A hook's
+/// REWRITE is held to the same whole-answer limit.
 pub mod conversation1 {
     vocab! {
     pub mod tag {

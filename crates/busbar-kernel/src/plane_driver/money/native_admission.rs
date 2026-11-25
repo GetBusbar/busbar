@@ -18,6 +18,9 @@ pub enum NativeAdmissionError {
     Declaration,
     StorageCapacity,
     SelectedTerminalRequired,
+    /// A selected unit declares a session class its own request's rate card cannot price on the
+    /// lane session usage is filed on: refused before any money is held, never served unpriced.
+    SelectedSessionUnpriced,
     Custody(busbar_contract::records::RecordStoreError),
 }
 
@@ -133,12 +136,19 @@ impl PendingAdmission {
 
 impl Drop for PendingAdmission {
     fn drop(&mut self) {
-        if let Some((_, grant)) = &self.admission {
+        if let Some((money, grant)) = self.admission.take() {
+            // M10 dark seam: the refund, the release and the admission's charge (reported when
+            // its grant ends, `AdmitGrant::drop`) are ONE tail-only item, netted: no unit opened
+            // (off until SW). The grant is released inside that scope.
+            let _tail = crate::governance::batch::seam::tail_only();
             let observer = self.observer.as_deref();
             self.gov.refund_charge_observed(grant.charge(), observer);
             self.gov.release_request_observed(grant.charge(), observer);
+            // Today's order (the tuple's field order): the money, then the final grant reference,
+            // which releases the actual concurrency and shutdown hold.
+            drop(money);
+            drop(grant);
         }
-        // The final grant reference then releases the actual concurrency and shutdown hold.
     }
 }
 
@@ -252,6 +262,29 @@ impl PlaneMoney {
         // The instance's lane is the one its admission spelled: the unit's money and its session
         // origin read that same text.
         let session_lane = request.context().instance_lane().clone();
+        // A SELECTED SESSION IS NEVER SERVED UNPRICED. Session usage is filed on `session_lane`
+        // (`observe_session`); every class the plane may report there (each declared class that
+        // is neither an attempt class nor an original fee class) must price on that lane under
+        // this request's own rate card, by the one resolution the checkpoint and settlement use
+        // (`lane_pricing`/`class_price`). Otherwise the unit is refused here, before any hold,
+        // Open or checkpoint exists. A request that charges no money is priced at nothing.
+        if request.charges_money() {
+            let pricing = request
+                .cost()
+                .rate_card()
+                .lane_pricing(session_lane.as_str());
+            let unpriced = classes.iter().enumerate().any(|(index, class)| {
+                !u32::try_from(index).is_ok_and(|index| fee.is_fee(index))
+                    && !declared.is_attempt_class(class)
+                    && matches!(
+                        pricing.class_price(class),
+                        busbar_kernel_ledger::cost::ClassPrice::Unpriced
+                    )
+            });
+            if unpriced {
+                return Err(NativeAdmissionError::SelectedSessionUnpriced);
+            }
+        }
         let lane = super::Lane::shared(session_lane.clone());
         let request_set = shared(request.member_set());
         let plan = request

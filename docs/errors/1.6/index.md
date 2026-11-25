@@ -28,6 +28,7 @@ The thousands digit is the area.
 | [BUSBAR-1014](/docs/1.6/errors/BUSBAR-1014/) | The store answered an inconsistent time-guard failure | 1.6.0 |
 | [BUSBAR-1015](/docs/1.6/errors/BUSBAR-1015/) | Not ready: governed admission has no durability journal | 1.6.0 |
 | [BUSBAR-1016](/docs/1.6/errors/BUSBAR-1016/) | Not ready: the durability journal refuses money-bearing work | 1.6.0 |
+| [BUSBAR-1019](/docs/1.6/errors/BUSBAR-1019/) | The store refused a journal commit with no effect; the journal waits on it | 1.6.0 |
 
 ## 2xxx: Audit chain
 
@@ -139,6 +140,8 @@ The thousands digit is the area.
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
 | [BUSBAR-3173](/docs/1.6/errors/BUSBAR-3173/) | A gate hook fails open under the default 1 ms deadline | 1.6.0 |
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
+| [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
+| [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
 | [BUSBAR-3184](/docs/1.6/errors/BUSBAR-3184/) | A member set's fallback crosses the credential source | 1.6.0 |
 | [BUSBAR-3185](/docs/1.6/errors/BUSBAR-3185/) | Two outbound auth instances would carry one name | 1.6.0 |
 | [BUSBAR-3186](/docs/1.6/errors/BUSBAR-3186/) | A plane image declares a credential word core reserves | 1.6.0 |
@@ -223,6 +226,10 @@ The thousands digit is the area.
 | [BUSBAR-4057](/docs/1.6/errors/BUSBAR-4057/) | Delegated mint refused: the token would be too large | 1.6.0 |
 | [BUSBAR-4058](/docs/1.6/errors/BUSBAR-4058/) | Delegated credential refused: no delegate signer | 1.6.0 |
 | [BUSBAR-4059](/docs/1.6/errors/BUSBAR-4059/) | Delegated token revoke refused: the store is unavailable | 1.6.0 |
+| [BUSBAR-4060](/docs/1.6/errors/BUSBAR-4060/) | Token-exchange refused: self-serve minting is disabled | 1.6.0 |
+| [BUSBAR-4061](/docs/1.6/errors/BUSBAR-4061/) | Token-exchange refused: no self-serve grant for this identity | 1.6.0 |
+| [BUSBAR-4062](/docs/1.6/errors/BUSBAR-4062/) | Token-exchange refused: the key would be over the mint ceiling | 1.6.0 |
+| [BUSBAR-4063](/docs/1.6/errors/BUSBAR-4063/) | Token-exchange refused: the credential was already exchanged | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 
@@ -286,6 +293,7 @@ The thousands digit is the area.
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
+| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host the operator did not write | 1.6.0 |
 
 ## 7xxx: Plane protocols
 
@@ -311,6 +319,7 @@ The thousands digit is the area.
 | [BUSBAR-7111](/docs/1.6/errors/BUSBAR-7111/) | A plane reported usage with a scale past micro-units (the quantity is rounded) | 1.6.0 |
 | [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
 | [BUSBAR-7113](/docs/1.6/errors/BUSBAR-7113/) | A plane nested into a route another plane instance claims (the nest is refused) | 1.6.0 |
+| [BUSBAR-7114](/docs/1.6/errors/BUSBAR-7114/) | A plane instance is past its JUDGE lookup rate (lookups past it are refused) | 1.6.0 |
 
 ## 8xxx: Governance & cost
 
@@ -347,6 +356,9 @@ The thousands digit is the area.
 | [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (draining, or finished requests await settlement) | 1.6.0 |
 | [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used | 1.6.0 |
+| [BUSBAR-8032](/docs/1.6/errors/BUSBAR-8032/) | A fleet cap bucket is refused for this window (pre-release record or invalid unit list) | 1.6.0 |
+| [BUSBAR-8033](/docs/1.6/errors/BUSBAR-8033/) | A ledger total read below zero — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-8034](/docs/1.6/errors/BUSBAR-8034/) | A money step at a unit's end was refused and its money was not carried | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
 | [BUSBAR-8102](/docs/1.6/errors/BUSBAR-8102/) | The admin request carries no valid admin credential | 1.6.0 |
 | [BUSBAR-8103](/docs/1.6/errors/BUSBAR-8103/) | The admin path does not take this HTTP method | 1.6.0 |

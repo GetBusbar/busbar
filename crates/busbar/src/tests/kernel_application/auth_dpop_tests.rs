@@ -271,12 +271,12 @@ fn assert_refused_record(text: &str, surface: &str, reason: &str, case: &str) {
     );
 }
 
-fn bound_token(jkt: serde_json::Value) -> String {
+fn bound_token(jkt: busbar_contract::json::Value) -> String {
     crate::distribution::fixture_verifier::structured_token_with_claims(
         "alice",
         &["eng"],
         AUDIENCE,
-        serde_json::json!({ "cnf": { "jkt": jkt } }),
+        busbar_contract::json::json!({ "cnf": { "jkt": jkt } }),
     )
 }
 
@@ -330,7 +330,7 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_refused_at_the_do
         admitted_by_the_data_chain(&app, &unbound).await,
         "precondition: the data chain admits the unbound credential"
     );
-    let bound = bound_token(serde_json::json!(
+    let bound = bound_token(busbar_contract::json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
     let cases: Vec<Case> = vec![
@@ -361,13 +361,13 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_refused_at_the_do
             "malformed numeric jkt",
             vec![(
                 "authorization",
-                format!("Bearer {}", bound_token(serde_json::json!(123))),
+                format!("Bearer {}", bound_token(busbar_contract::json::json!(123))),
             )],
             "bound_bearer",
         ),
         (
             "malformed object jkt",
-            vec![("x-api-key", bound_token(serde_json::json!({})))],
+            vec![("x-api-key", bound_token(busbar_contract::json::json!({})))],
             "bound_bearer",
         ),
         (
@@ -406,7 +406,7 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged()
     let (app, _auth) = no_authorization_server("exchange").await;
     let gov = app.governance.clone().expect("governance mints keys here");
     let router = busbar_kernel::build_router(app);
-    let bound = bound_token(serde_json::json!(
+    let bound = bound_token(busbar_contract::json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
     let refused = serde_json::json!({
@@ -436,7 +436,7 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged()
             "malformed jkt",
             vec![(
                 "authorization",
-                format!("Bearer {}", bound_token(serde_json::json!(123))),
+                format!("Bearer {}", bound_token(busbar_contract::json::json!(123))),
             )],
             "bound_bearer",
         ),
@@ -490,7 +490,7 @@ async fn a_dpop_bound_line_session_credential_is_refused_where_an_authorization_
 /// variable, records it, and still admits an unbound audience-bound credential.
 async fn a_bound_line_session_credential_is_refused(app: Arc<busbar_kernel::state::App>) {
     let env = crate::root::serve::lines::env_credential("mcp", "stdio");
-    let bound = bound_token(serde_json::json!(
+    let bound = bound_token(busbar_contract::json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
     let unbound =

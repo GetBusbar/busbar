@@ -520,7 +520,11 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         "pools":{"models":{"broken":{"provider":"nope","max_concurrent":1}}},
     });
     std::fs::write(&config_path, json::to_vec_pretty(&invalid).unwrap()).unwrap();
-    let pending_before_failure = read(&client, addr, "/config").await;
+    // The serving generation's pending requirements, every setting path included, are read on the
+    // effective `/config/tree` (`config_document::configuration_and_restart`, the set reload and
+    // apply answer with). `GET /config`'s `reload_to_apply` is documented as the unopened plane
+    // sections only (`EffectiveConfigView::reload_to_apply`), so it never carries `/tls`.
+    let pending_before_failure = read(&client, addr, "/config/tree").await;
     let before = admin(client.get(format!("http://{addr}/api/v1/admin/info")))
         .send()
         .await
@@ -555,14 +559,22 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         "a rejected reload changes nothing"
     );
 
-    let pending_after_failure = read(&client, addr, "/config").await;
+    let pending_after_failure = read(&client, addr, "/config/tree").await;
     assert_eq!(
         pending_before_failure["reload_to_apply"], pending_after_failure["reload_to_apply"],
         "failed reload preserves pending requirements of the serving generation"
     );
-    for path in ["/listen", "/tls"] {
-        assert_pending(&pending_after_failure, path);
-    }
+    // `/tls` is still changed from boot; `/listen` was reverted to its boot value above, so it is
+    // not pending before the failed reload and the failed reload does not bring it back.
+    assert_pending(&pending_after_failure, "/tls");
+    assert!(
+        !pending_after_failure["reload_to_apply"]
+            .as_array()
+            .expect("restart requirements")
+            .iter()
+            .any(|path| path.as_str() == Some("/listen")),
+        "a reverted listener stays unpending across a failed reload: {pending_after_failure}"
+    );
 
     handle.abort();
     let _ = std::fs::remove_dir_all(&dir);

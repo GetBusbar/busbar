@@ -140,7 +140,7 @@ credential and virtual-key records have hand-written redacting `Debug` impls
 (`crates/busbar-kernel/src/plane_driver/route_input.rs`, `crates/busbar-contract/src/records.rs`).
 OAuth mint failures report the status and at most 200 characters of the token endpoint's reply,
 never the assertion or secret (`busbar-auth-oauth` plugin). Credential-type headers from the caller
-are stripped before any plane sees the request (`crates/busbar-contract/src/abi/host/conn/connector.rs`,
+are stripped before any plane sees the request (`crates/busbar-contract/src/conn/codes.rs`,
 `NEVER_KEPT`), so a caller's credential is never relayed upstream. On cross-dialect routes upstream
 errors are re-enveloped, not relayed (the `busbar-plane-llm` repository, `plane-llm/src/exchange/reply/failure.rs`).
 

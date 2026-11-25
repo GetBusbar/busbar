@@ -779,7 +779,7 @@ async fn swapped_chain_over(
     let ids: Vec<u64> = ports.iter().map(|(id, _)| *id).collect();
     let mut app = base.clone();
     app.admin_chain = ids.iter().map(|id| format!("provider-{id}")).collect();
-    for name in &app.admin_chain {
+    for name in app.admin_chain.clone() {
         app.auth_scope_caps.insert(name.clone(), "full".into());
         app.role_bindings_mut().insert(
             name.clone(),

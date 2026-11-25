@@ -2311,7 +2311,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
         r.unit.cost = r.cost.clone();
         let reservation = reserve_parent(&r);
         assert_eq!(
-            reservation.grant.held(),
+            reservation.grant().held(),
             1,
             "the reserved governor grant is real"
         );

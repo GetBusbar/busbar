@@ -210,7 +210,7 @@ impl StoreWork {
             .saturating_sub(record_size(size_of::<ReadHead>()).ok_or(R_UNSUPPORTED)?)
             / record_size(size_of::<AddressRec>() + key_len).ok_or(R_UNSUPPORTED)?;
         let values = bytes.saturating_sub(record_size(size_of::<ReadDone>()).ok_or(R_UNSUPPORTED)?)
-            / record_size(size_of::<ValueRec>() + busbar_contract::MAX_RECORD_BYTES)
+            / record_size(size_of::<ValueRec>() + busbar_contract::bounded::MAX_RECORD_BYTES)
                 .ok_or(R_UNSUPPORTED)?;
         // One original row remains readable on a Store that supports it individually.
         let mut window = limits.scan_items.min(addresses).min(values).max(1);

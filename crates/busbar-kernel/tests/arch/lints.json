@@ -13,7 +13,6 @@
       "crates/busbar-contract/src/yaml.rs": ["MappingExt", "ValueExt"],
       "crates/busbar-core-admin/src/admin_state.rs": ["AppAdmin"],
       "crates/busbar-core-admin/src/governance.rs": ["Governance"],
-      "crates/busbar-core-admin/src/transport.rs": ["AdminTransport"],
       "crates/busbar-core-connector/src/need.rs": ["Admission", "NeedIo"],
       "crates/busbar-core-connector/src/need/exchange.rs": ["Reply"],
       "crates/busbar-core-oauth2/src/cimd.rs": ["CimdFetch"],
@@ -39,7 +38,7 @@
       "crates/busbar-kernel/src/governance/fee_debt.rs": ["FeeDebtAssociate"],
       "crates/busbar-kernel/src/governance/mod.rs": ["IntoStoreResult"],
       "crates/busbar-kernel/src/host_records.rs": ["RecordRows"],
-      "crates/busbar-kernel/src/host_services.rs": ["NestRoute", "Offload", "SignKey", "TicketPress"],
+      "crates/busbar-kernel/src/host_services.rs": ["NestRoute", "Offload", "TicketPress"],
       "crates/busbar-kernel/src/off_path/governance/recovery.rs": ["RecoverySink"],
       "crates/busbar-kernel/src/off_path/governance/unit_checkpoint_store.rs": ["UnitCheckpointAudit"],
       "crates/busbar-kernel/src/inflight.rs": ["ArrivalDoor"],
@@ -49,7 +48,6 @@
       "crates/busbar-kernel/src/plane_driver/cancel.rs": ["MoneySeam"],
       "crates/busbar-kernel/src/plane_driver/hooks.rs": ["HookJournal"],
       "crates/busbar-kernel/src/plane_driver/host.rs": ["EngineHost"],
-      "crates/busbar-kernel/src/plane_driver/mod.rs": ["AuditSink"],
       "crates/busbar-kernel/src/plane_driver/money.rs": ["EndPost"],
       "crates/busbar-kernel/src/plane_driver/port_channels.rs": ["ChannelHost"],
       "crates/busbar-kernel/src/plane_driver/port_intents.rs": ["DurableWork", "IntentHost"],
@@ -108,6 +106,5 @@
     }
   },
   "admitted": {
-    "crates/busbar-kernel/src/persistence/journal/runtime.rs RecordIndex": "owner 24 Nov: real crate boundary, impl in root (audit page index)"
   }
 }

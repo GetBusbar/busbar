@@ -87,7 +87,7 @@ pub enum Billing {
     /// makes sure nothing ever is, and doing it while the quantity is unpriced is the cheapest
     /// moment this change will ever have.
     ///
-    /// [`COUNT_SCALE`](crate::COUNT_SCALE) is 6, so the resolution is one MICROSECOND —
+    /// [`COUNT_SCALE`](crate::count::COUNT_SCALE) is 6, so the resolution is one MICROSECOND —
     /// finer than any provider reports elapsed audio time.
     Duration { seconds: Count },
     /// Character count (an operation whose upstream carries no usage object in the body; the

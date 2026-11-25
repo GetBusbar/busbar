@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin};
 
 use super::AdminAnswer;
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-use busbar_core_admin::GovernanceError;
+use busbar_core_admin::governance::GovernanceError;
 use busbar_kernel::governance::AdjustRefused;
 
 /// One correction, as the verb's body states it.

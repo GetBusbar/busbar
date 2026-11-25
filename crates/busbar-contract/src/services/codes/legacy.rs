@@ -55,10 +55,6 @@ pub const DISTRUST_CHANGED: u64 = 5;
 /// The item was never sighted at this counterparty: an unknown item (a 404's case).
 pub const DISTRUST_UNKNOWN_ITEM: u64 = 6;
 
-/// Failed snapshot reads with this value mean the recorder is not installed yet.
-/// Other Failed outcomes retain their failure meaning.
-pub const SNAPSHOT_NOT_READY_VALUE: u64 = 1;
-
 /// A REFUSED `ticket.mint`'s code: no ticket is minted, for a reason the reason text gives.
 pub const TICKET_REFUSED_OTHER: u32 = 0;
 /// A REFUSED `ticket.mint`'s code: the principal's key holds its maximum of unredeemed tickets.
