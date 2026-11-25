@@ -19,7 +19,7 @@ use busbar_ports::{CallCx, PortError};
 
 use crate::auth::login::{
     begin_redirect_judged, bind_native_logins, complete_redirect, login_method, login_methods,
-    LoginJudged, LoginMethods,
+    BoundLogins, LoginJudged, LoginMethods,
 };
 use crate::auth::native_chain::OpenedAuth;
 use crate::auth::{AdminAuthChain, AuthMiddleware};
@@ -497,12 +497,15 @@ fn opened(facts: u64, methods: u64) -> OpenedAuth {
     }
 }
 
-fn bind(app: &crate::state::App, opened: &OpenedAuth) -> Result<(), String> {
+fn bind(app: &crate::state::App, opened: &OpenedAuth) -> Result<BoundLogins, String> {
     bind_native_logins(app, std::iter::once(("corp-sso", opened)))
 }
 
 /// [`bind`] with hosted credential sign-in offered, as the held LDAP pin bump offers it.
-fn bind_offering_credential(app: &crate::state::App, opened: &OpenedAuth) -> Result<(), String> {
+fn bind_offering_credential(
+    app: &crate::state::App,
+    opened: &OpenedAuth,
+) -> Result<BoundLogins, String> {
     crate::auth::login::bind_native_logins_offering_credential(
         app,
         std::iter::once(("corp-sso", opened)),
@@ -719,42 +722,77 @@ fn the_declared_authorize_origins_are_the_authorization_endpoint_origins_only() 
     }
 }
 
-/// Design-review condition (1): a redirect login whose provider settings name no identity-provider
-/// origin has nowhere core may send the browser, so the bind refuses the generation and says what
-/// to set. A credential login sends the browser nowhere and binds without one.
-#[test]
-fn a_redirect_login_whose_settings_declare_no_origin_refuses_the_bind() {
-    let built = login(&native_hosted_login_with(
-        serde_json::json!({ "client_id": "busbar" }),
-    ))
-    .expect("builds");
-    let app = app_with(built, Some("https://busbar.example"));
-    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
-        panic!("a redirect login with no declared origin bound");
+/// Bind `app`'s one method `corp-sso` to `opened` and require it LEFT UNSERVED, not refused: the
+/// generation binds (Ok), `corp-sso` is the one unserved method, it is absent from the chooser,
+/// and exactly one WARN carries `BUSBAR-3177` and the line the bind returns. The line.
+fn unserved_line(app: &crate::state::App, opened: &OpenedAuth) -> String {
+    let (bound, warned) = warnings_of(|| bind(app, opened));
+    let bound = bound.unwrap_or_else(|refusal| {
+        panic!("a login with no pinned origin refused the generation: {refusal}")
+    });
+    let [(name, line)] = bound.unserved.as_slice() else {
+        panic!("one unserved login expected: {bound:?}");
     };
+    assert_eq!(name, "corp-sso", "the unserved login is named");
     assert!(
-        refusal.contains(": identity-providers.corp-sso.browser_login: ")
-            && refusal.contains("https"),
-        "the refusal names the key and the rule: {refusal}"
+        login_method(app, "corp-sso").is_none(),
+        "an unserved login is absent from the chooser"
     );
-    assert!(login_method(&app, "corp-sso").is_none());
-
-    let built = login(&native_hosted_login_with(
-        serde_json::json!({ "client_id": "busbar" }),
-    ))
-    .expect("builds");
-    let app = app_with(built, Some("https://busbar.example"));
-    bind_offering_credential(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
-        .unwrap_or_else(|refusal| panic!("a credential login refused: {refusal}"));
+    let about: Vec<&String> = warned
+        .iter()
+        .filter(|warn| warn.contains("identity-providers.corp-sso.browser_login"))
+        .collect();
+    assert_eq!(
+        about.len(),
+        1,
+        "one warn for the unserved login: {warned:?}"
+    );
+    assert!(
+        about[0].contains("BUSBAR-3177") && about[0].contains(line.as_str()),
+        "the warn carries the code and the bind's line: {about:?} / {line}"
+    );
+    line.clone()
 }
 
-/// FINISH-g4-plugin-login R4: a GitHub provider that leaves `authorize_base` unset (the plugin
-/// defaults it to `https://github.com`) declares only its `api_base` origin. That origin is not
-/// where the browser signs in, so every begin would be refused (502). Core never accepts an origin
-/// the plugin names at run time: the bind requires the authorization endpoint's own origin and
-/// refuses the generation, naming `authorize_base`.
+/// Design-review condition (1), FIX ROUND 6: a redirect login whose provider settings name no
+/// identity-provider origin has nowhere core may send the browser, so it is left unserved (warned
+/// under BUSBAR-3177, saying what to set) and the generation is not refused. A credential login
+/// sends the browser nowhere and binds without one.
 #[test]
-fn a_github_redirect_login_without_authorize_base_refuses_the_bind_naming_it() {
+fn a_redirect_login_whose_settings_declare_no_origin_is_left_unserved() {
+    let built = login(&native_hosted_login_with(
+        serde_json::json!({ "client_id": "busbar" }),
+    ))
+    .expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let line = unserved_line(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN));
+    assert!(
+        line.starts_with("BUSBAR-3177: identity-providers.corp-sso.browser_login: ")
+            && line.contains("https"),
+        "the line names the code, the key and the rule: {line}"
+    );
+
+    let built = login(&native_hosted_login_with(
+        serde_json::json!({ "client_id": "busbar" }),
+    ))
+    .expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let bound = bind_offering_credential(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
+        .unwrap_or_else(|refusal| panic!("a credential login refused: {refusal}"));
+    assert!(
+        bound.unserved.is_empty(),
+        "a credential login is served: {bound:?}"
+    );
+    assert!(login_method(&app, "corp-sso").is_some());
+}
+
+/// FINISH-g4-plugin-login R4, FIX ROUND 6: a GitHub provider that leaves `authorize_base` unset
+/// (the plugin defaults it to `https://github.com`) declares only its `api_base` origin. That
+/// origin is not where the browser signs in, so every begin would be refused (502). Core never
+/// accepts an origin the plugin names at run time: with no pin, the login is left unserved under
+/// BUSBAR-3177, naming `authorize_base`.
+#[test]
+fn a_github_redirect_login_without_authorize_base_is_left_unserved_naming_it() {
     let built = login(&native_hosted_login_with(serde_json::json!({
         "client_id": "busbar",
         "client_secret": { "env": "GITHUB_SECRET" },
@@ -762,15 +800,12 @@ fn a_github_redirect_login_without_authorize_base_refuses_the_bind_naming_it() {
     })))
     .expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
-    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
-        panic!("a GitHub redirect login with only api_base bound");
-    };
+    let line = unserved_line(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN));
     assert!(
-        refusal.contains(": identity-providers.corp-sso.browser_login: ")
-            && refusal.contains("hosted login for provider corp-sso needs authorize_base"),
-        "the refusal names the provider and the missing authorize_base: {refusal}"
+        line.contains(": identity-providers.corp-sso.browser_login: ")
+            && line.contains("hosted login for provider corp-sso needs authorize_base"),
+        "the line names the provider and the missing authorize_base: {line}"
     );
-    assert!(login_method(&app, "corp-sso").is_none());
 }
 
 /// R4: with `authorize_base` set explicitly, the same GitHub provider binds.
@@ -879,10 +914,8 @@ fn every_hosted_login_build_and_bind_refusal_carries_its_published_code() {
         .expect("builds"),
         Some("https://busbar.example"),
     );
-    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
-        panic!("a redirect login with no declared origin bound");
-    };
-    coded(&refusal, "BUSBAR-3177");
+    let line = unserved_line(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN));
+    coded(&line, "BUSBAR-3177");
 
     let app = app_with(
         login(&native_hosted_login()).expect("builds"),
@@ -902,12 +935,13 @@ fn every_hosted_login_build_and_bind_refusal_carries_its_published_code() {
     coded(&refusal, "BUSBAR-3178");
 }
 
-/// FINISH-g4 round 4 (5): an OIDC issuer is not an authorization endpoint (the discovered endpoint
-/// may sit on another origin, and every sign-in would then be refused 502), so a redirect provider
-/// whose settings name only its `issuer` declares no authorization origin: the bind refuses the
-/// generation under BUSBAR-3177, naming `authorization_endpoint` and never offering `issuer`.
+/// FINISH-g4 round 4 (5), FIX ROUND 6: an OIDC issuer is not an authorization endpoint (the
+/// discovered endpoint may sit on another origin, and every sign-in would then be refused 502), so
+/// a redirect provider whose settings name only its `issuer` declares no authorization origin and
+/// has no pin: that login is left unserved (an upgraded issuer-only 1.5.5 config still boots),
+/// warned under BUSBAR-3177 naming `authorization_endpoint` and never offering `issuer`.
 #[test]
-fn an_oidc_redirect_login_naming_only_its_issuer_refuses_the_bind_naming_authorization_endpoint() {
+fn an_oidc_redirect_login_naming_only_its_issuer_is_left_unserved_naming_authorization_endpoint() {
     let built = login(&native_hosted_login_with(serde_json::json!({
         "client_id": "busbar",
         "issuer": "https://idp.example",
@@ -920,19 +954,16 @@ fn an_oidc_redirect_login_naming_only_its_issuer_refuses_the_bind_naming_authori
         method.authorize_origins
     );
     let app = app_with(built, Some("https://busbar.example"));
-    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
-        panic!("an OIDC redirect login naming only its issuer bound");
-    };
+    let line = unserved_line(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN));
     assert!(
-        refusal.starts_with("BUSBAR-3177: identity-providers.corp-sso.browser_login: ")
-            && refusal.contains("authorization_endpoint"),
-        "the refusal is BUSBAR-3177 and names authorization_endpoint: {refusal}"
+        line.starts_with("BUSBAR-3177: identity-providers.corp-sso.browser_login: ")
+            && line.contains("authorization_endpoint"),
+        "the line is BUSBAR-3177 and names authorization_endpoint: {line}"
     );
     assert!(
-        !refusal.contains("issuer"),
-        "the refusal never offers the issuer as an authorization endpoint: {refusal}"
+        !line.contains("issuer"),
+        "the line never offers the issuer as an authorization endpoint: {line}"
     );
-    assert!(login_method(&app, "corp-sso").is_none());
 }
 
 /// FINISH-g4 round 4 (8): hosted credential (form) sign-in, LDAP's, is not offered while the LDAP

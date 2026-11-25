@@ -316,7 +316,8 @@ button for each such provider:
   (`http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting qualifies, an OIDC issuer included, so an OIDC
   provider names its `authorization_endpoint`. An authorization URL the
   plugin answers on any other origin is refused (502) and audited. A redirect provider whose
-  settings name no authorization endpoint is refused at boot. Redirect sign-in starts draw from the
+  settings name no authorization endpoint is left unserved (BUSBAR-3177, a warning): its button is
+  not shown and the other logins serve. Redirect sign-in starts draw from the
   same per-source budget as credential form submissions,
   `auth.login_limits.per_source.max_submissions_per_minute` a minute across both (429 past it).
 - **Hosted LDAP sign-in is not offered in this release.** LDAP is a credential form login: Busbar
@@ -327,9 +328,10 @@ button for each such provider:
 
 Hosted sign-in needs top-level `public_url` set to an absolute `https` URL (`http` only for a
 loopback host) with no user info, and an `auth.signing_key`; startup and reload are refused without
-either. A provider with `browser_login` whose plugin declares no login, or a redirect provider whose
-settings name no authorization endpoint, is refused at startup and reload, with a message naming
-`identity-providers.<name>.browser_login`. The signed-in identity is mapped through
+either. A provider with `browser_login` whose plugin declares no login is refused at startup and reload,
+with a message naming `identity-providers.<name>.browser_login`. A redirect provider whose settings
+name no authorization endpoint does not refuse startup or reload: that one login is left unserved,
+with a warning naming it (BUSBAR-3177), also printed by `--validate`. The signed-in identity is mapped through
 `auth.role_bindings` like any other; Busbar applies its own mint policy and issues the key.
 
 For inbound identity verification only, configure a plugin that declares `M_VERIFY` and omit
