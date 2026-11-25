@@ -477,7 +477,14 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     {
         return run_hook_session(calls, req, body, drive, hooks).await;
     }
-    let (mut task, first) = Task::begin_booked(calls, req, body, drive.effects, drive.books)?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        drive.effects,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -553,8 +560,15 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             error
         }
     };
-    let (mut task, first) =
-        Task::begin_booked(calls, req, body, &buffered, drive.books).map_err(at("begin"))?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        &buffered,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )
+    .map_err(at("begin"))?;
     let outcome = async {
         // A route that binds no hook has nothing between its walk and its money to show the
         // request to: its screen holds every write, and asks nothing of the plane's answers that
@@ -713,7 +727,14 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         .ok_or(SessionError::HookPrerequisite)?
         .opens_no_unit();
     let buffered = Buffered::new(drive.effects);
-    let (mut task, first) = Task::begin_booked(calls, req, body, &buffered, drive.books)?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        &buffered,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
