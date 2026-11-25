@@ -380,8 +380,30 @@ impl ResponseScope {
 
 impl Drop for ResponseScope {
     fn drop(&mut self) {
-        if !self.state.get_mut().published {
+        let state = self.state.get_mut();
+        if !state.published {
             self.cancel.cancel(ResponseStop::Cancelled);
+        }
+        // A line no release took (the answer was cut before its head froze, or its release
+        // failed before recording it) is still sealed, once, as the cut it was: handed to the
+        // core's outbox here, with no wait.
+        if let Some(ResponseRecord::Staged(mut line) | ResponseRecord::Committed(mut line)) =
+            state.record.take()
+        {
+            if line.outcome.unit_end == busbar_contract::caps::Outcome::Completed {
+                let reason = match self.watch.cancellation() {
+                    Some(ResponseStop::Deadline) => ReasonCode::DeadlineExceeded,
+                    Some(ResponseStop::Cancelled | ResponseStop::CarrierRetired) | None => {
+                        ReasonCode::ClientGone
+                    }
+                    Some(_) => ReasonCode::Internal,
+                };
+                line.outcome.unit_end =
+                    busbar_contract::caps::Outcome::Failed(StepName::Encode, reason);
+                line.outcome.step = Some(StepName::Encode);
+            }
+            line.outcome.finish = busbar_kernel_audit::FinishClass::Error;
+            self.core.records().append(*line);
         }
     }
 }
