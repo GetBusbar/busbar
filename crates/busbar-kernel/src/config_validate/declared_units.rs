@@ -62,23 +62,32 @@ pub fn install_declared_units(declared: DeclaredUnits) {
     let _ = DECLARED_UNITS.set(declared);
 }
 
+/// What the plane images the read `cfg` admitted declared, by the composition root's
+/// [`DeclaredUnits`] (its root context): `None` when the root installed none, `Err` why the images
+/// could not be read.
+pub(super) fn admitted_units(cfg: &RootCfg) -> Option<Result<Vec<PlaneUnits>, String>> {
+    let declared = DECLARED_UNITS.get()?;
+    Some(declared(cfg.grammar.read_context().as_deref()))
+}
+
 /// Fail closed (#42): a PRESENT rate card is the whole rate card, so every lane of a plane whose rate card is
 /// present must price each price-required class that plane's image declared (a price-optional one may
 /// stay unpriced and is free, INTERFACE-MOVE row 10). A lane the rate card is silent on, or an entry
 /// silent on a price-required class, refuses the configuration (validate, apply and boot),
 /// naming the plane, the classes and the rate card entry: a session whose usage cannot be priced is
 /// never served. A plane whose rate card is absent is not judged (usage pricing off, as in 1.5.5; its
-/// usage is the accepted-usage rule's, never priced at 0). `lanes` are the configured lanes.
+/// usage is the accepted-usage rule's, never priced at 0). `admitted` is [`admitted_units`] of the
+/// read; `lanes` are the configured lanes.
 pub(super) fn judge_declared_units(
-    cfg: &RootCfg,
+    admitted: Option<Result<Vec<PlaneUnits>, String>>,
     rate_card: &BTreeMap<String, RateEntryCfg>,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) {
-    let Some(declared) = DECLARED_UNITS.get() else {
+    let Some(admitted) = admitted else {
         return;
     };
-    let planes = match declared(cfg.grammar.read_context().as_deref()) {
+    let planes = match admitted {
         Ok(planes) => planes,
         Err(why) => {
             errors.push(
