@@ -294,7 +294,13 @@ impl<N: Needs> State<N> {
             return Probed::NoVerdict;
         };
         let inst: &Instance = proxy.instance();
-        let Ok(req) = request(inst.max_out, &Op::Clock(self.info.dataset), &*self.seal) else {
+        let op = Op::Clock(self.info.dataset);
+        let Ok(req) = request_at(
+            inst.max_out,
+            &op,
+            &*self.seal,
+            &self.sizes[op.method()].request,
+        ) else {
             return Probed::NoVerdict;
         };
         let mut drv = Driver::new(&*self.needs, caller(inst));
