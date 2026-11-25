@@ -718,7 +718,7 @@ fn send_upgrade(addr: &str, method: &str, path: &str, token: Option<&str>) -> An
     let mut request = request_head(addr, method, path, token);
     request.push_str(
         "connection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\n\
-         sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+         sec-websocket-key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n",
     );
     send_raw(addr, request.as_bytes())
 }

@@ -289,7 +289,7 @@ mod tests {
         let mut fields = vec![
             (
                 "Sec-WebSocket-Key".to_owned(),
-                b"dGhlIHNhbXBsZSBub25jZQ==".to_vec(),
+                b"AAAAAAAAAAAAAAAAAAAAAA==".to_vec(),
             ),
             ("sec-websocket-version".to_owned(), b"13".to_vec()),
             ("upgrade".to_owned(), b"websocket".to_vec()),

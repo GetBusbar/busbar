@@ -3113,7 +3113,7 @@ async fn failed_attachment_through_supervisor(
         .await
         .expect("begin the HTTP transport");
     let actions = opened.conn.ingest(
-        b"GET /v1/messages HTTP/1.1\r\nHost: gw.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        b"GET /v1/messages HTTP/1.1\r\nHost: gw.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n",
         Instant::now(),
     ).expect("the HTTP upgrade request parses");
     assert!(actions
