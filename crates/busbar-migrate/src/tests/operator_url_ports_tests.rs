@@ -393,6 +393,44 @@ fn a_scheme_no_entry_states_is_left_as_written_and_named() {
     }
 }
 
+/// DEFAULT-PORTS d2 (2A-sec+2A-move 23:01): "an absent table means zero rows, allowed (URLs left as written +
+/// report), never refused." With no scheme port handed in, a portless URL of every first-party scheme is left
+/// as written and named, one line each, the URL never printed.
+#[test]
+fn with_zero_scheme_port_rows_each_portless_url_is_left_as_written_and_named() {
+    for (module, url, scheme) in [
+        (
+            "postgres",
+            format!("postgres://busbar:{PASSWORD}@db.internal/app"),
+            "postgres",
+        ),
+        ("valkey", "rediss://cache.internal".to_owned(), "rediss"),
+        ("valkey", "valkey://[fd00::7]/0".to_owned(), "valkey"),
+    ] {
+        let text = format!("store:\n  module: {module}\n  settings:\n    url: \"{url}\"\n");
+        let (after, report) = upgraded_with(&text, &[]);
+        assert_eq!(
+            after.at("store").at("settings").at("url").as_str(),
+            Some(url.as_str()),
+            "zero rows: {scheme} left as written"
+        );
+        assert_eq!(report.len(), 1, "{url}: {report:?}");
+        assert!(
+            report[0].starts_with(&format!("store.settings.url: a {scheme} URL"))
+                && report[0].contains("no plugin's distribution entry states")
+                && report[0].contains("BUSBAR-3164"),
+            "{report:?}"
+        );
+        assert!(
+            !report[0].contains("://")
+                && !report[0].contains(PASSWORD)
+                && !report[0].contains("internal")
+                && !report[0].contains("fd00"),
+            "the URL is never printed: {report:?}"
+        );
+    }
+}
+
 /// DEFAULT-PORTS (2A-move 22:38): "no fallback table in core". No source of busbar-migrate (tests aside)
 /// spells a scheme the former default port table named: each port is the distribution entry's data.
 #[test]
