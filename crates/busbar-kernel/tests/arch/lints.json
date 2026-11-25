@@ -3,7 +3,7 @@
   "a1_hot_path": "A1 (hot-path purity: no dyn, boxed futures, OnceLock/OnceCell reads, Mutex/RwLock, tokio::spawn, serde_json, sonic_rs::Value or String building) has no scope yet: edge, unit, gov::cells and audit_host::append arrive in W3.6 and W6. It turns on for edge in W3.6/W6.5, unit in W6.6, audit_host::append in W6.7 and gov::cells in W6.9, each MR adding its module here. A2 path rules arrive with each fold MR in layering.json.",
   "a3_one_impl": {
     "traits": {
-      "crates/busbar-contract/src/conn.rs": ["Conns", "DeclaredConns", "LendCredential", "PollConns"],
+      "crates/busbar-contract/src/conn.rs": ["Conns", "DeclaredConns", "PollConns"],
       "crates/busbar-contract/src/export_calls.rs": ["ExportAxis", "ExportObserver"],
       "crates/busbar-contract/src/persistence/tests/conformance.rs": ["Subject"],
       "crates/busbar-contract/src/plugin_rows.rs": ["PluginRows"],

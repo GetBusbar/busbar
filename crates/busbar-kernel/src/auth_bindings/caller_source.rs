@@ -141,6 +141,7 @@ pub fn member_set_refusal(members: &[(&str, UpstreamCreds)]) -> Option<SetRefusa
 /// the attempt has no credential (rule 7); an empty credential is never sent.
 #[must_use]
 pub fn presented<'h>(carrier: &CallerCarrier, head: &'h http::HeaderMap) -> Option<&'h str> {
+    tally_caller_work();
     crate::auth::carried_named([carrier.field()], head).filter(|value| !value.is_empty())
 }
 
@@ -271,6 +272,26 @@ pub fn source_of(
     }
 }
 
+/// Rule 9's work counter (test builds only): how many times this thread ran the request-path work of a caller
+/// credential, a capture of the admitted head's carrier lines ([`AdmittedHead::new`]) or a reading of a carrier
+/// ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
+#[cfg(test)]
+thread_local! {
+    static CALLER_WORK: std::cell::Cell<u64> = std::cell::Cell::new(0);
+}
+
+/// The work counter's reading on this thread ([`CALLER_WORK`]).
+#[cfg(test)]
+pub(crate) fn caller_work() -> u64 {
+    CALLER_WORK.with(std::cell::Cell::get)
+}
+
+#[inline]
+fn tally_caller_work() {
+    #[cfg(test)]
+    CALLER_WORK.with(|work| work.set(work.get() + 1));
+}
+
 /// The lines of the admitted head a Caller-source member may read (rule 5): every line of each carrier
 /// assembly fixed for the seat's Caller-source members ([`caller_fields`]), as the head holds them, in order,
 /// duplicates kept, so the one grammar ([`presented`]) gives them the gate's one reading. Captured once per
@@ -291,6 +312,7 @@ impl AdmittedHead {
     /// The captured lines, held as `head` holds them.
     #[must_use]
     pub fn new(head: http::HeaderMap) -> Self {
+        tally_caller_work();
         Self(std::sync::Arc::new(AdmittedInner {
             head,
             audited: std::sync::atomic::AtomicBool::new(false),
