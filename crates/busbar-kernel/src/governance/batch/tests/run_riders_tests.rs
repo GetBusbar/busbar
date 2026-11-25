@@ -644,8 +644,26 @@ async fn a_final_past_a_cap_is_posted_in_full_and_the_next_create_is_refused() {
         key_of: &key_of,
         now: NOW,
     };
+    // IX-J REVIEW 15:53 BLOCKER (double bill): the admission view is raised with NO tail and NO
+    // metering row. Under a held seam capture (production builds tails), telling the committed
+    // final to the view builds nothing: the spend is already in the store, once, in the same
+    // candidate as its receipt.
+    let metering = gov.pending_metering_totals().0;
+    let capture = crate::governance::batch::seam::capture();
     ended(&mut book, &outcome, Some(&spend));
+    let built = capture.take();
+    drop(capture);
+    assert!(
+        built.is_empty(),
+        "the committed final emitted no second tail through the seam: {} built",
+        built.len()
+    );
     assert_eq!(book.stats().billed, 1, "the final is billed");
+    assert_eq!(
+        gov.pending_metering_totals().0,
+        metering,
+        "and no second metering row"
+    );
 
     let posted = read_bucket(&store, &bucket, window)
         .await
@@ -663,6 +681,16 @@ async fn a_final_past_a_cap_is_posted_in_full_and_the_next_create_is_refused() {
         posted.get(&widgets),
         Some(&crate::governance::whole_count(150).micros()),
         "posted in full, past the cap: no clamp, no estimate"
+    );
+    let _ = tick(&mut book, &mut money, &[]).await;
+    assert_eq!(
+        read_bucket(&store, &bucket, window)
+            .await
+            .unwrap()
+            .sum()
+            .unwrap(),
+        posted,
+        "billed once: the next tick writes no second set of rows"
     );
     assert!(
         gov.try_admit(&cost, &creator, "", NOW).is_err(),
