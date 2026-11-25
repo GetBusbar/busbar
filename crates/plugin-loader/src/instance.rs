@@ -2667,6 +2667,18 @@ impl SlotTable {
         image_owned: bool,
         reason: busbar_plugin_abi::fail::FaultReason,
     ) {
+        self.fault_judged(slot, image_owned, reason, false);
+    }
+
+    /// [`Self::fault`]; `refused`: a judge refused an answer the call gate let through ([`SlotTable::refused`]), the
+    /// verdict on that answer (designer 2A-sec-B M1).
+    fn fault_judged(
+        &self,
+        slot: u32,
+        image_owned: bool,
+        reason: busbar_plugin_abi::fail::FaultReason,
+        refused: bool,
+    ) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(e) = self.entry(slot) else { return };
         let (Some(cell), Some(rec)) = (e.cell.load_full(), e.record.load_full()) else {
@@ -2684,7 +2696,9 @@ impl SlotTable {
         };
         // PLUGIN-FAULT-POLICY v3: refuse the call, not the plugin. Integrity evidence stops the instance; a
         // malformed answer or a panic counts on its breaker, and only the fault that trips it opens the instance.
-        self.fault_locked(slot, cell.epoch(), reason, &cell, &rec, &breaker);
+        let epoch = cell.epoch();
+        self.before_fault_locked(epoch, &cell, &rec, &breaker, refused, unix_now());
+        self.fault_locked(slot, epoch, reason, &cell, &rec, &breaker);
     }
 
     fn release(&self, slot: u32, epoch: u32) {

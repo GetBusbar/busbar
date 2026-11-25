@@ -11,7 +11,7 @@
 //! Every state change is one transition: the word moves, the cell moves, and one `plugin.health` row (the
 //! health sink) and one log line name the kind, the instance, the new state and its cause.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use busbar_kernel_breaker::cell::{
@@ -49,6 +49,14 @@ pub(crate) struct PluginBreaker {
     last: AtomicU8,
     /// Times the instance left LIVE for OPEN (a trip or a hang), since the lease began.
     trips: AtomicU64,
+    /// Designer 2A-sec-B M1: answers the gate let through on its cold side (a FAULTED instance's calls, the
+    /// recovery probe) that no judge has refused yet. Raised without a lock by the gate's report
+    /// ([`SlotTable::answered`]); lowered by a judge's refusal and emptied when the answers are taken as accepted,
+    /// both under the cold mutex. Not a fault count: the breaker cell keeps the only one.
+    answered: AtomicU32,
+    /// The watchdog saw `answered` non-zero on its last tick (cold mutex only): on the next tick still with no
+    /// refusal emptying it, the answers are accepted.
+    ripe: AtomicBool,
 }
 
 impl PluginBreaker {
@@ -59,6 +67,8 @@ impl PluginBreaker {
             since: AtomicU64::new(0),
             last: AtomicU8::new(0),
             trips: AtomicU64::new(0),
+            answered: AtomicU32::new(0),
+            ripe: AtomicBool::new(false),
         }
     }
 
@@ -301,11 +311,12 @@ impl SlotTable {
         ) else {
             return false;
         };
-        if !matches!(
-            cell.state(one.epoch),
-            Some(SlotCell::OPEN | SlotCell::PROBE)
-        ) {
-            return false;
+        self.ripen_locked(one.epoch, &cell, &rec, &breaker, now);
+        match cell.state(one.epoch) {
+            // A streak waits for its answers' verdicts.
+            Some(SlotCell::FAULTED) => return true,
+            Some(SlotCell::OPEN | SlotCell::PROBE) => {}
+            _ => return false,
         }
         one.stuck
             .retain(|&(word, value)| watch::word(word) == value);
@@ -524,7 +535,10 @@ impl SlotTable {
             // Below the trip count: the instance serves with a streak, so the next call that returns clears it
             // (B1: the count is consecutive). A clean instance never pays for this.
             FailureEffect::Benched | FailureEffect::Nothing => {
-                cell.shift(epoch, SlotCell::LIVE, SlotCell::FAULTED);
+                if cell.shift(epoch, SlotCell::LIVE, SlotCell::FAULTED) {
+                    // Tended, so the watchdog takes the streak's accepted answers (M1).
+                    self.tend_locked(slot, epoch, None, false);
+                }
             }
         }
     }
@@ -587,12 +601,14 @@ impl SlotTable {
 /// What a recovery probe's call came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probed {
-    /// A real call's probe was answered (any status the plugin may answer): the instance closes, and it is
+    /// A real call's probe was answered (any status the plugin may answer) and no judge refused the answer (M1:
+    /// the watchdog's acceptance of an answered probe, `SlotTable::answered`): the instance closes, and it is
     /// counted as a served success.
     Served,
     /// A background probe (the store's clock call) was answered: the instance closes; no served answer.
     Answered,
-    /// The probe's call FAULTed: the FAULT path already reopened the cell; nothing more.
+    /// The probe's call FAULTed: a reported FAULT already reopened the cell; a host fault nobody reported releases
+    /// the probe, so the next tick arms it again (M2).
     Faulted,
     /// A background probe ended unanswered (its deadline): the cell reopens one rung up.
     Failed,
@@ -678,26 +694,18 @@ impl SlotTable {
         let now = unix_now();
         match probed {
             Probed::Served | Probed::Answered => {
-                if !breaker.cell.record_success(now) {
-                    return;
-                }
-                if probed == Probed::Served {
-                    breaker.cell.count_ok();
-                }
-                if cell.shift(epoch, SlotCell::OPEN, SlotCell::LIVE)
-                    || cell.shift(epoch, SlotCell::PROBE, SlotCell::LIVE)
+                self.probe_answered_locked(epoch, &cell, &rec, &breaker, probed, now);
+            }
+            Probed::Faulted => {
+                // A reported FAULT reopened the cell (no longer HalfOpen). A host fault nobody reported (the boundary
+                // crate's nesting bound, an empty driver step) left the probe out: release it, so the next tick arms
+                // it again (designer 2A-sec-B M2).
+                if cell.state(epoch) == Some(SlotCell::OPEN)
+                    && breaker.cell.state() == BreakerState::HalfOpen
                 {
-                    self.moved(
-                        &rec,
-                        &breaker,
-                        HealthState::Closed,
-                        HealthCause::Probe,
-                        false,
-                        now,
-                    );
+                    breaker.cell.release_probe_owned(breaker.cell.probe_epoch());
                 }
             }
-            Probed::Faulted => {}
             Probed::NoVerdict => breaker.cell.release_probe_owned(breaker.cell.probe_epoch()),
             Probed::Failed => {
                 if breaker.cell.state() != BreakerState::HalfOpen {
@@ -752,37 +760,158 @@ impl SlotTable {
 }
 
 impl SlotTable {
-    /// PLUGIN-FAULT-POLICY v3, designer 2A B1: a call of the FAULTED instance in `slot` (lease `epoch`) returned an
-    /// answer. The success is recorded on the breaker (its consecutive streak back to 0) and the word returns to
-    /// LIVE, so the healthy gate is one load again. Only a call that took the gate's cold side reaches this; an
-    /// open, probing or stopped instance is left as it is (a return never closes a breaker). Cold: takes the
-    /// table's mutex.
+    /// PLUGIN-FAULT-POLICY v3, designer 2A B1: an accepted answer of the FAULTED instance in `slot` (lease `epoch`):
+    /// the success is recorded on the breaker (its consecutive streak back to 0) and the word returns to LIVE, so
+    /// the healthy gate is one load again. An open, probing or stopped instance is left as it is (a return never
+    /// closes a breaker). Cold: takes the table's mutex. Production reaches this only through the watchdog's
+    /// acceptance of the gate's answered calls ([`SlotTable::answered`]).
+    #[cfg(test)]
     pub(crate) fn returned(&self, slot: u32, epoch: u32) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(e) = self.entry(slot) else { return };
         let (Some(cell), Some(breaker)) = (e.cell.load_full(), e.breaker.load_full()) else {
             return;
         };
+        Self::streak_cleared_locked(epoch, &cell, &breaker, unix_now());
+    }
+
+    /// Under the cold mutex: a FAULTED instance's answer was accepted: its streak clears, its word returns to LIVE.
+    fn streak_cleared_locked(epoch: u32, cell: &SlotCell, breaker: &PluginBreaker, now: u64) {
         if cell.state(epoch) != Some(SlotCell::FAULTED) {
             return;
         }
-        breaker.cell.record_success(unix_now());
+        breaker.cell.record_success(now);
         cell.shift(epoch, SlotCell::FAULTED, SlotCell::LIVE);
     }
 
-    /// The call gate let a call of the instance in `slot` (lease `epoch`) through its cold side, a FAULTED
-    /// instance's call (`streak`) or the recovery probe, and it returned an answer its judge has not yet decided.
+    /// Under the cold mutex: a recovery probe's answer was accepted (`Served`: a real call's; `Answered`: the store's
+    /// background clock call): the instance closes, its ladder resets.
+    fn probe_answered_locked(
+        &self,
+        epoch: u32,
+        cell: &SlotCell,
+        rec: &SlotRecord,
+        breaker: &PluginBreaker,
+        probed: Probed,
+        now: u64,
+    ) {
+        if !breaker.cell.record_success(now) {
+            return;
+        }
+        if probed == Probed::Served {
+            breaker.cell.count_ok();
+        }
+        if cell.shift(epoch, SlotCell::OPEN, SlotCell::LIVE)
+            || cell.shift(epoch, SlotCell::PROBE, SlotCell::LIVE)
+        {
+            self.moved(
+                rec,
+                breaker,
+                HealthState::Closed,
+                HealthCause::Probe,
+                false,
+                now,
+            );
+        }
+    }
+
+    /// Designer 2A-sec-B M1: the call gate let a call of the instance in `slot` (lease `epoch`) through its cold
+    /// side, a FAULTED instance's call (`streak`) or the recovery probe, and it returned an answer its judge (the
+    /// kind's decode or walk) has not yet decided. Nothing is recorded on the breaker: the answer is counted as
+    /// answered, and it becomes a success only when no judge refused it ([`SlotTable::refused`]) by the watchdog's
+    /// second tick after it, or when the instance's next fault is the call's own (it came after the answer was
+    /// taken). No lock: one load of the slot's breaker and cell and one add; an answer of an instance that is no
+    /// longer FAULTED (a streak call) or no longer has its probe out (the probe) counts for nothing.
     pub(crate) fn answered(&self, slot: u32, epoch: u32, streak: bool) {
-        if streak {
-            self.returned(slot, epoch);
+        let Some(e) = self.entry(slot) else { return };
+        // The breaker before the cell: a slot re-leased between the two loads shows the cell of another epoch.
+        let breaker = e.breaker.load();
+        let cell = e.cell.load();
+        let (Some(breaker), Some(cell)) = (&*breaker, &*cell) else {
+            return;
+        };
+        let out = if streak {
+            SlotCell::FAULTED
         } else {
-            self.settle_probe(slot, epoch, Probed::Served);
+            SlotCell::OPEN
+        };
+        if cell.state(epoch) == Some(out) {
+            breaker.answered.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     /// A judge (the kind's decode or walk) refused an answer of the instance in `slot` the gate let through
-    /// (`driver::set_refusal_sink`): the contract break is charged on the instance's one fault path.
+    /// (`driver::set_refusal_sink`): the verdict on that answer, so it is no longer counted as answered, and the
+    /// contract break is charged on the instance's one fault path (a refused probe reopens it one rung up).
     pub(crate) fn refused(&self, slot: u32, reason: FaultReason) {
-        self.fault(slot, false, reason);
+        self.fault_judged(slot, false, reason, true);
+    }
+
+    /// Under the cold mutex, before a fault of the instance is charged. A judge's refusal (`refused`) is the
+    /// verdict on one answered call. Any other fault is a call's own (no answer was let through): the answered
+    /// calls before it were taken, so they are accepted first and the fault starts a new streak (B1).
+    pub(crate) fn before_fault_locked(
+        &self,
+        epoch: u32,
+        cell: &SlotCell,
+        rec: &SlotRecord,
+        breaker: &PluginBreaker,
+        refused: bool,
+        now: u64,
+    ) {
+        if breaker.answered.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if !refused {
+            self.accept_locked(epoch, cell, rec, breaker, now);
+            return;
+        }
+        let left = breaker
+            .answered
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .map_or(0, |n| n - 1);
+        if left == 0 {
+            breaker.ripe.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Under the cold mutex, at the watchdog's tick: answered calls the last tick already saw, with no refusal
+    /// emptying them since, are accepted; answered calls seen for the first time wait one more tick for a judge.
+    fn ripen_locked(
+        &self,
+        epoch: u32,
+        cell: &SlotCell,
+        rec: &SlotRecord,
+        breaker: &PluginBreaker,
+        now: u64,
+    ) {
+        if breaker.answered.load(Ordering::Relaxed) == 0 {
+            breaker.ripe.store(false, Ordering::Relaxed);
+            return;
+        }
+        if breaker.ripe.swap(true, Ordering::Relaxed) {
+            self.accept_locked(epoch, cell, rec, breaker, now);
+        }
+    }
+
+    /// Under the cold mutex: the answered calls are accepted. A FAULTED instance's streak clears; an instance whose
+    /// recovery probe was answered closes (a served answer).
+    fn accept_locked(
+        &self,
+        epoch: u32,
+        cell: &SlotCell,
+        rec: &SlotRecord,
+        breaker: &PluginBreaker,
+        now: u64,
+    ) {
+        breaker.answered.store(0, Ordering::Relaxed);
+        breaker.ripe.store(false, Ordering::Relaxed);
+        match cell.state(epoch) {
+            Some(SlotCell::FAULTED) => Self::streak_cleared_locked(epoch, cell, breaker, now),
+            Some(SlotCell::OPEN) if breaker.cell.state() == BreakerState::HalfOpen => {
+                self.probe_answered_locked(epoch, cell, rec, breaker, Probed::Served, now);
+            }
+            _ => {}
+        }
     }
 }
