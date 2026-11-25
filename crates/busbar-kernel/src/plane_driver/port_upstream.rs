@@ -366,6 +366,13 @@ pub trait Members: Send {
     fn admit_request(&mut self, _request: &super::request_admission::AdmittedRequest) -> bool {
         false
     }
+    /// Asked once the request's walk is selected ([`Self::select_request`]), before its money: whether the
+    /// provider the request names (W_PROVIDER) serves no member of that walk. `true` = the request is refused
+    /// there as a name no route serves, audited once, nothing billed (2A-sec RULING S-LLM-PROVIDER-MISMATCH,
+    /// 1A RULING (m)). Default: `false` (a walk with no candidates to show is confined by its own grants).
+    fn provider_unserved(&mut self, _wants: &Wants) -> bool {
+        false
+    }
     fn hook_remaining(&self) -> Option<usize> {
         None
     }
