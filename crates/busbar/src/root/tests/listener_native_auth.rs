@@ -5385,4 +5385,91 @@ mod admitted_units {
         })
         .await;
     }
+
+    /// A loopback upstream that takes each request whole and answers nothing, holding its
+    /// connection until the gateway lets it go; `reached` is told once a request is in.
+    struct SilentUpstream {
+        port: u16,
+        reached: Arc<tokio::sync::Notify>,
+    }
+
+    impl SilentUpstream {
+        fn start() -> Self {
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("bind the silent upstream");
+            let port = listener.local_addr().expect("its address").port();
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let told = Arc::clone(&reached);
+            std::thread::spawn(move || {
+                for mut conn in listener.incoming().flatten() {
+                    let told = Arc::clone(&told);
+                    std::thread::spawn(move || {
+                        if crate::test_common::upstream::read_request(&mut conn).is_none() {
+                            return;
+                        }
+                        told.notify_one();
+                        let _ = conn.set_read_timeout(None);
+                        let mut rest = [0u8; 64];
+                        while std::io::Read::read(&mut conn, &mut rest).is_ok_and(|read| read > 0) {
+                        }
+                    });
+                }
+            });
+            Self { port, reached }
+        }
+    }
+
+    /// PLACE, the pre-head drop of an ADMITTED unit (designer 1A-reds 16:28 ruling): the request's
+    /// preparation is dropped while it waits for its head, after its session admitted the unit
+    /// (its money open, its far end dialled and silent). The unit's end is the pre-head guard's:
+    /// its money closes once as the 502 cut (work spawned that may have reached the destination
+    /// bills as the cut), and its admission place and book entry are given back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_admitted_unit_dropped_before_its_head_closes_its_money_once_and_frees_its_place() {
+        let upstream = SilentUpstream::start();
+        let url = format!("http://127.0.0.1:{}", upstream.port);
+        let reached = Arc::clone(&upstream.reached);
+        with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
+            audit_ready(&fixture).await;
+            let token = fixture.mint("admitted-pre-head", &[SERVING_POOL]).await;
+            let connection = Rig::connect_on(&fixture.listener().physical, &fixture.admission);
+            let start = AtRest::of(&fixture);
+            let (request, owner) = chat_arrival(&fixture, &connection, 1, &token);
+            let slot = slot_of(&request);
+            let mut preparing = Box::pin(data::prepare(
+                request,
+                slot,
+                Arc::clone(&fixture.node),
+                Arc::new(owner),
+            ));
+            let waiting = tokio::time::timeout(SETTLE, async {
+                tokio::select! {
+                    biased;
+                    () = reached.notified() => true,
+                    _ = &mut preparing => false,
+                }
+            })
+            .await;
+            assert_eq!(
+                waiting.ok(),
+                Some(true),
+                "the unit's session dials its upstream and the preparation still waits for its head"
+            );
+            assert_eq!(
+                fixture.node.native_open_unit_count(),
+                1,
+                "the session admitted the unit before it dialled: its money is open"
+            );
+            assert_eq!(
+                fixture.node.native_pending(),
+                start.installed + 1,
+                "the admitted unit is installed"
+            );
+            // The preparation's future is dropped while it waits for its head.
+            drop(preparing);
+            closed_once(&fixture, &start, "pre-head drop").await;
+            drop(connection);
+        })
+        .await;
+    }
 }
