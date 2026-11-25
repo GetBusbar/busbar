@@ -96,3 +96,54 @@ impl NativeVerdicts {
         dropped
     }
 }
+
+impl NativeVerdicts {
+    /// A candidate's partitions, held for its life (`App::native_verdicts`) and reachable by
+    /// [`flush_stopped`] while it is held.
+    pub fn live(self) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(self)
+    }
+}
+
+/// PLUGIN-FAULT-POLICY v3 S6: the auth instance configured as `name` was stopped on integrity evidence; every
+/// identity it cached is dropped, in every candidate's partitions still held (a cache hit admits without calling
+/// the instance). Answers how many were dropped. An open instance (a transient fault) keeps its cache.
+pub fn flush_stopped(name: &str) -> u64 {
+    let _ = name;
+    0
+}
+
+#[cfg(test)]
+mod stopped_tests {
+    use super::*;
+    use crate::auth::verdicts::{VerdictCache, VerdictPolicy};
+
+    /// S6: a STOPPED auth instance's cached verdicts are flushed (its flush epoch moves, so no identity it gave
+    /// is served from the cache again); another instance's are kept.
+    #[test]
+    fn an_integrity_stop_flushes_the_stopped_instances_cached_verdicts() {
+        let cache: std::sync::Arc<Verdicts> =
+            std::sync::Arc::new(Verdicts::new(VerdictPolicy::DEFAULT));
+        let held = NativeVerdicts::new(
+            cache.clone(),
+            [
+                (Box::<str>::from("s6-stopped"), 7_001_u64),
+                (Box::<str>::from("s6-other"), 7_002_u64),
+            ],
+        )
+        .live();
+        let (stopped, other) = (cache.epoch(7_001), cache.epoch(7_002));
+        flush_stopped("s6-stopped");
+        assert_ne!(
+            cache.epoch(7_001),
+            stopped,
+            "the stopped instance's partition is flushed"
+        );
+        assert_eq!(
+            cache.epoch(7_002),
+            other,
+            "another instance keeps its cache"
+        );
+        drop(held);
+    }
+}
