@@ -19,3 +19,5 @@
 # can be published. Format of each line:
 #   busbar-release namespaces="busbar-release",valid-after="YYYYMMDD" sk-ssh-ed25519@openssh.com AAAA... busbar-release-2026a
 #   busbar-release namespaces="git",valid-after="YYYYMMDD" sk-ssh-ed25519@openssh.com AAAA... busbar-release-2026a
+busbar-release namespaces="busbar-release",valid-after="20261125" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIHwwwPEgU3EItxLNCOOzfuzQej/gNn3ePKJhuI5Iz/NAAAAAGHNzaDpidXNiYXItcmVsZWFzZS0yMDI2YQ== busbar-release-2026a
+busbar-release namespaces="git",valid-after="20261125" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIHwwwPEgU3EItxLNCOOzfuzQej/gNn3ePKJhuI5Iz/NAAAAAGHNzaDpidXNiYXItcmVsZWFzZS0yMDI2YQ== busbar-release-2026a
