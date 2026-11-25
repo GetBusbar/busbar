@@ -409,6 +409,45 @@ impl Summary {
     }
 }
 
+/// The jemalloc options variable. `.cargo/config.toml` `[env]` sets it for test processes
+/// (`dirty_decay_ms:-1,muzzy_decay_ms:-1`, so the Q24 wipe proofs can read freed memory back), and a
+/// node a test boots inherits the test process's environment.
+const ALLOCATOR_CONF: &str = "_RJEM_MALLOC_CONF";
+
+/// The node the load smoke judges: the model on the scripted upstream at `upstream`.
+fn deployment(tag: &str, upstream: u16) -> Deployment {
+    Deployment::new(tag)
+        .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{upstream}"))
+        .section(&pools())
+}
+
+/// The load smoke judges the shipped binary's memory, so its node runs the shipped allocator: no
+/// decay override from the test process. With decay off jemalloc returns no freed page, so the
+/// node could never give back what load used, and its growth was read against 1.5.5's release
+/// figure with every page load ever touched still resident.
+#[test]
+fn e2e_load_smoke_node_runs_the_shipped_allocator_settings() {
+    let node = deployment("load-smoke-allocator", kept_alive_upstream()).boot();
+    let environ = std::fs::read(format!("/proc/{}/environ", node.pid()))
+        .expect("the node's environment (the node is still running)");
+    let overrides: Vec<String> = environ
+        .split(|byte| *byte == 0)
+        .map(String::from_utf8_lossy)
+        .filter_map(|entry| {
+            entry
+                .strip_prefix(ALLOCATOR_CONF)
+                .and_then(|rest| rest.strip_prefix('='))
+                .map(str::to_owned)
+        })
+        .filter(|conf| conf.contains("decay_ms:-1"))
+        .collect();
+    assert!(
+        overrides.is_empty(),
+        "the load smoke's node runs with jemalloc's page return turned off \
+         ({ALLOCATOR_CONF}={overrides:?}), not the shipped allocator settings"
+    );
+}
+
 #[test]
 fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back() {
     let upstream = kept_alive_upstream();
@@ -418,10 +457,8 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
     // heap (jemalloc profiler, test-built binary only), so a failing memory bound names its sites.
     let mut heap = load_smoke_heap::HeapDiag::start();
     let (allocator, allocator_conf) = heap.conf();
-    let node = Deployment::new("load-smoke")
+    let node = deployment("load-smoke", upstream)
         .env(allocator, &allocator_conf)
-        .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{upstream}"))
-        .section(&pools())
         .boot();
     // Key access is deny by default: the key is granted every pool.
     let key = node.mint(&json!({ "name": "load-smoke", "allowed_pools": ["*"] }));
