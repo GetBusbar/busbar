@@ -40,7 +40,7 @@ use super::ported_support::*;
 use crate::governance::batch::seam::{self, Built};
 use crate::governance::batch::{unit_counts, MeterDelta, MoneyTail};
 use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
-use crate::governance::{metering_bucket, MeterIdentity};
+use crate::governance::{metering_bucket, MeterCounts, MeterIdentity};
 use crate::host_measurement::{
     MeasurementBinding, MeasurementContext, MeasurementEvidence, MeasurementRuntime, Refusal,
 };
@@ -781,4 +781,163 @@ async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
             target.bucket
         );
     }
+}
+
+/// SW-HOST NOTE (designer 1A-switch 19:03): a REFUSED terminal accrual is never only a log line.
+/// Here the user's metering row is already at the top of the Count range, so the measurement's
+/// meter overflows and the accrual is refused whole (no cell posted, no meter, no tail). The
+/// refusal is CODED once (BUSBAR-8034, site `host_measurement_terminal`, with what a correction
+/// needs) and COUNTED (`busbar_money_results_refused_total{site=host_measurement_terminal}` 1); the
+/// measurement is released and a second release adds nothing.
+#[tokio::test]
+async fn a_refused_measurement_accrual_is_coded_and_counted_once() {
+    let r = rig().await;
+    let seal = crate::seal::acquire();
+    let capture = seam::capture();
+    let targets = user_targets(&r, 10);
+    let era = RawRateEra {
+        effective_from: 1_699_000_000_000,
+        entry_id: Some(EntryId([1; 12])),
+    };
+    let caller = binding(&seal).caller;
+    let lane = measurement_lane(caller.kind().word(), caller.namespace());
+    // The measurement's own metering identity (as `a_user_measurement_meters_its_last_snapshot_to_
+    // its_user_once` pins it), already holding the largest count of its class.
+    r.g.pending_metering.accrue(
+        (
+            KEY.into(),
+            metering_bucket(NOW),
+            lane,
+            String::new(),
+            era.effective_from,
+            GROUP.into(),
+            EntryId([1; 12]).metering_version(),
+        ),
+        MeterCounts {
+            usage_units: BTreeMap::from([("widgets".to_string(), Count::MAX)]),
+            ..MeterCounts::default()
+        },
+    );
+    let _ = capture.take();
+    let runtime = MeasurementRuntime::new(&seal, r.g.clone(), 4).expect("a runtime");
+    let context =
+        MeasurementContext::request(&seal, 10, KEY.into(), GROUP.into(), targets, NOW, era)
+            .expect("a request origin");
+    let op = runtime
+        .reserve(&seal, binding(&seal), &context, 1)
+        .expect("the cold path meters without unit custody (SW-B3)");
+    op.capture(1, [(0, Count::from(8u64))]).expect("revision 1");
+    let counters = Counters::default();
+    let ((), logged) = diagnostics_of(|| {
+        metrics::with_local_recorder(&counters, || {
+            op.released(true);
+            op.released(true);
+        })
+    });
+    assert!(
+        capture.take().is_empty(),
+        "refused whole: no cell and no meter ride a tail"
+    );
+    assert_eq!(
+        counters.get("busbar_money_results_refused_total{site=host_measurement_terminal}"),
+        1,
+        "the refusal is counted once"
+    );
+    let banner = crate::diagnostics::MONEY_RESULT_REFUSED
+        .banner()
+        .to_string();
+    assert_eq!(logged.matches(banner.as_str()).count(), 1, "{logged}");
+    assert!(logged.contains("host_measurement_terminal"), "{logged}");
+    assert_eq!(op.revision(), 0, "the measurement is released");
+    assert_eq!(runtime.pending(), 0, "it holds nothing");
+}
+
+/// Counters recorded on this thread, by `name{label=value,..}` (the money_tests recorder).
+#[derive(Default)]
+struct Counters(std::sync::Mutex<BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>>);
+impl Counters {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+impl metrics::Recorder for Counters {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = std::sync::Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// The diagnostics emitted on this thread while `run` runs, as the fmt layer prints them.
+fn diagnostics_of<T>(run: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let out = run();
+    drop(guard);
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    (out, text)
 }
