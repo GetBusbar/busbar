@@ -7,9 +7,11 @@
 //!
 //! Kept money assertions, against the fold, the tail and the node's own rows in a real Store:
 //! - math:23 and recovery:526: a negative era is never hidden by a positive aggregate;
-//! - recovery:678: positives of one cell never release another cell's negatives;
+//! - recovery:678: positives of one cell never release another cell's negatives; two charges in
+//!   doubt (lost, or never landed and reposted) and one refund held behind them end at zero, once;
 //! - math:43: known days and the undated remainder stay disjoint (and sum to the plain view);
-//! - math:100, :131, :142: counts beyond i64 stay exact, full-range eras stay paired;
+//! - math:100, :131, :142: counts beyond i64 stay exact (a negative beyond i64 too, as a signed own
+//!   row), full-range eras stay paired;
 //! - math:154: signed counts survive the stored encoding byte for byte;
 //! - raw_recovery:7: the money's bytes are fixed by what it moves, never by submission order;
 //! - ordinary_flush_unknown:60, :65 and recovery:514: an unknown outcome (a lost acknowledgement)
@@ -17,8 +19,9 @@
 //! - ordinary_flush_unknown:73: a day-old carried batch resends and applies once;
 //! - recovery:1480 and :1701 (a refund released only once, against what was charged): on the
 //!   cold path a negative delta may land on a node whose own rows hold less than it (another
-//!   node's, or a previous incarnation's, charge); the fleet total nets it once, because node
-//!   rows are SIGNED (binding rule; node_cells): a negative own total is carried, not refused.
+//!   node's, or a previous incarnation's, charge beyond i64, the billable fee included); the fleet
+//!   total nets it once and no later tick releases it again, because node rows are SIGNED (binding
+//!   rule; node_cells): a negative own total is carried, not refused.
 //!
 //! Dropped with their feature (no port): custody chains, first-sent time, receipt-age authority,
 //! adoption and foreign reaffirmation, quiescence attestations, selected partitions (ruling (a)),
@@ -29,7 +32,10 @@ use std::collections::BTreeMap;
 use super::ported_support::*;
 use crate::governance::batch::final_flush::commit::MoneyCommitError;
 use crate::governance::batch::{decode_range, fold, CellKey, MoneyTail, OutboxItem, Segment};
-use crate::off_path::governance::persistence::node_cells::{usage_ledger, Counter, UsageCell};
+use crate::off_path::governance::persistence::node_cells::{
+    read_bucket, usage_ledger, Counter, UsageCell,
+};
+use crate::persistence::facade::CoreStore;
 
 fn widgets(era: Option<String>) -> Segment {
     unit(LANE, "widgets", era)
@@ -122,6 +128,34 @@ async fn counts_beyond_i64_stay_exact_and_full_range_eras_stay_paired() {
     let held = stored(&store, BUCKET).await;
     let totals: Vec<i128> = held.values().copied().collect();
     assert_eq!(totals, vec![big, big], "both eras, exact: {held:?}");
+
+    // math:100: a NEGATIVE beyond i64 (one era taken back past i64::MIN) beside a positive beyond
+    // i64 (the other era), in one batch: folded exact, written as the node's own SIGNED rows and
+    // read back exact; the plain view is their sum.
+    let below = -i128::from(i64::MAX) - 7;
+    let above = i128::from(i64::MAX) + 9;
+    let crossed = tail_of(&[
+        (cell(BUCKET, widgets(era_a())), below),
+        (cell(BUCKET, widgets(era_b())), above),
+    ]);
+    let batch = fold([crossed.clone()].iter()).expect("folds");
+    assert_eq!(
+        batch.cell(&cell(BUCKET, widgets(era_a()))),
+        below,
+        "a negative beyond i64, exact"
+    );
+    assert_eq!(batch.cell(&cell(BUCKET, widgets(era_b()))), above);
+    let store = crate::real_store::core().await;
+    let mut node = Node::fresh(&store, 17).await;
+    assert_eq!(node.flush(&[crossed]).await.unwrap(), Flushed::Applied);
+    let rows = read_bucket(&store, BUCKET, WINDOW)
+        .await
+        .expect("the store reads the bucket's node rows");
+    let mut own: Vec<i128> = rows.own(17).into_values().collect();
+    own.sort_unstable();
+    assert_eq!(own, vec![below, above], "both eras' own rows, exact");
+    let plain: i128 = rows.node_sums().expect("the rows sum").values().sum();
+    assert_eq!(plain, below + above, "the plain view is their sum");
 }
 
 #[test]
@@ -364,54 +398,88 @@ async fn a_refund_arriving_while_its_charge_is_unknown_nets_once_whether_the_cha
     }
 }
 
-/// recovery_tests:678: two charges, each sent in its own batch and each answered with its reply
-/// lost, and one refund of both, end at zero, each once; no read ever sees the bucket below zero.
-/// THE REAL WRITER: the first charge's re-drive decides, the second charge goes out alone and is
-/// lost too, the refund arrives while it is in doubt and waits behind its re-drive.
+/// The bucket's requests as the SIGNED sum of every node's rows (a total below zero reads as
+/// itself here, never as 0).
+async fn signed_requests(store: &CoreStore) -> i128 {
+    read_bucket(store, BUCKET, WINDOW)
+        .await
+        .expect("the store reads the bucket's node rows")
+        .node_sums()
+        .expect("the rows sum")
+        .iter()
+        .filter(|(cell, _)| cell.counter == Counter::Requests)
+        .map(|(_, n)| *n)
+        .sum()
+}
+
+/// recovery_tests:678: two charges, each sent in its own batch and each left in doubt, and one
+/// refund of both, end at zero, each once; no read ever sees the bucket below zero (every read is
+/// the exact SIGNED total). THE REAL WRITER, both ways a charge is in doubt: its reply lost after
+/// it applied (`Lost`), or nothing applied (`Unknown`: the never-landed charge, reposted as the
+/// identical attempt). The first charge's re-drive decides, the second charge goes out alone and
+/// is in doubt too, and the refund arriving while it is in doubt is HELD behind its re-drive: the
+/// charge commits first, then the refund, in one tick.
 #[tokio::test]
 async fn two_unknown_charges_then_one_refund_end_at_zero() {
-    let (store, faults) = fault_store().await;
-    let mut node = Node::fresh(&store, 32).await;
-    faults.script([Reply::Lost, Reply::Pass, Reply::Lost]);
-    assert_eq!(
-        node.flush(&[requests_tail(7)]).await.unwrap(),
-        Flushed::Uncertain,
-        "the first charge: applied, reply lost"
-    );
-    assert_eq!(requests(&stored(&store, BUCKET).await), 7);
-    assert_eq!(
-        node.flush(&[requests_tail(11)]).await.unwrap(),
-        Flushed::Uncertain,
-        "the first charge's re-drive decides; the second charge goes alone, reply lost"
-    );
-    assert_eq!(node.chunks(), 1);
-    assert_eq!(
-        requests(&stored(&store, BUCKET).await),
-        18,
-        "each charge once"
-    );
-    assert_eq!(
-        node.flush(&[requests_tail(-18)]).await.unwrap(),
-        Flushed::Applied
-    );
-    assert_eq!(
-        node.chunks(),
-        2,
-        "the second charge's re-drive, then the refund"
-    );
-    let sends = faults.sends();
-    assert_eq!(sends.len(), 5, "{sends:?}");
-    assert_eq!(sends[0], sends[1], "the first charge re-driven identical");
-    assert_eq!(sends[2], sends[3], "the second charge re-driven identical");
-    assert_ne!(sends[0], sends[2]);
-    assert_eq!(
-        requests(&stored(&store, BUCKET).await),
-        0,
-        "7 + 11 - 18, each once"
-    );
-    assert_eq!(node.carried(), 0);
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
-    assert_eq!(requests(&stored(&store, BUCKET).await), 0);
+    for doubt in [Reply::Lost, Reply::Unknown] {
+        let (store, faults) = fault_store().await;
+        let mut node = Node::fresh(&store, 32).await;
+        faults.script([doubt, Reply::Pass, doubt]);
+        let landed = |n: i128| if doubt == Reply::Lost { n } else { 0 };
+        assert_eq!(
+            node.flush(&[requests_tail(7)]).await.unwrap(),
+            Flushed::Uncertain,
+            "{doubt:?}: the first charge in doubt"
+        );
+        assert_eq!(signed_requests(&store).await, landed(7), "{doubt:?}");
+        assert_eq!(
+            node.flush(&[requests_tail(11)]).await.unwrap(),
+            Flushed::Uncertain,
+            "{doubt:?}: the first charge's re-drive decides; the second charge goes alone, in doubt"
+        );
+        assert_eq!(node.chunks(), 1, "{doubt:?}");
+        assert_eq!(
+            signed_requests(&store).await,
+            7 + landed(11),
+            "{doubt:?}: the first charge once; the second as far as it landed"
+        );
+        assert_eq!(
+            node.flush(&[requests_tail(-18)]).await.unwrap(),
+            Flushed::Applied,
+            "{doubt:?}"
+        );
+        assert_eq!(
+            node.chunks(),
+            2,
+            "{doubt:?}: the second charge's re-drive, then the refund"
+        );
+        let committed = &node.last.as_ref().unwrap().committed;
+        assert_eq!(committed.len(), 2, "{doubt:?}: both tails committed");
+        assert!(
+            committed[0] < committed[1],
+            "{doubt:?}: the refund is held behind the charge in doubt: the charge commits first"
+        );
+        let sends = faults.sends();
+        assert_eq!(sends.len(), 5, "{doubt:?}: {sends:?}");
+        assert_eq!(
+            sends[0], sends[1],
+            "{doubt:?}: the first charge re-driven identical"
+        );
+        assert_eq!(
+            sends[2], sends[3],
+            "{doubt:?}: the second charge re-driven identical"
+        );
+        assert_ne!(sends[0], sends[2], "{doubt:?}");
+        assert_eq!(
+            signed_requests(&store).await,
+            0,
+            "{doubt:?}: 7 + 11 - 18, each once"
+        );
+        assert_eq!(requests(&stored(&store, BUCKET).await), 0, "{doubt:?}");
+        assert_eq!(node.carried(), 0, "{doubt:?}");
+        assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+        assert_eq!(signed_requests(&store).await, 0, "{doubt:?}: released once");
+    }
 }
 
 /// root unit_checkpoint_tests:1322, restated under AUDIT-FINAL (CORRECT-NOW-MONEY 4.1-4.2): with
@@ -507,21 +575,41 @@ async fn units_piled_up_before_a_restart_are_charged_once_after_it() {
     }
 }
 
-/// Signed node rows: a negative delta on a node whose own rows hold less nets the fleet total once.
+/// The sum of one counter over `cells`.
+fn counted(cells: &BTreeMap<UsageCell, i128>, counter: &Counter) -> i128 {
+    cells
+        .iter()
+        .filter(|(cell, _)| &cell.counter == counter)
+        .map(|(_, n)| *n)
+        .sum()
+}
+
+/// recovery_tests:1480 and :1701 on the cold path. Signed node rows: a refund (the billable fee
+/// and units) on a node whose own rows hold less than it (another node's, or a previous
+/// incarnation's, charge, here beyond i64) nets the fleet total once: the refunding node's own
+/// rows go below zero, the fleet's do not, and no later tick releases it again. The source's
+/// custody HOLD (a fresh refund held until a foreign subtree is proven settled) has no cold-path
+/// counterpart: the refund lands at once on a signed row (RULED-CHANGE-ASKED in parity.tsv).
 #[tokio::test]
 async fn a_negative_delta_on_a_node_that_holds_less_nets_the_fleet_total_once() {
     let store = crate::real_store::core().await;
+    let total = i128::from(i64::MAX) + 7;
+    let fee = cell(BUCKET, Segment::Fee { era: era_a() });
     let charged = tail_of(&[
         (cell(BUCKET, Segment::Requests), 1),
+        (fee.clone(), total),
         (cell(BUCKET, widgets(era_a())), micros("100")),
     ]);
     let mut first = Node::fresh(&store, 15).await;
     assert_eq!(first.flush(&[charged]).await.unwrap(), Flushed::Applied);
     drop(first);
 
-    // A fresh node (the restart, or another node) takes back 40 of the 100 widgets it never
-    // charged itself: its own row goes below zero, the fleet total does not.
-    let taken_back = tail_of(&[(cell(BUCKET, widgets(era_a())), -micros("40"))]);
+    // A fresh node (the restart, or another node) gives back one billable fee and 40 of the 100
+    // widgets it never charged itself: its own rows go below zero, the fleet total does not.
+    let taken_back = tail_of(&[
+        (fee.clone(), -1),
+        (cell(BUCKET, widgets(era_a())), -micros("40")),
+    ]);
     let mut second = Node::fresh(&store, 16).await;
     assert_eq!(
         second
@@ -540,4 +628,31 @@ async fn a_negative_delta_on_a_node_that_holds_less_nets_the_fleet_total_once() 
         vec![micros("60")],
         "charged once, taken back once"
     );
+    let widgets = Counter::Unit("widgets".into());
+    for pass in 0..3 {
+        let rows = read_bucket(&store, BUCKET, WINDOW)
+            .await
+            .expect("the store reads the bucket's node rows");
+        let fleet = rows.node_sums().expect("the rows sum");
+        assert_eq!(
+            counted(&fleet, &Counter::BillableRequests),
+            total - 1,
+            "pass {pass}: the fee charged once beyond i64, given back once"
+        );
+        assert_eq!(counted(&fleet, &Counter::Requests), 1, "pass {pass}");
+        assert_eq!(counted(&fleet, &widgets), micros("60"), "pass {pass}");
+        let own = rows.own(16);
+        assert_eq!(
+            counted(&own, &Counter::BillableRequests),
+            -1,
+            "pass {pass}: the refunding node's own fee row is below zero"
+        );
+        assert_eq!(counted(&own, &widgets), -micros("40"), "pass {pass}");
+        assert_eq!(second.flush(&[]).await.unwrap(), Flushed::Applied);
+        assert_eq!(
+            second.chunks(),
+            0,
+            "pass {pass}: the refund is released once"
+        );
+    }
 }
