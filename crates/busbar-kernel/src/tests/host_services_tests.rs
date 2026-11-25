@@ -306,7 +306,7 @@ fn records_list_reads_only_the_pages_its_answer_needs() {
                 l,
             )
         });
-        (s.bytes, r.backend.scans.load(Ordering::SeqCst))
+        (s.bytes.clone(), r.backend.scans.load(Ordering::SeqCst))
     };
     assert_eq!(
         list(None, 1),
