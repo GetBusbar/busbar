@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What filling a bounded list costs.
+//! What filling a bounded list costs. The counts are `stats_alloc`'s over the shipped allocator,
+//! process-wide, so the binary has no test harness (`harness = false`, [`main_thread`]): the test
+//! runs on the main thread with no other thread in the process.
+
+mod main_thread;
 
 use stats_alloc::StatsAlloc;
 #[cfg(target_env = "msvc")]
@@ -49,9 +53,22 @@ fn filling_a_bounded_list_to_capacity_takes_one_allocation() {
     );
 }
 
-/// The two measurements, one after another on one thread: no other test's allocations can
-#[test]
+fn main() {
+    main_thread::run(&[(
+        "bounded_lists_allocate_exactly_what_their_capacity_says",
+        bounded_lists_allocate_exactly_what_their_capacity_says,
+    )]);
+}
+
+/// The two measurements, one after another on the main thread.
 fn bounded_lists_allocate_exactly_what_their_capacity_says() {
+    // The counts are process-wide: they hold only on the main thread of a binary with no test
+    // harness thread beside it (libtest's main thread allocates while its test thread runs).
+    assert_eq!(
+        std::thread::current().name(),
+        Some("main"),
+        "measured beside a test harness thread"
+    );
     an_untouched_bounded_list_allocates_nothing();
     filling_a_bounded_list_to_capacity_takes_one_allocation();
 }
