@@ -43,7 +43,13 @@
 //! in this dialect's error body; a `grpc` caller adds `grpc_status: {"<status> <kind>": code}`, the
 //! gRPC status each refusal of the table is answered with, and its `kind` and `words` point into
 //! the refusal's status details (`grpc-status-details-bin`, a `google.rpc.Status` read as
-//! ProtoJSON). Then per mode (`whole`, `stream`): `method` (default `POST`; `GET` for `ws`),
+//! ProtoJSON). `error.document: core` states that this caller never reaches the plane: core
+//! answers it before admission (a delivery with no verified signature on a signed route), so the
+//! refusal is the table's status with core's one unverified answer
+//! (`e2e_support::UNVERIFIED_BODY`, `application/json`) byte for byte, nothing dialled and no unit
+//! sealed (read once: no unit is opened, so none is waited for). The row's kind and words are the
+//! plane's own refusal of such a caller, which the plane's own table test holds. Then per mode
+//! (`whole`, `stream`): `method` (default `POST`; `GET` for `ws`),
 //! `path` (with any query), `route` (its template, `{name}` a parameter: the envelope's `route`),
 //! `headers`, `body` (JSON) or `raw` (base64), `status` (default 200), `content_type` (the
 //! answer's media type), `content` (the pointer of the content's text in the answer body, or in each
@@ -52,7 +58,13 @@
 //! member; `{"close": true}`, the stream ends whole; `failed` also `{"cut": true}`, the stream is
 //! cut); `ws` has `session` (steps `{"send": event}` and `{"await": rule}`), `grpc` has `messages`
 //! (ProtoJSON objects or base64 wire messages, checked against the pinned protobuf shape).
-//! `{upstream}` and `{caller}` in any string are the cell's dialects.
+//! `{upstream}` and `{caller}` in any string are the cell's dialects. Caller headers
+//! `{webhook_id}`, `{webhook_timestamp}` and `{webhook_signature}` are a Standard Webhooks
+//! delivery signed by the `openai_webhooks` secret of `deploy.yaml`: a fresh message id, now, and
+//! `v1,<base64 HMAC-SHA256 of id.timestamp.body>` over the exact body sent (that caller presents
+//! no key). A served row whose upstream spelling is `local: true` is answered by the plane itself:
+//! its far end is never dialled, the answer is the mode's `status` with the caller's
+//! `local_answer` as its JSON body, and no unit is sealed (read once, as for a core refusal).
 //! A caller spelling may list `before: [{case, capture: {name: pointer}}]`: ordered whole
 //! cases on this cell's dialect pair and key, each subject to the same six checks. Capture pointers
 //! enter the decoded answer envelope (`/body/...`); captured strings fill `{name}` in later
@@ -79,7 +91,11 @@
 //! grant list (`allowed_streams: ["{upstream}"]`). `twilio: {auth_token_from: webhook-signature}`
 //! configures the auth instance `twilio` (the staged image's Twilio variant) the Twilio door's route
 //! names, and a caller header `{twilio_signature}` is the signature Twilio sends for its request
-//! (that caller presents no key).
+//! (that caller presents no key). `openai_webhooks: {auth_token_from: webhook-signature}`
+//! configures the auth instance `openai-webhooks` (the staged image's Standard Webhooks variant,
+//! the scheme OpenAI signs its webhook deliveries with) that the config binds a signed webhook
+//! route to (`routes.<id>.auth_instances`), so the route is served and core verifies each delivery
+//! (a caller's `{webhook_signature}` signs with the same secret).
 //! `entry: {<door>: {default: <member>, <caller dialect>: <member>}}`: a door the config writes
 //! `{entry:<door>}` admits, per cell, the member its caller dialect names (`{upstream}` is the
 //! cell's upstream dialect) else the default; one node is booted per distinct result, so a Live
@@ -2762,6 +2778,147 @@ pub fn grpc_refusal_holds(
     faults
 }
 
+/// A caller spelling's `error.document` naming core's own answer before admission.
+pub const CORE_DOCUMENT: &str = "core";
+
+/// CHECK 4, a refused row of a caller core answers before admission (`error.document: core`: a
+/// delivery with no verified signature on a signed route never reaches the plane). The HTTP status
+/// is the table's, the answer is core's one unverified answer byte for byte
+/// ([`super::UNVERIFIED_BODY`], `application/json`), nothing is dialled and no unit is sealed
+/// (core opens none); a documented audit action must be written with no unit. The row's kind and
+/// words are the plane's own refusal of such a caller, held by the plane's own table test: core's
+/// answer names none of them, so they are not read here.
+pub fn core_refusal_holds(refusal: &Refusal, read: &Answered, after: &Aftermath<'_>) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if read.status != refusal.status {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "refused with status {}, the table's refusal is {}",
+                read.status, refusal.status
+            ),
+        ));
+    }
+    if read.body != super::UNVERIFIED_BODY {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the refusal is not core's one unverified answer: {:?}",
+                String::from_utf8_lossy(&read.body)
+            ),
+        ));
+    }
+    if read.media_type().as_deref() != Some("application/json") {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "core's refusal's content type is {:?}, not application/json",
+                read.header("content-type")
+            ),
+        ));
+    }
+    if after.dialled > 0 {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "a refusal core answers before admission dialled the far ends {} time(s)",
+                after.dialled
+            ),
+        ));
+    }
+    if !after.records.is_empty() {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "a refusal core answers before admission sealed {} unit record(s)",
+                after.records.len()
+            ),
+        ));
+    }
+    if let Some(action) = &refusal.audit {
+        if !after
+            .audit
+            .iter()
+            .any(|row| row["action"].as_str() == Some(action.as_str()))
+        {
+            faults.push(Fault::product(
+                4,
+                format!("the refusal wrote no `{action}` audit row"),
+            ));
+        }
+    }
+    faults
+}
+
+/// CHECKS 2 AND 3, a served row the plane answers itself (upstream spelling `local: true`, the
+/// OpenAI webhook receiver's acknowledgement): the far ends are never dialled, the answer is the
+/// caller's mode `status` (default 200) with the caller's `local_answer` as its JSON body, and no
+/// unit is sealed.
+pub fn local_answer_holds(
+    side: &Value,
+    read: &Answered,
+    dialled: usize,
+    records: &[Value],
+) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if side["local_answer"].is_null() {
+        return vec![Fault::case(
+            3,
+            "a row the plane answers itself states its `local_answer`",
+        )];
+    }
+    if dialled > 0 {
+        faults.push(Fault::product(
+            2,
+            format!("a row the plane answers itself dialled the far ends {dialled} time(s)"),
+        ));
+    }
+    let status = side["status"]
+        .as_u64()
+        .and_then(|s| u16::try_from(s).ok())
+        .unwrap_or(200);
+    if read.status != status {
+        faults.push(Fault::product(
+            3,
+            format!(
+                "the plane's own answer has status {}, the case's is {status}: {}",
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            ),
+        ));
+    }
+    if read.media_type().as_deref() != Some("application/json") {
+        faults.push(Fault::product(
+            3,
+            format!(
+                "the plane's own answer's content type is {:?}, not application/json",
+                read.header("content-type")
+            ),
+        ));
+    }
+    match json::parse_value(&read.body) {
+        Ok(body) if body == side["local_answer"] => {}
+        _ => faults.push(Fault::product(
+            3,
+            format!(
+                "the plane's own answer is {:?}, the case's `local_answer` is {}",
+                String::from_utf8_lossy(&read.body),
+                side["local_answer"]
+            ),
+        )),
+    }
+    if !records.is_empty() {
+        faults.push(Fault::product(
+            3,
+            format!(
+                "a row the plane answers itself sealed {} unit record(s)",
+                records.len()
+            ),
+        ));
+    }
+    faults
+}
+
 /// A caller spelling's `error.document` naming the AIP-193 error representation.
 const AIP_193: &str = "AIP-193";
 
@@ -3760,6 +3917,14 @@ const TWILIO_TOKEN_ENV: &str = "XDIALECT_TWILIO_AUTH_TOKEN";
 /// The group the verified Twilio sender's units are charged to (its role binding names it).
 const TWILIO_GROUP: &str = "telephony";
 
+/// The auth instance a signed OpenAI webhook route is bound to (deploy.yaml `openai_webhooks`).
+const OPENAI_WEBHOOKS: &str = "openai-webhooks";
+
+/// The Standard Webhooks signing secret the sender and the deployment share (32 bytes), stated to
+/// the verifier as the sender's console shows it: `whsec_` and its base64.
+const OPENAI_WEBHOOKS_SECRET: [u8; 32] = *b"xdialect-standard-webhooks-key32";
+const OPENAI_WEBHOOKS_SECRET_ENV: &str = "XDIALECT_OPENAI_WEBHOOKS_SECRET";
+
 /// Twilio's `X-Twilio-Signature` for a request to `target` at [`TWILIO_ORIGIN`]: the base64 of the
 /// HMAC-SHA1, keyed by the account auth token, of the full URL followed by each POST parameter
 /// sorted by name (a WebSocket upgrade is a GET and has none).
@@ -3768,6 +3933,23 @@ fn twilio_signature(token: &str, target: &str) -> String {
     let mac = busbar_contract::crypto::legacy::hmac_sha1(token.as_bytes(), url.as_bytes())
         .expect("an HMAC-SHA1 over the URL");
     base64::engine::general_purpose::STANDARD.encode(mac)
+}
+
+/// A Standard Webhooks `webhook-signature` (the scheme OpenAI signs its webhook deliveries with):
+/// `v1,` and the base64 of the HMAC-SHA256, keyed by the shared secret, of `id.timestamp.body`.
+pub fn standard_webhooks_signature(
+    secret: &[u8],
+    id: &str,
+    timestamp: &str,
+    body: &[u8],
+) -> String {
+    let key = busbar_contract::crypto::HmacSha256Key::new(secret).expect("an HMAC-SHA256 key");
+    let dot = ".".as_bytes();
+    let mac = key.sign_parts(&[id.as_bytes(), dot, timestamp.as_bytes(), dot, body]);
+    format!(
+        "v1,{}",
+        base64::engine::general_purpose::STANDARD.encode(mac)
+    )
 }
 
 /// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
@@ -3858,6 +4040,9 @@ struct Deploy {
     mint: Value,
     /// `twilio.auth_token_from`: the staged auth image the Twilio door's sender is verified by.
     twilio: Option<String>,
+    /// `openai_webhooks.auth_token_from`: the staged auth image a signed OpenAI webhook route's
+    /// deliveries are verified by.
+    openai_webhooks: Option<String>,
     /// `entry`: door key -> (`default` or a caller dialect -> member template). A door the config
     /// writes as `{entry:<door>}` admits, per cell, the member this names.
     entry: Entries,
@@ -3947,6 +4132,13 @@ fn deploy(text: &str) -> Result<Deploy, String> {
             Some(image) => Some(image.to_owned()),
             None if tree["twilio"].is_null() => None,
             None => return Err("deploy.yaml: `twilio` names its `auth_token_from`".to_owned()),
+        },
+        openai_webhooks: match tree["openai_webhooks"]["auth_token_from"].as_str() {
+            Some(image) => Some(image.to_owned()),
+            None if tree["openai_webhooks"].is_null() => None,
+            None => {
+                return Err("deploy.yaml: `openai_webhooks` names its `auth_token_from`".to_owned())
+            }
         },
     })
 }
@@ -4086,6 +4278,9 @@ struct Matrix<'t> {
     /// The Twilio account auth token a caller's `{twilio_signature}` is computed with, when the
     /// deployment verifies the Twilio door.
     twilio_token: Option<&'static str>,
+    /// The Standard Webhooks deliveries signed so far: each signed delivery's message id is fresh,
+    /// so core's replay claim never refuses a later cell's.
+    deliveries: AtomicU64,
     /// (case, caller, upstream) -> the content the whole row's caller read.
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
@@ -4159,6 +4354,7 @@ impl<'t> Matrix<'t> {
             keys: AtomicU64::new(0),
             mint: plan.mint.clone(),
             twilio_token: plan.twilio.as_ref().map(|_| TWILIO_TOKEN),
+            deliveries: AtomicU64::new(0),
             public_url,
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
@@ -4291,6 +4487,30 @@ impl<'t> Matrix<'t> {
                     &format!("{{ group: {TWILIO_GROUP}, allowed_streams: [\"*\"] }}"),
                 )
                 .section(&format!("groups:\n  {TWILIO_GROUP}: {{}}\n"));
+        }
+        if let Some(image) = &plan.openai_webhooks {
+            assert!(
+                image == "webhook-signature" && plan.stage.iter().any(|staged| staged == image),
+                "XDIALECT {plane}: deploy.yaml verifies OpenAI webhook deliveries by `{image}`, \
+                 which this harness does not stage"
+            );
+            // A signed webhook route is served only once the config binds it to its verifier
+            // (`min3_listener_plan::signed_unbound`): the auth instance it names
+            // (`openai-webhooks`) is the staged webhook-signature image's Standard Webhooks
+            // variant. The route is free (no unit, no group), so no role binding is needed.
+            let b64 = base64::engine::general_purpose::STANDARD;
+            deployment = deployment
+                .identity(
+                    OPENAI_WEBHOOKS,
+                    &format!(
+                        "{{ module: webhook-signature, settings: {{ variant: standard-webhooks, \
+                         signing_secret: {{ env: {OPENAI_WEBHOOKS_SECRET_ENV} }} }} }}"
+                    ),
+                )
+                .env(
+                    OPENAI_WEBHOOKS_SECRET_ENV,
+                    &format!("whsec_{}", b64.encode(OPENAI_WEBHOOKS_SECRET)),
+                );
         }
         let mut config = config.to_owned();
         for dialect in far_ends.keys() {
@@ -4506,7 +4726,14 @@ impl<'t> Matrix<'t> {
     /// (the Twilio door) is no key's: its unit is the verified sender's, charged to its role's
     /// group ([`TWILIO_GROUP`]), so its records are that group's records no earlier run has read:
     /// the node's other units (every keyed caller's, the operator's) are never its.
-    fn records(&self, key: &Key, sealed: &BTreeSet<String>, signed: bool) -> Vec<Value> {
+    /// `wait: false` reads them once, for a request that opens no unit.
+    fn records(
+        &self,
+        key: &Key,
+        sealed: &BTreeSet<String>,
+        signed: bool,
+        wait: bool,
+    ) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
             let read = if signed {
@@ -4522,7 +4749,7 @@ impl<'t> Matrix<'t> {
                         .is_none_or(|unit| !sealed.contains(unit) && !self.seen.contains(unit))
                 })
                 .collect();
-            if !records.is_empty() || Instant::now() >= deadline {
+            if !wait || !records.is_empty() || Instant::now() >= deadline {
                 return records;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -4639,6 +4866,37 @@ impl<'t> Matrix<'t> {
                 *value = value.replace("{twilio_signature}", &twilio_signature(token, &out.target));
                 signed = true;
             }
+        }
+        // A Standard Webhooks sender (OpenAI's webhook deliveries) signs a fresh message id and
+        // the time it sends at over the exact body, and presents no key.
+        if headers
+            .iter()
+            .any(|(_, value)| value.contains("{webhook_signature}"))
+        {
+            if self.plan.openai_webhooks.is_none() {
+                return Err(
+                    "the case signs a webhook delivery, but deploy.yaml configures no \
+                     `openai_webhooks`"
+                        .to_owned(),
+                );
+            }
+            let id = format!(
+                "msg_xdialect_{}",
+                self.deliveries.fetch_add(1, Ordering::Relaxed)
+            );
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs())
+                .to_string();
+            let signature =
+                standard_webhooks_signature(&OPENAI_WEBHOOKS_SECRET, &id, &timestamp, &out.body);
+            for (_, value) in &mut headers {
+                *value = value
+                    .replace("{webhook_id}", &id)
+                    .replace("{webhook_timestamp}", &timestamp)
+                    .replace("{webhook_signature}", &signature);
+            }
+            signed = true;
         }
         match (transport, signer) {
             _ if signed => {}
@@ -4996,7 +5254,9 @@ impl<'t> Matrix<'t> {
         let mut scripted_kind = MessageKind::Answer;
         let mut scripted_env = Value::new_null();
         let mut upstream_content: Option<String> = None;
-        let route = if run == Run::Refused {
+        // A served row the plane answers itself (`local: true`): its far end is never dialled.
+        let local = run != Run::Refused && up["local"].as_bool() == Some(true);
+        let route = if run == Run::Refused || local {
             far.set(Script::Unset);
             None
         } else {
@@ -5255,7 +5515,11 @@ impl<'t> Matrix<'t> {
             .headers
             .iter()
             .any(|(_, value)| value.contains("{twilio_signature}"));
-        let records = self.records(key, &context.sealed, signed);
+        // No unit is opened for a refusal core answers before admission, nor for a delivery the
+        // plane answers itself on a free signed route: their records are read once, not waited for.
+        let core_refused = matches!(cell.expect, Expect::Refused(_))
+            && caller["error"]["document"].as_str() == Some(CORE_DOCUMENT);
+        let records = self.records(key, &context.sealed, signed, !(core_refused || local));
         for record in &records {
             if let Some(unit) = record["unit"].as_str() {
                 context.sealed.insert(unit.to_owned());
@@ -5322,6 +5586,7 @@ impl<'t> Matrix<'t> {
                     (_, Some("none")) => {
                         bare_refusal_holds(cell, refusal, &read, &caller["error"], &after)
                     }
+                    (_, Some(CORE_DOCUMENT)) => core_refusal_holds(refusal, &read, &after),
                     (_, Some(other)) => vec![Fault::case(
                         4,
                         format!(
@@ -5334,6 +5599,11 @@ impl<'t> Matrix<'t> {
                     }
                 },
             );
+            return faults;
+        }
+        // A served row the plane answers itself: the caller's `local_answer`, nothing dialled.
+        if local {
+            faults.extend(local_answer_holds(side, &read, dialled, &records));
             return faults;
         }
         let route = route.expect("a served run has its upstream route");
