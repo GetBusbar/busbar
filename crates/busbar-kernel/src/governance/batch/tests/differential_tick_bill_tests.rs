@@ -16,6 +16,10 @@
 //! 2. THE WHOLE BILL IS PINNED, as a literal table of every cell (bucket, window, plain or dated
 //!    row, lane, counter) and every metering row (identity, counter) the one reader returns, plus
 //!    the priced money the production budget read derives from what was stored.
+//! 3. THE COLD PATH ACROSS TICKS (freeze blocker 7, on the tip): the money writer commits the
+//!    process's tails over several writer ticks between the housekeeping tick's passes, then ticks
+//!    with nothing handed: every tail commits once, and the bill is the writer-alone bill and the
+//!    whole pinned bill.
 //!
 //! THE TRAFFIC (made-up units: widgets, gadgets) on a PRICED rate card (widgets 400 and gadgets
 //! 1000 micro-units each, a flat fee of 2 minor units, a money budget beside the requests limit),
@@ -40,6 +44,8 @@
 //! card; the dated era keeps its own cohort and metering row.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -354,12 +360,8 @@ async fn restart(backend: &Arc<dyn PersistenceBackend>, dead: &Arc<CoreStore>) -
     live
 }
 
-/// MW's money writer: every tail the seam built, committed as `node`'s own rows in one tick.
-async fn commit(store: &Arc<CoreStore>, node: u64, built: Vec<Built>) {
-    let latch = MoneyLatch::new(Duration::from_millis(100), 1 << 20, Instant::now());
-    let mut writer = MoneyWriter::open(Arc::clone(store), node, latch)
-        .await
-        .expect("a fresh node opens its money writer");
+/// Every tail the seam built, each with its caller's handle (in build order).
+fn tails(built: Vec<Built>) -> Vec<(TailId, MoneyTail)> {
     let tails: Vec<(TailId, MoneyTail)> = built
         .into_iter()
         .enumerate()
@@ -371,7 +373,21 @@ async fn commit(store: &Arc<CoreStore>, node: u64, built: Vec<Built>) {
         })
         .collect();
     assert!(!tails.is_empty(), "the process built money tails");
-    let outcome = writer.tick(tails).await;
+    tails
+}
+
+/// A fresh node's money writer over `store`.
+async fn open_writer(store: &Arc<CoreStore>, node: u64) -> MoneyWriter {
+    let latch = MoneyLatch::new(Duration::from_millis(100), 1 << 20, Instant::now());
+    MoneyWriter::open(Arc::clone(store), node, latch)
+        .await
+        .expect("a fresh node opens its money writer")
+}
+
+/// MW's money writer: every tail the seam built, committed as `node`'s own rows in one tick.
+async fn commit(store: &Arc<CoreStore>, node: u64, built: Vec<Built>) {
+    let mut writer = open_writer(store, node).await;
+    let outcome = writer.tick(tails(built)).await;
     assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
     assert!(outcome.refused.is_empty(), "no tail refused: {outcome:?}");
 }
@@ -384,6 +400,103 @@ enum Persist {
     /// THE PROCESS AS IT RUNS: the real housekeeping tick for a few intervals, then the money
     /// writer, then the tick's stop (its final pass).
     TickThenWriter,
+    /// THE COLD PATH ACROSS TICKS (FX-B7, freeze blocker 7): the real housekeeping tick runs, and
+    /// between its passes ONE money writer commits the process's tails over two writer ticks (the
+    /// first half, then the rest, in build order), then ticks twice more with nothing handed; then
+    /// the tick's stop. Every tail commits exactly once, in the writer tick it was handed to; the
+    /// empty ticks commit no batch and leave the watermark where it was.
+    AcrossTicks,
+}
+
+/// Drive the real housekeeping tick until `whole` more of its interval passes ran whole, counted
+/// through its hook (its Nth call is the start of pass N, so pass N - 1 ran every rider). The
+/// deadline only stops a hung tick; it never stands for a pass.
+async fn passes<F: Future<Output = ()>>(
+    tick: &mut Pin<&mut F>,
+    entered: &AtomicU64,
+    pass: &tokio::sync::Notify,
+    whole: u64,
+) {
+    let until = entered.load(Ordering::SeqCst).max(1) + whole;
+    let interval = Duration::from_millis(crate::limits::usage_flush_interval_ms());
+    let run = async {
+        while entered.load(Ordering::SeqCst) < until {
+            tokio::select! {
+                () = tick.as_mut() => panic!("the tick ran until it was stopped, yet it ended"),
+                () = pass.notified() => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60).max(interval * 40), run)
+        .await
+        .expect("the tick's interval passes run");
+}
+
+/// THE COLD PATH ACROSS TICKS ([`Persist::AcrossTicks`]): one writer for `node`, the tails over two
+/// writer ticks with housekeeping passes between them, then two writer ticks with nothing handed.
+async fn across_ticks<F: Future<Output = ()>>(
+    store: &Arc<CoreStore>,
+    node: u64,
+    built: Vec<Built>,
+    tick: &mut Pin<&mut F>,
+    entered: &AtomicU64,
+    pass: &tokio::sync::Notify,
+) {
+    let mut rest = tails(built);
+    assert!(
+        rest.len() >= 2,
+        "the process built tails for two writer ticks: {}",
+        rest.len()
+    );
+    let first: Vec<(TailId, MoneyTail)> = rest.drain(..rest.len() / 2).collect();
+    let mut writer = open_writer(store, node).await;
+    let mut watermark = writer.watermark();
+    for (at, handed) in [first, rest].into_iter().enumerate() {
+        let ids: BTreeSet<TailId> = handed.iter().map(|(id, _)| *id).collect();
+        let outcome = writer.tick(handed).await;
+        assert_eq!(
+            outcome.end,
+            TickEnd::Applied,
+            "writer tick {at}: {outcome:?}"
+        );
+        assert!(
+            outcome.refused.is_empty(),
+            "writer tick {at}: no tail refused: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.committed.len(),
+            ids.len(),
+            "writer tick {at} commits each tail it was handed once: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.committed.iter().copied().collect::<BTreeSet<_>>(),
+            ids,
+            "writer tick {at} commits exactly the tails it was handed: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.watermark.seq,
+            watermark.seq + u64::from(outcome.chunks),
+            "writer tick {at}: every applied batch advances the watermark by one: {outcome:?}"
+        );
+        watermark = outcome.watermark;
+        passes(tick, entered, pass, 2).await;
+    }
+    for at in 2..4 {
+        let outcome = writer.tick(Vec::<(TailId, MoneyTail)>::new()).await;
+        assert_eq!(
+            outcome.end,
+            TickEnd::Applied,
+            "writer tick {at}: {outcome:?}"
+        );
+        assert_eq!(
+            (outcome.chunks, outcome.committed.len(), outcome.watermark),
+            (0, 0, watermark),
+            "writer tick {at}, with nothing handed, commits nothing again: {outcome:?}"
+        );
+        passes(tick, entered, pass, 1).await;
+    }
+    assert_eq!(writer.pending(), 0, "the writer holds no tail");
+    assert_eq!(writer.watermark(), watermark);
 }
 
 async fn persist(
@@ -418,26 +531,19 @@ async fn persist(
         Some(hook),
     ));
     // Drive the tick until its fourth pass begins: passes one to three ran every flush the loop
-    // runs. The deadline only stops a hung tick; it never stands for a pass.
-    let interval = Duration::from_millis(crate::limits::usage_flush_interval_ms());
-    let three_passes = async {
-        while entered.load(Ordering::SeqCst) < 4 {
-            tokio::select! {
-                () = &mut tick => panic!("the tick ran until it was stopped, yet it ended"),
-                () = pass.notified() => {}
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(60).max(interval * 40), three_passes)
-        .await
-        .expect("the tick's interval passes run");
+    // runs.
+    passes(&mut tick, &entered, &pass, 3).await;
     let whole = entered.load(Ordering::SeqCst).saturating_sub(1);
     assert!(
         whole >= 3,
         "at least three whole interval passes of the tick ran before the writer, counted through \
          its hook: {whole}"
     );
-    commit(store, node, cold.take()).await;
+    if how == Persist::AcrossTicks {
+        across_ticks(store, node, cold.take(), &mut tick, &entered, &pass).await;
+    } else {
+        commit(store, node, cold.take()).await;
+    }
     stop.send(()).expect("the tick listens for its stop");
     tick.await;
 }
@@ -793,4 +899,20 @@ async fn differential_the_real_tick_beside_the_money_writer_bills_once_through_a
 async fn differential_the_whole_bill_with_a_session_and_a_unit_open_across_a_restart_is_pinned() {
     let run = run(Persist::Writer, None).await;
     assert_whole(&run);
+}
+
+/// THE WHOLE-BILL PIN ON THE COLD PATH, ACROSS TICKS (FX-B7, freeze blocker 7: the tip's half of
+/// the bar, the old path being deleted). The process as it runs on the cold path, its money writer
+/// committing over several writer ticks between the real housekeeping tick's passes and then
+/// ticking with nothing to commit, bills exactly what the money writer alone bills, after each
+/// process: every tail once, nothing billed twice. And that is the whole pinned bill, through a
+/// real Store, read back by the one reader and priced by the budget read.
+#[tokio::test]
+async fn differential_the_cold_path_across_ticks_bills_the_whole_pinned_bill_once_through_a_real_store(
+) {
+    // The double-bill check runs inside the second run, after each process, before any pin.
+    let writer = run(Persist::Writer, None).await;
+    let across = run(Persist::AcrossTicks, Some(&writer)).await;
+    assert_whole(&writer);
+    assert_whole(&across);
 }
