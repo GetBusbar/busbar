@@ -175,23 +175,12 @@ impl busbar_kernel::persistence::recovery_api::Store for NodeRecovery {
                 .last()
                 .ok_or_else(|| refused("chain_break", "journal sealed no original"))?
                 .node_seq;
-            tracing::warn!(node_seq, "journal carries an explicit operator chain break");
+            tracing::warn!(
+                node_seq,
+                store = %self.store,
+                "journal carries an explicit operator chain break"
+            );
             Ok(())
-        })
-    }
-    fn store_restore<'a>(
-        &'a self,
-        _admin: &'a Grant<AdminVerb>,
-        _backup_ref: &'a str,
-    ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-        Box::pin(async move {
-            Err(refused(
-                "store_restore",
-                &format!(
-                    "the configured store `{}` has no restore operation; restore through its own off-node tooling",
-                    self.store
-                ),
-            ))
         })
     }
 }

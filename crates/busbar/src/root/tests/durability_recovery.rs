@@ -7,7 +7,7 @@ use busbar_kernel::host_records_async::{
 };
 use busbar_kernel::persistence::facade::CoreStore;
 use busbar_kernel::persistence::journal::{BufferBudget, RuntimeJournal};
-use busbar_kernel::persistence::recovery_api::{Store as VerbStore, StoreError as VerbStoreError};
+use busbar_kernel::persistence::recovery_api::Store as VerbStore;
 
 const STORE: &str = "configured";
 const NODE: u64 = 31;
@@ -148,79 +148,6 @@ async fn a_late_confirmation_leaves_the_next_break_in_custody() {
     recovery.chain_break(&admin()).await.unwrap();
     assert!(journal.is_confirmed(&second).unwrap());
     assert_eq!(breaks(&verified_chain(&recovery.book).await), 2);
-}
-
-async fn events_of<F: std::future::Future>(run: F) -> (F::Output, Vec<String>) {
-    #[derive(Clone, Default)]
-    struct EventLog(Arc<Mutex<Vec<String>>>);
-    impl tracing::Subscriber for EventLog {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct Render(String);
-            impl tracing::field::Visit for Render {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0.push_str(&format!(" {}={:?}", field.name(), value));
-                }
-            }
-            let mut line = Render(event.metadata().level().to_string());
-            event.record(&mut line);
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(line.0);
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-    let log = EventLog::default();
-    use tracing::instrument::WithSubscriber;
-    let answer = run.with_subscriber(log.clone()).await;
-    let lines = log.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    (answer, lines)
-}
-
-#[tokio::test]
-async fn a_store_restore_is_refused_and_changes_nothing_across_a_restart() {
-    let core = crate::root::real_store::core().await;
-    {
-        let (book, verbs) = boot(core.clone()).await;
-        let before = verified_chain(&book).await.len();
-        let grant = admin();
-        let (answer, lines) = events_of(verbs.store_restore(&grant, "nightly-2026-10-20")).await;
-        assert!(
-            matches!(answer, Err(VerbStoreError::Failed)),
-            "unsupported restore is never acknowledged: {answer:?}"
-        );
-        let errors: Vec<_> = lines
-            .iter()
-            .filter(|line| line.starts_with("ERROR"))
-            .collect();
-        assert_eq!(errors.len(), 1, "one error line: {lines:?}");
-        assert!(errors[0].contains("store_restore"));
-        assert_eq!(
-            verified_chain(&book).await.len(),
-            before,
-            "refused restore appends nothing"
-        );
-        stop(&book).await;
-    }
-    let (book, _) = boot(core).await;
-    assert_eq!(
-        breaks(&verified_chain(&book).await),
-        0,
-        "refused restore breaks nothing across restart"
-    );
 }
 
 #[tokio::test]
