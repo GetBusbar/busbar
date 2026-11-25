@@ -933,22 +933,6 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
         &dyn Effects,
     ),
 ) -> Result<(Attempted, WalkEnd), SessionError> {
-    // 2A-sec ruling XD-REC259 c2: a session whose WORK_OPEN core refused dials nothing (core decides, never the
-    // plane's decline): no member is picked, and the walk ends unsent on the work's refusal code.
-    if let Some(code) = resolver.work_refused() {
-        let end = WalkEnd {
-            wait: None,
-            unsent: None,
-            refusal: Some(code),
-            connect: None,
-            carrier: None,
-        };
-        let refused = Attempted::Exhausted {
-            attempts: 0,
-            local_quota: false,
-        };
-        return Ok((refused, end));
-    }
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
@@ -1140,6 +1124,17 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     }
                 }
             }
+        } else if let Some(code) = drive.resolver.work_refused() {
+            // 2A-sec ruling XD-REC259 c2: the FORWARD core dropped at the WORK_OPEN it refused beside it
+            // (`Resolver::works`) ends as an exhausted walk: no member dialled, the work's refusal, P_EXHAUSTED.
+            let end = WalkEnd {
+                refusal: Some(code),
+                ..WalkEnd::default()
+            };
+            ran.exhausted = true;
+            exhausted(task, req, drive.seams(), &mut ran, end, false).await?;
+            // Core's own refusal, rendered: not content an output gate screens.
+            ran.output.handed(&ran.client);
         }
         // MEDIA-ANSWER-FIRST R5: a walk after the client response was complete that served no member ends the
         // session in-session: its bridges closed, its plane told why once, the unit settled by the walk's outcome.
