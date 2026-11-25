@@ -423,6 +423,17 @@ fn kind_noun(kind: RouteKind) -> &'static str {
     }
 }
 
+/// The method bits a plugin route is served for, so its claim carries what is served: a GET route
+/// is served for HEAD too ([`route_method_of`]).
+fn served_bits(method: &RouteMethod) -> u32 {
+    let bit = busbar_contract::route::method_bit(method.as_str());
+    if *method == RouteMethod::Get {
+        bit | busbar_contract::route::method_bit("HEAD")
+    } else {
+        bit
+    }
+}
+
 /// A plane route's method bits as the verbs an operator reads (`GET|POST`).
 fn plane_verbs(methods: u32) -> String {
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
@@ -577,12 +588,11 @@ pub fn build_route_table_beside(
     let claims: Vec<_> = planes
         .iter()
         .map(|route| (route.methods, route.pattern))
-        .chain(decls.iter().map(|decl| {
-            (
-                busbar_contract::route::method_bit(decl.route.method.as_str()),
-                decl.route.path.as_str(),
-            )
-        }))
+        .chain(
+            decls
+                .iter()
+                .map(|decl| (served_bits(&decl.route.method), decl.route.path.as_str())),
+        )
         .zip(&owners)
         .map(
             |((methods, pattern), owner)| crate::path_claims::PathClaim {
