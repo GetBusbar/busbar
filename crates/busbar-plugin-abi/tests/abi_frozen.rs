@@ -15,7 +15,8 @@
 use busbar_plugin_abi as abi;
 
 use abi::fp::CORE_FP;
-use abi::versions::CORE;
+use abi::types::KindCode;
+use abi::versions::{self, CORE};
 use abi::{auth, export, hook, plane, secret, store, transport};
 
 fn read(name: &str) -> String {
@@ -23,10 +24,11 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("ci/{name} is readable: {error}"))
 }
 
-/// Every kind, in the pin's order: (word, ABI, FP, REVISION, ADDITIONS_FP).
-const KINDS: [(&str, u32, u64, u32, u64); 7] = [
+/// Every kind, in the pin's order (= `KindCode::ALL`, Z5): (word, KIND, ABI, FP, REVISION, ADDITIONS_FP).
+const KINDS: [(&str, KindCode, u32, u64, u32, u64); 7] = [
     (
         "store",
+        store::KIND,
         store::ABI,
         store::FP,
         store::REVISION,
@@ -34,6 +36,7 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
     ),
     (
         "secret",
+        secret::KIND,
         secret::ABI,
         secret::FP,
         secret::REVISION,
@@ -41,6 +44,7 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
     ),
     (
         "auth",
+        auth::KIND,
         auth::ABI,
         auth::FP,
         auth::REVISION,
@@ -48,6 +52,7 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
     ),
     (
         "hook",
+        hook::KIND,
         hook::ABI,
         hook::FP,
         hook::REVISION,
@@ -55,6 +60,7 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
     ),
     (
         "export",
+        export::KIND,
         export::ABI,
         export::FP,
         export::REVISION,
@@ -62,6 +68,7 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
     ),
     (
         "plane",
+        plane::KIND,
         plane::ABI,
         plane::FP,
         plane::REVISION,
@@ -69,6 +76,7 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
     ),
     (
         "transport",
+        transport::KIND,
         transport::ABI,
         transport::FP,
         transport::REVISION,
@@ -81,10 +89,10 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
 /// computed).
 fn computed(pin: &str) -> String {
     let mut want = format!("mechanism {CORE} 0x{CORE_FP:016x}\n");
-    for (word, abi, fp, _, _) in KINDS {
+    for (word, _, abi, fp, _, _) in KINDS {
         want.push_str(&format!("{word} {abi} 0x{fp:016x}\n"));
     }
-    for (word, _, _, revision, additions) in KINDS {
+    for (word, _, _, _, revision, additions) in KINDS {
         want.push_str(&format!("{word}.added {revision} 0x{additions:016x}\n"));
     }
     for (name, fp) in abi::vocab::PINNED {
@@ -125,7 +133,7 @@ fn the_pin_states_every_fingerprint_revision_and_additions_hash() {
 #[test]
 fn every_kind_is_at_revision_one_with_its_additions_hash_pinned() {
     let pin = read("abi.pin");
-    for (word, _, _, revision, additions) in KINDS {
+    for (word, _, _, _, revision, additions) in KINDS {
         assert_eq!(
             revision, 1,
             "{word}: every kind's revision is 1 after the move"
@@ -184,4 +192,59 @@ fn every_vocabulary_module_is_in_the_pinned_list() {
     assert!(found.contains(&"route1"), "the scan finds a known module");
     let pinned: Vec<&str> = abi::vocab::PINNED.iter().map(|(name, _)| *name).collect();
     assert_eq!(pinned, found, "vocab::PINNED is every vocabulary module");
+}
+
+/// Z5 (designer 2A-move 15:52): KINDS is a hand-written list; it is tied to `KindCode`, so a new kind with no
+/// pin line fails here. `KindCode::ALL` is every code (`from_raw` names no other, and the match below lists
+/// every variant with no wildcard, so a new variant does not compile until it is placed), and KINDS is ALL in
+/// order, each row its own kind's module (its `KIND`, `ABI` and `REVISION`).
+#[test]
+fn kinds_is_every_kind_code_in_order() {
+    let raw = |kind: KindCode| -> u32 {
+        match kind {
+            KindCode::Store => 1,
+            KindCode::Secret => 2,
+            KindCode::Auth => 3,
+            KindCode::Hook => 4,
+            KindCode::Export => 5,
+            KindCode::Plane => 6,
+            KindCode::Transport => 7,
+        }
+    };
+    let named: Vec<KindCode> = (0..=255u32).filter_map(KindCode::from_raw).collect();
+    assert_eq!(
+        named,
+        KindCode::ALL,
+        "KindCode::ALL is every code from_raw names"
+    );
+    for kind in KindCode::ALL {
+        assert_eq!(kind as u32, raw(kind), "{}", kind.word());
+    }
+    assert_eq!(
+        KINDS.len(),
+        KindCode::ALL.len(),
+        "KINDS has one row per KindCode"
+    );
+    for (row, kind) in KINDS.iter().zip(KindCode::ALL) {
+        let (word, code, abi, _, revision, _) = *row;
+        assert_eq!(
+            (word, code),
+            (kind.word(), kind),
+            "KINDS is KindCode::ALL in order"
+        );
+        assert_eq!(abi, versions::abi_of(kind), "{word}::ABI");
+        assert_eq!(revision, versions::revision_of(kind), "{word}::REVISION");
+    }
+    // Every kind-shaped line of the pin (a first field with no `.`, not the mechanism or toolchain line)
+    // names a KindCode.
+    let pin = read("abi.pin");
+    for line in pin.lines() {
+        let first = line.split(' ').next().unwrap_or("");
+        if !first.contains('.') && first != "mechanism" && !line.starts_with("rustc ") {
+            assert!(
+                KindCode::ALL.iter().any(|kind| kind.word() == first),
+                "ci/abi.pin line {line:?} names no kind"
+            );
+        }
+    }
 }
