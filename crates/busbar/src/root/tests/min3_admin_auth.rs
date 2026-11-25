@@ -371,6 +371,7 @@ async fn a_reload_that_changes_the_operator_credential_applies_it_and_writes_one
         admits(&same.app, TOKEN_A).await,
         "an unchanged reload keeps A"
     );
+    go_live(&before.app, &same.app).await;
     assert!(
         reload_rows().is_empty(),
         "a reload that does not change the operator credential writes no operator row: {:?}",
@@ -391,6 +392,7 @@ async fn a_reload_that_changes_the_operator_credential_applies_it_and_writes_one
         admits(&after.app, TOKEN_B).await,
         "the reloaded credential admits its own token"
     );
+    go_live(&before.app, &after.app).await;
     let rows = reload_rows();
     assert_eq!(
         rows,
@@ -464,6 +466,7 @@ async fn a_reload_that_adds_or_removes_the_operator_credential_applies_it_and_wr
         admits(&added.app, TOKEN_B).await,
         "the added credential admits"
     );
+    go_live(&unset.app, &added.app).await;
     let rows = reload_rows();
     assert_eq!(rows.len(), 1, "one row for the added credential: {rows:?}");
     assert!(rows[0].ends_with("#added"), "{rows:?}");
@@ -481,6 +484,7 @@ async fn a_reload_that_adds_or_removes_the_operator_credential_applies_it_and_wr
         ),
         "the removed credential admits no one once the reload applied"
     );
+    go_live(&added.app, &removed.app).await;
     let rows = reload_rows();
     assert_eq!(
         rows.len(),

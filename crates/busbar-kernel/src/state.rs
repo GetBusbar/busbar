@@ -63,6 +63,10 @@ pub struct App {
     /// (OPERATOR-FROM-ADMITTED-AUTH §3.6.1): set by boot and `POST /config/reload`, carried
     /// unchanged by every other build. An apply or validate body is held to it.
     pub operator_file_defs: Arc<crate::config::OperatorFileDefs>,
+    /// The `auth.operator.accepted` rows this candidate owes once it goes live (owner's rule
+    /// Q4-RELOAD-CRED): each operator definition its reload changed, and what changed. Its build
+    /// fills it; the publication that stores the candidate takes and writes them, once.
+    pub operator_reload_rows: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
     /// The grammar this generation's configuration was read under: what an admin edit of it reads
     /// the running shorthand by. `Unbound` until a build binds it.
     pub grammar: crate::config::GrammarField,
@@ -659,6 +663,7 @@ impl App {
             configured_view: None,
             document_source_fingerprints: None,
             operator_file_defs: Arc::default(),
+            operator_reload_rows: Arc::default(),
             grammar: crate::config::GrammarField::default(),
             providers_override: providers_path.clone(),
             retired_launch_env: Vec::new(),
@@ -1389,6 +1394,21 @@ impl AppHandle {
         self.torn.store(false, std::sync::atomic::Ordering::SeqCst);
         *published = true;
         drop(admission);
+        // Q4-RELOAD-CRED c2: a reload that changed the operator credential is audited as it goes
+        // live, never for a candidate refused above or never published.
+        let rows = std::mem::take(
+            &mut *next
+                .operator_reload_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (name, what) in rows {
+            crate::audit::auditlog::record_operator(
+                crate::audit::auditlog::OperatorAudit::Reloaded,
+                &name,
+                what,
+            );
+        }
         crate::export::plugin::queue_refresh(
             &next.exports,
             &next.export_defs,

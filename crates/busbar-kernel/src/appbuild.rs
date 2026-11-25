@@ -2165,7 +2165,7 @@ async fn build_app_native(
     config::security_policy::check_candidate(prior, &cfg, &plugins_cfg)?;
     // A rebuild that changes the operator credential is applied (owner's rule Q4-RELOAD-CRED): the
     // candidate's admin chain is installed over its own definitions, and the change is audited
-    // once, as the build's last step, so a build refused later writes no row.
+    // once, when the candidate goes live.
     let operator_change = prior.and_then(|running| {
         config::operator_file::operator_credential_change(
             &cfg.identity_providers,
@@ -3109,15 +3109,11 @@ async fn build_app_native(
             held.carry_named(marker, named);
         }
     }
-    // The reload's one operator row (Q4-RELOAD-CRED): the definition and what changed, never its
-    // settings. Written only once every fallible step of the build succeeded.
-    if let Some((name, what)) = &operator_change {
-        crate::audit::auditlog::record_operator(
-            crate::audit::auditlog::OperatorAudit::Reloaded,
-            name,
-            what,
-        );
-    }
+    // The reload's operator row (Q4-RELOAD-CRED): the definition and what changed, never its
+    // settings. Carried with the built candidate and written when it goes live (`AppHandle`'s
+    // publication), so a build or publication refused after this point writes none.
+    app.operator_reload_rows =
+        Arc::new(std::sync::Mutex::new(operator_change.into_iter().collect()));
     Ok((
         app,
         rotate_gov_credentials,
