@@ -53,7 +53,14 @@ impl Node {
         }
         match self.lane.get() {
             Some(journal) if !journal.admits_money() => Err(self.refuse_money(journal)),
-            _ => Ok(()),
+            _ => {
+                // FX-B5: a refusal episode (the latch's or the journal's) ends at the first open
+                // admitted after it, with one line. With no episode open this is one load.
+                if self.money_refusing.load(Ordering::Relaxed) {
+                    self.end_money_episode();
+                }
+                Ok(())
+            }
         }
     }
 
@@ -66,14 +73,15 @@ impl Node {
         tokio::time::Instant::from_std(busbar_contract::mono_instant::instant_at(mono_ns))
     }
 
-    /// The money writer's own refusal (stall past the one limit, or its outbox full).
+    /// The money writer's own refusal (stall past the one limit, or its outbox full). Counted
+    /// once, by the latch's own admission (`MoneyLatch::admit`); [`Self::money_refusals`] reads
+    /// that count, so no second counter is written here.
     #[cold]
     fn refuse_money_for(&self, why: String) -> ClientRefusal {
-        let refused = self.money_refusals.fetch_add(1, Ordering::Relaxed) + 1;
         if !self.money_refusing.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 reason = %why,
-                refused,
+                refused = self.money_refusals(),
                 "billable requests are refused with 503 durability_unavailable: money cannot be committed"
             );
         }
@@ -85,7 +93,7 @@ impl Node {
         )
     }
 
-    /// Count the refusal and log the first of an episode; [`Self::close_money_episode`] logs its end.
+    /// Count the refusal and log the first of an episode; [`Self::end_money_episode`] logs its end.
     #[cold]
     fn refuse_money(&self, journal: &RuntimeJournal) -> ClientRefusal {
         // `None` only when the journal recovered since the flag was read: this one request is
@@ -93,11 +101,11 @@ impl Node {
         let why = journal
             .refuses_money()
             .unwrap_or_else(|| "native journal cannot record money".into());
-        let refused = self.money_refusals.fetch_add(1, Ordering::Relaxed) + 1;
+        self.money_refusals.fetch_add(1, Ordering::Relaxed);
         if !self.money_refusing.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 reason = %why,
-                refused,
+                refused = self.money_refusals(),
                 "billable requests are refused with 503 durability_unavailable: the journal cannot record money"
             );
         }
@@ -109,21 +117,37 @@ impl Node {
         )
     }
 
-    /// From the node's settle tick: once the journal admits again, end the refusal episode with
-    /// one log line. Admission itself never waits for this: the next request reads the flag.
+    /// From the node's settle tick: once the journal admits again and the money latch is not
+    /// stalled, end the refusal episode with one log line, even with no billable open to end it at
+    /// the gate. Admission itself never waits for this: the next request reads the flags.
     pub(crate) fn close_money_episode(&self, journal: &RuntimeJournal) {
-        if journal.admits_money() && self.money_refusing.swap(false, Ordering::Relaxed) {
+        let latch_stalled = self.tails.latch().is_some_and(|latch| latch.stalled());
+        if journal.admits_money() && !latch_stalled {
+            self.end_money_episode();
+        }
+    }
+
+    /// THE EPISODE'S END (FX-B5): one line, once per episode, whichever cause opened it (the
+    /// money latch's or the journal's).
+    #[cold]
+    fn end_money_episode(&self) {
+        if self.money_refusing.swap(false, Ordering::Relaxed) {
             tracing::info!(
                 refused = self.money_refusals(),
-                "billable requests are admitted again: the journal records money"
+                "billable requests are admitted again: money can be committed"
             );
         }
     }
 
-    /// Billable opens this node has refused because its journal could not record money.
+    /// Billable opens this node has refused because money could not be recorded: the journal's
+    /// refusals (counted here) plus the money latch's (counted by the latch, stalled or full). One
+    /// counter per refusal, read as one total.
     #[must_use]
     pub(crate) fn money_refusals(&self) -> u64 {
-        self.money_refusals.load(Ordering::Relaxed)
+        let latch = self.tails.latch().map_or(0, |latch| latch.refused());
+        self.money_refusals
+            .load(Ordering::Relaxed)
+            .saturating_add(latch)
     }
 }
 
