@@ -1201,10 +1201,48 @@ fn path_claim_described_plane_routes_are_judged_by_the_configuration_check() {
     assert_overlap(&err, "chat", "chat", "/v1/{*rest}");
 
     // The published describes are what the check judges (a path no other test claims).
+    let _published = DESCRIBED_PUBLISH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     publish_described_plane_routes(&[plane("probe-b1", "/zz-path-claims-b1/{*rest}", GET_BIT)]);
-    let err = expect_err(build_route_table_beside_described(vec![data_free(
-        "prom",
-        "/zz-path-claims-b1/metrics",
-    )]));
+    let err = expect_err(build_route_table_beside_described(
+        vec![data_free("prom", "/zz-path-claims-b1/metrics")],
+        &|instance| instance == "probe-b1",
+    ));
     assert_overlap(&err, "probe-b1", "prom", "/zz-path-claims-b1/metrics");
+}
+
+/// The published described plane routes are one process-wide set: the tests that publish it hold
+/// this lock so one never judges the other's set.
+static DESCRIBED_PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// C1: the check judges the planes the candidate configuration SEATS, not every admitted image.
+/// An admitted plane whose section the document does not write mounts nothing and claims nothing,
+/// so its routes never refuse the configuration: not beside a plugin route, not beside another
+/// unseated plane's route. The same route of a seated instance is still refused.
+#[test]
+fn path_claim_an_unseated_admitted_plane_route_never_refuses_the_check() {
+    let _published = DESCRIBED_PUBLISH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    publish_described_plane_routes(&[
+        plane("probe-c1-unseated", "/zz-path-claims-c1/{*rest}", GET_BIT),
+        plane("probe-c1-unseated-b", "/zz-path-claims-c1/{*rest}", GET_BIT),
+        plane("probe-c1-seated", "/zz-path-claims-c1-seated/v1", GET_BIT),
+    ]);
+    let decls = || vec![data_free("prom", "/zz-path-claims-c1/metrics")];
+    assert!(
+        build_route_table_beside_described(decls(), &|instance| instance == "probe-c1-seated")
+            .is_ok(),
+        "an unseated admitted plane's route must not refuse the configuration"
+    );
+    let err = expect_err(build_route_table_beside_described(decls(), &|instance| {
+        instance == "probe-c1-unseated"
+    }));
+    assert_overlap(
+        &err,
+        "probe-c1-unseated",
+        "prom",
+        "/zz-path-claims-c1/metrics",
+    );
 }
