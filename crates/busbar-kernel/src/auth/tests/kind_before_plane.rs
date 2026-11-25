@@ -559,6 +559,7 @@ fn caller_source_routes() -> Arc<RequestRoutes> {
     .expect("a header carrier no chain position reads");
     for ((at, _), target) in plan.targets.iter_mut() {
         if *at == walk {
+            target.credential_mode = busbar_contract::config::UpstreamCreds::Passthrough;
             target.caller_carrier = Some(carrier.clone());
         }
     }
