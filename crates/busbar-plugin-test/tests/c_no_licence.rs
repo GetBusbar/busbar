@@ -29,9 +29,10 @@ fn the_stamp_is_272_bytes_with_reserved_at_256() {
     assert_eq!(offset_of!(Stamp, _reserved), 256);
 }
 
-/// W1-L1: the loader's scan refuses each retired shape at the byte it sits in, as StampMalformed.
+/// W1-L1: the loader's scan refuses each retired shape at the byte it sits in, as StampMalformed. The retired
+/// formats are the dev builds' 2 and 3 (VERSIONS-ARE-155-PLUS-ONE: 1.6.0 ships format 1).
 #[test]
-fn a_stamp_with_flag_2_or_4_format_1_or_size_320_is_stamp_malformed() {
+fn a_stamp_with_flag_2_or_4_format_2_or_3_or_size_320_is_stamp_malformed() {
     use busbar_plugin_abi::stamp::{emit, Spec};
     use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::refusal::RefusalCode;
@@ -58,9 +59,15 @@ fn a_stamp_with_flag_2_or_4_format_1_or_size_320_is_stamp_malformed() {
     };
     assert!(
         scan::stamp(&image(&good)).is_ok(),
-        "the format-2 stamp scans"
+        "the format-1 stamp scans"
     );
-    for (at, value) in [(36usize, 1u32 | 2), (36, 1 | 4), (16, 1), (20, 320)] {
+    for (at, value) in [
+        (36usize, 1u32 | 2),
+        (36, 1 | 4),
+        (16, 2),
+        (16, 3),
+        (20, 320),
+    ] {
         let mut stamp = good;
         stamp[at..at + 4].copy_from_slice(&value.to_le_bytes());
         match scan::stamp(&image(&stamp)) {
