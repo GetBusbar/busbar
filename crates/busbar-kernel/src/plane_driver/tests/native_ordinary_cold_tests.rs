@@ -441,8 +441,24 @@ async fn a_request_the_cold_terminal_releases_while_a_child_lives_is_never_erase
             totals.plain.requests, 0,
             "{bucket}@{window}: the released request is never counted back by a repair"
         );
+        // The admission's fee as the stored row counts it. This admission is a plane's (member set
+        // `seat\u{1f}...`): PER-PLANE FEES (#47, `GovState::try_admit`) count its fee as one
+        // `per_request` unit on the plane's fee lane `seat\u{1f}`, never on the flat base
+        // (`billable_requests`), as `batch::fee_count` reads a tail.
+        let fees = i128::from(totals.plain.billable_requests)
+            + totals
+                .plain
+                .lanes
+                .iter()
+                .filter(|lane| {
+                    lane.lane
+                        .ends_with(busbar_kernel_ledger::cost::PLANE_LANE_SEP)
+                })
+                .map(|lane| lane.tier(busbar_kernel_ledger::cost::PER_REQUEST))
+                .sum::<i128>()
+                / busbar_contract::count::Count::ONE.micros();
         assert_eq!(
-            totals.plain.billable_requests, 1,
+            fees, 1,
             "{bucket}@{window}: the child served: the admission's one fee stands"
         );
         assert!(
