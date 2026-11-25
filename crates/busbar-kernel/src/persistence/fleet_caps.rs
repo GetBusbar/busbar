@@ -893,7 +893,21 @@ impl FleetCapStore {
             };
             let read = record.clone();
             record.return_floored(count, units, unused, floor);
-            if record == read || self.put(address.clone(), current, &record).await? {
+            if record == read {
+                return Ok(());
+            }
+            // R10-LEASE2 (1A BLOCKER 1): a failure past the read is answered `Unsettled` (the
+            // return may have applied) unless it is known to have written nothing: a record that
+            // does not encode, or a backend answer with no effect. The caller never puts credit
+            // back on an `Unsettled` return.
+            let put =
+                self.put(address.clone(), current, &record)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Corrupt | Error::Backend(_) => error,
+                        _ => Error::Unsettled,
+                    });
+            if put? {
                 return Ok(());
             }
         }
