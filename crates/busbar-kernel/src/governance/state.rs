@@ -1219,7 +1219,7 @@ impl GovState {
     /// signing key.
     pub(crate) fn login_seal_key(&self) -> Option<crate::auth::login_seal::LoginSeal> {
         self.signing_material()
-            .and_then(|m| crate::auth::login_seal::LoginSeal::derive(&m.signer.secret_bytes()))
+            .and_then(|m| crate::auth::login_seal::LoginSeal::derive(m.signer.secret_bytes()))
     }
 
     pub(crate) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {
