@@ -360,11 +360,9 @@ impl AdmittedHead {
             let Some(field) = fields.iter().find(|field| field.eq_ignore_ascii_case(name)) else {
                 return;
             };
-            // A value that is not a header line is passed over, as the header map the gate reads leaves it out.
-            let line = value
-                .iter()
-                .all(|&b| (b >= 0x20 && b != 0x7f) || b == b'\t');
-            if line && !lines.iter().any(|(kept, _)| **kept == **field) {
+            // A value that is not a header line is passed over, as the header map the gate reads leaves it out: the
+            // one predicate (`auth::header_line`, RC6).
+            if crate::auth::header_line(value) && !lines.iter().any(|(kept, _)| **kept == **field) {
                 lines.push((
                     field.clone(),
                     busbar_contract::secure::SecureVec::from(value),
