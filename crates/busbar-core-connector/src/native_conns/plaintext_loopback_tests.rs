@@ -203,8 +203,14 @@ fn connector(judge: &Arc<Judge>) -> Connector {
         )
         .expect("the hand-over");
     DeclaredConns::accept_plaintext(&connector, OWNER);
+    declare(&connector);
+    connector
+}
+
+/// `OWNER`'s `NEED` declared (again: as a new configuration declares it), outbound over `http`.
+fn declare(connector: &Connector) {
     DeclaredConns::declare(
-        &connector,
+        connector,
         OWNER,
         NEED,
         &ReadNeed {
@@ -228,7 +234,6 @@ fn connector(judge: &Arc<Judge>) -> Connector {
         None,
     )
     .expect("the need");
-    connector
 }
 
 /// The open of `target`; `accepted` = the opener's own judged plaintext acceptance (the instance's
@@ -461,4 +466,62 @@ async fn plaintext_loopback_is_never_admitted_through_the_proxy() {
     assert!(!dialled(&proxy, SETTLE), "the proxy was not dialled");
     assert!(!dialled(&listener, SETTLE), "the target was not dialled");
     assert!(audited::naming(&addr.to_string()).is_empty());
+}
+
+/// THE ADMISSION IS DECIDED ONCE (designer 1B, V-40490-REUSE-KEY): that this instance sends its credential in clear
+/// to this loopback address is one fact per configuration, so it is audited once per (instance, dialled address)
+/// per declaration of the need, never once per dial (a row per dial is a store write per served request). Every
+/// dial below is its own connection (a credential in clear is never lent); only the first to an address writes.
+/// A second address has its own record; the need declared again (a new configuration) audits its first dial again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plaintext_loopback_audits_each_instance_and_address_once_per_declaration() {
+    const DIALS: usize = 4;
+    let (listener, addr) = far_end();
+    let (other, other_at) = far_end();
+    let judge = Arc::new(Judge::default());
+    let connector = connector(&judge);
+    let dial = |listener: &TcpListener, addr: SocketAddr| {
+        let target = format!("http://{addr}/v1");
+        let conn = credential_open(&connector, &desc(&target, true))
+            .expect("a credential in clear to loopback under the instance's acceptance");
+        assert!(
+            dialled(listener, LANDS),
+            "every open dials its own connection"
+        );
+        connector.close(OWNER, conn).expect("the close");
+    };
+    // The record's own field (`addr:<address> `), so no other test's port can match it.
+    let records = |addr: SocketAddr| audited::naming(&format!("addr:{addr} "));
+
+    for _ in 0..DIALS {
+        dial(&listener, addr);
+    }
+    let held = records(addr);
+    assert_eq!(
+        held.len(),
+        1,
+        "{DIALS} dials of one instance to one address leave one record: {held:?}"
+    );
+    assert!(
+        held[0].contains(&format!("instance:{}", OWNER.0)),
+        "the record names the instance: {held:?}"
+    );
+
+    dial(&other, other_at);
+    dial(&other, other_at);
+    assert_eq!(
+        records(other_at).len(),
+        1,
+        "a second address has its own one record"
+    );
+    assert_eq!(records(addr).len(), 1, "and adds none to the first");
+
+    declare(&connector);
+    dial(&listener, addr);
+    dial(&listener, addr);
+    assert_eq!(
+        records(addr).len(),
+        2,
+        "the need declared again (a new configuration): its first dial is audited again, once"
+    );
 }
