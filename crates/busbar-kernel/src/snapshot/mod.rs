@@ -605,9 +605,12 @@ pub fn drain_pending() {
     source.drain();
 }
 
-/// How often the maintenance thread drains the recorder histograms' raw sample queues.
+/// How often the maintenance thread drains the recorder histograms' raw sample queues: every
+/// second, or every bucket when a bucket is narrower. A queue holds every sample until it is
+/// drained and keeps that capacity, so the cadence bounds it to about a second of requests; each
+/// sample carries its own instant, so the cadence moves no summary window.
 fn drain_interval(bucket: Duration) -> Duration {
-    bucket
+    bucket.min(Duration::from_secs(1))
 }
 
 fn spawn_maintenance(source: &source::Source, interval: Duration) {
