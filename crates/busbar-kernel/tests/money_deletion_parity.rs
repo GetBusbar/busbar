@@ -427,7 +427,8 @@ fn no_money_test_still_carries_a_red_marker() {
     );
 }
 
-/// Whether `marker` occurs in `line` at the start of a word ("red on dev", not "retired on dev").
+/// Whether `marker` occurs in `line` at the start of a word: inside a longer word ("retired on
+/// dev", say) it is no marker.
 fn starts_a_word(line: &str, marker: &str) -> bool {
     line.match_indices(marker).any(|(at, _)| {
         !line[..at]
