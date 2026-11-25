@@ -1352,7 +1352,7 @@ impl GovState {
                 cell.group_owners.insert(group);
             }
             if let Some(previous) = cells.get(bucket_id.as_str()) {
-                if previous.dirty || previous.flushing != 0 {
+                if previous.dirty {
                     return Err(HydrateRefusal::Store(RecordStoreError(
                         "budget hydration has unresolved raw usage custody".into(),
                     )));

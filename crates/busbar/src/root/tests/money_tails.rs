@@ -353,6 +353,94 @@ async fn the_outbox_holds_at_most_its_bound_plus_what_one_interval_admitted() {
     assert_eq!(latch.held(), admitted, "and nothing more was held");
 }
 
+/// The requests the writer has committed (its own totals, summed).
+async fn requests_committed(book: &TailBook) -> i128 {
+    book.bound
+        .get()
+        .expect("bound")
+        .writer
+        .lock()
+        .await
+        .writer
+        .own()
+        .usage
+        .values()
+        .sum()
+}
+
+// SWITCH-3 follow-up c6 (designer 1A re-freeze read): A HAND RACES THE TICK'S TAKE. Statements hand
+// their tails from data workers (OS threads, each into its own outbox) while the flusher ticks: a
+// hand lands before a take's cut, after it, or waits on its outbox's lock while the cut holds it.
+// Whichever, every handed tail is billed exactly once: none lost to a swap, none taken twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_racing_the_ticks_take_is_billed_exactly_once() {
+    const WORKERS: usize = 4;
+    const TICKS: usize = 24;
+    let (_faults, book) = bound_book(9535).await;
+    let book = Arc::new(book);
+    let stop = Arc::new(AtomicBool::new(false));
+    // Each worker hands one-request tails until told to stop, and says how many it handed.
+    let workers: Vec<std::thread::JoinHandle<i128>> = (0..WORKERS)
+        .map(|_| {
+            let book = Arc::clone(&book);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut handed = 0;
+                while !stop.load(Ordering::Acquire) {
+                    book.hand(alone(&tail("widgets", 1)));
+                    handed += 1;
+                    if handed % 16 == 0 {
+                        std::thread::sleep(Duration::from_micros(50));
+                    }
+                }
+                handed
+            })
+        })
+        .collect();
+    // The flusher ticks while every worker is still handing (none stops before `stop`); each tick
+    // waits until a tail is held, so every take has hands to race.
+    for _ in 0..TICKS {
+        while !book.holds() {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            matches!(book.commit().await, FlushPass::Applied),
+            "a tick racing the hands applies"
+        );
+    }
+    let mid = requests_committed(&book).await;
+    assert!(
+        mid > 0,
+        "ticks took tails while the workers were still handing"
+    );
+    stop.store(true, Ordering::Release);
+    let handed: i128 = workers
+        .into_iter()
+        .map(|worker| worker.join().expect("a worker"))
+        .sum();
+    // Drain: ticks until everything handed is committed.
+    let mut ticks = 0;
+    loop {
+        ticks += 1;
+        if matches!(book.commit().await, FlushPass::Applied) && !book.holds() {
+            break;
+        }
+        assert!(ticks < 64, "no tick drained the handed tails");
+    }
+    assert_eq!(
+        requests_committed(&book).await,
+        handed,
+        "every tail handed while the ticks took is committed exactly once"
+    );
+    // A further tick takes nothing: no tail is held twice.
+    assert!(matches!(book.commit().await, FlushPass::Applied));
+    assert_eq!(
+        requests_committed(&book).await,
+        handed,
+        "nothing is billed twice"
+    );
+}
+
 // The doctor's 15:4x point (charter: one clock read per decision): a handed tail reads no clock.
 // Its unsaved age runs from the LAST COMMITTED BATCH, so a dead flusher trips the latch one limit
 // after the last commit, however late the tail came.

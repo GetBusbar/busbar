@@ -550,9 +550,11 @@ fn decide(
 /// tick; past it the tick holds nothing new (the next tick tries again).
 pub const RENEW_ATTEMPTS: usize = 8;
 
-/// GRANTS RENEW ON THE TICK, IN THEIR OWN CANDIDATE (M10 cold path, ruling 2; dark until the
-/// switch). One capped (bucket, window)'s renewal: its capped metrics, what it asks and the floor
-/// an absent record opens at, exactly as [`FleetCapStore::claim_named`] takes them.
+/// GRANTS RENEW ON THE TICK, IN THEIR OWN CANDIDATE (M10 cold path, ruling 2; live since the
+/// switch: the housekeeping tick's `GovState::renew_fleet_grants` builds one per lease it renews
+/// and commits them through [`FleetCapStore::renew_retaining`]). One capped (bucket, window)'s
+/// renewal: its capped metrics, what it asks and the floor an absent record opens at, exactly as
+/// [`FleetCapStore::claim_named`] takes them.
 ///
 /// Grants are the only rows several nodes write under one predicate, so they never ride the line
 /// batch: a tick's renewals are one candidate of fleet cap rows alone, keyed by (bucket, window),
@@ -988,8 +990,9 @@ impl FleetCapStore {
         Ok(self.submit(candidate).await?.then_some(plan.answers))
     }
 
-    /// THE TICK'S GRANT RENEWAL (M10 cold path, dark until the switch): every renewal of the
-    /// tick decided on the records as read and committed as ONE candidate of its own, holding
+    /// THE TICK'S GRANT RENEWAL (M10 cold path) in this handle's own custody (the live tick,
+    /// `GovState::renew_fleet_grants`, calls [`Self::renew_retaining`] with the node's custody and
+    /// context; this form is the tests'): every renewal of the tick decided on the records as read and committed as ONE candidate of its own, holding
     /// fleet cap rows only ([`plan_renewals`]). A conflict means another node's grant or return
     /// committed first: the records are read again and the renewals decided again under a new
     /// attempt id, never past a cap, up to [`RENEW_ATTEMPTS`] times; the line batch is never
