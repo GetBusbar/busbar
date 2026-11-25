@@ -4,6 +4,7 @@
 use super::*;
 use busbar_kernel::config::min3::UpstreamCfg;
 use busbar_kernel::upstreams::UpstreamDef;
+use busbar_plugin_abi::plane as p;
 
 fn definitions() -> ConfiguredUpstreams {
     ConfiguredUpstreams::from_definitions(

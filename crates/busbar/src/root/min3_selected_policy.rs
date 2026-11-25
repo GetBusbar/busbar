@@ -15,7 +15,6 @@ use busbar_kernel::governance::selected_policy::{
 use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, Declared, Upstreams};
-use busbar_plugin_abi::plane as p;
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_abi::types::KindCode;
 
