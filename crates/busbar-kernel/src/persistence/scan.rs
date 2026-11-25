@@ -65,9 +65,10 @@ impl CoreStore {
     }
 
     /// A live, forward-only read of every row under `prefix`: each page is read at the generation
-    /// it observes, so a write between pages never refuses the read (no snapshot claim). Only for
-    /// a namespace whose rows are never removed or rewritten, where every row a write adds is
-    /// either read whole or not at all: a history's partition index and its append partitions.
+    /// it observes, so a write between pages never refuses the read (no snapshot claim). A row added
+    /// between pages is met or not; a row removed between pages may already have been read. The
+    /// caller decides what a removal means: a history's partition index (entries are permanent)
+    /// and its append partitions, whose reader answers `Corrupt` for a row read half-removed.
     pub(crate) async fn scan_live(
         &self,
         namespace: NamespaceId,

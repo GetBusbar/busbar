@@ -837,9 +837,10 @@ impl<'a> History<'a> {
     /// not name was created after it and is not read; each named partition is read once, bodies
     /// before metadata, and a row is in the snapshot when its metadata was reached (a row is
     /// written whole, in one commit). A row whose body the read passed before it was appended is
-    /// completed by one point read of that body. Append partitions never remove or rewrite a row,
-    /// so anything else the read meets (a body without its metadata, metadata whose body is
-    /// absent) is `Corrupt`.
+    /// completed by one point read of that body. An append never rewrites a row, but `purge` and
+    /// `delete` remove append rows (the admin audit declares `Retention::Age`): a removal racing
+    /// this read leaves bodies read without their metadata, or metadata whose body is gone, and the
+    /// read answers `Corrupt` (the audit read: Unavailable), never a list with a gap.
     pub(crate) async fn list_appended(&self, kind: &str) -> Result<Vec<PlaneRecord>> {
         let declaration = self.declaration(kind)?;
         if declaration.mode != Mode::Append {
