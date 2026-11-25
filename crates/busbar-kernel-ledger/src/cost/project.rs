@@ -243,6 +243,39 @@ mod tests {
         );
     }
 
+    /// R12-FILED-REQ (reviewer 1 08:25): a plane row's request count is never priced as
+    /// `per_request`. A metered request is not a kept fee: the admission keeps its `per_request` (or
+    /// none, on a route that charges none) once, however many of its ends meter a request, and that
+    /// kept unit is the `per_request` class its fee-lane row carries. A plane's served-lane row with
+    /// five requests prices at nothing; its fee-lane row prices its fee classes alone, once each.
+    #[test]
+    fn a_plane_rows_request_count_is_not_priced_as_per_request() {
+        use crate::cost::{plane_fee_lane, PlaneFees, MICROS_PER_CENT, PER_SESSION};
+        let rate_card = RateCard::absent(5).with_plane_fees([(
+            "p",
+            PlaneFees {
+                per_request: 3,
+                per_session: 40,
+            },
+        )]);
+        let none = BTreeMap::new();
+        let served = format!("p{PLANE_LANE_SEP}lane");
+        let requests = MeteredRow::new(&served, BTreeMap::new(), 5, &none);
+        assert_eq!(
+            requests.spend_micros_at_rate_card(&rate_card),
+            Ok(0),
+            "five metered requests on the plane's lane are no fee"
+        );
+        let fee_lane = plane_fee_lane("p");
+        let kept = BTreeMap::from([(PER_REQUEST.to_string(), 1), (PER_SESSION.to_string(), 1)]);
+        let fees = MeteredRow::new(&fee_lane, BTreeMap::new(), 2, &kept);
+        assert_eq!(
+            fees.spend_micros_at_rate_card(&rate_card),
+            Ok((3 + 40) * MICROS_PER_CENT),
+            "the fee lane prices the kept per_request and per_session once each, not its requests"
+        );
+    }
+
     #[test]
     fn whole_constructor_keeps_legacy_units_and_duplicate_classes_refuse_overflow() {
         let rate_card = RateCard::from_micro_rates([(LaneClass::new("lane", "input"), 16.0)], 0);
