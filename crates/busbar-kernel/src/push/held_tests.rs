@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use busbar_contract::persistence::PersistenceBackend as _;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::refused::{
@@ -1660,5 +1661,243 @@ async fn a_set_past_the_per_instance_cap_is_refused() {
             .map_err(Refusal::status),
         Err(R_RATE_LIMITED),
         "past the per-instance cap, whoever sets it"
+    );
+}
+
+/// The test store, rewriting a row under the refresh's feet: armed, the next commit that holds an exact
+/// predicate (the refresh's delete of a row judged dead) finds that row rewritten to `rewrite` first.
+struct Racing {
+    inner: Arc<crate::persistence::test_backend::Backend>,
+    rewrite: Mutex<Option<Vec<u8>>>,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for Racing {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+    fn commit(
+        &self,
+        prepared: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        let exact = prepared.candidate().predicates.iter().find(|p| {
+            matches!(
+                p.expected,
+                busbar_contract::persistence::ExpectedValue::Exact(_)
+            )
+        });
+        if let Some(predicate) = exact {
+            if let Some(bytes) = self.rewrite.lock().unwrap().take() {
+                self.inner.state.lock().unwrap().rows.insert(
+                    predicate.address.clone(),
+                    busbar_contract::Secret::new(bytes),
+                );
+            }
+        }
+        self.inner.commit(prepared, key)
+    }
+}
+
+/// An unopened row of an earlier build's version stating `expires_at`.
+fn unopened_row(expires_at: u64) -> Vec<u8> {
+    let mut row = vec![1u8];
+    row.extend_from_slice(&expires_at.to_be_bytes());
+    row.extend_from_slice(b"no secret opens this row");
+    row
+}
+
+/// Designer 2A D5: the delete of a row judged dead is conditional on the exact bytes judged. A rewrite that
+/// races it (another node's write between the refresh's read and its delete) is kept, byte for byte, for the
+/// next refresh to judge.
+#[tokio::test]
+async fn a_rewrite_racing_the_delete_of_an_unopened_row_is_kept() {
+    let inner = Arc::new(crate::persistence::test_backend::Backend::default());
+    inner.now.store(START, Ordering::SeqCst);
+    let racing = Arc::new(Racing {
+        inner,
+        rewrite: Mutex::new(None),
+    });
+    let store = crate::persistence::facade::CoreStore::attach(
+        racing.clone(),
+        crate::persistence::facade::WriterAuthority {
+            writer_epoch: 2,
+            writer: [4; 16],
+            execution_epoch: 3,
+        },
+        crate::persistence::facade::Limits {
+            pending_operations: 16,
+            conflict_retries: 2,
+            scan_items: 2,
+            scan_bytes: 8192,
+        },
+    )
+    .await
+    .unwrap();
+    store.open_record_generation().await.unwrap();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue_on(Arc::new(store), &revoked, &rows).await;
+    let who = caller("p", "held-unopened-race", 1);
+    let records = target_scope(&q, &who);
+    let key = vec![0xEE; 16];
+    records
+        .put(
+            held::TARGETS,
+            &key,
+            busbar_contract::Secret::new(unopened_row(clock() - 1000)),
+        )
+        .await
+        .unwrap();
+    // The rewrite: a live row of the same reference (another node's, under a secret this node lacks).
+    let rewritten = unopened_row(clock() + 600_000);
+    *racing.rewrite.lock().unwrap() = Some(rewritten.clone());
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 0);
+    assert!(
+        racing.rewrite.lock().unwrap().is_none(),
+        "the race ran: the delete was attempted"
+    );
+    assert_eq!(
+        target_rows(&records).await,
+        vec![(key, rewritten)],
+        "the rewrite that raced the delete is kept"
+    );
+}
+
+/// Designer 2A D5, D3: a store that refuses the delete of a row judged dead loses nothing: the live targets the
+/// refresh loaded stay held and deliver, the refused row stays stored, one warn names the number of rows left,
+/// and the row is counted once, when first judged: the next refresh deletes it and reports it deleted without
+/// counting it again.
+#[tokio::test]
+async fn a_store_refusal_during_the_unopened_delete_loses_nothing() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let setter = queue_on(Arc::clone(&store), &revoked, &Rows::default()).await;
+    let q = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-unopened-refused", 1);
+    let reference = setter
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-r"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let records = target_scope(&q, &who);
+    records
+        .put(
+            held::TARGETS,
+            &[0xEE; 16],
+            busbar_contract::Secret::new(unopened_row(clock() - 1000)),
+        )
+        .await
+        .unwrap();
+    backend.refuse_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        q.refresh_targets(&who).await.unwrap(),
+        1,
+        "the live target is loaded"
+    );
+    assert!(
+        !backend.refuse_next.load(Ordering::SeqCst),
+        "the delete was refused"
+    );
+    assert_eq!(target_rows(&records).await.len(), 2, "nothing was removed");
+    let warned = lines
+        .0
+        .lock()
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("were not removed"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(warned.len(), 1, "one warn for the refresh: {warned:?}");
+    assert!(
+        warned[0].contains("failed=1"),
+        "with the number: {warned:?}"
+    );
+    assert_eq!(
+        q.held_table(&who)
+            .admit(&held_push(&reference, "task-r", b"{}")),
+        Ok(())
+    );
+    let hook = Hook::answering(200);
+    assert_eq!(
+        q.deliver_due(&who, &hook.sink()).await.unwrap().delivered,
+        1,
+        "the live target delivers"
+    );
+
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 1);
+    assert_eq!(
+        target_rows(&records).await.len(),
+        1,
+        "the next refresh deletes the dead row"
+    );
+    let reports = unopened_reports(&rows);
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    assert!(
+        reports[0].starts_with("x1 "),
+        "counted when first judged: {reports:?}"
+    );
+    assert!(
+        reports[1].starts_with("x0 ") && reports[1].ends_with("deleted 1"),
+        "not counted again; its deletion is reported: {reports:?}"
+    );
+}
+
+/// Designer 2A D5 (L3): the anonymous SET refusal writes its audit row (`plane_push_held_refused`, principal
+/// anonymous, no instance, the count): the first refusal at once, the repeats of the window folded into the
+/// next report with their count.
+#[test]
+fn the_anonymous_set_refusal_writes_its_audit_row_with_its_count() {
+    let marks = held::Anonymous::new();
+    let rows = Rows::default();
+    let sink = rows.sink();
+    let at = START * 1000;
+    marks.refused(at, &*sink);
+    marks.refused(at + 1, &*sink);
+    assert_eq!(rows.actions(), vec!["plane_push_held_refused".to_owned()]);
+    marks.refused(at + held::REPORT_MS, &*sink);
+    let written = rows.0.lock().unwrap().clone();
+    assert_eq!(written.len(), 2, "{written:?}");
+    for row in &written {
+        assert_eq!(row.action, "plane_push_held_refused");
+        assert_eq!(row.principal, "anonymous");
+        assert_eq!(row.resource, "push_target");
+        assert_eq!(row.outcome, "failure");
+        assert_eq!(row.kind.as_deref(), Some("plane"));
+    }
+    assert_eq!(written[0].message, "not_standing anonymous x1");
+    assert_eq!(
+        written[1].message, "not_standing anonymous x2",
+        "the repeat of the window is folded into the next report"
     );
 }
