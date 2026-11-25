@@ -977,10 +977,14 @@ impl GovState {
     }
 
     pub fn reclaim_group_cells(&self, group: &str) -> usize {
-        // Runs only when an operator deletes a group (control plane).
+        // Runs only when an operator deletes a group (control plane). A cell this node's fleet
+        // lease of its window measures stays (FX-SWEEP, FX-FLEET2's residual): dropped and made
+        // again it would read zero, and the lease would let the node spend its grant twice in one
+        // window. Lock order as admission's: the shard lock, then the leases.
         let dropped = crate::off_path::governance::state::state_reclaim_group_cells(
             self.budget.write_all(),
             group,
+            |bucket, window| self.fleet.holds_lease(bucket, window),
         );
 
         self.concurrent
