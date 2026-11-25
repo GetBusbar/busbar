@@ -852,6 +852,7 @@ fn a_signed_in_identity_is_its_stable_subject_and_no_role_binding_mints_no_key()
                     admin_scope: None,
                     verbs: None,
                     plane_grants: Default::default(),
+                    allow_caller_credential: Vec::new(),
                 },
             )]),
         )])
