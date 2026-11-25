@@ -228,20 +228,58 @@ fn fetch_tokens(paths: &[EndpointPath]) -> Vec<Vec<String>> {
 fn at_fetch_positions<'v>(doc: &'v Value, paths: &[EndpointPath]) -> Vec<(Vec<String>, &'v Value)> {
     let mut out = Vec::new();
     for pattern in fetch_tokens(paths) {
-        walk(doc, &pattern, &mut Vec::new(), &mut out);
+        walk(doc, &pattern, &mut Vec::new(), &mut out, false);
     }
     out
 }
 
-/// The nodes under `node` the rest of `pattern` names (`*` = every member or element).
+/// INTERFACE-MOVE row 26: every concrete position of `doc` a `browser-redirect` path of `paths` names, with its
+/// node, in document order, as (concrete pointer, node): the same walk the `fetch` reading uses.
+pub(crate) fn at_browser_redirect_positions<'v>(
+    doc: &'v Value,
+    paths: &[EndpointPath],
+) -> Vec<(String, &'v Value)> {
+    browser_redirect_values(doc, paths, false)
+}
+
+/// Designer 2A R11: [`at_browser_redirect_positions`] keeping EVERY occurrence, a member a JSON object repeats
+/// included, so a check over a bag that will be written back judges each value the next reader might take.
+pub(crate) fn every_browser_redirect_value<'v>(
+    doc: &'v Value,
+    paths: &[EndpointPath],
+) -> Vec<(String, &'v Value)> {
+    browser_redirect_values(doc, paths, true)
+}
+
+fn browser_redirect_values<'v>(
+    doc: &'v Value,
+    paths: &[EndpointPath],
+    every: bool,
+) -> Vec<(String, &'v Value)> {
+    let mut out = Vec::new();
+    for path in paths
+        .iter()
+        .filter(|p| p.purpose == Purpose::BrowserRedirect)
+    {
+        let pattern: Vec<String> = path.tokens.iter().map(|t| t.to_string()).collect();
+        walk(doc, &pattern, &mut Vec::new(), &mut out, every);
+    }
+    out.into_iter()
+        .map(|(at, node)| (pointer_of(&at), node))
+        .collect()
+}
+
+/// The nodes under `node` the rest of `pattern` names (`*` = every member or element); a position reached twice
+/// is kept once unless `every`.
 fn walk<'v>(
     node: &'v Value,
     pattern: &[String],
     at: &mut Vec<String>,
     out: &mut Vec<(Vec<String>, &'v Value)>,
+    every: bool,
 ) {
     let Some((head, rest)) = pattern.split_first() else {
-        if !out.iter().any(|(p, _)| p == at) {
+        if every || !out.iter().any(|(p, _)| p == at) {
             out.push((at.clone(), node));
         }
         return;
@@ -252,7 +290,7 @@ fn walk<'v>(
                 for (key, child) in map.iter() {
                     if head == "*" || head == key {
                         at.push(key.to_owned());
-                        walk(child, rest, at, out);
+                        walk(child, rest, at, out, every);
                         at.pop();
                     }
                 }
@@ -263,7 +301,7 @@ fn walk<'v>(
                 for (i, child) in items.iter().enumerate() {
                     if head == "*" || *head == i.to_string() {
                         at.push(i.to_string());
-                        walk(child, rest, at, out);
+                        walk(child, rest, at, out, every);
                         at.pop();
                     }
                 }

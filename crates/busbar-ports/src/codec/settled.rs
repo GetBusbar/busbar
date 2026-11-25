@@ -4,19 +4,22 @@
 //! The settled part of an `open` answer, every kind (IF §8.8, round 31 §47, round 33 §49): INSTANCE, then an
 //! optional CONFIG and CORE_CFG*. The decoder is kind-blind. It stops before a last record tagged
 //! `export::tag::CUSTODY`, which A9's `decode_ceiling` reads, or an exporter's first `export::tag::AUDIT_HEAD` (row 21,
-//! `decode_audit_heads`); any other record there is `RecErr::Unknown`.
+//! `decode_audit_heads`), or (INTERFACE-MOVE row 26) an auth open's `auth::tag::AUTHORIZATION_ENDPOINT`, which
+//! `decode_authorization_statement` reads; any other record there is `RecErr::Unknown`.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_plugin_abi::auth::tag::AUTHORIZATION_ENDPOINT;
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::InstanceLimits;
 use busbar_plugin_abi::kinds::export::export::tag::{AUDIT_HEAD, CUSTODY};
 use busbar_plugin_abi::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
+use busbar_plugin_abi::types::KindCode;
 
 use crate::SettledOut;
 
 /// Kind-blind extraction for limits; admission must use [`for_purpose`] with the opening kind.
 pub fn decode_settled<'o>(a: &Answer<'o>) -> Result<Option<SettledOut<'o>>, RecErr> {
-    settled_records(a.records(), true)
+    settled_records(a.records(), None)
 }
 
 /// The longest any limits duration may be (IF §12.22), in milliseconds.
@@ -96,16 +99,19 @@ fn core_cfg_ok(rec: &Rec<'_>) -> Result<(), RecErr> {
     Ok(())
 }
 
-/// The grammar behind [`decode_settled`], over the answer's records (TOKEN already excluded).
+/// The grammar behind [`decode_settled`], over the answer's records (TOKEN already excluded). `kind` is the opening
+/// kind; None (kind-blind, for limits only) admits every kind's trailing record.
 fn settled_records(
     mut recs: Records<'_>,
-    custody_allowed: bool,
+    kind: Option<KindCode>,
 ) -> Result<Option<SettledOut<'_>>, RecErr> {
     match recs.next_rec().transpose()? {
         Some(rec) if rec.tag == tag::INSTANCE => {}
         Some(rec) => return Err(RecErr::Unknown(rec.tag)),
         None => return Err(RecErr::Truncated),
     }
+    let custody_allowed = kind.is_none_or(|kind| kind == KindCode::Export);
+    let statement_allowed = kind.is_none_or(|kind| kind == KindCode::Auth);
     let mut config = None;
     // The answer's bytes from the first CORE_CFG on, and how many of them the CORE_CFG run takes.
     let mut core: Option<(&[u8], usize)> = None;
@@ -131,6 +137,9 @@ fn settled_records(
             // Row 21: an exporter's AUDIT_HEAD run ends the settled part (`decode_audit_heads` reads it; only
             // the last CUSTODY may follow it).
             other if custody_allowed && other == AUDIT_HEAD => break,
+            // INTERFACE-MOVE row 26: an auth open's AUTHORIZATION_ENDPOINT statement ends the settled part; the auth
+            // decoder (`decode_authorization_statement`) judges it and everything after it.
+            other if statement_allowed && other == AUTHORIZATION_ENDPOINT => break,
             other => return Err(RecErr::Unknown(other)),
         }
     }
@@ -143,18 +152,18 @@ fn settled_records(
     }))
 }
 
-/// The settled part judged against the open's purpose and kind. Only an exporter may end in CUSTODY.
-/// Its adapter validates the CUSTODY body separately. A canonical open may answer no CORE_CFG but
-/// TRUST_APPROVAL: a plane converting an older section of a stamped document (the operator's root written inline)
-/// hands the root back for core to file, and core files it only beside that conversion
-/// (`busbar_migrate::apply_settled`); every other section refuses. A converting open that answers no CONFIG is
-/// "unchanged" (#432): `Ok(None)`, and the caller settles the bag as bound.
+/// The settled part judged against the open's purpose and kind. Only an exporter may end in CUSTODY, and only an
+/// auth open in AUTHORIZATION_ENDPOINT (INTERFACE-MOVE row 26). Their adapters validate those records separately.
+/// A canonical open may answer no CORE_CFG but TRUST_APPROVAL: a plane converting an older section of a stamped
+/// document (the operator's root written inline) hands the root back for core to file, and core files it only
+/// beside that conversion (`busbar_migrate::apply_settled`); every other section refuses. A converting open that
+/// answers no CONFIG is "unchanged" (#432): `Ok(None)`, and the caller settles the bag as bound.
 pub fn for_purpose<'a>(
     recs: Records<'a>,
     converting: bool,
-    exporter: bool,
+    kind: KindCode,
 ) -> Result<Option<SettledOut<'a>>, RecErr> {
-    let out = settled_records(recs, exporter)?;
+    let out = settled_records(recs, Some(kind))?;
     if let (Some(settled), false) = (&out, converting) {
         for rec in Records::new(settled.core_cfg.rest()) {
             let rec = rec?;

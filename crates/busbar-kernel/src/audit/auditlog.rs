@@ -491,6 +491,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plane_usage_rounded",
     "plane_usage_undeclared",
     "plugin.admitted.untrusted",
+    crate::config_validate::authorization_origin::AUTHORIZATION_ORIGIN_CHANGED,
     "plugin.credential.revoke",
     "plugin.credential.rotate",
     "plugin.health",
