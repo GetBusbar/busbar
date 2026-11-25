@@ -912,7 +912,7 @@ A configuration that removes `auth.signing_key`, or replaces it without naming t
 After a signing-key compromise, rotate in two applies minutes apart, not `delegated_mint.max_ttl` apart:
 
 1. On every node, put the new key in `auth.signing_key` and the leaked key FIRST in `auth.signing_keys_verify_only`, and apply it. Wait for the re-seal to complete: one node logs `auth.signing_key rotation complete: ...` (if a node logs BUSBAR-8024 instead, apply the same configuration again).
-2. At once, remove the leaked key from `auth.signing_keys_verify_only` on every node, and apply it. Do not wait for `delegated_mint.max_ttl`.
+2. Only after EVERY node has applied step 1 and no node has logged BUSBAR-8024 since, remove the leaked key from `auth.signing_keys_verify_only` on every node, and apply it at once. Do not wait for `delegated_mint.max_ttl`.
 
 The exposure is the length of the re-seal: between the two applies the leaked key is still a verify-only key, and a verify-only key verifies every delegated token signed with it, so whoever holds the leaked key can mint delegates the fleet accepts until step 2. Removing the leaked key in one apply instead is refused (BUSBAR-8040), because the state sealed under it would be lost. After step 2 every delegated token signed by the leaked key is refused, every stored `bbk_` key is revoked and must be minted again, and callers mint new delegates. The endpoints and their refusal codes are in [delegated credentials](delegated-credentials.md).
 
