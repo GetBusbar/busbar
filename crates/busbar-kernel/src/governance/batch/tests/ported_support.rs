@@ -58,6 +58,8 @@ pub(super) const LANE: &str = "widget-lane";
 pub(super) const GROUP: &str = "widgets";
 pub(super) const POOL: &str = "widget-pool";
 pub(super) const KEY: &str = "vk_widgets";
+/// The provider a served member of [`admit`] was sent to (the source tests' `Some("checkpoint")`).
+pub(super) const PROVIDER: &str = "checkpoint";
 
 /// A dated cohort tag (a legacy rate era).
 pub(super) fn era_a() -> Option<String> {
@@ -565,7 +567,10 @@ pub(super) fn ctx(unit: u64) -> UnitCtx {
 }
 
 /// Admit unit `unit` through today's admission and open it on the plane driver, on `lane`
-/// (`""`: a unit that ends before any member binds its lane).
+/// (`""`: a unit that ends before any member binds its lane). A named lane is served by a member
+/// of provider [`PROVIDER`], as the source tests set it (`provider: Some("checkpoint")`, root
+/// durability/unit_checkpoint_tests.rs:264): a unit with no provider meters no request. Designer
+/// 1A ruling 2026-11-25 04:05 (b) 1.
 pub(super) fn admit(r: &Rig, unit: u64, lane: &str) -> FeeCharge {
     let grant = r.g.try_admit(&r.cost, &r.key, "", NOW).expect("admitted");
     let charge = grant.charge().clone();
@@ -587,6 +592,9 @@ pub(super) fn admit(r: &Rig, unit: u64, lane: &str) -> FeeCharge {
         },
         Arc::new(grant),
     );
+    if !lane.is_empty() {
+        r.money.served(&ctx(unit), lane, PROVIDER);
+    }
     charge
 }
 
