@@ -613,10 +613,12 @@ fn escape(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
-/// The pointer of every leaf of `value` under `at`: a scalar, an empty array, an empty object.
+/// The pointer of every leaf of `value` under `at`: a scalar, an empty array, an empty object. An
+/// empty envelope itself (`at` the root: a request with no route value, query or body) carries no
+/// member, so it is no leaf.
 pub fn leaves(value: &Value, at: &str, out: &mut Vec<String>) {
     if let Some(object) = value.as_object() {
-        if object.is_empty() {
+        if object.is_empty() && !at.is_empty() {
             out.push(at.to_owned());
         }
         for (key, member) in object.iter() {
@@ -632,6 +634,44 @@ pub fn leaves(value: &Value, at: &str, out: &mut Vec<String>) {
     } else {
         out.push(at.to_owned());
     }
+}
+
+/// The `filename` of every file part of an envelope's `form`: (its pointer, its part's pointer). A
+/// file part's filename is RFC 7578 framing, not a fact of the case; check 4 judges it by its own
+/// rule (RULED 2A-sec 19:53 (4)). Mirrors the plane's `xdialect_table.rs` `file_names`.
+fn file_names(env: &Value) -> Vec<(String, String)> {
+    let Some(form) = json::pointer(env, "/form").and_then(|form| form.as_object()) else {
+        return Vec::new();
+    };
+    form.iter()
+        .filter(|(_, part)| json::pointer(part, "/filename").is_some())
+        .map(|(name, _)| {
+            let part = format!("/form/{}", escape(name));
+            (format!("{part}/filename"), part)
+        })
+        .collect()
+}
+
+/// The file extension of an audio type, as the documents name the upload formats (OpenAI
+/// `/audio/transcriptions` `file`: flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav, webm). The plane's
+/// `xdialect_table.rs` `extension_of`, entry for entry.
+fn extension_of(content_type: &str) -> Option<&'static str> {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    Some(match essence.as_str() {
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => "wav",
+        "audio/mpeg" | "audio/mp3" | "audio/mpga" => "mp3",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/ogg" | "audio/opus" => "ogg",
+        "audio/webm" => "webm",
+        "audio/mp4" => "mp4",
+        "audio/m4a" | "audio/x-m4a" => "m4a",
+        _ => return None,
+    })
 }
 
 /// Whether the pointer `by` names `leaf` or a member holding it.
@@ -2037,7 +2077,16 @@ pub fn upstream_request_valid(
         } else if !request.session {
             match json::parse_value(&request.body) {
                 Ok(body) => vec![body],
-                Err(_) if request.body.is_empty() && request.method == "GET" => Vec::new(),
+                // No body: a GET's, or one of an operation whose dialect documents no request body
+                // (shapes.tsv states no request shape for it: A2A HTTP+JSON GetTask, CancelTask,
+                // SubscribeToTask). A body there is still judged against what is documented.
+                Err(_)
+                    if request.body.is_empty()
+                        && (request.method == "GET"
+                            || !shapes.has(&cell.upstream, &cell.op, MessageKind::Request)) =>
+                {
+                    Vec::new()
+                }
                 Err(_) => {
                     faults.push(Fault::product(
                         2,
@@ -2247,25 +2296,29 @@ fn degraded_equal(
         .filter(|d| d.caller == caller && d.upstream == upstream)
         .map(|d| d.audit.as_str())
         .collect();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    // Each action seen, with its rows (printed with the fault: the row says what was dropped).
+    let mut seen: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for row in audit {
         if row["request_id"].as_str() == unit && unit.is_some() {
             if let Some(action) = row["action"].as_str() {
-                seen.insert(action);
+                seen.entry(action).or_default().push(row);
             }
         }
     }
-    seen.difference(&declared)
-        .map(|action| {
+    seen.iter()
+        .filter(|(action, _)| !declared.contains(**action))
+        .map(|(action, rows)| {
+            let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
             Fault::product(
                 4,
                 format!(
-                    "the unit carries an AUDIT_DEGRADED row `{action}` that the case does not declare dropped for {caller} to {upstream} ({})",
+                    "the unit carries an AUDIT_DEGRADED row `{action}` that the case does not declare dropped for {caller} to {upstream} ({}): {}",
                     if declared.is_empty() {
                         "it declares no drop".to_owned()
                     } else {
                         format!("it declares {declared:?}")
-                    }
+                    },
+                    rows.join(" ; ")
                 ),
             )
         })
@@ -2315,7 +2368,11 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
         .get(u)
         .map(|entries| entries.iter().map(|e| e.at.clone()).collect())
         .unwrap_or_default();
-    let mut caller_cover: Vec<String> = Vec::new();
+    // A file part's filename is framing, judged below by its own rule (RULED 2A-sec 19:53 (4)).
+    let mut caller_cover: Vec<String> = file_names(caller_env)
+        .into_iter()
+        .map(|(at, _)| at)
+        .collect();
     let dropped_check = |fact: &str, faults: &mut Vec<Fault>| {
         match case.dropped_for(fact, c, u) {
         None => faults.push(Fault::product(
@@ -2414,6 +2471,34 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
                         )),
                     }
                 }
+            }
+        }
+        // RULED 2A-sec 19:53 (4): a caller's own filename is carried unchanged; where the caller's
+        // dialect has none, the writer states a fixed name whose extension is the stated type's.
+        for (at, part) in file_names(upstream_env) {
+            explained.push(at.clone());
+            let got = fact_value(upstream_env, &at)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if let Some(own) = fact_value(caller_env, &at).and_then(|v| v.as_str()) {
+                if got != own {
+                    faults.push(Fault::product(
+                        4,
+                        format!("the caller's filename {own:?} reached {u} as {got:?} at {at}: a caller's own filename is carried unchanged"),
+                    ));
+                }
+                continue;
+            }
+            let stated = fact_value(upstream_env, &format!("{part}/content_type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let named = Path::new(got).extension().and_then(|e| e.to_str());
+            match extension_of(stated) {
+                Some(want) if named.is_some_and(|e| e.eq_ignore_ascii_case(want)) => {}
+                want => faults.push(Fault::product(
+                    4,
+                    format!("{u}'s file part is named {got:?} at {at}; with no caller filename its extension is the stated type's ({stated} is .{})", want.unwrap_or("?")),
+                )),
             }
         }
         let mut upstream_leaves = Vec::new();
@@ -3372,6 +3457,10 @@ pub fn bill_holds(
             )),
         }
     }
+    // A class counted 0 is billed 0 whether the record writes it or leaves it out (a bodiless
+    // request's `request_bytes`): judged as 0 on both sides, every other count exactly.
+    got.retain(|_, count| count.as_str() != "0");
+    want.retain(|_, count| count.as_str() != "0");
     if got != want {
         faults.push(Fault::product(
             6,
@@ -5002,6 +5091,11 @@ impl<'t> Matrix<'t> {
                 (_, Run::Whole) => {
                     let body = json::to_vec(&answer["body"]).unwrap_or_default();
                     scripted_messages.push(answer["body"].clone());
+                    // A far end answering a failure status answers its dialect's documented error
+                    // (as the plane's own table reads it: a status of 400 or more is an error).
+                    if status >= 400 {
+                        scripted_kind = MessageKind::Error;
+                    }
                     scripted_env = json!({ "body": answer["body"].clone() });
                     if headers.iter().all(|(n, _)| n != "content-type") {
                         headers.push(("content-type".to_owned(), "application/json".to_owned()));
@@ -5361,9 +5455,15 @@ impl<'t> Matrix<'t> {
                 body_member(&read.body).map(|body| json!({ "body": body })),
             ),
             (_, None) => match json::parse_value(&read.body) {
+                // A whole answer read under a failure status is the caller's documented error,
+                // never its success answer (its status is judged against the case's on its own).
                 Ok(body) => (
                     vec![body.clone()],
-                    MessageKind::Answer,
+                    if read.status >= 400 {
+                        MessageKind::Error
+                    } else {
+                        MessageKind::Answer
+                    },
                     Some(json!({ "body": body })),
                 ),
                 Err(_) => {
