@@ -350,6 +350,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket",
     ),
     row(
+        crate::governance::batch::run_riders::RUN_RIDER_UNKNOWN_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Money rider ends told to the run book that named no run entry riding in it (never issued, or ended already); counted, nothing marked bound, billed or settled",
+    ),
+    row(
         RATE_CARD_ALARMS_TOTAL,
         Counter,
         &[],
