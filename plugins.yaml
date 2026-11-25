@@ -23,13 +23,6 @@
 #                  an auth plugin never states D_SERVE_PUBLIC with one (plugin-boundary S9)
 #   resource_paths: the protocol's well-known protected-resource paths, inline list: core answers them, so
 #                  a plane never names one (plugin-boundary S7)
-#   scheme_ports:  migration data (DEFAULT-PORTS, 2A-move 22:38): each URL scheme this plugin's 1.5.5 module dialled
-#                  with no port written, and the port it took, `<scheme>:<port>`, inline list. The distribution
-#                  states the same pairs under the plugin's identity in `[package.metadata.busbar.scheme-ports]`
-#                  (dist/default/Cargo.toml; dist/default/tests/composition_root_names_no_linked_plugin.rs holds the
-#                  two equal), and the 1.6.0 upgrade writes that port into a portless URL of the scheme at the
-#                  plugin's `fetch` endpoint settings; a URL of a scheme no entry states is left as written and
-#                  named in the report. Core keeps no table of its own [none]
 #   checkout_dir:  local sibling/checkout directory name when it differs from `repo`
 #                  (no entry needs it today; kept for the next repo rename)
 #   checkout_ref: git ref used by registry consumers [dev].
@@ -228,7 +221,6 @@ plugins:
     port_crates: [mysql_common]
     gitlab_ports: [mysql_common]
     former_names: [busbar-store-mysql-plugin]
-    scheme_ports: ["mysql:3306", "mariadb:3306"]
   - repo: busbar-store-postgres
     kind: store
     alias: postgres
@@ -243,7 +235,6 @@ plugins:
     port_crates: [postgres-protocol]
     gitlab_ports: [postgres-protocol]
     former_names: [busbar-store-postgres-plugin]
-    scheme_ports: ["postgres:5432", "postgresql:5432"]
   - repo: busbar-store-sqlite
     kind: store
     alias: sqlite
@@ -271,7 +262,6 @@ plugins:
     busbar_checkout: true
     extra_test: "cargo test -p busbar-store-valkey --locked -- --ignored --test-threads=1"
     former_names: [busbar-store-valkey-plugin]
-    scheme_ports: ["redis:6379", "rediss:6379", "valkey:6379", "valkeys:6379"]
     # The 1.5.3 rename. v1.5.5:crates/busbar/src/config/mod.rs:1057 (RETIRED_STORE_MODULES_1_5_3)
     retired: [redis, busbar-store-redis, busbar-store-redis-plugin]
   - repo: busbar-secret-vault
@@ -358,7 +348,6 @@ plugins:
     # The macOS fixture starts an isolated OpenLDAP directory for its governed conformance scope.
     macos_test: "bash auth-ldap-plugin/tests/support/macos-ldap.sh env -u CI cargo test --workspace --locked --lib --test conformance -- --skip the_linked_and_the_dropped_in_door_are_one_plugin --skip red_a_moved_crossing_count_is_refused"
     former_names: [busbar-auth-ldap-plugin]
-    scheme_ports: ["ldap:389", "ldaps:636"]
   - repo: busbar-auth-admin-tokens
     kind: auth
     alias: admin-tokens

@@ -470,9 +470,9 @@ traces = "otlp"
 
 # THE SCHEME PORTS EACH PLUGIN'S DISTRIBUTION ENTRY STATES (DEFAULT-PORTS, 2A-move 22:38, 2A-sec approved):
 # migration data, read by src/linked_gen.rs `scheme_port_rows` into `SCHEME_PORTS`, which root/migrate.rs hands
-# the upgrade (busbar-migrate and the root name no scheme and keep no table). Each key is the plugin's identity
-# (plugins.yaml `repo`), its value the `<scheme>:<port>` pairs its entry states there (`scheme_ports:`): the
-# port its 1.5.5 module dialled when a URL of that scheme stated none. The 1.6.0 upgrade writes that port into
+# the upgrade (busbar-migrate and the root name no scheme and keep no table). This table is the one form of the
+# data (2A-sec+2A-move 23:01): each key is the plugin's identity (plugins.yaml `repo`), its value the
+# `<scheme>:<port>` pairs of that plugin: the port its 1.5.5 module dialled when a URL of that scheme stated none. The 1.6.0 upgrade writes that port into
 # such a URL at a `fetch` endpoint position; a URL of a scheme no row states is left as written and named in
 # the report. A scheme is stated once; no web scheme (core states those ports). No `#` or `=` in a value.
 [package.metadata.busbar.scheme-ports]
