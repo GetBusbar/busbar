@@ -58,6 +58,9 @@ async fn serve(tag: &str, chain: json::Value, role_bindings: Option<json::Value>
         "providers": {},
         "auth": { "chain": chain, "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
+        // The data listener's explicit plaintext acceptance (BUSBAR-3172): the rig writes it into
+        // the boot configuration only, and `apply_role_bindings` publishes this document again.
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "plugins": plugins,
         "advanced": {  },
         "identity-providers": {},
