@@ -454,8 +454,10 @@ fn a_route_on_the_delegate_surface_refuses_the_plane_naming_route_and_path() {
 /// The router (matchit 0.8) normalises parameter names: two parameters at one position conflict
 /// only when the patterns are otherwise one route. A plane's named and ad hoc paths
 /// (`/{pool}/v1/messages`, `/{provider}/{model}/v1/messages`) mount side by side, as matchit's own
-/// insert tests mount `/cmd/{tool}/{sub}` beside `/cmd/{xxx}/names`; patterns that normalise to one
-/// route (a parameter inside a segment included) are refused, naming both.
+/// insert tests mount `/cmd/{tool}/{sub}` beside `/cmd/{xxx}/names`. `plan` judges the plane's admin
+/// routes (`refuse_admin_overlap`): two that normalise to one route (a parameter inside a segment
+/// included) are refused, naming both. Data routes are judged at assembly by the path-claim rule
+/// (`path_claims_tests::a_plane_s_data_routes_that_normalise_to_one_route_are_refused_naming_both`).
 #[test]
 fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_are_otherwise_one() {
     for (first, second) in [
@@ -475,10 +477,10 @@ fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_ar
         ("/user_{name}", "/user_{bar}"),
     ] {
         let routes = [
-            route(1, 0, route_who::PRINCIPAL, first),
-            route(2, 0, route_who::PRINCIPAL, second),
+            route(1, ROUTE_ADMIN, route_who::OPERATOR, first),
+            route(2, ROUTE_ADMIN, route_who::OPERATOR, second),
         ];
-        let error = plan(&routes, None, &none)
+        let error = plan(&routes, Some("{}"), &none)
             .expect_err(&format!("{first} beside {second} must be refused"))
             .to_string();
         assert!(
