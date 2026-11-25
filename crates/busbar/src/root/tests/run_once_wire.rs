@@ -166,7 +166,7 @@ async fn host(core: &Arc<CoreStore>, book: Arc<TailBook>) -> Host {
         let gov = GovState::new_with_core(Arc::clone(core), None, None)
             .await
             .expect("governance over the store");
-        book.attach_runs(Arc::clone(&work), Arc::new(gov));
+        book.publish_runs(Arc::clone(&work), Arc::new(gov));
     }
     // The seat (`open_seat`): the production decider over the generation's custody, the same sink.
     let intents = KernelIntents::new(
