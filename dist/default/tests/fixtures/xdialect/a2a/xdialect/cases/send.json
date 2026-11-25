@@ -43,6 +43,7 @@
     },
     "grpc-v10": {
       "transport": "grpc",
+      "error": {"kind": "/details/0/reason", "words": "/message", "grpc_status": {"503 UNAVAILABLE": 14, "404 TASK_NOT_FOUND": 5}},
       "whole": {
         "path": "/lf.a2a.v1.A2AService/SendMessage",
         "headers": {"a2a-version": "1.0"},
