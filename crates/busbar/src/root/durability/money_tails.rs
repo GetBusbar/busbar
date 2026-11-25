@@ -204,6 +204,11 @@ impl RunWork {
                 loop {
                     served.kick.notified().await;
                     let _ = lane.run().await;
+                    if lane.has_queued() {
+                        // A capped step left work queued (`SETTLES_PER_STEP`): the next step
+                        // comes at once, not at the next money tick.
+                        served.kick.notify_one();
+                    }
                     if served.retired.load(Ordering::Acquire) {
                         // One last step after the retirement is seen: every tick that queued
                         // before it and found the lane serving is taken here; a tick that finds
