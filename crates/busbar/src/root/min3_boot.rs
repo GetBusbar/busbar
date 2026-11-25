@@ -2242,6 +2242,7 @@ impl Steps<'_> {
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
             journal: Arc::clone(&self.seat.journal),
+            samples_head_times: self.seat.samples_head_times,
         };
         let wiring = compose_seat(
             &seat,
@@ -3739,6 +3740,8 @@ pub(super) async fn finish_with_store(
         audiences,
         plane_facts,
     } = ready;
+    // Decided at assembly, before the plan goes to the hook environment.
+    let samples_head_times = hook_plan.samples_head_times();
     // A serving composition has a candidate environment; only a configuration conversion runs
     // without one.
     if environment.is_some() == converting {
@@ -3822,6 +3825,7 @@ pub(super) async fn finish_with_store(
         registration_auth: Default::default(),
         caller_grants: None,
         journal: Arc::clone(&journal),
+        samples_head_times,
     };
     let mut steps = Steps {
         images: &images,

@@ -114,6 +114,10 @@ pub struct BreakerAdapter {
     /// Where a trip this adapter records is counted: the retained breaker's, read by `/stats` and
     /// the admin rows. `None` for an adapter of its own destinations.
     trips: Option<Arc<Trips>>,
+    /// Whether this generation holds a hook declaring the p95 head time
+    /// (`candidate_latency_p95_ms`), decided when it is assembled: only then does an answer write a
+    /// slot of its route's p95 ring ([`HeadTime::record`]).
+    samples_head_times: bool,
 }
 
 /// Each retained destination's breaker trips: how many, and the Unix second of the latest. A
@@ -161,7 +165,16 @@ impl BreakerAdapter {
             retained: None,
             siblings: foldhash::HashMap::default(),
             trips: None,
+            samples_head_times: false,
         }
+    }
+
+    /// This generation's answers write their routes' p95 ring when `samples` (its configuration
+    /// holds a hook declaring `candidate_latency_p95_ms`): decided once, at assembly.
+    #[must_use]
+    pub(crate) fn sampling_head_times(mut self, samples: bool) -> Self {
+        self.samples_head_times = samples;
+        self
     }
 
     /// The unit's destination for one of this adapter's: itself on a unit of the adapter's own; on
@@ -651,6 +664,7 @@ impl RetainedBreaker {
             retained: Some(Arc::new(mapped)),
             siblings,
             trips: Some(Arc::clone(&self.trips)),
+            samples_head_times: false,
         })
     }
 }
@@ -916,7 +930,7 @@ impl Breaker for BreakerAdapter {
             .as_ref()
             .and_then(|routes| routes.get(&destination))
         {
-            route.head.record(micros);
+            route.head.record(micros, self.samples_head_times);
         }
     }
 

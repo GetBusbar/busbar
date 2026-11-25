@@ -15,6 +15,8 @@ pub(crate) struct Plan {
     inputs: BTreeMap<String, Inputs>,
     /// The hooks whose reject MESSAGE the operator shows the caller (`hooks.<name>.expose_message`).
     exposed: BTreeSet<String>,
+    /// Whether a hook declares the p95 head time ([`Self::samples_head_times`]).
+    samples_head_times: bool,
 }
 
 impl Plan {
@@ -75,7 +77,23 @@ impl Plan {
             .filter(|(_, hook)| hook.expose_message)
             .map(|(name, _)| name.clone())
             .collect();
-        Ok(Self { inputs, exposed })
+        // Decided once, at assembly: whether any answer of this generation samples its p95 ring.
+        let samples_head_times = cfg.hooks.values().any(|hook| {
+            hook.signals
+                .contains(&busbar_contract::signal::Signal::CandidateLatencyP95Ms)
+        });
+        Ok(Self {
+            inputs,
+            exposed,
+            samples_head_times,
+        })
+    }
+
+    /// Whether a hook of this configuration declares the p95 head time (`candidate_latency_p95_ms`):
+    /// only then do the generation's answers write their routes' p95 rings
+    /// ([`busbar_kernel_egress::ports::HeadTime`]).
+    pub(crate) fn samples_head_times(&self) -> bool {
+        self.samples_head_times
     }
 
     /// The implicit strategy hook instances the captured seats need: a member set (or an `on_error`
