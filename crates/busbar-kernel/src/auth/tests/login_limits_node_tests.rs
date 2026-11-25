@@ -425,3 +425,42 @@ fn long_subjects_hold_bounded_bytes() {
         "the other long subjects are counted, never dropped"
     );
 }
+
+/// RATCHET-AUTH-LOCK (designer 1B, 17:16, ENFORCE-WORK-COUNTERS.md section 2): the node's audit
+/// gates sit under ONE lock. The login gate and the token-exchange gate are two AuditGate values
+/// (each its own latches, MAX_TRACKED and budget) inside the one Mutex the login guard holds; no
+/// second Mutex of a gate, and no gate lock handed to `auth::exchange` as a parameter. Counted like
+/// the request-path ratchet: production lines only (stop at the first `#[cfg(test)]`, skip `//`).
+#[test]
+fn the_audit_gates_sit_under_one_lock() {
+    let mut named = Vec::new();
+    for (file, text) in [
+        (
+            "auth/login_limits/mod.rs",
+            include_str!("../login_limits/mod.rs"),
+        ),
+        (
+            "auth/login_limits/node.rs",
+            include_str!("../login_limits/node.rs"),
+        ),
+        ("auth/exchange.rs", include_str!("../exchange.rs")),
+    ] {
+        for (n, line) in text.lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if t.starts_with("//") {
+                continue;
+            }
+            if line.contains("Mutex<") && line.contains("AuditGate") {
+                named.push(format!("{file}:{}", n + 1));
+            }
+        }
+    }
+    assert_eq!(
+        named.len(),
+        1,
+        "one lock holds every audit gate of the node: {named:?}"
+    );
+}

@@ -63,10 +63,10 @@ pub struct LoginGuard {
     alarm: Mutex<node::GlobalAlarm>,
     breakers: Mutex<HashMap<String, node::Breaker>>,
     admin: Mutex<node::AdminTable>,
-    audit: Mutex<node::AuditGate>,
-    /// The same gate for the token-exchange refusal rows (`auth::exchange`): its own latches and
-    /// budget, so neither audit's summary nor budget counts the other's records.
-    exchange_audit: Mutex<node::AuditGate>,
+    /// The node's audit gates under ONE lock: login's and the token-exchange refusal rows'
+    /// (`auth::exchange`), each with its own latches and budget, so neither audit's summary nor
+    /// budget counts the other's records.
+    audit: Mutex<node::AuditGates>,
     sustained: Mutex<node::Sustained>,
     store_degraded: AtomicBool,
     no_key_warned: AtomicBool,
@@ -110,7 +110,6 @@ impl LoginGuard {
             breakers: Mutex::default(),
             admin: Mutex::default(),
             audit: Mutex::default(),
-            exchange_audit: Mutex::default(),
             sustained: Mutex::default(),
             store_degraded: AtomicBool::new(false),
             no_key_warned: AtomicBool::new(false),
@@ -169,7 +168,9 @@ impl LoginGuard {
     }
 
     fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
-        let decision = lock(&self.audit).admit(action, principal, window, now);
+        let decision = lock(&self.audit)
+            .login
+            .admit(action, principal, window, now);
         if let Some(count) = decision.summary {
             self.write_summary(count);
         }
@@ -195,24 +196,38 @@ impl LoginGuard {
         );
     }
 
-    /// The gate the token-exchange refusals are audited through (`auth::exchange`).
-    pub(crate) fn exchange_audit(&self) -> &Mutex<node::AuditGate> {
-        &self.exchange_audit
+    /// Judge one token-exchange refusal record (`auth::exchange`) in the exchange gate: the gates'
+    /// one lock is taken once here and released before the caller writes any row.
+    pub(crate) fn admit_exchange_refusal(
+        &self,
+        action: &str,
+        subject: &str,
+        window_secs: u64,
+        now: u64,
+    ) -> node::AuditDecision {
+        lock(&self.audit)
+            .exchange
+            .admit(action, subject, window_secs, now)
     }
 
     /// Write what the gates owe with no further refusal: login's summary once its minute has
     /// passed (`login_now`, Unix seconds), and each token-exchange key whose window has passed
     /// with its suppressed repeats (`exchange_now`, monotonic seconds). The refresher's sweep calls
     /// it once a minute; the shutdown write with every reading past every window. Rows are
-    /// written outside the gates' locks.
+    /// written outside the gates' one lock, which is taken once for both.
     pub(crate) fn write_owed(&self, login_now: u64, exchange_now: u64) {
-        let summary = lock(&self.audit).take_owed(login_now).summary;
+        // Every exchange suppression is counted on a key (the subject-less one included), so the
+        // exchange gate's own summary is the same count again and is not written.
+        let (summary, owed) = {
+            let mut gates = lock(&self.audit);
+            (
+                gates.login.take_owed(login_now).summary,
+                gates.exchange.take_owed(exchange_now).keys,
+            )
+        };
         if let Some(count) = summary {
             self.write_summary(count);
         }
-        // Every exchange suppression is counted on a key (the subject-less one included), so the
-        // exchange gate's own summary is the same count again and is not written.
-        let owed = lock(&self.exchange_audit).take_owed(exchange_now).keys;
         crate::auth::exchange::write_owed_refusals(owed);
     }
 
@@ -835,6 +850,14 @@ pub(crate) async fn claim_state_in(
             guard.store_failed("claim login state");
             StateClaim::Unavailable
         }
+    }
+}
+
+#[cfg(test)]
+impl LoginGuard {
+    /// The node's audit gates, held (tests read a gate's latches).
+    pub(crate) fn audit_gates(&self) -> std::sync::MutexGuard<'_, node::AuditGates> {
+        lock(&self.audit)
     }
 }
 
