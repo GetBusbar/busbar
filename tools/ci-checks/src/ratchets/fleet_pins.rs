@@ -105,8 +105,63 @@ fn dependency_tables(doc: &toml_edit::Table) -> Vec<&dyn toml_edit::TableLike> {
 /// The plugin pins of the engine's distribution manifest, and a finding per repository pinned at
 /// more than one rev. A manifest that pins no plugin is refused (the list is never silently empty).
 pub(crate) fn plugin_pins(manifest: &str) -> Result<(Vec<PluginPin>, Vec<String>), String> {
-    let _ = manifest;
-    Ok((Vec::new(), Vec::new()))
+    let doc = toml_edit::ImDocument::parse(manifest)
+        .map_err(|error| format!("{PIN_MANIFEST}: {error}"))?;
+    // repo -> (the URL first seen, rev -> the engine's packages from it)
+    let mut by_repo: BTreeMap<String, (String, BTreeMap<String, Vec<String>>)> = BTreeMap::new();
+    for table in dependency_tables(&doc) {
+        for (name, spec) in table.iter() {
+            let git = spec.get("git").and_then(toml_edit::Item::as_str);
+            let rev = spec.get("rev").and_then(toml_edit::Item::as_str);
+            let (Some(git), Some(rev)) = (git, rev) else {
+                continue;
+            };
+            let Some(repo) = plugin_repo(git) else {
+                continue;
+            };
+            let package = spec
+                .get("package")
+                .and_then(toml_edit::Item::as_str)
+                .unwrap_or(name);
+            let crates = by_repo
+                .entry(repo.to_owned())
+                .or_insert_with(|| (git.to_owned(), BTreeMap::new()))
+                .1
+                .entry(rev.to_owned())
+                .or_default();
+            if !crates.iter().any(|known| known == package) {
+                crates.push(package.to_owned());
+            }
+        }
+    }
+    if by_repo.is_empty() {
+        return Err(format!(
+            "{PIN_MANIFEST} pins no GetBusbar/busbar-* plugin repository by rev"
+        ));
+    }
+    let (mut pins, mut findings) = (Vec::new(), Vec::new());
+    for (repo, (url, revs)) in by_repo {
+        if revs.len() > 1 {
+            let each: Vec<String> = revs
+                .iter()
+                .map(|(rev, crates)| format!("{rev} ({})", crates.join(", ")))
+                .collect();
+            findings.push(format!(
+                "fleet-compile: {PIN_MANIFEST} pins {repo} at {} revs: {}: one repository, one rev",
+                revs.len(),
+                each.join(", ")
+            ));
+        }
+        for (rev, crates) in revs {
+            pins.push(PluginPin {
+                repo: repo.clone(),
+                url: url.clone(),
+                rev,
+                crates,
+            });
+        }
+    }
+    Ok((pins, findings))
 }
 
 /// The engine URL spellings a plugin's manifests use: `https://(github.com|git.getbusbar.dev)/GetBusbar/busbar`
@@ -259,8 +314,47 @@ pub(crate) type Row = (String, String, &'static str, String);
 
 /// Runs every pin through the checks and the type-check; the findings and one row per plugin.
 pub(crate) fn run_fleet(pins: &[PluginPin], fleet: &mut dyn Fleet) -> (Vec<String>, Vec<Row>) {
-    let _ = (pins, fleet);
-    (Vec::new(), Vec::new())
+    let (mut findings, mut rows) = (Vec::new(), Vec::new());
+    for pin in pins {
+        let label = pin.label();
+        let mut problems = Vec::new();
+        match fleet.checkout(pin) {
+            Err(error) => problems.push(format!(
+                "checkout of {} at {} failed: {error}",
+                pin.url, pin.rev
+            )),
+            Ok(dir) => {
+                for check in CHECKS {
+                    match fleet.check(check, &dir) {
+                        Ok(hits) => {
+                            problems.extend(hits.into_iter().map(|hit| format!("{check}: {hit}")))
+                        }
+                        Err(error) => problems.push(format!("{check} could not run: {error}")),
+                    }
+                }
+                match fleet.compile(pin, &dir) {
+                    Ok(Compiled::Clean) => {}
+                    Ok(Compiled::Failed(first)) => {
+                        problems.push(format!("does not type-check against this engine: {first}"))
+                    }
+                    Err(error) => problems.push(format!("cargo check could not run: {error}")),
+                }
+                fleet.done(&dir);
+            }
+        }
+        let result = if problems.is_empty() { "OK" } else { "FAIL" };
+        println!("fleet-compile: {label} {result}");
+        let first = problems
+            .first()
+            .map_or_else(|| "-".to_owned(), |problem| problem.replace('\t', " "));
+        rows.push((pin.repo.clone(), pin.rev.clone(), result, first));
+        findings.extend(
+            problems
+                .into_iter()
+                .map(|problem| format!("fleet-compile: {label}: {problem}")),
+        );
+    }
+    (findings, rows)
 }
 
 // ---- side effects --------------------------------------------------------------------------------
