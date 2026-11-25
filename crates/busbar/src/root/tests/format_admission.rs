@@ -1079,6 +1079,9 @@ fn a_current_store_with_pre_release_custody_is_refused_by_the_boot_book_before_a
             .expect("the deployment resolves");
         let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
             as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
+        // The candidate is built with the actual bootstrap owners, as boot builds it: they supply
+        // the secret plan the operator auth's sources need.
+        let rules = crate::root::real_store::owned_rules(&config, &Default::default(), rules).await;
         let (app, _rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
             crate::root::test_plugins::plaintext_listeners(config),
             Default::default(),
