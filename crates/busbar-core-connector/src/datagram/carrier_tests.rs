@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::conn::codes::EGRESS_DEFAULT;
 use busbar_kernel::audit::auditlog::AuditRowInput;
 use busbar_kernel::media::{DatagramCarrier, DatagramLeg, LegPiece, Lines};
 use busbar_kernel::plugin_records::RecordsDenied;
@@ -21,11 +22,12 @@ use busbar_ports::transport::{
 };
 use busbar_ports::PortError;
 
+use crate::guard::Guard;
+
 use super::super::port::{Engine, Sessions, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
 use super::super::session::{Effect, Side};
-use super::super::{
-    DatagramAudit, HostCertificate, PathRefusal, PathSecurity, PeerDigest, SecureRole, TargetJudge,
-};
+use super::super::target::EgressTargets;
+use super::super::{DatagramAudit, HostCertificate, PathSecurity, PeerDigest, SecureRole};
 use super::{ConnectorDatagramCarrier, Leg, MediaListeners, Open, RENDEZVOUS_TIMEOUT};
 
 const ROUTE: u32 = 7;
@@ -126,12 +128,14 @@ fn listening(ip: Option<IpAddr>) -> MediaListeners {
     MediaListeners::of("calls", &listens, |_| true)
 }
 
-struct AnyTarget;
-
-impl TargetJudge for AnyTarget {
-    fn judge(&self, _: u32, _: SocketAddr) -> Result<(), PathRefusal> {
-        Ok(())
-    }
+/// The real egress judge over the strict default guard, every route in the default egress class: the carrier
+/// tests that reach it begin no session, so it judges nothing.
+fn egress(audit: &Arc<DatagramAudit>) -> Arc<EgressTargets> {
+    Arc::new(EgressTargets::new(
+        Arc::new(Guard::default()),
+        Arc::new(|_: u32| EGRESS_DEFAULT),
+        Arc::clone(audit),
+    ))
 }
 
 struct NoCert;
@@ -318,12 +322,13 @@ async fn ended(leg: &Leg) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_route_with_no_listen_address_is_unavailable_and_binds_nothing() {
     let transport = Arc::new(Counting::default());
+    let audit = Audit::writer(&Arc::default());
     let carrier = ConnectorDatagramCarrier::new(
         Arc::clone(&transport) as Arc<dyn TransportPort>,
         listening(None),
-        Arc::new(AnyTarget),
+        egress(&audit),
         Arc::new(NoCert),
-        Audit::writer(&Arc::default()),
+        audit,
     );
     assert!(matches!(
         carrier.accept(ROUTE, "offer").await,
