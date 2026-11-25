@@ -1298,6 +1298,13 @@ impl PlaneMoney {
         // Only the charge's owner releases its request count: a child or reservation shares
         // the parent's admission (and a copy of its charge) but took no request of its own.
         if open.fee.owner && open.releases_request(end) {
+            // SW-SEG: the release reverses the admission's request, so it rides the tail of the
+            // charge it reverses: the charge is reported into THIS tail first (once; a child that
+            // ends later reports it no more). Else, with a child still live, the release could
+            // commit a batch before the charge, read below zero, and be repaired away for good.
+            if let Some(grant) = &open.grant {
+                grant.end_charge_in_tail();
+            }
             self.gov.release_request(&open.money.charge);
         }
         if !open.ledgered {
