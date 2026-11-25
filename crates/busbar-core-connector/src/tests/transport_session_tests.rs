@@ -71,6 +71,9 @@ pub(crate) enum Out {
     /// The answer states no TAKEN at all. Without it (and without [`Out::Taken`]) the scripted framer,
     /// as a framer the adapter has judged, states TAKEN of its whole input (a timer: 0).
     NoTaken,
+    /// UPGRADE of this protocol, then LEFTOVER of these bytes when there are any (the answer to an
+    /// `emit(E_HEAD)` of a 101).
+    Upgrade(&'static str, &'static [u8]),
 }
 
 type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
@@ -206,6 +209,14 @@ impl Script {
                     not_processed: false,
                 }),
                 Out::NoTaken => {}
+                Out::Upgrade(protocol, leftover) => {
+                    sink(TransportOut::Upgrade {
+                        protocol: *protocol,
+                    });
+                    if !leftover.is_empty() {
+                        sink(TransportOut::Leftover(*leftover));
+                    }
+                }
             }
         }
         if !outs
@@ -4776,7 +4787,7 @@ fn a_second_answer_hidden_behind_the_first_closes_the_dial() {
         }),
         wire::ROLE_CLIENT,
     );
-    let counted = crate::cold::conns::RESIDUE_CLOSED.load(Ordering::Relaxed);
+    let counted = crate::RESIDUE_CLOSED.load(Ordering::Relaxed);
     let read = [FIRST, SECOND].concat();
     let acts = s
         .conn
@@ -4793,7 +4804,7 @@ fn a_second_answer_hidden_behind_the_first_closes_the_dial() {
         "the session is closed"
     );
     assert!(
-        crate::cold::conns::RESIDUE_CLOSED.load(Ordering::Relaxed) > counted,
+        crate::RESIDUE_CLOSED.load(Ordering::Relaxed) > counted,
         "counted"
     );
     assert!(
@@ -5075,4 +5086,73 @@ fn an_ingest_answer_without_taken_is_a_fault_not_all_consumed() {
     );
     assert!(!s.conn.is_live());
     assert!(!s.conn.holds_input());
+}
+
+/// Row 18 T7 (designer 2A-move 15:46, 15:54): one read holds an upgrade request read to its end and,
+/// behind it, the first bytes of the upgraded protocol. The framer takes the head (TAKEN < input) and
+/// core keeps the rest; core answers 101 and the framer answers UPGRADE. What core kept is the
+/// upgraded session's first read, exactly once: it travels in the UPGRADE's leftover (after the bytes
+/// the framer itself states, in the order they were read) and core holds nothing more, so it is never
+/// offered to the old framer as well.
+#[test]
+fn bytes_core_kept_past_an_upgrade_request_are_the_upgraded_sessions_first_read_once() {
+    const HEAD: &[u8] =
+        b"GET /chat HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n";
+    const FRAME: &[u8] = b"\x81\x05hello";
+    // (bytes of FRAME the framer took and states as its own LEFTOVER, the case)
+    let cases: [(usize, &str); 2] = [
+        (0, "the framer took the head only"),
+        (2, "the framer took two bytes past the head and states them"),
+    ];
+    for (own, case) in cases {
+        let taken = u32::try_from(HEAD.len() + own).unwrap();
+        let stated: &'static [u8] = &FRAME[..own];
+        let mut s = scripted_role(
+            Box::new(move |seen| match seen {
+                Seen::Ingest(_) => vec![Out::Head(1), Out::End(1), Out::Taken(taken)],
+                Seen::Emit {
+                    stream: 1,
+                    piece: E_HEAD,
+                    ..
+                } => vec![Out::Upgrade("websocket", stated)],
+                _ => Vec::new(),
+            }),
+            wire::ROLE_SERVER,
+        );
+        let now = Instant::now();
+        let read = [HEAD, FRAME].concat();
+        s.conn.ingest(&read, now).expect("the upgrade request");
+        assert!(
+            s.conn.holds_input(),
+            "{case}: core keeps what was not taken"
+        );
+        let acts = s
+            .conn
+            .emit(1, E_HEAD, 0, b"101", now)
+            .expect("the 101, answered UPGRADE");
+        let Some(Act::Upgrade { leftover, .. }) = acts.last() else {
+            panic!("{case}: the answer is an UPGRADE: {acts:?}");
+        };
+        let leftover = leftover.as_slice().to_vec();
+        assert_eq!(
+            leftover, FRAME,
+            "{case}: the kept bytes are the upgraded session's first read, after the framer's own"
+        );
+        assert!(
+            !s.conn.holds_input(),
+            "{case}: core holds no second copy of them"
+        );
+        assert!(
+            s.conn.reoffer(now).is_err(),
+            "{case}: never offered to the old framer as well"
+        );
+        assert_eq!(
+            seen(&s.seen)
+                .iter()
+                .filter(|call| matches!(call, Seen::Ingest(_)))
+                .count(),
+            1,
+            "{case}: the old framer saw the read once"
+        );
+    }
 }
