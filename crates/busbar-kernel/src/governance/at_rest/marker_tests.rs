@@ -240,3 +240,28 @@ fn only_a_candidate_that_changes_the_keys_reads_the_marker() {
     );
     assert!(changes_key(None, Some(&keys(NEW, None))), "a first key");
 }
+
+/// Designer 2A-sec 21:45 F2, the same loss from the other side (reachable once P4 admits a reload
+/// that keeps the keys): a completed pass re-sealed only what its own keys open, so it drops only
+/// those ids. A node still on `OLD` alone whose pass completes must not drop `NEW`, which another
+/// node's rows rest on and this node cannot open.
+#[tokio::test]
+async fn a_completed_pass_drops_only_keys_it_opens() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    marker.keep(&new, Some(old.as_str()), true).await.unwrap();
+    assert!(
+        !marker.keep(&old, None, true).await.unwrap(),
+        "a node on OLD alone drops nothing it cannot open"
+    );
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [new.clone(), old.clone()],
+        "NEW stays named beside OLD"
+    );
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "a completed pass under NEW with OLD as previous drops OLD"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
+}
