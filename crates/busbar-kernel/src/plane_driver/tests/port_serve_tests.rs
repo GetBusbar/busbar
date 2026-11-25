@@ -639,6 +639,247 @@ fn pending_money_refusal(usage_facts: u64) {
     assert!(!pending.context().effects_allowed());
 }
 
+/// TC1 (designer 2A-sec-B 16:19, binding; RC7 owed): through the serve path, an UNGRANTED caller's credential is
+/// never captured. On a seat whose set `p` is a Caller-source set, a session with a pending admission FORWARDs to
+/// `p`: the key's grant is judged when its walk resolves (`Pending::resolve_walk`, the one reach check), and only a
+/// walk the key may take has its members selected, the step at which the walk's far end is made and captures the
+/// head (`PortEgress::far_end`, here done by the walk's `select_request` exactly as the far end does it:
+/// `AdmittedHead::capture`). A key holding `allowed_pools: ["*"]` but no `allow_caller_credential` is refused 403
+/// with ZERO captures (the work counter and the walk's own count stay still) and its money never asked; the control,
+/// the same request under `allow_caller_credential: [p]`, captures once and goes on to its money.
+#[test]
+fn tc1_an_ungranted_callers_credential_is_never_captured_on_the_serve_path() {
+    use crate::auth_bindings::caller_source::{
+        caller_work, choose_carrier, AdmittedHead, CallerUnit, CALLER_CREDENTIAL_KIND,
+    };
+    use crate::host_services::{
+        InvocationContext, KernelServices, Nest, NestDone, NestRoute, ServingGeneration,
+    };
+    use crate::plane_driver::port_admission::Pending;
+    use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes, RequestWalk};
+    use crate::refusal::RefusalMap;
+    use busbar_contract::records::ScopeRef;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const SETTINGS: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+    struct NoChildren;
+    impl NestRoute for NoChildren {
+        fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
+            panic!("no child before admission");
+        }
+    }
+    /// The walk of the request: selecting its members makes the far end, which captures the caller's carrier.
+    struct Capturing {
+        request: RequestWalk,
+        captures: usize,
+    }
+    impl Members for Capturing {
+        fn request_walk(&self) -> Option<&RequestWalk> {
+            Some(&self.request)
+        }
+        fn select_request(
+            &mut self,
+            receipt: &crate::plane_driver::request_admission::RequestMemberSetReceipt,
+            _: &crate::plane_driver::port_upstream::Wants,
+        ) -> bool {
+            let held = AdmittedHead::capture(
+                &[Box::from("x-upstream-key")],
+                CallerUnit::default(),
+                |keep| keep("x-upstream-key", &b"sk-callers-own"[..]),
+            );
+            drop(held);
+            self.captures += 1;
+            receipt.walk_key().is_some()
+        }
+        async fn next(
+            &mut self,
+            _: &crate::plane_driver::port_upstream::Wants,
+        ) -> Option<Candidate> {
+            None
+        }
+        fn declined(&mut self, _: &Candidate) {}
+        fn failed(&mut self, _: &Candidate, _: &Failure) {}
+        fn served(&mut self, _: &Candidate) {}
+    }
+    struct Waiting<'a>(&'a Pending);
+    impl Effects for Waiting<'_> {
+        fn admission(&self) -> Option<&Pending> {
+            Some(self.0)
+        }
+        fn invocation(&self) -> Option<&InvocationContext> {
+            Some(self.0.context())
+        }
+        fn emit(&self, _: u64, _: &[u8]) {}
+    }
+    // The seat's catalog: the set `p` is Caller-source (its member's carrier fixed at assembly), `q` is not.
+    let routes = {
+        use crate::config::{self, providers};
+        use crate::plane_driver::provider_catalog::ProviderPlane;
+        let grammar = crate::tests::pools_grammar("seat");
+        let definitions = providers::catalog_from_str(
+            "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
+            &grammar,
+        )
+        .unwrap();
+        let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n  q: {members: [m]}\n", &grammar).unwrap();
+        let mut resolved = config::resolve_with_provider_planes(
+            &deployment,
+            &definitions,
+            &[ProviderPlane {
+                instance: "seat".into(),
+                image: "image".into(),
+                protocols: ["wire".into()].into(),
+                schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+                member_paths: vec!["/models/*".into()],
+                group_paths: vec!["/*".into()],
+                words: busbar_contract::member_set::MemberSetWords {
+                    set: "pool",
+                    sets: "pools",
+                    member: "model",
+                    members: "models",
+                },
+                want_keys: vec!["context_max".into()],
+                settings_schema: Some(SETTINGS.into()),
+                caller_carriers: Vec::new(),
+            }],
+        )
+        .unwrap();
+        let mut plan = resolved.catalogs.remove("seat").unwrap();
+        let walk = plan.select("p").expect("the set `p` is held").to_owned();
+        let carrier = choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-upstream-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .expect("a header carrier no chain position reads");
+        for ((at, _), target) in plan.targets.iter_mut() {
+            if *at == walk {
+                target.caller_carrier = Some(carrier.clone());
+            }
+        }
+        Arc::new(
+            RequestRoutes::new("seat", Some(Arc::from("pool")), Some(Arc::new(plan)), None)
+                .unwrap(),
+        )
+    };
+    // One session on the serve path under a key holding `scopes`: its result, the captures the walk made (by its own
+    // count and by the work counter) and how many times its money was asked.
+    let serve = |unit: u64, scopes: Vec<ScopeRef>| {
+        let core = Arc::new(KernelServices::new());
+        let caller = busbar_contract::services::Caller::for_test(
+            Arc::from("seat"),
+            busbar_contract::kinds::codes::KindCode::Plane,
+        );
+        let _lease = core.admit_native_invocation(&caller).unwrap();
+        assert!(core.units().pre_admitted_for(
+            unit,
+            &caller,
+            crate::host_units::UnitRecord {
+                principal: Some(Arc::new(busbar_contract::records::VirtualKey {
+                    id: "caller".into(),
+                    enabled: true,
+                    allowed_scopes: Some(scopes),
+                    ..Default::default()
+                })),
+                depth: 0,
+                delegate: None,
+            }
+        ));
+        let context = InvocationContext::new(
+            Arc::new(ServingGeneration::new(core, Arc::new(NoChildren))),
+            caller,
+            unit,
+        )
+        .unwrap();
+        let mut walk = Capturing {
+            request: RequestWalk::new(&context).unwrap(),
+            captures: 0,
+        };
+        let allocation = RequestAllocation::new(
+            context,
+            Arc::new(crate::cost::CostBasis::resolve_parts(
+                None,
+                0,
+                &Default::default(),
+            )),
+            100,
+        )
+        .unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let pending = Pending::new(allocation, Arc::clone(&routes), None, move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_POLICY))
+        });
+        let plane = Plane {
+            request: vec![It::Forward, It::Want(W_MEMBER, "p")],
+            ..Plane::default()
+        };
+        let store = Store;
+        let resolver = Resolver::new(&store, None);
+        let refusals = CoreRefusals::new();
+        let effects = Waiting(&pending);
+        let mut far = Far;
+        let work = caller_work();
+        let result = run_walked(
+            &plane,
+            &req(),
+            b"{}",
+            Drive {
+                resolver: &resolver,
+                members: Some(&mut walk),
+                send: Some(&mut far),
+                protocol: "openai",
+                refusals: &refusals,
+                effects: &effects,
+                books: &pending,
+                carrier: None,
+            },
+        );
+        (
+            result,
+            walk.captures,
+            caller_work() - work,
+            asked.load(Ordering::SeqCst),
+        )
+    };
+    for (unit, case, scopes) in [
+        (
+            81,
+            "allowed_pools: [*], no allow_caller_credential",
+            vec![ScopeRef::of("pool", crate::plane_grants::grant::ALL_ITEMS)],
+        ),
+        (
+            82,
+            "allow_caller_credential of another set",
+            vec![ScopeRef::of(CALLER_CREDENTIAL_KIND, "q")],
+        ),
+    ] {
+        let (result, captures, work, asked) = serve(unit, scopes);
+        assert!(
+            matches!(result, Err(SessionError::AdmissionRefused(_))),
+            "{case}: refused at its walk: {result:?}"
+        );
+        assert_eq!(captures, 0, "{case}: the walk captured nothing");
+        assert_eq!(work, 0, "{case}: no head line was copied or read");
+        assert_eq!(asked, 0, "{case}: its money was never asked");
+    }
+    let (result, captures, work, asked) =
+        serve(83, vec![ScopeRef::of(CALLER_CREDENTIAL_KIND, "p")]);
+    assert!(
+        matches!(result, Err(SessionError::AdmissionRefused(_))),
+        "control: refused by its money only: {result:?}"
+    );
+    assert_eq!(
+        (captures, work, asked),
+        (1, 1, 1),
+        "control: the granted caller's walk captures once, then its money is asked"
+    );
+}
+
 fn statuses(client: &[ToClient]) -> Vec<String> {
     client
         .iter()
