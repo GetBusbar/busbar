@@ -2553,18 +2553,15 @@ pub struct KernelIntents<R: PluginRecords> {
 
 /// One plane instance's count of the RUN_USAGE statements core refused (J1b: every miss is one outcome: no caller,
 /// no tail, not the caller's run), and its report window: one line per instance per `push::held::REPORT_MS`,
-/// carrying the repeats it held. The same count-and-window shape as the anonymous push refusals (`push::held`).
+/// carrying the repeats it held. J1c: the count and its window are THE one count-and-window type,
+/// [`super::port_session::WalkRefusals`] (MC3), held here beside the instance name the line carries.
 /// Atomics only; it lives on the instance's [`KernelIntents`]: no static, no lock, no address key.
 #[derive(Debug)]
 pub struct RunRefusals {
     /// The plane instance's name (the line names it).
     instance: Box<str>,
-    /// Refused, monotonic.
-    count: std::sync::atomic::AtomicU64,
-    /// Refused since the last reported one.
-    unreported: std::sync::atomic::AtomicU64,
-    /// When the last one was reported (UNIX ms; 0 = never).
-    reported_at: std::sync::atomic::AtomicU64,
+    /// The count and its report window.
+    window: super::port_session::WalkRefusals,
 }
 
 impl RunRefusals {
@@ -2572,9 +2569,7 @@ impl RunRefusals {
     pub fn new(instance: &str) -> Self {
         Self {
             instance: instance.into(),
-            count: std::sync::atomic::AtomicU64::new(0),
-            unreported: std::sync::atomic::AtomicU64::new(0),
-            reported_at: std::sync::atomic::AtomicU64::new(0),
+            window: super::port_session::WalkRefusals::new(),
         }
     }
 
@@ -2587,23 +2582,13 @@ impl RunRefusals {
     /// The statements this instance had refused so far.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.count.load(std::sync::atomic::Ordering::Relaxed)
+        self.window.count()
     }
 
     /// One refusal at `now` (UNIX ms): counted; `Some(repeats)` when its line is due (the first of a window, with the
     /// refusals held since the last line), `None` when it is held for the next one.
     pub fn refused(&self, now: u64) -> Option<u64> {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.count.fetch_add(1, Relaxed);
-        self.unreported.fetch_add(1, Relaxed);
-        let last = self.reported_at.load(Relaxed);
-        if last != 0 && now.saturating_sub(last) < crate::push::held::REPORT_MS {
-            return None;
-        }
-        self.reported_at
-            .compare_exchange(last, now.max(1), Relaxed, Relaxed)
-            .ok()?;
-        Some(self.unreported.swap(0, Relaxed))
+        self.window.refused(now)
     }
 }
 
