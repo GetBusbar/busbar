@@ -118,13 +118,17 @@ struct Lease {
     /// installed: [`FleetCaps::others_merged`]). Off the request path; no store call. A restart in
     /// the same window keeps it ([`Lease::reopened`]).
     cell: Option<std::sync::Weak<super::LiveAdmissions>>,
-    /// R10-GRANT, THE FEE THE LEASE IS RENEWED FOR: the largest per-request fee an admission on
-    /// this bucket judged against the lease ([`FleetCaps::check`], with the fee its plane is
-    /// charged). Decided at admission and only read here: the tick's renewal asks room for one
-    /// more admission at exactly this fee ([`GovState::renew_fleet_grants`]), never a fee of its
-    /// own. Kept by every restart ([`Lease::reopened`]): the bucket's admissions still pay it in
-    /// the next window. 0 until an admission judged on the lease (the renewal then asks for one
-    /// minor unit, [`demand`]).
+    /// R10-GRANT, THE FEE THE LEASE IS RENEWED FOR: the HIGH-WATER of the fees admissions on this
+    /// bucket charged, as each judged against the lease ([`FleetCaps::check`], `try_admit`'s own
+    /// fee: the one source; the downgrade read, [`FleetCaps::check_read`], records nothing). Never
+    /// priced separately: the tick's renewal asks room for one more admission at exactly this fee
+    /// ([`GovState::renew_fleet_grants`]), never a fee of its own. Kept by every restart
+    /// ([`Lease::reopened`]): the bucket's admissions still pay it in the next window. 0 until an
+    /// admission judged on the lease (the renewal then asks for one minor unit, [`demand`]).
+    /// Not seeded at open (R10-LEASE, review c-c): a warmed lease belongs to no request and no
+    /// plane, and a bucket's admissions may charge several planes' fees, so any seed would be a
+    /// fee priced apart from admission. The warm first ask does not need it: it asks for the
+    /// node's share of the room ([`GovState::first_share`]), the whole room on a fleet of one.
     fee: i64,
     /// R10-LEASE, THE IDLE RETURN: this node's consumption on the lease as the tick last read it
     /// (`None`: not read yet), and how many ticks in a row since then read it unchanged
@@ -294,7 +298,8 @@ impl FleetCaps {
 
     /// THE ADMISSION CHECK, under the bucket's shard lock: `Ok` when this node's lease covers
     /// the bucket's consumption plus one more admission charging `fee`. A bucket with no cap
-    /// passes; with fleet caps off everything passes.
+    /// passes; with fleet caps off everything passes. `fee` is the fee the admission charges
+    /// (`GovState::try_admit`'s): the one source of [`Lease::fee`], recorded here.
     pub(crate) fn check(
         &self,
         bucket: &crate::cost::ChainBucket<'_>,
@@ -302,6 +307,31 @@ impl FleetCaps {
         window: u64,
         cost: &crate::cost::CostBasis,
         fee: i64,
+    ) -> Result<(), Short> {
+        self.judge(bucket, cell, window, cost, fee, true)
+    }
+
+    /// [`Self::check`] as a READ (the up-front downgrade read, which admits nothing): the same
+    /// judgement, recording no fee, so [`Lease::fee`] is only ever an admission's fee.
+    pub(crate) fn check_read(
+        &self,
+        bucket: &crate::cost::ChainBucket<'_>,
+        cell: Option<&BudgetCell>,
+        window: u64,
+        cost: &crate::cost::CostBasis,
+        fee: i64,
+    ) -> Result<(), Short> {
+        self.judge(bucket, cell, window, cost, fee, false)
+    }
+
+    fn judge(
+        &self,
+        bucket: &crate::cost::ChainBucket<'_>,
+        cell: Option<&BudgetCell>,
+        window: u64,
+        cost: &crate::cost::CostBasis,
+        fee: i64,
+        admitting: bool,
     ) -> Result<(), Short> {
         if !self.enabled() {
             return Ok(());
@@ -327,8 +357,10 @@ impl FleetCaps {
         };
         // R10-GRANT: the fee this admission pays is the one the tick renews the lease for
         // ([`Lease::fee`]); recorded before any refusal, so a lease no grant reached yet is
-        // renewed for the fee its admissions need.
-        lease.fee = lease.fee.max(fee);
+        // renewed for the fee its admissions need. A read records nothing.
+        if admitting {
+            lease.fee = lease.fee.max(fee);
+        }
         lease.settle(cost);
         if lease.blind {
             return Err(Short {

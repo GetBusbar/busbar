@@ -1983,9 +1983,10 @@ impl GovState {
             // admission reads it: a budget the fleet has spent downgrades here too, so the walk
             // is re-routed up front instead of refused (nothing re-admits a refusal through the
             // `downgrade_to` it names).
+            // A read: it records no fee on the lease (`Lease::fee` is admission's, R10-LEASE c-c).
             if let Err(short) =
                 self.fleet
-                    .check(bucket, cells.get(bucket.bucket_id), window, cost, fee)
+                    .check_read(bucket, cells.get(bucket.bucket_id), window, cost, fee)
             {
                 return fleet_block(bucket, short.metric)
                     .downgrade(bucket)
