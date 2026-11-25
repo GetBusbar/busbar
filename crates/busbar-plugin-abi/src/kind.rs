@@ -195,6 +195,74 @@
 /// }
 /// fn main() {}
 /// ```
+///
+/// **ADDED starts at revision 2** (designer 2A-move Z8): revision 1 is the base, every item of it is BASE (in
+/// `FP`), so an ADDED item's `since` is in `2..=REVISION`; `since = 1` would let an addition land without a
+/// revision bump and be sent to revision-1 images. It does not compile. The control, a tag and a constant at
+/// revision 2 (`@at_revision` states a test declaration's own revision; every kind of this crate is at 1):
+///
+/// ```
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags { LATER = 0x0300, since = 2, absent = not_stated; }
+///             consts {}
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// ```
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags {}
+///             consts { LATER: u32 = 1, since = 2; }
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// The same tag at `since = 1`:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags { LATER = 0x0300, since = 1, absent = not_stated; }
+///             consts {}
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// The same constant at `since = 1`:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags {}
+///             consts { LATER: u32 = 1, since = 1; }
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! kind {
     // ---- the kind number names the module and the KindCode ----
@@ -206,7 +274,7 @@ macro_rules! kind {
     (@number 6 $($rest:tt)*) => { $crate::kind! { @module plane Plane $($rest)* } };
     (@number 7 $($rest:tt)*) => { $crate::kind! { @module transport Transport $($rest)* } };
 
-    (@module $m:ident $K:ident [$(#[$doc:meta])*] $Trait:ident $kind:tt $abi:tt [$($session:ident)?]
+    (@module $m:ident $K:ident [$($rev:literal)?] [$(#[$doc:meta])*] $Trait:ident $kind:tt $abi:tt [$($session:ident)?]
         [$($views:tt)*] [$($pods:tt)*] [$($tags:tt)*] [$($consts:tt)*] [$($retired:tt)*] [$($atags:tt)*] [$($aconsts:tt)*]
         [$($methods:tt)*]
     ) => {
@@ -225,7 +293,7 @@ macro_rules! kind {
             /// This kind's interface revision (row 24): an image stamps it as `kind_revision`; the loader
             /// admits an image at or below it whose `FP` is equal, and sends it only the ADDED items whose
             /// `since` is at or below the image's revision.
-            pub const REVISION: u32 = $crate::versions::revision_of(KIND);
+            pub const REVISION: u32 = $crate::kind!(@revision [$($rev)?]);
             /// The additions hash (row 24 A): the ADDED tags and constants with their `since`, folded as
             /// `FP` is (names, numbers, types, order; never a comment). `FP` does not cover them, so an
             /// addition moves this value and the pin beside the fingerprint, never the fingerprint.
@@ -296,6 +364,10 @@ macro_rules! kind {
         }
         pub use $m::$Trait;
     };
+
+    // ---- a kind's REVISION: the engine's (`versions::revision_of`), or a test declaration's own (`@at_revision`) ----
+    (@revision []) => { $crate::versions::revision_of(KIND) };
+    (@revision [$rev:literal]) => { $rev };
 
     (@session [] $Trait:ident $T:ident) => { () };
     (@session [session] $Trait:ident $T:ident) => { <$T as $Trait>::Session };
@@ -946,6 +1018,27 @@ macro_rules! kind {
         }
     };
 
+    // ---- a declaration at its own REVISION (Z8): for tests of ADDED items only. ADDED starts at revision 2,
+    // and every kind of this crate is at 1, so a test kind that declares one states the revision it is at. A
+    // real kind's REVISION is `versions::revision_of` (tests/kind_additions.rs holds every kind to it) ----
+    (
+        @at_revision $rev:literal
+        $(#[$doc:meta])*
+        pub trait $Trait:ident : kind = $kind:tt , abi = $abi:tt $(, $session:ident)? {
+            views { $($views:tt)* }
+            pods { $($pods:tt)* }
+            tags { $($tags:tt)* }
+            consts { $($consts:tt)* }
+            retired { $($retired:tt)* }
+            added { tags { $($atags:tt)* } consts { $($aconsts:tt)* } }
+            $($methods:tt)*
+        }
+    ) => {
+        $crate::kind! { @number $kind [$rev] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($atags)*] [$($aconsts)*]
+            [$($methods)*] }
+    };
+
     // ---- the entry: the IF §7.6 grammar, with or without a retired list, and with an optional `added`
     // block after it (row 24 A; `retired {}` may be empty) ----
     (
@@ -960,7 +1053,7 @@ macro_rules! kind {
             $($methods:tt)*
         }
     ) => {
-        $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+        $crate::kind! { @number $kind [] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
             [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($atags)*] [$($aconsts)*]
             [$($methods)*] }
     };
@@ -975,7 +1068,7 @@ macro_rules! kind {
             $($methods:tt)*
         }
     ) => {
-        $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+        $crate::kind! { @number $kind [] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
             [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [] [] [$($methods)*] }
     };
     (
@@ -988,7 +1081,7 @@ macro_rules! kind {
             $($methods:tt)*
         }
     ) => {
-        $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+        $crate::kind! { @number $kind [] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
             [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [] [] [] [$($methods)*] }
     };
 }
