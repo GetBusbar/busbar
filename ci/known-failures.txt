@@ -1,3 +1,2 @@
 # Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93; less the three perf caps that moved to the non-gating perf-caps job (ci/perf-cap-tests.txt): 90.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
-busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
