@@ -591,7 +591,7 @@ impl<'a> Tally<'a> {
 fn fee_term(rate_card: &crate::cost::rate::RateCard, fee_count: Count) -> Result<i128, MoneyError> {
     fee_count
         .micros()
-        .checked_mul(minor_nanos(rate_card.fee())?)
+        .checked_mul(minor_nanos(rate_card.admission_fee())?)
         .ok_or(MoneyError::Overflow)
 }
 

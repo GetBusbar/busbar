@@ -5235,8 +5235,9 @@ async fn an_amendment_of_a_planes_fee_moves_a_windowed_charge_by_exactly_the_del
     };
     assert_eq!(
         charge(&history, inside),
-        2_000_000 + 50_000_000,
-        "1000 input units at 2 micro each, and the plane's 5-cent request fee"
+        2_000_000 + 70_000_000,
+        "1000 input units at 2 micro each, and the plane's admission fee: its 5-cent request fee \
+         and its 2-cent session fee"
     );
 
     amend_through_a_journal(&history, &a_plane_fee_correction(7, Some("llm")), ARRIVED)
@@ -5245,14 +5246,14 @@ async fn an_amendment_of_a_planes_fee_moves_a_windowed_charge_by_exactly_the_del
 
     assert_eq!(
         charge(&history, inside),
-        2_000_000 + 70_000_000,
-        "inside the window the request fee is the corrected 7 cents: the charge moves by exactly \
-         2 cents"
+        2_000_000 + 90_000_000,
+        "inside the window the request fee is the corrected 7 cents (beside the kept 2-cent \
+         session fee): the charge moves by exactly 2 cents"
     );
     assert_eq!(
         charge(&history, outside),
-        2_000_000 + 50_000_000,
-        "outside the window the configured fee still prices"
+        2_000_000 + 70_000_000,
+        "outside the window the configured fees still price"
     );
     let pinned = history.pin().expect("a history");
     let card = pinned
@@ -5308,7 +5309,7 @@ async fn a_fee_correction_that_names_no_fee_the_card_holds_is_refused() {
         );
         assert_eq!(
             priced_at(&history, "llm\u{1f}m", "input", 1_000, 1, 5_000),
-            Ok(2_000_000 + 50_000_000),
+            Ok(2_000_000 + 70_000_000),
             "{why}: the charge is the configured one"
         );
     }
@@ -5329,8 +5330,8 @@ async fn a_rate_correction_of_a_plane_qualified_lane_prices() {
         .expect("the plane's cell correction applies");
     assert_eq!(
         priced_at(&history, "llm\u{1f}m", "input", 1_000, 1, 5_000),
-        Ok(1_000_000 + 50_000_000),
-        "the corrected rate and the plane's configured fee"
+        Ok(1_000_000 + 70_000_000),
+        "the corrected rate and the plane's configured admission fee (5 + 2)"
     );
     assert_eq!(
         priced_at(&history, "llm\u{1f}m", "output", 1_000, 0, 5_000),

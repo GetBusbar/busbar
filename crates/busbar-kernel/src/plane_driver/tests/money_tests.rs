@@ -1408,7 +1408,7 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
         cold.commit().await;
-        let old_spend = if answered { 43 } else { 40 };
+        let old_spend = if answered { 43 + 40 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
             ("group:g@month", "month", arrived, old_spend),
