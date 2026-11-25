@@ -6,10 +6,7 @@ pub mod input_body;
 pub mod output;
 pub mod process_admission;
 
-use crate::config::{
-    LimitsResolved, DEFAULT_KEY_GAUGE_LIMIT, DEFAULT_POLICY_TIMEOUT_MS,
-    DEFAULT_USAGE_FLUSH_INTERVAL_MS,
-};
+use crate::config::{LimitsResolved, DEFAULT_KEY_GAUGE_LIMIT, DEFAULT_POLICY_TIMEOUT_MS};
 
 #[cfg(test)]
 use crate::config::DEFAULT_REQUEST_BODY_MAX_BYTES;
@@ -24,12 +21,13 @@ pub(crate) fn key_gauge_limit() -> usize {
         .unwrap_or(DEFAULT_KEY_GAUGE_LIMIT)
 }
 
-/// `advanced.usage_flush_interval_ms` as live: the flush cadence of usage counters and of the
-/// cores' audit records, and so the most a crash can lose of either.
+/// `advanced.usage_flush_interval_ms` as live, in whole milliseconds: the flush cadence of usage
+/// counters and of the cores' audit records, and so the most a crash can lose of either. It is the
+/// ONE flush interval (`config::limits::flush_interval`, decided at config apply and mirrored at
+/// publish) read as a number: the core flusher, the money flusher, the money latch and audit's
+/// stall limit all read that one value, and none clamps it again.
 pub fn usage_flush_interval_ms() -> u64 {
-    get()
-        .map(|l| l.usage_flush_interval_ms)
-        .unwrap_or(DEFAULT_USAGE_FLUSH_INTERVAL_MS)
+    u64::try_from(crate::config::limits::flush_interval().as_millis()).unwrap_or(u64::MAX)
 }
 
 pub(crate) fn default_policy_timeout_ms() -> u64 {

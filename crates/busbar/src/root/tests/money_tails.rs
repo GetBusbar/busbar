@@ -179,14 +179,21 @@ async fn bound_book(node_id: u64) -> (Arc<NativeFaults>, TailBook) {
     book_over(node_id, super::new_latch()).await
 }
 
-/// Ticks until one applies everything handed; the writer's own committed totals.
+/// Ticks until one applies everything handed, and asserts it took ONE tick: one batch is the claim
+/// (a halved batch is still one tick's work). The writer's own committed totals.
 async fn committed(book: &TailBook) -> OwnTotals {
-    for _ in 0..8 {
+    let mut ticks = 0;
+    loop {
+        ticks += 1;
         if matches!(book.commit().await, Pass::Applied) && !book.holds() {
             break;
         }
+        assert!(ticks < 8, "no tick applied the handed tails");
     }
-    assert!(!book.holds(), "every handed tail committed");
+    assert_eq!(
+        ticks, 1,
+        "one batch: the first tick applies every handed tail"
+    );
     book.bound
         .get()
         .expect("bound")
@@ -337,7 +344,11 @@ async fn the_outbox_holds_at_most_its_bound_plus_what_one_interval_admitted() {
         admitted,
         "the bound plus one interval's admissions"
     );
-    assert!(latch.held() <= 2 + admitted);
+    // The refusal at the bound: the count passed the bound (2), so the flag is set and admission
+    // refuses; what got in beyond it is exactly what the one interval admitted before the count.
+    assert!(latch.held() > 2, "the count passed the bound");
+    assert!(!latch.admit(), "at the bound admission refuses");
+    assert_eq!(latch.held(), admitted, "and nothing more was held");
 }
 
 // The doctor's 15:4x point (charter: one clock read per decision): a handed tail reads no clock.

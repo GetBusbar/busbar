@@ -261,9 +261,8 @@ impl Node {
         let mut failing = false;
         let mut reported = false;
         loop {
-            let every = std::time::Duration::from_millis(
-                busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
-            );
+            // The one effective flush interval, read at each wait (CHANGE 2: no clamp of its own).
+            let every = busbar_kernel::config::limits::flush_interval();
             let stopping = tokio::select! {
                 biased;
                 () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
@@ -324,7 +323,10 @@ impl Node {
     /// never ends outside shutdown or the sealed final flush; if it does (a panic, an abort, a
     /// return), money can no longer be committed and `dead` runs (production: exit 70, saved state
     /// unknown), never serving on with a dead writer. A stop is not a death: the exit is decided by
-    /// shutdown through `tails.holds()`; a panic while stopping is logged.
+    /// shutdown through `tails.holds()`; a panic while stopping is logged. A flusher that panics in
+    /// the instant before shutdown is signalled is therefore logged as a stop, not exited 70 here
+    /// (designer 1A, 16:00 CHANGE 4, accepted): the exit is still held by `tails.holds()`, which
+    /// the shutdown walk reads, so the unsaved tails it left behind still decide the exit code.
     pub(crate) async fn watch_money_flusher(
         self: Arc<Self>,
         money: tokio::task::JoinHandle<()>,
@@ -363,12 +365,24 @@ impl Node {
         if !self.tails.attached() {
             return;
         }
+        let mut changes = busbar_kernel::config::limits::flush_interval_changes();
         loop {
             // The one effective interval (15:33 point 4), the one the latch's limit reads.
-            let every = crate::root::durability::money_tails::interval();
+            let every = busbar_kernel::config::limits::flush_interval();
+            // A config publish that changes it wakes this wait (16:00 FREEZE ITEM): the latch's
+            // limit follows a reload at once, so a flusher finishing an old, longer sleep would
+            // leave the last commit older than the new limit and refuse money on a healthy store.
+            // It ticks at once and then sleeps the new period.
             let stopping = tokio::select! {
                 biased;
                 () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        // The sender is process-wide and never dropped; never spin if it were.
+                        std::future::pending::<()>().await;
+                    }
+                    false
+                }
                 () = tokio::time::sleep(every) => false,
             };
             if stopping || !self.final_flush.admits_flush() {
