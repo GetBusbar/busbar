@@ -777,12 +777,14 @@ pub struct TransportConn {
 ///   them as `begin`'s leftover; an upgrade core does not adopt closes the connection with them.
 ///
 /// The requests are followed on a connection that carries one stream at a time; a multiplexing wire
-/// frames every stream apart, so an unread body there is never a request.
+/// frames every stream apart, so an unread body there is never a request. A wire `begin` stated as one
+/// stream at a time shows it multiplexes when the framer states a second request open beside the first.
 #[derive(Default)]
 struct Input {
     /// `begin` stated ROLE_SERVER (an accepted connection); otherwise the session is a dial.
     accepted: bool,
-    /// The session follows its requests: accepted and carrying one stream at a time (decided at begin).
+    /// The session follows its requests: accepted and carrying one stream at a time (stated at begin;
+    /// cleared for good once the framer states two requests open at once, [`Input::note`]).
     follows: bool,
     /// The bytes the framer left of its last input, kept (charged, wiped with the buffer).
     held: Option<Payload>,
@@ -819,6 +821,17 @@ impl Input {
                 Act::Head {
                     stream, end_stream, ..
                 } if self.follows => {
+                    // A second request open while another is still being answered: the wire carries
+                    // several streams at once, which `begin` could not state (a cleartext connection
+                    // whose peer speaks HTTP/2 by prior knowledge). A wire that carries one stream at
+                    // a time never frames the next request before core ended the answer it owes, so
+                    // this is the framer's own proof: every stream is framed apart, no unread body is
+                    // ever a request, and from here on nothing is followed.
+                    if self.answering.iter().any(|(s, _)| s != stream) {
+                        self.follows = false;
+                        self.answering.clear();
+                        continue;
+                    }
                     if !self.answering.iter().any(|(s, _)| s == stream) {
                         self.answering.push((*stream, *end_stream));
                     }
