@@ -8,9 +8,10 @@
 //!
 //! A pin line is `<first>.<second> 0x<16 lower-case hex digits>`: a released version and the wire fingerprint a
 //! stamp of that version carries. Lines are in ascending version order and are only ever appended
-//! (`scripts/release/released-pins.sh` writes them from `ci/abi.frozen`, never a typed value; the `abi-frozen`
-//! repository check refuses a commit that edits or removes a released line without an `Owner-Ruling` trailer).
-//! A malformed pin file fails the build.
+//! (`scripts/release/released-pins.sh` writes them from `ci/abi.frozen`, never a typed value). A new released
+//! line is the owner's act: `pins/` is on the `abi-frozen` guarded list (MOVE-Z), so every change there, an
+//! appended line too, carries an `Owner-Ruling` trailer (designer 2A-move 19:54 B3). A malformed pin file, or
+//! one with the 0x0 placeholder fingerprint, fails the build.
 
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_abi::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
@@ -96,9 +97,14 @@ pub const fn speaks_a_released_line(contract: &Contract) -> bool {
 /// Whether a `release-engine` build of pipeline kind `kind` must speak a released line of every contract
 /// (designer 2B-console 19:41 B1). `kind` is busbar-release's one decision, `PIPELINE_KIND` (`tag`,
 /// `rehearsal` or `dev`, set by its workflow rules only; unset outside CI), as the build saw it.
-const fn binds(_kind: Option<&str>) -> bool {
-    // RED: the assertion binds no build yet (the feature alone decided it, and dev builds every feature).
-    false
+const fn binds(kind: Option<&str>) -> bool {
+    match kind {
+        Some(kind) => {
+            let kind = kind.as_bytes();
+            kind.len() == 3 && kind[0] == b't' && kind[1] == b'a' && kind[2] == b'g'
+        }
+        None => false,
+    }
 }
 
 /// An engine built for release on a tag that speaks an unreleased contract is refused at build: it would refuse
@@ -209,6 +215,10 @@ const fn parse<const N: usize>(text: &str) -> [Line; N] {
             wire = (wire << 4) | nibble as u64;
             i += 1;
         }
+        assert!(
+            wire != 0,
+            "a pin fingerprint is never 0x0 (the move pin commit's placeholder): run scripts/release/released-pins.sh at the real ci/abi.frozen"
+        );
         let version = Version { first, second };
         if n > 0 {
             let last = out[n - 1].version;
