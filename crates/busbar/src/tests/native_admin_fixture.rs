@@ -1633,6 +1633,85 @@ mod native_candidate_factory_tests {
     }
 }
 
+/// SW-ATTACH (SWITCH-2 defect): the run-once join's work (the published generation's StoreWork
+/// and the node's governance) reaches the node's money tick when the generation is PUBLISHED,
+/// decided once at config apply, never on the 30 s recovery scheduler. This fixture never runs
+/// that scheduler (`Served::spawn_work_recovery` is main's alone), so a run create right after
+/// boot finds its run work already on the money tick, and the tick's next pass (within one flush
+/// interval) drives its binding and commit; a reload's generation is attached at its publication.
+mod run_work_attach_tests {
+    use super::*;
+    use crate::root::test_plugins as plugins;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_published_generation_drives_its_run_work_from_publication_with_no_recovery_pass() {
+        crate::dist_root_install::install();
+        let library_path = plugins::application_store_library();
+        let module = plugins::native_image(&library_path).name;
+        let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
+        let library = std::fs::read(library_path).expect("the actual store library reads");
+        let directory = plugins::scratch(&format!(
+            "run-work-attach-{}",
+            busbar_kernel::door::op_id().counter()
+        ));
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+        std::fs::write(directory.join("store.tar.gz"), archive)
+            .expect("stage the actual store archive");
+        let settings = plugins::application_store_settings(&directory);
+        let operator_token = directory.join("operator-token");
+        let signing_key = directory.join("signing-key");
+        std::fs::write(&operator_token, "admintok").expect("write the operator token");
+        std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the signing key");
+        let trusted = plugins::trusted_config(&directory);
+        let operator = bind_operator(&trusted);
+        let mut document = busbar_contract::json::json!({
+            "providers": {},
+            "groups": {},
+            "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+            "identity-providers": {},
+            "store": { "module": module, "settings": settings },
+            "advanced": {  },
+        });
+        document["identity-providers"][operator] = busbar_contract::json::json!({
+            "module": operator,
+            "settings": { "sha256": plugins::operator_sha256_of(&operator_token) }
+        });
+        let served = serve(AdminServing::new(document, trusted)).await;
+
+        // Right after boot: no recovery pass has run, no tick awaited.
+        let booted = served.current();
+        assert!(
+            booted.governance.is_some(),
+            "a deployment over a Store has governance: its run work has a governance to raise"
+        );
+        let first = crate::root::min3_candidate::generation(&booted)
+            .expect("the boot generation is published")
+            .native
+            .clone();
+        assert!(
+            first.runs_attached(),
+            "the boot generation's run work is on the money tick from its publication, not after \
+             the first 30 s recovery pass"
+        );
+
+        // A reload: its generation is attached at its own publication.
+        let next = served.publish_variant(|_| {}).await;
+        let second = crate::root::min3_candidate::generation(&next)
+            .expect("the reload generation is published")
+            .native
+            .clone();
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "the reload built a generation of its own"
+        );
+        assert!(
+            second.runs_attached(),
+            "the reload's run work is on the money tick from its publication"
+        );
+        served.stop().await;
+    }
+}
+
 /// The graceful stop of [`ServedAdmin::stop_gracefully`] flushes every count: a deployment over a
 /// Store directory serves a few billable requests under a 30 s usage interval (no timed flush
 /// falls inside the run), stops gracefully, and a second process booted over the same Store counts
