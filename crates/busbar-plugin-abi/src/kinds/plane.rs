@@ -1065,6 +1065,11 @@ crate::kind! {
         /// piece flags. FROM_CLIENT/FROM_UPSTREAM: HEAD (records: H_STATUS + PAIR*), BODY, END, TRAILERS
         /// (PAIR*), ERROR (upstream failed after the client response began; bytes = one REFUSAL record to
         /// render in-stream), TEXT/BINARY + FIN (one duplex message or fragment; FIN = last fragment).
+        /// A plane that withholds END after the client response began (its ERROR answer, or any later one,
+        /// states none) has the caller's response cut: core hands on what was written, then ends the
+        /// transfer as failed, never in order, ends the session with `end` and settles the unit as served
+        /// on the USAGE it stated (usage the cut kept it from reading is USAGE_UNREAD UR_TRUNCATED); the
+        /// withheld END is no plugin fault and feeds the member's breaker no failure.
         /// On a rendezvous or CARRIER_DATAGRAM exchange, bytes start with one U64Rec (the stream id).
             P_HEAD: u32 = 1;
             P_BODY: u32 = 2;
