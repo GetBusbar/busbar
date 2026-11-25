@@ -96,7 +96,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::digest::sha256;
 use busbar_contract::persistence::{
     Address, Candidate, Decision, ExpectedValue, InvalidCandidate, Mutation, NamespaceId,
     Predicate, PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
@@ -109,6 +108,7 @@ use super::FlushPass;
 use crate::governance::batch::{CellKey, FoldError, MeterDelta, MoneyBatch, MoneyTail, Segment};
 use crate::governance::persistence::node_cells::{node_cell_puts, Counter, MeterCell, UsageCell};
 use crate::governance::MeterIdentity;
+use crate::hashing::{SecretDigest, Sha256};
 use crate::persistence::commit::{NoEffectCause, SubmitResult};
 use crate::persistence::commit_size::encodes_within;
 use crate::persistence::facade::{AccessError, CoreStore, PendingId};
@@ -201,7 +201,7 @@ pub async fn read_rows(
     let seal = crate::seal::lend();
     Ok(values
         .into_iter()
-        .map(|value| value.map(|bytes| bytes.expose(&seal).clone()))
+        .map(|value| value.map(|bytes| bytes.into_exposed(&seal)))
         .collect())
 }
 
@@ -1791,7 +1791,7 @@ impl MoneyWriter {
         }
         let target = Watermark {
             seq,
-            digest: batch_digest(self.node, &self.watermark, seq, &predicates, &puts),
+            digest: *batch_digest(self.node, &self.watermark, seq, &predicates, &puts).as_bytes(),
         };
         puts.push((watermark_at, Secret::new(target.encode(self.node))));
         Ok(Chunk {
@@ -2171,42 +2171,43 @@ fn selected(tail: &MoneyTail) -> bool {
 
 /// The digest a watermark carries: the node, the sequence, the previous digest and every predicate
 /// and row the batch writes, in order. Deterministic: the same batch over the same totals gives the
-/// same digest.
+/// same digest. It is taken over the rows' values, so it is a [`SecretDigest`] (PM ruling
+/// 2026-11-17); its bytes leave it only into the watermark row that carries them.
 fn batch_digest(
     node: u64,
     previous: &Watermark,
     seq: u64,
     predicates: &[(Address, Expect)],
     puts: &[(Address, Secret<Vec<u8>>)],
-) -> [u8; 32] {
+) -> SecretDigest {
     let seal = crate::seal::lend();
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&MONEY_WATERMARK.0);
-    bytes.extend_from_slice(&node.to_be_bytes());
-    bytes.extend_from_slice(&seq.to_be_bytes());
-    bytes.extend_from_slice(&previous.digest);
+    let mut hash = Sha256::new();
+    hash.update(MONEY_WATERMARK.0);
+    hash.update(node.to_be_bytes());
+    hash.update(seq.to_be_bytes());
+    hash.update(previous.digest);
     for (address, expect) in predicates {
-        bytes.extend_from_slice(&address.namespace);
-        push_part(&mut bytes, &address.key);
+        hash.update(address.namespace);
+        push_part(&mut hash, &address.key);
         match expect {
-            Expect::Absent => bytes.push(0),
+            Expect::Absent => hash.update([0u8]),
             Expect::Exact(value) => {
-                bytes.push(1);
-                push_part(&mut bytes, value);
+                hash.update([1u8]);
+                push_part(&mut hash, value);
             }
         }
     }
     for (address, value) in puts {
-        bytes.extend_from_slice(&address.namespace);
-        push_part(&mut bytes, &address.key);
-        push_part(&mut bytes, value.expose(&seal));
+        hash.update(address.namespace);
+        push_part(&mut hash, &address.key);
+        push_part(&mut hash, value.expose(&seal));
     }
-    sha256(&bytes)
+    hash.finalize_secret()
 }
 
-fn push_part(out: &mut Vec<u8>, part: &[u8]) {
-    out.extend_from_slice(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
-    out.extend_from_slice(part);
+fn push_part(hash: &mut Sha256, part: &[u8]) {
+    hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+    hash.update(part);
 }
 
 /// The per-node usage cell of a folded cell key (PN's adapter, as B3's `usage_cell`).
