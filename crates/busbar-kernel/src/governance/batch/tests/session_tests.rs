@@ -1288,19 +1288,17 @@ fn drive(r: &Rig, kind: EndKind, reports: &[(u64, u64)], bill: (u64, u64)) -> BT
 /// THE OLD PATH'S END BILL OF ONE SESSION, LITERAL BY RULE (what the dark track's "today" run
 /// produced for each end kind): the fee stands unless the caller was answered 5xx; the units
 /// billed are the last report, the cancel's bill, nothing for an unanswered cancel, or the lowered
-/// figure; the usage is metered unless the answer was not delivered (5xx).
-fn old_path_bill(
-    kind: EndKind,
-    reports: &[(u64, u64)],
-    bill: (u64, u64),
-) -> (i128, (u64, u64), bool) {
+/// figure. Every billed class is metered whatever the answer (`GovState::record_counts_then` meters
+/// each class it posts, `meter_classes`; only the metered REQUEST waits on a delivered 2xx), so the
+/// metering usage is the units billed.
+fn old_path_bill(kind: EndKind, reports: &[(u64, u64)], bill: (u64, u64)) -> (i128, (u64, u64)) {
     let last = reports.last().copied().unwrap_or_default();
     match kind {
-        EndKind::EndLive | EndKind::EndOpened | EndKind::Abandoned => (1, last, true),
-        EndKind::Failed => (0, last, false),
-        EndKind::CancelAnswered => (1, bill, true),
-        EndKind::CancelUnanswered => (1, (0, 0), true),
-        EndKind::CancelAfterLowered => (1, (last.0 / 2, last.1), true),
+        EndKind::EndLive | EndKind::EndOpened | EndKind::Abandoned => (1, last),
+        EndKind::Failed => (0, last),
+        EndKind::CancelAnswered => (1, bill),
+        EndKind::CancelUnanswered => (1, (0, 0)),
+        EndKind::CancelAfterLowered => (1, (last.0 / 2, last.1)),
     }
 }
 
@@ -1341,7 +1339,7 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
         for kind in END_KINDS {
             let (reports, bill) = random_session(seed);
             let what = format!("seed {seed}, {kind:?}, reports {reports:?}, bill {bill:?}");
-            let (fees, units, metered) = old_path_bill(kind, &reports, bill);
+            let (fees, units) = old_path_bill(kind, &reports, bill);
 
             let r = rig().await;
             let capture = capture();
@@ -1370,11 +1368,7 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
             );
             assert_eq!(
                 metered_usage(&meters),
-                if metered {
-                    named(units.0, units.1)
-                } else {
-                    BTreeMap::new()
-                },
+                named(units.0, units.1),
                 "{what}: the old path's metering usage"
             );
             assert!(
