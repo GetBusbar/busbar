@@ -269,8 +269,11 @@ struct Lookup {
     /// A read is out.
     reading: bool,
     /// What reads answered (by run; `None` = no binding row), not yet applied by a tick.
-    answered: Option<BTreeMap<RunId, Option<Vec<u8>>>>,
+    answered: Option<Answer>,
 }
+
+/// One binding read's answer: by run, `None` = no binding row.
+type Answer = BTreeMap<RunId, Option<Vec<u8>>>;
 
 impl Default for TailBook {
     fn default() -> Self {
@@ -645,22 +648,31 @@ impl TailBook {
         if unknown.is_empty() {
             return;
         }
+        let gov = Arc::clone(gov);
+        let _ = self.send_read(wait, async move {
+            let store = gov.core_store().map_err(|error| error.to_string())?;
+            run_tail::read_bindings(store, &unknown)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    /// Spawn `read` as THE binding read (none while one is out: `None`), bounded by `wait`; its
+    /// answer is kept for the next tick. The read's own task is returned (tests abort it).
+    fn send_read(
+        &self,
+        wait: Duration,
+        read: impl std::future::Future<Output = Result<Answer, String>> + Send + 'static,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         {
             let mut lookup = self.lookup.lock().unwrap_or_else(PoisonError::into_inner);
             if lookup.reading {
-                return;
+                return None;
             }
             lookup.reading = true;
         }
         let lookup = Arc::clone(&self.lookup);
-        let gov = Arc::clone(gov);
-        tokio::spawn(async move {
-            let read = async {
-                let store = gov.core_store().map_err(|error| error.to_string())?;
-                run_tail::read_bindings(store, &unknown)
-                    .await
-                    .map_err(|error| error.to_string())
-            };
+        Some(tokio::spawn(async move {
             let answered = match tokio::time::timeout(wait, read).await {
                 Ok(Ok(answered)) => Some(answered),
                 Ok(Err(error)) => {
@@ -680,7 +692,7 @@ impl TailBook {
                     .get_or_insert_with(BTreeMap::new)
                     .extend(answered);
             }
-        });
+        }))
     }
 
     /// THE STOP'S RUN WORK (designer 1A-switch 19:07, IX-J CHANGE 1): after the graceful stop's
@@ -735,3 +747,7 @@ impl TailBook {
 #[cfg(test)]
 #[path = "../tests/money_tails.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/money_tails_binding_read.rs"]
+mod binding_read_tests;
