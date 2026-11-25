@@ -1366,8 +1366,12 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
     let next = 1_701_388_800;
     let arrived = next - 1;
     for answered in [false, true] {
+        // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): the rolled month
+        // is read from the store's committed rows, so this thread's tails are committed first.
+        let store = crate::real_store::core().await;
+        let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
         let gov = Arc::new(
-            GovState::new_with_core(crate::real_store::core().await, None, None)
+            GovState::new_with_core(store, None, None)
                 .await
                 .expect("gov"),
         );
@@ -1403,6 +1407,7 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         }
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
+        cold.commit().await;
         let old_spend = if answered { 43 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
