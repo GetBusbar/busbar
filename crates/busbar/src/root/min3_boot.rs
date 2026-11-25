@@ -35,7 +35,7 @@ use busbar_kernel::persistence::startup::Startup;
 use busbar_kernel::plane_driver::plane_judge::PlaneJudge;
 use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
 use busbar_kernel::plane_driver::port_intents::{
-    DurableDecider, DurableWork, KernelIntents, Namespace,
+    DurableDecider, DurableWork, KernelIntents, Namespace, RunUsageSink,
 };
 use busbar_kernel::plane_driver::port_serve::TicketGate;
 use busbar_kernel::plane_driver::port_services::Services;
@@ -94,6 +94,9 @@ struct Shared {
     signals: Arc<SignalRegistry>,
     /// Durable WORK for every seat (rows are scoped by instance name).
     work: Arc<StoreWork>,
+    /// Where every seat's run money goes (RUN-ONCE-WIRE ruling (e)): decided once for the generation
+    /// ([`super::durability::money_tails::run_usage_sink`]), installed on its StoreWork and every seat.
+    runs: Arc<dyn RunUsageSink>,
     /// The verified principals being served on each plane instance: who a ticket minted now is for. One book
     /// for the process, shared by every seat's ticket store and desk.
     issuers: Arc<Issuers>,
@@ -293,6 +296,9 @@ impl Shared {
         work_bounds: WorkBoundsByInstance,
         ticket_caps: busbar_kernel::auth::native_ticket::TicketCaps,
     ) -> Self {
+        // RUN-ONCE-WIRE ruling (e): the node's money sink when its money book is bound, else the
+        // refusing sink; decided here once for the generation.
+        let runs = super::durability::money_tails::run_usage_sink(&super::plane_node::node().tails);
         Self {
             records,
             push,
@@ -300,8 +306,10 @@ impl Shared {
             // This generation's own custody, held to the bounds its sections wrote.
             work: Arc::new(
                 StoreWork::new(store, binder, Arc::new(busbar_kernel::store::now_ms))
-                    .with_instance_bounds(work_bounds),
+                    .with_instance_bounds(work_bounds)
+                    .with_runs(Arc::clone(&runs)),
             ),
+            runs,
             // `auth.tickets`, checked at load: a reload builds a new generation and so a new book.
             issuers: Issuers::with_caps(ticket_caps),
         }
@@ -468,8 +476,15 @@ static RECOVERY_REQUESTS: AtomicU64 = AtomicU64::new(1);
 
 /// The recovery scheduler runs (`true`) or stopped (`false`): WORK_OPEN answers `R_UNSUPPORTED` while it does not
 /// (core cannot recover, IF §12.24 step 1). A boot that took the old path has no MIN-3 instances.
+/// RUN-ONCE-WIRE ruling (a): recovery is ready only where the assembled run sink bills runs; under the refusing
+/// sink every WORK_OPEN answers `R_UNSUPPORTED` and nothing is dispatched (never a run whose usage core refuses).
 pub(crate) fn set_recovery_ready(booted: &Booted, ready: bool) {
-    booted.work.set_recovery_ready(ready);
+    recovery_ready(&booted.work, ready);
+}
+
+/// [`set_recovery_ready`] on one generation's custody: ready only where its assembled run sink bills runs.
+pub(crate) fn recovery_ready(work: &StoreWork, ready: bool) {
+    work.set_recovery_ready(ready && work.bills_runs());
 }
 
 /// THE RUN-ONCE JOIN's work (IX-J): the published generation's durable WORK and the node's
@@ -2286,6 +2301,7 @@ impl Steps<'_> {
             who.clone(),
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
+        .with_run_usage(Arc::clone(&self.shared.runs))
         .with_retain_max(driver.retain_max())
         // The member-set health intent is answered only on the instance's operator admin routes.
         .with_admin_routes(
