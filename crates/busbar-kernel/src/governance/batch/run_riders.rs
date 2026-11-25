@@ -35,7 +35,7 @@ use super::final_flush::commit::{
     Expect, MoneyWriter, Rider, RiderEnd, RiderId, RiderKind, TickOutcome,
 };
 use super::run_tail::{
-    Rode, RunBook, RunEntry, RunId, RunMark, RunTail, UnreadReason, RUN_RIDER_IDS,
+    Rode, RunBook, RunEnd, RunEntry, RunId, RunMark, RunTail, UnreadReason, RUN_RIDER_IDS,
 };
 use crate::host_work::Reference;
 use crate::plane_driver::port_work::{RunFlush, StoreWork};
@@ -96,26 +96,34 @@ fn spent(spend: &dyn RunSpend, tail: &RunTail) {
     }
 }
 
-/// Every run StoreWork found past its ceiling, closed ONCE with its usage unread (reason
-/// expired, amendment D): it bills nothing further (the create fee is already billed). A run id
-/// that cannot be formed is handed back to StoreWork (`expiry_failed`). Returns the closes held.
+/// Every run StoreWork found past its close time (its ceiling and the margin), closed ONCE with
+/// its usage unread (reason expired, amendment D): it bills nothing further (the create fee is
+/// already billed). The close is TAKEN (`ExpiredRun::hand_over`): it ends in `settle_run` (its
+/// receipt committed) or `expiry_failed` (it did not, [`after_commit`]). A run id that cannot be
+/// formed is handed back at once. Then every committed binding of a run past its close time with
+/// no work row closing it is closed the same way (`RunBook::expire_bound`, IX-C REVIEW 15:30
+/// CHANGE 2), on StoreWork's clock. Returns the closes held.
 pub fn expire(book: &mut RunBook, work: &StoreWork, node: u64) -> usize {
     let mut closed = 0;
     for expired in work.expired_runs() {
-        match RunId::new(&expired.instance, expired.run) {
+        let (instance, reference) = expired.hand_over();
+        match RunId::new(&instance, reference) {
             Ok(run) => {
                 book.close(RunTail::closed(run, UnreadReason::Expired, [0; 32], node));
                 closed += 1;
             }
-            Err(_) => work.expiry_failed(&expired.instance, expired.run),
+            Err(_) => work.expiry_failed(&instance, reference),
         }
     }
-    closed
+    closed + book.expire_bound(work.wall_now_ms(), node)
 }
 
 /// AFTER THE MONEY COMMIT: write each waiting run work row whose binding the book knows
 /// COMMITTED (and wake its create), then settle every run whose receipt is committed. The
-/// `bound` answer is an owned snapshot: no borrow of the book is held across the await.
+/// `bound` answer is an owned snapshot: no borrow of the book is held across the await. A run
+/// whose close was REFUSED with no receipt (its final refused alone, IX-D REVIEW 15:26 CHANGE 3,
+/// or its expiry close refused) is handed back to StoreWork's expiry: closed at its ceiling like
+/// any other run, one owner of expiry.
 pub async fn after_commit(book: &mut RunBook, work: &StoreWork) -> RunFlush {
     let bound = book.bound_runs();
     let flush = work
@@ -124,11 +132,19 @@ pub async fn after_commit(book: &mut RunBook, work: &StoreWork) -> RunFlush {
         })
         .await;
     let mut receipted = Vec::new();
-    book.settle(|run, _, settled| {
+    let mut unclosed = Vec::new();
+    book.settle(|run, end, settled| {
         if settled {
             receipted.push(run.clone());
+        } else if matches!(end, RunEnd::Refused(_)) {
+            unclosed.push(run.clone());
         }
     });
+    for run in unclosed {
+        let instance: Arc<str> = Arc::from(run.instance());
+        // No-op unless StoreWork holds the run's expiry: then the next scan hands it out again.
+        work.expiry_failed(&instance, *run.reference());
+    }
     for run in receipted {
         let instance: Arc<str> = Arc::from(run.instance());
         if let Err(code) = work.settle_run(&instance, *run.reference()).await {
