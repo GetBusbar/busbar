@@ -1801,3 +1801,60 @@ fn the_audit_sweep_writes_login_counts_without_governance() {
     assert_eq!(summaries_in(&SWEPT), ["1"], "the count is written, once");
     drop(guard);
 }
+
+/// FIX ROUND 6 (a), the join of A with the credential ceilings: the node's credential begin
+/// ceiling (4070, `limiter=credential_begin_ceiling`) and credential submission ceiling (4071,
+/// `limiter=credential_submit_ceiling`) are node ceilings like the redirect ones: sixty anonymous
+/// rows that spend the shared budget never hide their first refusal's row or its warn.
+#[test]
+fn a_credential_ceiling_refusal_is_audited_and_warned_though_the_shared_budget_is_spent() {
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.enabled = false;
+    policy.source.submissions_per_minute = 2;
+    let ceiling = policy.credential_ceiling_per_minute();
+    let minute = T0 - T0 % 60;
+    let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0e00_0000 + i).into()));
+    let guard = LoginGuard::with_sink(capture_unhidden);
+    guard.configure(policy);
+    spend_the_shared_budget(&guard, minute, "r6-credential-ceiling");
+    for i in 0..ceiling {
+        assert_eq!(
+            guard.credential_begin_throttled("r6-credential-begin", Some(source(i)), minute),
+            None
+        );
+        assert_eq!(
+            guard.credential_submit_throttled("r6-credential-submit", minute),
+            None
+        );
+    }
+    let warns = warns_of(|| {
+        for t in 1..3 {
+            let past = source(ceiling + t);
+            assert!(guard
+                .credential_begin_throttled(
+                    "r6-credential-begin",
+                    Some(past),
+                    minute + u64::from(t)
+                )
+                .is_some());
+            assert!(guard
+                .credential_submit_throttled("r6-credential-submit", minute + u64::from(t))
+                .is_some());
+        }
+    });
+    for method in ["r6-credential-begin", "r6-credential-submit"] {
+        let rows = throttle_rows_of(method);
+        assert_eq!(
+            rows.len(),
+            1,
+            "{method}: the credential ceiling's first refusal of the minute is audited though \
+             sixty anonymous rows spent the shared budget: {rows:?}"
+        );
+        assert_eq!(rows[0].2, "source:node", "{method}: under source `node`");
+    }
+    assert_eq!(
+        codes_of(&warns),
+        ["BUSBAR-4070", "BUSBAR-4071"],
+        "each credential ceiling warns once, on its first refusal of the minute: {warns:?}"
+    );
+}
