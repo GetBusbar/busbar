@@ -94,3 +94,42 @@ fn an_image_owned_hang_writes_no_health_row_and_counts_no_trip() {
         "no trip counted for something that is not an instance"
     );
 }
+
+/// Designer 2A-sec-A S2: the operator's reopen never moves a slot the image still owns. During a reload whose new
+/// lease's open hung, that slot sits OPEN with no instance (M7: no row, no breaker move); a reopen naming the
+/// instance must not move it back to LIVE, or the registry's adopt would admit the open that hung. No instance
+/// exists, so the verb finds none.
+#[test]
+fn a_reopen_never_moves_an_image_owned_slot() {
+    set_health_sink(super::health_sink_tests::test_sink);
+    let table = Arc::new(SlotTable::new());
+    let lease = table.alloc(record(KindCode::Hook, "s2-image-reopen"), &[100_000; 64]);
+    lease.own_by_image();
+    let (_, epoch) = table.watch_view(lease.slot(), ENTRY_OPEN);
+    table.hung(
+        lease.slot(),
+        epoch,
+        ENTRY_OPEN,
+        200,
+        &crate::watchdog::Holder::UNKNOWN,
+    );
+    assert!(!lease.is_live(), "the hang refuses the open");
+    assert_eq!(
+        table.reopen(KindCode::Hook, "s2-image-reopen"),
+        Reopen::Unknown,
+        "no instance holds an image-owned slot: the verb finds none"
+    );
+    assert!(
+        !lease.is_live(),
+        "the reopen left the image-owned slot as it was"
+    );
+    assert!(
+        !lease.adopt(),
+        "the hung open is still refused at the hand-over"
+    );
+    assert_eq!(
+        super::health_sink_tests::reports_for("s2-image-reopen"),
+        Vec::new(),
+        "no row for a slot no instance holds"
+    );
+}
