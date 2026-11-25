@@ -91,7 +91,6 @@ pub enum Cond {
     GovernanceOff,
     NoSigningKey,
     IdempotencyInFlight,
-    RecoveryConflict,
     AtKeyCap,
     /// A PATCH would re-enable a revoked key. Revoked is terminal (BUSBAR-4044).
     KeyRevoked,
@@ -167,7 +166,6 @@ impl Cond {
             Cond::GovernanceOff => "governance_off",
             Cond::NoSigningKey => "no_signing_key",
             Cond::IdempotencyInFlight => "idempotency_in_flight",
-            Cond::RecoveryConflict => "recovery_conflict",
             Cond::AtKeyCap => "at_key_cap",
             Cond::KeyRevoked => "key_revoked",
             Cond::ParentWithoutGroup => "parent_without_group",
@@ -254,10 +252,6 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         };
     }
     match (method, rel) {
-        (Post, "/ledger/recovery/list") => de![Validation / MalformedBody],
-        (Post, "/ledger/recovery/resolve") => {
-            de![Validation / MalformedBody, Conflict / RecoveryConflict]
-        }
         (Post, "/hooks") => de![
             Validation / MalformedBody,
             Validation / MalformedIfMatch,

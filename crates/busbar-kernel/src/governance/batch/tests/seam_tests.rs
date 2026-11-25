@@ -41,7 +41,6 @@ fn plane_set() -> String {
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
     vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount,
@@ -388,7 +387,9 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
     ends.push((5, tail.clone(), BTreeMap::new()));
     tails.push(tail);
 
-    // Unit 6: a held session with three cumulative reports; the end bills the last, once.
+    // Unit 6: a held session with three cumulative reports. On the switch's cold path (M10 B2b,
+    // designer 1A-switch RULING 20:29: port) each accepted report publishes its DELTA at once in
+    // exactly ONE tail-only Running tail; the end then bills only the signed remainder (zero here).
     admit(&r, 6, "", LANE, flat.clone());
     assert!(capture.take().is_empty(), "in memory only");
     r.money.session_opened(&ctx(6)).expect("a session");
@@ -396,19 +397,45 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
     let reports = [1_000_000u64, 2_500_000, 4_000_000];
     let mut cursor = SessionCursor::new();
     let mut deltas = Vec::new();
+    let mut session = MoneyTail::new();
+    let mut running: Vec<MoneyTail> = Vec::new();
     for amount in reports {
         let _ = r.money.checkpoint(&ctx(6), &[micros(0, amount)]);
-        assert!(
-            capture.take().is_empty(),
-            "a running report publishes nothing"
-        );
+        let report = only(capture.take(), TailEvent::Running { unit: 6 });
         let cumulative = BTreeMap::from([(
             "widgets".to_string(),
             Count::from_stored(i128::from(amount), 6).expect("exact"),
         )]);
-        deltas.push(cursor.advance(&cumulative).expect("cumulative"));
+        let delta = cursor.advance(&cumulative).expect("cumulative");
+        let stated = build::unit_counts(&report);
+        assert_eq!(stated.len(), 3, "the report's delta on every chain bucket");
+        for (cell, units) in stated {
+            let units: BTreeMap<String, Count> = units
+                .into_iter()
+                .map(|(unit, n)| (unit, Count::from_micros(n)))
+                .collect();
+            assert_eq!(
+                units, delta,
+                "the report's one Running tail is its delta, on {cell:?}"
+            );
+        }
+        deltas.push(delta);
+        for (key, n) in report.cells() {
+            session.add_cell(key.clone(), *n).expect("a cell");
+        }
+        running.push(report.clone());
+        tails.push(report);
     }
-    assert_eq!(held(&r.g, &buckets), quiet, "running reports moved no cell");
+    let published: BTreeMap<CellKey, i128> = fold(running.iter())
+        .expect("the running tails fold")
+        .cells()
+        .map(|(k, n)| (k.clone(), n))
+        .collect();
+    assert_eq!(
+        moved(&quiet, &held(&r.g, &buckets)),
+        published,
+        "the running reports moved the cells by exactly their Running tails"
+    );
     assert_eq!(
         deltas,
         vec![
@@ -419,8 +446,19 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
         "each report tails only its delta"
     );
     r.money.session_ended(&ctx(6));
-    let tail = only(capture.take(), TailEvent::UnitEnd { unit: 6 });
-    for (_, units) in build::unit_counts(&tail) {
+    for Built { event, tail } in capture.take() {
+        assert_eq!(event, TailEvent::UnitEnd { unit: 6 }, "the session's end");
+        let tail = tail.expect("the tail was built");
+        assert!(
+            build::unit_counts(&tail).is_empty(),
+            "the end stated the last report: no remainder"
+        );
+        for (key, n) in tail.cells() {
+            session.add_cell(key.clone(), *n).expect("a cell");
+        }
+        tails.push(tail);
+    }
+    for (_, units) in build::unit_counts(&session) {
         let units: BTreeMap<String, Count> = units
             .into_iter()
             .map(|(unit, n)| (unit, Count::from_micros(n)))
@@ -431,8 +469,7 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
             "the deltas sum to the billed session"
         );
     }
-    ends.push((6, tail.clone(), counts(&[("widgets", "4")])));
-    tails.push(tail);
+    ends.push((6, session, counts(&[("widgets", "4")])));
     // The unit finishes at its settlement: the admission's net charge rides that tail.
     r.money.settle_end(UnitKey::new(6), 200);
     let settled = only(capture.take(), TailEvent::UnitEnd { unit: 6 });
@@ -857,21 +894,6 @@ fn tails_of(g: &GovState, buckets: &BTreeSet<String>) -> MoneyTail {
         tail.add_cell(key, n).expect("a cell");
     }
     tail
-}
-
-#[tokio::test]
-async fn without_the_capture_the_seam_builds_nothing() {
-    assert!(
-        !seam::building(),
-        "dark: no thread builds a tail by default"
-    );
-    let r = rig().await;
-    admit(&r, 1, "", LANE, FeeRefund::CallerStatus);
-    r.money.settle_end(UnitKey::new(1), 200);
-    let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
-    drop(capture);
-    assert!(!seam::building(), "the capture ends with its guard");
 }
 
 #[test]

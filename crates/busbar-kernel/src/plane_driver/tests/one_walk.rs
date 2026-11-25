@@ -95,26 +95,16 @@ fn a_single_member_walk_needs_the_members_own_grant() {
     assert!(forwarded(&commands, 216, server_scoped("server-kind", &["m1"]), "m1").is_ok());
 }
 
-/// The current-key re-check applies the same rule to a single-member walk: the key still holding
-/// the member keeps it, a key narrowed off it loses it, and no other member is reachable.
+/// An admitted single-member walk keeps its route: a later FORWARD may not move it to another walk.
 #[test]
-fn a_narrowed_key_loses_a_single_member_walk_on_the_current_check() {
+fn an_admitted_single_member_walk_keeps_its_route() {
     let routes = section_routes("pool");
     let (ctx, _lease) = context_with_key(221, pool_scoped("member", &["m1"]));
     let request_walk = RequestWalk::new(&ctx).unwrap();
     let receipt = allocation(ctx)
         .forward(&routes, &request_walk, Some("m1"))
         .unwrap();
-    let walk = receipt.walk_key().unwrap().to_owned();
     let admitted = admitted(receipt);
-    let m1 = format!("seat{PLANE_LANE_SEP}m1");
-    let m2 = format!("seat{PLANE_LANE_SEP}m2");
-    assert!(routes.allows_current_pair(&admitted, admitted.key(), &walk, &m1));
-    assert!(
-        !routes.allows_current_pair(&admitted, admitted.key(), &walk, &m2),
-        "a single-member walk reaches no other member"
-    );
-    assert!(!routes.allows_current_pair(&admitted, &pool_scoped("narrowed", &["q"]), &walk, &m1));
     assert!(admitted.accepts_route(&routes, Some("m1")));
     assert!(
         !admitted.accepts_route(&routes, Some("q")),

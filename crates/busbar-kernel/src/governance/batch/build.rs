@@ -8,10 +8,7 @@
 //! - admission (`GovState::admit_checked`): per charged cell of `FeeCharge::cells` (the bucket
 //!   and the window the fee LANDED on, which may be newer than the request's own window), one
 //!   request, and the fee: the flat base in the admission's cohort, or one `per_request` unit on
-//!   the plane's fee lane in that cohort ([`admitted`]). Reported when the admission ENDS
-//!   (`AdmitGrant::drop`, inside its last unit's end), never at admission (designer ruling
-//!   M10-RT-FINDINGS B: a tail carries its unit's NET result; the admission's fee is in memory
-//!   only until then);
+//!   the plane's fee lane in that cohort ([`admitted`]);
 //! - settlement (`accrue_lanes_targets`): per target actually posted (a rolled target parks under
 //!   its own, older window, the same key), each named unit's exact count on its lane in the
 //!   settlement's cohort (`accrued`);
@@ -20,14 +17,13 @@
 //!   `released`): a clamped refund (nothing left to take back) adds nothing;
 //! - metering: the identity and counts the pending accumulator took ([`metered`]).
 //!
-//! A HELD SESSION reports cumulative usage. Today a running report publishes nothing (the end
-//! bills the last report once). M10 B2b (money doctor's ruling): with
-//! [`super::seam::sessions_publish`] on, every accepted running report publishes its DELTA since
-//! the session's last published total ([`SessionCursor::advance`]) to the cells, the metering rows
-//! and a tail-only item, and the end publishes only the SIGNED remainder
-//! ([`SessionCursor::remainder`], negative where the end bills less than was published): the sum
-//! of a session's tails is exactly the end bill today's path gives. A report that lowers a class
-//! below what was published is refused ([`SessionCursor::lowers`], [`LOWERED_REASON`]).
+//! A HELD SESSION reports cumulative usage. M10 B2b (money doctor's ruling, ported onto the
+//! switch's cold path): every accepted running report publishes its DELTA since the session's last
+//! published total ([`SessionCursor::advance`]) to the cells, the metering rows and a tail-only
+//! item, and the end publishes only the SIGNED remainder ([`SessionCursor::remainder`], negative
+//! where the end bills less than was published; `session_returned`): the sum of a session's
+//! tails is exactly its end bill. A report that lowers a class below what was published is refused
+//! ([`SessionCursor::lowers`], [`LOWERED_REASON`]).
 
 use std::collections::BTreeMap;
 
@@ -35,8 +31,7 @@ use busbar_contract::count::{Count, CountError};
 
 use super::tail::{CellKey, MeterDelta, MoneyTail, Segment, TailError};
 use crate::governance::{
-    cohort_tag, parse_cohort_tag, BudgetCell, BudgetEra, FeeCharge, MeterCounts, MeterIdentity,
-    MeterKey, MeterKeyRef, ERA_LANE_SEP,
+    cohort_tag, BudgetCell, BudgetEra, FeeCharge, MeterCounts, MeterIdentity, MeterKey, MeterKeyRef,
 };
 
 /// The stored era of a cohort: its tag, or `None` for the undated legacy-zero cohort (which the
@@ -252,69 +247,6 @@ pub(crate) fn released(
     tail.add_cell(key(bucket, window, Segment::Requests), delta)
 }
 
-/// What a cell holds of one unit on one lane for `window`, per cohort (its stored era tag): the
-/// current rows while the cell is in that window, the window's parked dated rows once it rolled
-/// past it. Read under the shard lock before and after a fee-unit refund
-/// (`GovState::refund_fee_unit_in_era`), so the tail is the change actually applied.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct UnitLeg(BTreeMap<Option<String>, i128>);
-
-impl UnitLeg {
-    pub(crate) fn of(cell: &BudgetCell, window: u64, lane: &str, unit: &str) -> Self {
-        let mut held: BTreeMap<Option<String>, i128> = BTreeMap::new();
-        if cell.window_start == window {
-            for row in cell.lanes.iter().filter(|row| &*row.lane == lane) {
-                if let Some(n) = row.cur.get(unit) {
-                    *held.entry(era_tag(row.cohort())).or_default() += n.micros();
-                }
-            }
-        } else if cell.window_start > window {
-            let parked = cell.rolled_eras.iter().filter(|(at, _)| *at == window);
-            for row in parked.flat_map(|(_, debt)| debt.lanes()) {
-                let Some((tag, name)) = row.lane().split_once(ERA_LANE_SEP) else {
-                    continue;
-                };
-                let Ok(Some(cohort)) = parse_cohort_tag(tag) else {
-                    continue;
-                };
-                if name != lane {
-                    continue;
-                }
-                if let Some(n) = row.usage_units.get(unit) {
-                    *held.entry(era_tag(cohort)).or_default() += *n;
-                }
-            }
-        }
-        Self(held)
-    }
-}
-
-/// A FEE UNIT TAKEN BACK AS APPLIED on `(bucket, window)`: per cohort, what the cell held after
-/// less what it held before (micro-units). Nothing changed (a clamp) adds nothing.
-pub(crate) fn unit_refunded(
-    tail: &mut MoneyTail,
-    bucket: &str,
-    window: u64,
-    lane: &str,
-    unit: &str,
-    before: &UnitLeg,
-    after: &UnitLeg,
-) -> Result<(), TailError> {
-    let eras: std::collections::BTreeSet<&Option<String>> =
-        before.0.keys().chain(after.0.keys()).collect();
-    for era in eras {
-        let was = before.0.get(era).copied().unwrap_or_default();
-        let now = after.0.get(era).copied().unwrap_or_default();
-        let segment = Segment::Unit {
-            lane: String::from(lane),
-            unit: String::from(unit),
-            era: era.clone(),
-        };
-        tail.add_cell(key(bucket, window, segment), now - was)?;
-    }
-    Ok(())
-}
-
 /// The pending identity a borrowed metering key names, as the accumulator spells it.
 pub(crate) fn meter_identity(key: MeterKeyRef<'_>) -> MeterIdentity {
     let mut identity = MeterIdentity {
@@ -434,28 +366,27 @@ impl SessionCursor {
 }
 
 /// The coded reason a held session's report that LOWERS a class below its published total is
-/// refused with (M10 B2b): the report is rejected as invalid usage (`Checkpoint::Unpriced`, so its
-/// end audits it unread, BUSBAR-5046, when it was the last) and the session runs on its previous
-/// totals. SW registers the metric `busbar_session_usage_lowered_total` over [`lowered_total`].
+/// refused with (M10 B2b): the report is rejected as invalid usage (`Checkpoint::Unpriced`) and the
+/// session runs on its previous totals. Logged with this reason and counted ([`lowered_total`]).
 pub const LOWERED_REASON: &str = "session_usage_lowered";
 
 static LOWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// How many held-session reports (or ends) stated a class below what was already published, in
-/// this process ([`LOWERED_REASON`]).
+/// How many held-session reports stated a class below what was already published, in this
+/// process ([`LOWERED_REASON`]).
 pub fn lowered_total() -> u64 {
     LOWERED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Count one lowered report or end ([`lowered_total`]).
+/// Count one lowered report ([`lowered_total`]).
 pub fn count_lowered() {
     LOWERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The reason a held session's negative remainder that could NOT be returned in full is logged
-/// with: the cell no longer held what the session published there (a correction took it, or the
-/// cell was released). Never below zero, never silent: what could not be returned is counted
-/// ([`session_clamped_total`]) and the tail carries only what was returned.
+/// The reason a held session's negative remainder that could NOT be returned in full to a budget
+/// cell is logged with: the cell no longer held what the session published there (a correction
+/// took it, or the cell was released). Never below zero, never silent: what could not be returned
+/// is counted ([`session_clamped_total`]) and the tail carries only what was returned.
 pub const SESSION_CLAMP_REASON: &str = "session_remainder_clamped";
 
 static SESSION_CLAMPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -466,24 +397,9 @@ pub fn session_clamped_total() -> u64 {
     SESSION_CLAMPED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The clamped returns counted on this thread (kernel tests only): a test reads its own, never
-    /// the process-wide count other tests running in parallel also move.
-    static SESSION_CLAMPED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// The clamped returns counted on this thread ([`count_session_clamped`]; kernel tests only).
-#[cfg(test)]
-pub(crate) fn session_clamped_on_this_thread() -> u64 {
-    SESSION_CLAMPED_HERE.with(std::cell::Cell::get)
-}
-
 /// Count one clamped return ([`session_clamped_total`]).
 pub fn count_session_clamped() {
     SESSION_CLAMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(test)]
-    SESSION_CLAMPED_HERE.with(|here| here.set(here.get().wrapping_add(1)));
 }
 
 /// RULING 5, the unit side: the usage counts a unit's tail moves, per class, on each

@@ -177,7 +177,21 @@ fn plane(instance: &str, protocols: &[&str], schema: &str) -> ProviderPlane {
         },
         want_keys: vec!["context_max".into()],
         settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
-        caller_carriers: Vec::new(),
+        // DEPLOY's `slow` set is `upstream_credentials: passthrough`: its member needs a carrier its
+        // protocol declares (BYOK-MODEL rule 1, BUSBAR-3413). Each protocol states `x-api-key` (no
+        // scheme), a carrier 2A-sec ruled readable (BYOK-RESIT 23:54, (3)).
+        caller_carriers: protocols
+            .iter()
+            .map(|protocol| busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: (*protocol).into(),
+                carrier: busbar_ports::auth::DeclaredCarrier {
+                    place: busbar_ports::auth::CarrierPlace::Header,
+                    field: "x-api-key".into(),
+                    scheme: None,
+                    proof: false,
+                },
+            })
+            .collect(),
     }
 }
 

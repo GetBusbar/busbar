@@ -76,9 +76,8 @@ pub mod host_records {
 }
 pub mod recovery {
     use super::*;
-    use crate::governance::persistence::recovery as owner;
     pub fn legacy_head_address(operation: &[u8], value: &[u8]) -> Result<Address, String> {
-        owner::legacy_head_address(operation, value).map_err(|error| error.to_string())
+        crate::governance::persistence::custody_leftover::legacy_head_address(operation, value)
     }
 }
 

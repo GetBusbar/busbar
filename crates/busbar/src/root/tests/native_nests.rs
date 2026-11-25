@@ -1066,7 +1066,7 @@ mod nest_custody {
         assert_eq!(node.native_pending(), 0, "the node retains no unit");
         assert_eq!(node.money_refusals(), 1, "the refused open is counted once");
         let refusal = node
-            .money_gate()
+            .money_gate(tokio::time::Instant::now())
             .expect_err("the node states why it refuses");
         assert_eq!(refusal.status, 503);
         assert!(
@@ -1526,7 +1526,6 @@ mod nest_custody {
             "g".to_string(),
             GroupCfg {
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric: LimitMetric::Budget,
                     amount: 5,
@@ -2071,7 +2070,6 @@ mod nest_custody {
             "g".to_string(),
             GroupCfg {
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric,
                     amount,

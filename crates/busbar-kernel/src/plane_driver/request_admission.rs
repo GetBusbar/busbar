@@ -699,14 +699,9 @@ impl RequestAllocation {
             return;
         }
         if let Some(governance) = &self.downgrades {
-            self.fleet_admission = governance
-                .prepare_fleet_admission(
-                    &self.cost,
-                    &self.key,
-                    self.context.instance(),
-                    self.arrived,
-                )
-                .await;
+            // THE SWITCH (E3, B5 part B, one-way): admission makes no store call. It opens this
+            // node's lease in memory; the tick renews grants into it ahead of use.
+            governance.open_fleet_leases(&self.cost, &self.key, self.arrived);
         }
     }
     /// Bind this native unit's authorized resource selection: its walk grants become the
@@ -1170,6 +1165,7 @@ impl AdmittedRequest {
                         .is_some_and(|(asked, key)| *asked == domain && *key == walk)
             })
     }
+    #[cfg(test)]
     pub(in crate::plane_driver) fn matches_money(
         &self,
         book: &Arc<()>,
@@ -1203,7 +1199,3 @@ mod credential_tests;
 mod registration_support;
 #[cfg(test)]
 pub(crate) use registration_support::CommandAdmissionFixture;
-
-#[cfg(test)]
-#[path = "tests/request_current_tests.rs"]
-mod current_tests;

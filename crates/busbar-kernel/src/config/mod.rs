@@ -2532,7 +2532,7 @@ fn resolve_advised(
             .iter()
             .flat_map(|auth| auth.role_bindings.values())
             .flat_map(|table| table.values())
-            .flat_map(|binding| binding.allow_caller_credential.iter())
+            .flat_map(|binding| binding.caller_credential_sets.iter())
             .map(String::as_str)
             .collect();
         // P12 (designer 2A-sec 15:48): a resolve with no admitted plane read (an apply holding no prepared read)

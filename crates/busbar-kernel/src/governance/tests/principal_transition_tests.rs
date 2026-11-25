@@ -127,6 +127,7 @@ impl Fixture {
             fail: AtomicBool::new(false),
             fail_key: AtomicBool::new(false),
             pending: Mutex::new(None),
+            before_commit: Mutex::new(None),
         });
         let store = crate::real_store::core_over(backend.clone()).await;
         let overlay = OverlayStore::from_core(store.clone()).unwrap();
@@ -355,7 +356,8 @@ async fn cold_principal_transition_preserves_raw_budget_and_self_key_identity() 
     let mut groups = f.groups.clone();
     groups.insert(group(NEW), groups[&group(OLD)].clone());
     let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
-    gov.hydrate_budgets_async(&cost, NOW).await.unwrap();
+    // The production boot hydrate (FX-B8: hydrate_budgets_async is deleted), as a fresh node.
+    gov.hydrate_node_budgets(&cost, 7_001, NOW).await.unwrap();
     assert!(
         gov.try_admit(&cost, &retained, "", NOW).is_err(),
         "copied exhausted request quota must reject"
@@ -564,6 +566,8 @@ struct UnknownUsage {
     fail: AtomicBool,
     fail_key: AtomicBool,
     pending: Mutex<Option<PendingId>>,
+    /// LEASE: a write another node makes, awaited once before the next commit reaches the store.
+    before_commit: Mutex<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
 }
 impl PersistenceBackend for UnknownUsage {
     fn info(&self) -> BackendInfo {
@@ -584,6 +588,10 @@ impl PersistenceBackend for UnknownUsage {
         key: busbar_contract::persistence::CommitKey,
     ) -> Call<'_, NativeDecision> {
         Box::pin(async move {
+            let before = self.before_commit.lock().unwrap().take();
+            if let Some(write) = before {
+                write.await;
+            }
             let fail_key = self.fail_key.load(Ordering::SeqCst);
             let target = candidate.candidate().mutations.iter().any(|mutation| {
                 let busbar_contract::persistence::Mutation::Put { address, .. } = mutation else {
@@ -2555,4 +2563,615 @@ fn the_shared_sha256_hex_check_accepts_only_64_lowercase_hex_chars() {
     assert!(!super::hash(&format!("{empty_sha256}0")));
     assert!(!super::hash(&empty_sha256.replace('e', "g")));
     assert!(!super::hash(""));
+}
+
+/// THE SWITCH (SW-PT, money doctor ruling on SW-ADMIN OPEN-2): after the flip a principal's spend
+/// lives in the frozen shared base PLUS every node's usage rows PLUS every correction row, read as
+/// one total by THE ONE READER (`batch::bucket_totals`). The transition carries that total to the
+/// destination as its frozen base (it never copies a node row under another principal), so the
+/// destination reads the same total; the source keeps its rows exactly as it keeps its shared row
+/// (the CLI promises an unchanged source preimage). Commits blind puts of node/correction rows.
+async fn submit_node_rows(
+    store: &CoreStore,
+    mutations: Vec<busbar_contract::persistence::Mutation>,
+) {
+    let id = store.next_id().expect("an attempt id");
+    let candidate = PreparedCandidate::new(busbar_contract::persistence::Candidate {
+        id,
+        codec: busbar_contract::persistence::CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations,
+        time: None,
+        result: busbar_contract::Secret::new(vec![0]),
+    })
+    .expect("a valid candidate");
+    let submission = store.submit(candidate).await.expect("submitted");
+    match submission.result {
+        crate::persistence::commit::SubmitResult::Decided(decision) => {
+            assert!(
+                matches!(decision.as_ref(), NativeDecision::Applied(_)),
+                "applied"
+            );
+        }
+        _ => panic!("the candidate was not decided"),
+    }
+}
+
+/// Node 1 commits 3 requests, node 2 commits 4, and a correction (node 3) takes 2 away, all on
+/// `bucket` at `window`.
+async fn two_nodes_and_a_correction(store: &CoreStore, bucket: &str, window: u64) {
+    use crate::off_path::governance::correction_rows::NODE_CORRECTION;
+    use crate::off_path::governance::persistence::node_cells::{
+        family_index_put, family_put, Counter, UsageCell, NODE_USAGE,
+    };
+    let requests = UsageCell {
+        bucket: bucket.to_owned(),
+        window,
+        lane: String::new(),
+        counter: Counter::Requests,
+        era: String::new(),
+    };
+    submit_node_rows(
+        store,
+        vec![
+            family_put(NODE_USAGE, &requests, 1, 3).unwrap(),
+            family_put(NODE_USAGE, &requests, 2, 4).unwrap(),
+            family_index_put(NODE_USAGE, window).unwrap(),
+            family_put(NODE_CORRECTION, &requests, 3, -2).unwrap(),
+            family_index_put(NODE_CORRECTION, window).unwrap(),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cold_principal_transition_carries_the_one_reader_total_of_base_nodes_and_corrections() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    two_nodes_and_a_correction(&f.store, OLD, window).await;
+    let source_before = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_before.plain.requests,
+        raw().requests + 3 + 4 - 2,
+        "precondition: the one reader reads base + two nodes + the correction"
+    );
+    assert!(source_before.deficits.is_empty());
+    let plan = f.plan().await;
+    f.apply(&plan).await;
+    let destination = crate::governance::batch::bucket_totals(&f.store, NEW, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        destination.plain.requests, source_before.plain.requests,
+        "the destination reads the source's whole total, never its frozen shared row alone"
+    );
+    assert_eq!(
+        destination.plain, source_before.plain,
+        "plain row, lane for lane"
+    );
+    assert_eq!(
+        destination.dated, source_before.dated,
+        "dated row, era for era"
+    );
+    assert!(destination.deficits.is_empty());
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        source_before.plain,
+        "the carried total is the destination's frozen base, not a copy of node rows"
+    );
+    let source_after = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_after, source_before,
+        "the source reads what the CLI promises: its preimage, unchanged"
+    );
+    verify(&plan, f.store.clone(), &f.overlay, NOW)
+        .await
+        .expect("the completed receipt verifies against the one reader");
+}
+
+#[tokio::test]
+async fn cold_principal_transition_refuses_a_destination_occupied_only_by_node_rows() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    two_nodes_and_a_correction(&f.store, NEW, window).await;
+    let error = prepare(f.spec(), f.store.clone(), f.groups.clone(), None)
+        .await
+        .err()
+        .expect("a destination holding node rows is occupied; merging is forbidden");
+    assert!(error.contains("occupied"), "{error}");
+}
+
+/// THE SWITCH (designer 1A-switch, SW-PT CHANGE 1): the transition is exact only with the fleet
+/// stopped (spend unsaved in a node's memory is in no row). After the switch that is CHECKED, not
+/// attested: apply refuses while another node's lease is live in the boot identity's node
+/// registry, by the one function the record-format step's refusal uses, and writes nothing.
+#[tokio::test]
+async fn cold_principal_transition_apply_refuses_while_another_node_s_lease_is_live() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    let plan = f.plan().await;
+    let registry = Arc::new(
+        crate::persistence::boot_identity::BootIdentity::new(f.store.clone())
+            .expect("the node registry"),
+    );
+    let _running = registry
+        .take_node("a-running-node")
+        .await
+        .expect("a running node holds a live lease");
+    let error = apply(
+        &plan,
+        &f.attest(&plan, 1),
+        f.store.clone(),
+        &f.overlay,
+        NOW,
+        &sha(),
+    )
+    .await
+    .err()
+    .expect("apply refuses while another node's lease is live");
+    assert!(
+        error.contains("stop every node"),
+        "the refusal names its way out: {error}"
+    );
+    assert!(
+        read_head(&TestRows(f.store.clone()))
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was written: no pending fence"
+    );
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        UsageLedger::default(),
+        "nothing was carried"
+    );
+}
+
+/// LEASE (freeze bars 1 + 3; BAR13 NEEDS): apply's check of the node registry is a READ; a node
+/// that renews its lease (or starts again on a host that ran one) after that read and before
+/// apply's first write must make that write fail, never let the transition run beside a live
+/// node. The registry read finds `lease:older-host` released (0: not live); the node takes it
+/// again just before apply's first commit. The fence-installing commit carries every lease row
+/// the check observed as an exact predicate, so it fails and nothing is written. Before LEASE it
+/// carried none of them and the transition ran.
+#[tokio::test]
+async fn cold_principal_transition_apply_fails_when_a_node_renews_its_lease_after_the_check() {
+    use crate::persistence::boot_identity::{INSTANCE, NODE_SCHEMA};
+    use crate::persistence::scoped::{store_now, Outcome, ScopedStore};
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    let plan = f.plan().await;
+    let registry = ScopedStore::host_private(f.store.clone(), INSTANCE, [NODE_SCHEMA])
+        .expect("the node registry");
+    // `LeaseRow` (`persistence/boot_identity.rs`): holder (16) ‖ expires_ms (8, big-endian).
+    let lease = |expires_ms: u64| {
+        let mut row = vec![7u8; 16];
+        row.extend_from_slice(&expires_ms.to_be_bytes());
+        busbar_contract::Secret::new(row)
+    };
+    assert_eq!(
+        registry
+            .put(NODE_SCHEMA, b"lease:older-host", lease(0))
+            .await
+            .unwrap(),
+        Outcome::Applied
+    );
+    let renewed = lease((store_now(&f.store).await.unwrap() + 60) * 1_000);
+    let write: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        Box::pin(async move {
+            assert_eq!(
+                registry
+                    .put(NODE_SCHEMA, b"lease:older-host", renewed)
+                    .await
+                    .unwrap(),
+                Outcome::Applied,
+                "the node took its host lease again"
+            );
+        });
+    *f.backend.before_commit.lock().unwrap() = Some(write);
+    let result = apply(
+        &plan,
+        &f.attest(&plan, 1),
+        f.store.clone(),
+        &f.overlay,
+        NOW,
+        &sha(),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "apply ran although a node took its lease after the check: {result:?}"
+    );
+    assert!(
+        f.backend.before_commit.lock().unwrap().is_none(),
+        "the node's write ran before apply's first commit"
+    );
+    assert!(
+        read_head(&TestRows(f.store.clone()))
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was written: no pending fence"
+    );
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        UsageLedger::default(),
+        "nothing was carried"
+    );
+}
+
+/// SW-PT CHANGE 2 (designer 1A-switch 16:24): `rows` (node, signed total) of `family` on the
+/// request counter of `bucket` at `window`, committed blind with the family's partition index.
+async fn signed_rows(
+    store: &CoreStore,
+    family: busbar_contract::persistence::NamespaceId,
+    bucket: &str,
+    window: u64,
+    rows: &[(u64, i128)],
+) {
+    use crate::off_path::governance::persistence::node_cells::{
+        family_index_put, family_put, Counter, UsageCell,
+    };
+    let requests = UsageCell {
+        bucket: bucket.to_owned(),
+        window,
+        lane: String::new(),
+        counter: Counter::Requests,
+        era: String::new(),
+    };
+    let mut mutations: Vec<_> = rows
+        .iter()
+        .map(|(node, total)| family_put(family, &requests, *node, *total).unwrap())
+        .collect();
+    mutations.push(family_index_put(family, window).unwrap());
+    submit_node_rows(store, mutations).await;
+}
+
+/// A cohort era (a dated, priced era) as the money writer tags a dated node row.
+fn cohort() -> String {
+    crate::governance::cohort_tag(crate::governance::BudgetEra::at(
+        busbar_kernel_ledger::cost::RawRateEra::legacy(5),
+        NOW,
+    ))
+}
+
+/// Node 1 commits one billable request of the cohort era on `bucket` at `window`: a DATED node row,
+/// which the one reader reads into the bucket's dated (`era_bucket`) row, never its plain one.
+async fn a_dated_node_row(store: &CoreStore, bucket: &str, window: u64) {
+    use crate::off_path::governance::persistence::node_cells::{
+        family_index_put, family_put, Counter, UsageCell, NODE_USAGE,
+    };
+    let fee = UsageCell {
+        bucket: bucket.to_owned(),
+        window,
+        lane: String::new(),
+        counter: Counter::BillableRequests,
+        era: cohort(),
+    };
+    submit_node_rows(
+        store,
+        vec![
+            family_put(NODE_USAGE, &fee, 1, 1).unwrap(),
+            family_index_put(NODE_USAGE, window).unwrap(),
+        ],
+    )
+    .await;
+}
+
+/// SW-PT CHANGE 2: the DATED mapping is discriminated. A dated node row of a cohort era lives under
+/// the plain bucket's node partition; only `ReaderRows`' map from the dated address back to its
+/// plain bucket finds it, so a transition without that map would carry the dated row without it.
+#[tokio::test]
+async fn cold_principal_transition_carries_a_dated_node_row_of_a_cohort_era() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    a_dated_node_row(&f.store, OLD, window).await;
+    let source_before = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+        .await
+        .unwrap();
+    let shared_dated = f
+        .store
+        .ledger()
+        .get_usage(&crate::governance::era_bucket(OLD), window)
+        .await
+        .unwrap();
+    assert_ne!(
+        source_before.dated, shared_dated,
+        "precondition: the dated node row reads into the dated total, not its shared row alone"
+    );
+    assert!(
+        source_before
+            .dated
+            .lanes
+            .iter()
+            .any(|lane| lane.lane.starts_with(&cohort())),
+        "precondition: the cohort era is named in the dated total: {:?}",
+        source_before.dated
+    );
+    let plan = f.plan().await;
+    let dated = plan
+        .carry
+        .iter()
+        .find(|carry| carry.source == crate::governance::era_bucket(OLD) && carry.window == window)
+        .expect("the dated address is carried");
+    assert_eq!(
+        dated.raw, source_before.dated,
+        "the plan carries the dated total"
+    );
+    f.apply(&plan).await;
+    let destination = crate::governance::batch::bucket_totals(&f.store, NEW, window)
+        .await
+        .unwrap();
+    assert_eq!(destination.dated, source_before.dated, "era for era");
+    assert_eq!(destination.plain, source_before.plain, "lane for lane");
+    verify(&plan, f.store.clone(), &f.overlay, NOW)
+        .await
+        .expect("the completed receipt verifies against the one reader");
+}
+
+/// SW-PT CHANGE 2: a source whose segment reads below zero (a correction larger than its spend)
+/// is carried as the one reader reads it, CLAMPED: the destination then counts more than the
+/// signed sum, never less (a limit is never loosened by the transition). The deficit stays with
+/// the source's rows; the destination reads none.
+#[tokio::test]
+async fn cold_principal_transition_carries_a_source_with_a_deficit_clamped() {
+    use crate::off_path::governance::correction_rows::NODE_CORRECTION;
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    signed_rows(&f.store, NODE_CORRECTION, OLD, window, &[(3, -20)]).await;
+    let source_before = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_before.plain.requests, 0,
+        "precondition: 9 - 20 reads as 0"
+    );
+    assert!(
+        !source_before.deficits.is_empty(),
+        "precondition: the source reads a deficit"
+    );
+    let plan = f.plan().await;
+    f.apply(&plan).await;
+    let destination = crate::governance::batch::bucket_totals(&f.store, NEW, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        destination.plain.requests, 0,
+        "the clamped total is carried: more than the signed sum, never less"
+    );
+    assert!(
+        destination.deficits.is_empty(),
+        "the deficit stays with the source's rows"
+    );
+    assert_eq!(
+        crate::governance::batch::bucket_totals(&f.store, OLD, window)
+            .await
+            .unwrap(),
+        source_before,
+        "the source reads its preimage, unchanged"
+    );
+    verify(&plan, f.store.clone(), &f.overlay, NOW)
+        .await
+        .expect("verifies");
+}
+
+/// SW-PT CHANGE 2: a destination holding ONLY correction rows. Positive (it counts 2): occupied.
+/// Negative (it reads 0 with a deficit): occupied, a deficit is never vacant. Netting zero (+2 and
+/// -2 from two nodes, no deficit): vacant, and after the transition the destination reads exactly
+/// the carried total (the netted rows add nothing).
+#[tokio::test]
+async fn cold_principal_transition_judges_a_destination_holding_only_correction_rows() {
+    use crate::off_path::governance::correction_rows::NODE_CORRECTION;
+    let window = crate::governance::budget_window("total", NOW);
+    for (rows, occupied) in [
+        (vec![(3u64, 2i128)], true),
+        (vec![(3, -2)], true),
+        (vec![(3, 2), (4, -2)], false),
+    ] {
+        let f = Fixture::new().await;
+        signed_rows(&f.store, NODE_CORRECTION, NEW, window, &rows).await;
+        let prepared = prepare(f.spec(), f.store.clone(), f.groups.clone(), None).await;
+        if occupied {
+            let error = prepared
+                .err()
+                .unwrap_or_else(|| panic!("a destination holding {rows:?} is occupied"));
+            assert!(error.contains("occupied"), "{rows:?}: {error}");
+            continue;
+        }
+        let plan = prepared.expect("a destination whose corrections net to zero is vacant");
+        let source = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+            .await
+            .unwrap();
+        f.apply(&plan).await;
+        let destination = crate::governance::batch::bucket_totals(&f.store, NEW, window)
+            .await
+            .unwrap();
+        assert_eq!(destination.plain, source.plain, "{rows:?}");
+        assert!(destination.deficits.is_empty(), "{rows:?}");
+        verify(&plan, f.store.clone(), &f.overlay, NOW)
+            .await
+            .expect("verifies");
+    }
+}
+
+/// SW-PT CHANGE 2: a crash between the carry's puts (one usage put lands, its reply is lost, nothing
+/// after it runs) on a store where EVERY carried bucket holds node rows, plain and dated: wherever
+/// the crash falls, some bucket's plain and dated carries are split or not yet made. The SAME plan
+/// resumes under a new attestation and lands every total exactly once (absolute puts, re-put to
+/// the same value).
+#[tokio::test]
+async fn cold_principal_transition_resumes_after_a_crash_between_the_plain_and_the_dated_put() {
+    let f = Fixture::new().await;
+    let cells = addresses(&f.spec(), &f.groups, NOW).unwrap();
+    let dated: std::collections::BTreeSet<String> = cells
+        .iter()
+        .map(|(source, ..)| crate::governance::era_bucket(source))
+        .collect();
+    let plain: Vec<(String, String, u64)> = cells
+        .iter()
+        .filter(|(source, ..)| !dated.contains(source))
+        .map(|(source, destination, window, _)| (source.clone(), destination.clone(), *window))
+        .collect();
+    for (source, _, window) in &plain {
+        two_nodes_and_a_correction(&f.store, source, *window).await;
+        a_dated_node_row(&f.store, source, *window).await;
+    }
+    let mut sources = Vec::new();
+    for (source, _, window) in &plain {
+        sources.push(
+            crate::governance::batch::bucket_totals(&f.store, source, *window)
+                .await
+                .unwrap(),
+        );
+    }
+    let plan = f.plan().await;
+    assert!(f
+        .fault(false)
+        .apply(&plan, &f.attest(&plan, 1), &f.overlay, NOW, &sha())
+        .await
+        .is_err());
+    assert!(pending_guard(f.store.clone()).await.is_err());
+    let mut part_way = false;
+    for ((_, destination, window), source) in plain.iter().zip(&sources) {
+        let landed = crate::governance::batch::bucket_totals(&f.store, destination, *window)
+            .await
+            .unwrap();
+        part_way |= landed.plain != source.plain || landed.dated != source.dated;
+    }
+    assert!(part_way, "precondition: the crash left the carry part-way");
+    apply(
+        &plan,
+        &f.attest(&plan, 2),
+        f.store.clone(),
+        &f.overlay,
+        NOW,
+        &sha(),
+    )
+    .await
+    .unwrap();
+    for ((source_bucket, destination, window), source) in plain.iter().zip(&sources) {
+        let carried = crate::governance::batch::bucket_totals(&f.store, destination, *window)
+            .await
+            .unwrap();
+        assert_eq!(carried.plain, source.plain, "plain, once: {destination}");
+        assert_eq!(carried.dated, source.dated, "dated, once: {destination}");
+        assert_eq!(
+            &crate::governance::batch::bucket_totals(&f.store, source_bucket, *window)
+                .await
+                .unwrap(),
+            source,
+            "the source is unchanged: {source_bucket}"
+        );
+    }
+    verify(&plan, f.store.clone(), &f.overlay, NOW)
+        .await
+        .expect("verifies");
+}
+
+/// SW-PT CHANGE 2: the rollover carry with node rows. A pending transition resumed after its
+/// windows rolled carries the NEW active windows; a source window holding node rows is carried as
+/// the one reader's total, so the destination reads the source's whole total there too.
+#[tokio::test]
+async fn cold_principal_transition_rollover_carries_node_rows_of_the_new_windows() {
+    let f = Fixture::new().await;
+    let plan = f.plan().await;
+    assert!(f
+        .fault(false)
+        .apply(&plan, &f.attest(&plan, 1), &f.overlay, NOW, &sha())
+        .await
+        .is_err());
+    let later = NOW + 40 * 86400;
+    let active = addresses(&plan.specification, &plan.groups_before, later).unwrap();
+    let dated: std::collections::BTreeSet<String> = active
+        .iter()
+        .map(|(source, ..)| crate::governance::era_bucket(source))
+        .collect();
+    let mut rolled = Vec::new();
+    for (source, destination, window, _) in &active {
+        if plan
+            .carry
+            .iter()
+            .any(|carry| carry.source == *source && carry.window == *window)
+        {
+            continue;
+        }
+        f.store
+            .ledger()
+            .put_usage(source, *window, &raw())
+            .await
+            .unwrap();
+        if !dated.contains(source) {
+            two_nodes_and_a_correction(&f.store, source, *window).await;
+            rolled.push((source.clone(), destination.clone(), *window));
+        }
+    }
+    assert!(!rolled.is_empty(), "precondition: some window rolled");
+    apply(
+        &plan,
+        &f.attest(&plan, 2),
+        f.store.clone(),
+        &f.overlay,
+        later,
+        &sha(),
+    )
+    .await
+    .unwrap();
+    for (source, destination, window) in rolled {
+        let source = crate::governance::batch::bucket_totals(&f.store, &source, window)
+            .await
+            .unwrap();
+        assert_eq!(
+            source.plain.requests,
+            raw().requests + 3 + 4 - 2,
+            "precondition: base + two nodes + the correction"
+        );
+        let carried = crate::governance::batch::bucket_totals(&f.store, &destination, window)
+            .await
+            .unwrap();
+        assert_eq!(carried.plain, source.plain, "{destination}@{window}");
+        assert_eq!(carried.dated, source.dated, "{destination}@{window}");
+    }
+    let (head, _) = read_head(&TestRows(f.store.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(head.rollover.is_some());
+}
+
+/// SW-PT CHANGE 2: an old plan is refused. A plan prepared before a node's rows landed on the
+/// source (an older build's plan, or a plan from before the flip) no longer matches the one
+/// reader's total, so apply fails closed before anything is written.
+#[tokio::test]
+async fn cold_principal_transition_refuses_a_plan_prepared_before_node_rows_landed() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    let plan = f.plan().await;
+    two_nodes_and_a_correction(&f.store, OLD, window).await;
+    let error = apply(
+        &plan,
+        &f.attest(&plan, 1),
+        f.store.clone(),
+        &f.overlay,
+        NOW,
+        &sha(),
+    )
+    .await
+    .err()
+    .expect("an old plan is refused");
+    assert!(error.contains("preimage changed"), "{error}");
+    assert!(
+        read_head(&TestRows(f.store.clone()))
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was written"
+    );
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        UsageLedger::default()
+    );
 }

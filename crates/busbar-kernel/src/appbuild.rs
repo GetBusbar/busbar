@@ -45,7 +45,7 @@ pub fn open_caller_credential_banner(
         .is_some_and(|table| {
             table
                 .values()
-                .any(|binding| !binding.allow_caller_credential.is_empty())
+                .any(|binding| !binding.caller_credential_sets.is_empty())
         })
         .then_some(
             "the open relay (`role_bindings.anonymous`) holds `allow_caller_credential`: any caller that \
@@ -1484,15 +1484,6 @@ pub trait RootRules: Send + Sync {
     fn unloaded_plane_refusal(&self, _keys: &[&str]) -> Option<String> {
         None
     }
-
-    /// The native fee-debt observer owner (the composition root's Node book), given to the
-    /// GovState while it is built ([`governance::GovState::with_fee_debt_owner`]). A build with
-    /// no root (a utility, a fixture) has none: its captures are offered to no owner.
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn governance::fee_debt::FeeDebtAssociate>> {
-        None
-    }
 }
 
 /// The rules of a build with no composition root's rules to judge by (a utility, a test fixture): it
@@ -2610,10 +2601,6 @@ async fn build_app_native(
         // §3.8): core holds no operator token digest.
         match governance::GovState::new_with_signing_keys(core, signer).await {
             Ok(gs) => {
-                let gs = match rules.fee_debt_owner() {
-                    Some(owner) => gs.with_fee_debt_owner(owner),
-                    None => gs,
-                };
                 let gs = if storeless { gs.names_no_store() } else { gs };
                 // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared
                 // by several nodes, so its hard caps are enforced across the fleet.
@@ -2628,9 +2615,15 @@ async fn build_app_native(
                     mark_sealing(marker.as_deref(), &kids, completed).await;
                 }
 
+                // THE SWITCH: the boot build hydrates in root (`hydrate_node_budgets` with the node
+                // it took). A build with no root boot takes no journal node and writes no money
+                // rows, so it reads through THE ONE READER as a reader that owns no rows: every
+                // stored row is others' (no node is ever allocated `u64::MAX`). It runs no cold tick.
                 if !recover_usage_before_hydration {
+                    let node = crate::persistence::boot_identity::live()
+                        .map_or(u64::MAX, |live| live.node());
                     if let Err(e) = gs
-                        .hydrate_budgets_async(&cost, busbar_kernel::store::now())
+                        .hydrate_node_budgets(&cost, node, busbar_kernel::store::now())
                         .await
                     {
                         return Err(format!(
@@ -3022,7 +3015,6 @@ async fn build_app_native(
         app.breaker_readout = prior.breaker_readout.clone();
     }
     app.publication_generation = publication_generation;
-    app.selected_predecessor = prior.and_then(|prior| prior.selected_policy.clone());
     app.configured_view = Some(configured_view);
     app.operator_file_defs = operator_file_defs;
     app.grammar = grammar;

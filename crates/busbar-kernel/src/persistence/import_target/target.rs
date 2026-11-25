@@ -34,6 +34,11 @@ impl TargetIdentity {
 pub fn manifest_address() -> Address {
     startup::manifest_address()
 }
+/// Where every pre-release (1.6.0 development) build kept its manifest: a store holding a row here
+/// is refused at admission (the boot names it).
+pub fn retired_manifest_address() -> Address {
+    startup::retired_manifest_address()
+}
 pub fn root_address() -> Address {
     startup::root_address()
 }

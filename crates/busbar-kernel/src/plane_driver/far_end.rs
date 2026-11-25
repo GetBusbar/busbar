@@ -2580,20 +2580,8 @@ impl EgressFarEnd<'_> {
         }
     }
 
-    async fn send_attempt(
-        &self,
-        token: &Pass<Route>,
-        mut request: OutboundRequest,
-        mut selected: Option<&mut super::port_egress::SelectedHandoff>,
-    ) -> bool {
+    async fn send_attempt(&self, token: &Pass<Route>, mut request: OutboundRequest) -> bool {
         let e = self.egress;
-
-        if selected
-            .as_ref()
-            .is_some_and(|handoff| !handoff.accepts_request(&request))
-        {
-            return false;
-        }
 
         busbar_kernel_egress::upstream::strip_re_derived(&mut request.fields);
 
@@ -2630,23 +2618,15 @@ impl EgressFarEnd<'_> {
                 (
                     live.member.destination,
                     live.member_set.clone(),
-                    live.member.name.clone(),
                     live.record.clone(),
                     live.credential.clone(),
                 )
             })
         };
-        let Some((destination, selected_set, qualified_member, record, credential)) = live else {
+        let Some((destination, selected_set, record, credential)) = live else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
-        if selected.as_ref().is_some_and(|handoff| {
-            !handoff.accepts(&selected_set, &qualified_member, self.route.unit)
-                || request.attempt_no != record.attempt
-        }) {
-            self.settle_attempt(&record);
-            return false;
-        }
         let Some(route) = e.routes.get(&destination) else {
             self.lock().unsent = Some(RefusalCode::UnsentNoRoute);
             return false;
@@ -3233,12 +3213,6 @@ impl EgressFarEnd<'_> {
 
         // The head built above is the one the open sends: it moves into the connection, which
         // keeps it for the dial (and wipes it) without copying it again.
-        if let Some(handoff) = selected.as_mut() {
-            if !handoff.commit() {
-                self.settle_attempt(&record);
-                return false;
-            }
-        }
         let opened = e.conns.open_owned(
             e.caller,
             need,
@@ -4513,16 +4487,7 @@ impl FarEnd for EgressFarEnd<'_> {
         token: &'a Pass<Route>,
         request: OutboundRequest,
     ) -> impl Future<Output = bool> + Send + 'a {
-        self.send_attempt(token, request, None)
-    }
-
-    fn send_selected<'a>(
-        &'a self,
-        token: &'a Pass<Route>,
-        request: OutboundRequest,
-        handoff: &'a mut super::port_egress::SelectedHandoff,
-    ) -> impl Future<Output = bool> + Send + 'a {
-        self.send_attempt(token, request, Some(handoff))
+        self.send_attempt(token, request)
     }
 
     fn next<'a>(
@@ -4585,7 +4550,7 @@ impl FarEnd for EgressFarEnd<'_> {
         request.attempt_no = taken.attempt;
         self.admit_taken(taken, token.call());
         drop(walking);
-        let sent = self.send_attempt(token, request, None).await;
+        let sent = self.send_attempt(token, request).await;
         if !sent {
             let w = self.lock();
             tracing::warn!(
