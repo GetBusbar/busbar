@@ -225,8 +225,11 @@ impl PlaneMoney {
     /// the admission's chain in its rate era, the settling grant's hold given back in the step
     /// that publishes the counts, the metered request on a delivered answer), then the released
     /// request and the fee refund, all inside the unit end's seam scope, so what it applied is
-    /// exactly one tail, the unit end's. Its receipt is the commit of the batch that holds that
-    /// tail ([`NativeOrdinaryTerminalSlot::mark_tail_committed`]; M10-SW-Q1 option 1).
+    /// exactly one tail, the unit end's. A reversal rides the tail of the charge it reverses:
+    /// with a child of the admission still live, the charge, the released request and the refund
+    /// ride the last participant's end instead (SEG3). Its receipt is the commit of the
+    /// batch that holds that tail
+    /// ([`NativeOrdinaryTerminalSlot::mark_tail_committed`]; M10-SW-Q1 option 1).
     ///
     /// Refused exactly where today's checkpoint snapshot refuses (a usage class the unit does not
     /// declare, or a sum that leaves the count range: `Declaration`), and when the accrual is
@@ -345,9 +348,22 @@ impl PlaneMoney {
             .remove(&key)
             .expect("verified original Open under shard lock");
         removed.fee.refundable = refundable;
+        // SEG3 (bar 5, B2): the released request reverses the admission's charge, so it rides the
+        // ONE tail that charge rides, never an earlier one (a release committed a batch before its
+        // charge reads below zero, is repaired, and the charge then counts it for good). This
+        // unit is the admission's last participant (`settling`: no child or reservation left,
+        // and none can join: its Open left under this shard lock): its charge is reported above,
+        // in this end, so the release is applied here, beside it. With a child still live the
+        // charge rides the last participant's end: the release is OWED and applied there, beside
+        // the charge and the refund (`FeeParticipation`'s drop, as `settle_removed` does).
+        let release = removed.releases_request(end);
+        let owed = release && settling.is_none();
+        if owed {
+            locked(&removed.fee.account.state).release_owed = true;
+        }
         drop(all);
         drop(state);
-        if removed.releases_request(end) {
+        if release && !owed {
             self.gov.release_request_observed(
                 &removed.money.charge,
                 removed.fee.account.observer.as_deref(),
