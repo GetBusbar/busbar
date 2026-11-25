@@ -18,6 +18,7 @@ use std::time::Instant;
 use arrayvec::ArrayVec;
 use subtle::ConstantTimeEq;
 
+use crate::auto::HybridClientHello;
 use crate::buffer::{Buf, ToBuf};
 use crate::crypto::SrtpProfile;
 use crate::dtls12::Server;
@@ -28,7 +29,8 @@ use crate::dtls12::message::{ClientPskKeys, ServerKeyExchangeParams};
 use crate::dtls12::message::{CompressionMethod, ContentType, Cookie};
 use crate::dtls12::message::{DigitallySigned, Dtls12CipherSuite};
 use crate::dtls12::message::{ExtensionType, KeyExchangeAlgorithm, MessageType, ProtocolVersion};
-use crate::dtls12::message::{Random, SessionId, SignatureAndHashAlgorithm, UseSrtpExtension};
+use crate::dtls12::message::{Random, SessionId, SignatureAndHashAlgorithm};
+use crate::timer::HandshakeTimers;
 use crate::{Config, DtlsCertificate, Error, InternalError, KeyingMaterial, Output};
 
 /// DTLS client
@@ -49,6 +51,9 @@ pub struct Client {
     /// Cookie is sent by the server in the optional HelloVerifyRequest.
     /// It might remain null if there is no HelloVerifyRequest.
     cookie: Option<Cookie>,
+
+    /// Original auto-sense offer, retained for cookie retries.
+    hybrid: Option<Box<HybridClientHello>>,
 
     /// Storage for extension data
     extension_data: Buf,
@@ -101,6 +106,7 @@ impl Client {
             random: None,
             session_id: None,
             cookie: None,
+            hybrid: None,
             extension_data,
             negotiated_srtp_profile: None,
             server_random: None,
@@ -124,12 +130,12 @@ impl Client {
     /// If the server does send HVR, `reset_client_for_hello_verify_request`
     /// clears the transcript anyway, so the injected bytes are harmless.
     pub(crate) fn new_from_hybrid(
-        random: Random,
-        handshake_fragment: &[u8],
+        hybrid: HybridClientHello,
         config: std::sync::Arc<Config>,
         certificate: DtlsCertificate,
         now: Instant,
-    ) -> Result<Client, Error> {
+        timers: HandshakeTimers,
+    ) -> Client {
         assert!(
             !certificate.certificate.is_empty(),
             "Client certificate cannot be empty"
@@ -149,24 +155,17 @@ impl Client {
         };
         let mut engine = Engine::new(config, auth);
         engine.set_client(true);
-        // The hybrid ClientHello was sent with message_seq=0 outside this
-        // engine. Advance the counter so the with-cookie CH gets message_seq=1
-        // per RFC 6347 §4.2.2.
-        engine.set_next_handshake_seq_no(1);
-        // Inject the hybrid CH into the transcript so it matches the server's
-        // transcript when the server skips HelloVerifyRequest.
-        engine.transcript.extend_from_slice(handshake_fragment);
-        // Advance epoch-0 record sequence past the hybrid CH record.
-        engine.advance_epoch_0_sequence();
+        engine.inject_hybrid_client_hello(&hybrid.handshake_fragment, timers);
         let extension_data = engine.pop_buffer();
         let defragment_buffer = engine.pop_buffer();
 
-        let mut client = Client {
+        Client {
             state: State::AwaitHelloVerifyRequest,
             engine,
-            random: Some(random),
+            random: Some(hybrid.random),
             session_id: None,
             cookie: None,
+            hybrid: Some(Box::new(hybrid)),
             extension_data,
             negotiated_srtp_profile: None,
             server_random: None,
@@ -177,9 +176,7 @@ impl Client {
             last_now: now,
             local_events: VecDeque::new(),
             queued_data: Vec::new(),
-        };
-        client.handle_timeout(now)?;
-        Ok(client)
+        }
     }
 
     pub fn into_server(self) -> Server {
@@ -201,17 +198,20 @@ impl Client {
     }
 
     pub fn handle_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
-        match self
-            .engine
-            .parse_packet(packet)
-            .and_then(|_| self.make_progress())
-        {
+        match self.engine.parse_packet(packet).and_then(|_| {
+            let result = self.make_progress();
+            self.engine.discard_undecryptable();
+            result
+        }) {
             Ok(()) => Ok(()),
             Err(e) => e.into_public_error().map_or(Ok(()), Err),
         }
     }
 
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> Output<'a> {
+        if self.state == State::SendClientHello {
+            return Output::Timeout(self.last_now);
+        }
         if let Some(event) = self.local_events.pop_front() {
             return event.into_output(buf, &self.server_certificates);
         }
@@ -222,7 +222,7 @@ impl Client {
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         self.last_now = now;
         if self.random.is_none() {
-            self.random = Some(Random::new_with_time(now, &mut self.engine.rng)?);
+            self.random = Some(Random::new_with_time(now, &mut self.engine.rng));
         }
         self.engine.handle_timeout(now)?;
         match self.make_progress() {
@@ -369,6 +369,11 @@ impl State {
         client
             .engine
             .create_handshake(MessageType::ClientHello, |body, engine| {
+                if let Some(hybrid) = &mut client.hybrid {
+                    hybrid.set_legacy_cookie(cookie);
+                    hybrid.serialize(body);
+                    return Ok(());
+                }
                 handshake_create_client_hello(
                     body,
                     engine,
@@ -513,34 +518,17 @@ impl State {
         client.session_id = Some(server_hello.session_id);
         client.server_random = Some(server_hello.random);
 
-        let mut extended_master_secret = false;
-
-        // Check for use_srtp and extended_master_secret extensions
         let Some(extensions) = &server_hello.extensions else {
             return Err((Error::IncompleteServerHello).into());
         };
-
-        for extension in extensions {
-            if extension.extension_type == ExtensionType::UseSrtp {
-                // Parse the use_srtp extension to get the selected profile
-                let extension_data = extension.extension_data(&client.defragment_buffer);
-                let (_, use_srtp) =
-                    UseSrtpExtension::parse(extension_data).map_err(InternalError::from)?;
-                // Store the first profile as our negotiated profile
-                if !use_srtp.profiles.is_empty() {
-                    client.negotiated_srtp_profile = Some(use_srtp.profiles[0].into());
-                    trace!(
-                        "ServerHello UseSRTP extension processed; selected profile: {:?}",
-                        client.negotiated_srtp_profile
-                    );
-                }
-            }
-
-            // We are to use extended master secret
-            if extension.extension_type == ExtensionType::ExtendedMasterSecret {
-                extended_master_secret = true;
-                trace!("Server negotiated Extended Master Secret");
-            }
+        let extended_master_secret = extensions
+            .iter()
+            .any(|ext| ext.extension_type == ExtensionType::ExtendedMasterSecret);
+        if let Some(profile) = server_hello
+            .srtp_profiles()
+            .and_then(|profiles| profiles.first())
+        {
+            client.negotiated_srtp_profile = Some((*profile).into());
         }
 
         // Without extended master secret, in DTLS1.2 a security attack
@@ -556,6 +544,8 @@ impl State {
             debug!("Negotiated SRTP profile: {:?}", profile);
         }
         trace!("Extended Master Secret enabled");
+
+        client.hybrid = None;
 
         // PSK suites skip Certificate; go directly to ServerKeyExchange
         if cs.is_psk() {
@@ -710,16 +700,16 @@ impl State {
         }
 
         // Ensure the signature algorithm is compatible with the cipher suite
-        if let Some(expected_sig) = cipher_suite.signature_algorithm() {
-            if signature_algorithm.signature != expected_sig {
-                return Err(
-                    Error::CryptoError(crate::CryptoError::SignatureAlgorithmMismatch {
-                        expected: expected_sig,
-                        actual: signature_algorithm.signature,
-                    })
-                    .into(),
-                );
-            }
+        if let Some(expected_sig) = cipher_suite.signature_algorithm()
+            && signature_algorithm.signature != expected_sig
+        {
+            return Err(
+                Error::CryptoError(crate::CryptoError::SignatureAlgorithmMismatch {
+                    expected: expected_sig,
+                    actual: signature_algorithm.signature,
+                })
+                .into(),
+            );
         }
 
         // unwrap: is ok because we verify the order of the flight
@@ -1148,6 +1138,22 @@ impl State {
                 crate::SecurityError::ServerFinishedVerificationFailed,
             ))
             .into());
+        }
+
+        // No records from the handshake epochs may survive into application data.
+        let unexpected_record = client
+            .engine
+            .pending_records()
+            .find(|record| record.record().sequence.epoch != 1);
+        if let Some(record) = unexpected_record {
+            debug!(
+                "Unexpected epoch at handshake completion: record={:?}, handshake={:?}",
+                record.record(),
+                record.first_handshake().map(|handshake| &handshake.header),
+            );
+            return Err(
+                Error::UnexpectedMessage(crate::UnexpectedMessageError::UnexpectedEpoch).into(),
+            );
         }
 
         trace!("Server Finished verified successfully");
