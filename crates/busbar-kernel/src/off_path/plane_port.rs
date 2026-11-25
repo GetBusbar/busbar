@@ -53,6 +53,13 @@ impl PortDriver {
             })
             .filter_map(|(at, _)| u32::try_from(at).ok())
             .collect();
+        // The same fee units as a set, read off that scan: decided once, here.
+        let declared_fee_units = crate::auth::route_record::FeeUnits::of(
+            fee_units
+                .iter()
+                .filter_map(|at| usage.get(usize::try_from(*at).ok()?))
+                .map(String::as_str),
+        );
         let mounted = route_index(&routes);
         let spans = bind_spans(&*port, &mounted);
         let declared = Arc::from(port.usage_classes());
@@ -76,6 +83,7 @@ impl PortDriver {
             root_term: None,
             usage,
             fee_units,
+            declared_fee_units,
             classes: declared,
             hooks: None,
             spans,
