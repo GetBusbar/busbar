@@ -341,15 +341,17 @@ fn confine(
 ) -> Result<(), String> {
     let unclaimable =
         |detail: String| crate::diagnostics::coded::config_path_unclaimable(detail).to_string();
+    // The path as a refusal shows it: bounded and escaped ([`shown`]).
+    let shown_path = shown(path);
     if let Err(why) = crate::path_claims::claim_form(path) {
         return Err(unclaimable(format!(
-            "plugin {owner:?} cannot register {path:?} — {why}"
+            "plugin {owner:?} cannot register \"{shown_path}\" — {why}"
         )));
     }
     let folded = path.to_ascii_lowercase();
     if folded == "/api" || folded.starts_with("/api/") {
         return Err(unclaimable(format!(
-            "plugin {owner:?} cannot register {path} — the /api/* admin surface is reserved"
+            "plugin {owner:?} cannot register {shown_path} — the /api/* admin surface is reserved"
         )));
     }
 
@@ -358,7 +360,7 @@ fn confine(
         || crate::auth::delegate::claims_delegate_path(&folded)
     {
         return Err(unclaimable(format!(
-            "plugin {owner:?} cannot register {path} — it is a reserved core route"
+            "plugin {owner:?} cannot register {shown_path} — it is a reserved core route"
         )));
     }
 
@@ -372,7 +374,7 @@ fn confine(
     if kind == RouteKind::Export && scrape {
         if path.contains('{') {
             return Err(unclaimable(format!(
-                "plugin {owner:?} cannot register {path} — a parameter or catch-all is claimable \
+                "plugin {owner:?} cannot register {shown_path} — a parameter or catch-all is claimable \
                  only under {root}/*, the prefix the instance owns alone"
             )));
         }
@@ -381,14 +383,14 @@ fn confine(
             .any(|ns| folded == *ns || folded.starts_with(&format!("{ns}/")));
         if namespaced {
             return Err(unclaimable(format!(
-                "plugin {owner:?} cannot register {path} — /hooks/* and /exports/* are the \
+                "plugin {owner:?} cannot register {shown_path} — /hooks/* and /exports/* are the \
                  namespaces of hook and export instances"
             )));
         }
         return Ok(());
     }
     Err(unclaimable(format!(
-        "{noun} plugin {owner:?} cannot register {path} — {noun} routes are confined to \
+        "{noun} plugin {owner:?} cannot register {shown_path} — {noun} routes are confined to \
          {root}/*"
     )))
 }
@@ -424,8 +426,27 @@ fn kind_noun(kind: RouteKind) -> &'static str {
 }
 
 /// The most route claims one instance (a plugin instance or a plane instance) may make in one
-/// generation: the overlap rule compares every pair of claims (RED STUB: not enforced yet).
+/// generation: the overlap rule compares every pair of claims, so one more is refused before any
+/// pair is compared.
 pub const MAX_CLAIMS_PER_INSTANCE: usize = 256;
+
+/// The most characters of a pattern a refusal shows.
+const SHOWN_PATTERN_CHARS: usize = 120;
+
+/// A route pattern as a refusal shows it: its first [`SHOWN_PATTERN_CHARS`] characters, escaped as
+/// `{:?}` escapes them (a quote, a backslash or a control character is written as its escape),
+/// without the surrounding quotes, and `…` when it was cut. A refusal never prints a declared
+/// pattern raw or unbounded.
+fn shown(pattern: &str) -> String {
+    let cut: String = pattern.chars().take(SHOWN_PATTERN_CHARS).collect();
+    let escaped = format!("{cut:?}");
+    let inner = &escaped[1..escaped.len() - 1];
+    if cut.len() < pattern.len() {
+        format!("{inner}…")
+    } else {
+        inner.to_owned()
+    }
+}
 
 /// The method bits a plugin route is served for, so its claim carries what is served: a GET route
 /// is served for HEAD too ([`route_method_of`]).
@@ -580,8 +601,9 @@ pub fn build_route_table_beside(
         if let Err(why) = crate::path_claims::claim_form(route.pattern) {
             return Err(
                 crate::diagnostics::coded::config_path_unclaimable(format_args!(
-                    "plane instance {:?} cannot claim {:?} — {why}",
-                    route.instance, route.pattern
+                    "plane instance {:?} cannot claim \"{}\" — {why}",
+                    route.instance,
+                    shown(route.pattern)
                 ))
                 .to_string(),
             );
@@ -634,6 +656,21 @@ pub fn build_route_table_beside(
             }
         }))
         .collect();
+    // One instance's claims are bounded before any pair is compared (the overlap rule is pairwise).
+    let mut made: HashMap<&str, usize> = HashMap::new();
+    for owner in &owners {
+        let count = made.entry(owner.as_str()).or_default();
+        *count += 1;
+        if *count > MAX_CLAIMS_PER_INSTANCE {
+            return Err(
+                crate::diagnostics::coded::config_path_unclaimable(format_args!(
+                    "{owner} makes more than {MAX_CLAIMS_PER_INSTANCE} route claims — an instance \
+                     makes at most {MAX_CLAIMS_PER_INSTANCE}"
+                ))
+                .to_string(),
+            );
+        }
+    }
     // A claim that names no method core knows meets no other claim's methods: it would pass the
     // overlap rule unjudged, so it is unclaimable.
     let known = busbar_contract::route::METHOD_ANY;
@@ -644,7 +681,8 @@ pub fn build_route_table_beside(
         return Err(
             crate::diagnostics::coded::config_path_unclaimable(format_args!(
                 "{} cannot claim {} — its route names a method core does not know",
-                owners[at], claims[at].pattern
+                owners[at],
+                shown(claims[at].pattern)
             ))
             .to_string(),
         );
@@ -661,12 +699,12 @@ pub fn build_route_table_beside(
         let first_owner = if claims[first].pattern == claims[second].pattern {
             owners[first].clone()
         } else {
-            format!("{} ({})", owners[first], claims[first].pattern)
+            format!("{} ({})", owners[first], shown(claims[first].pattern))
         };
         return Err(crate::diagnostics::coded::config_path_claim_overlap(
             &owners[second],
             method,
-            claims[second].pattern,
+            shown(claims[second].pattern),
             &first_owner,
         )
         .to_string());
