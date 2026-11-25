@@ -44,38 +44,39 @@ pub(crate) fn instance_challenge(
         .then(|| written.into_boxed_str())
 }
 
-/// The credential carriers a native route is judged on, lowercase and once each: `authorization` (the
-/// bearer the scan below reads), every header D_CARRIER its chain's instances declare, and the fields
-/// its `keys` member reads a key from. Built once when the route is bound and kept by the route's
-/// completion (released with its slot); every request on the route withholds exactly these from the
-/// plane. Off the request path in the kernel: every kernel caller is a route bind. The listener's
-/// unrouted and core-key refusals (`busbar::root`) also read it, on a refusal only.
-/// What the gate of a native seat consumes, lowercase and once each. (Red stub: the fields given.)
+/// THE ONE STATEMENT of what the gate of a native seat consumes (BYOK-MODEL B5, designer 2A-sec 15:48), lowercase
+/// and once each: `authorization` (every native route's bearer scan and core's own ticket verifier read it,
+/// whatever the chain declares), every field in `read` (the chain positions' declared carriers, a cookie carrier
+/// as the field `cookie`; the `keys` member's carriers; the admin chain's operator carriers), and the field the
+/// issuer owner carries a proof of possession in when the build links one (`issuer::seam::proof_field`; a judged
+/// proof is spent). Both readers of it take it from here, so they never disagree: the gate, through the list a
+/// route withholds ([`withheld_carriers`]), and assembly, whose caller carrier is never one the gate consumes
+/// (`config::caller_chain_carriers`, `auth_bindings::caller_source::choose_carrier`). Off the request path.
 pub fn gate_consumed<'a>(read: impl IntoIterator<Item = &'a str>) -> Arc<[Box<str>]> {
-    let mut carriers: Vec<Box<str>> = Vec::new();
-    for name in read {
+    fn take(carriers: &mut Vec<Box<str>>, name: &str) {
         if !carriers
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
         {
             carriers.push(name.to_ascii_lowercase().into_boxed_str());
         }
+    }
+    let mut carriers: Vec<Box<str>> = Vec::new();
+    take(&mut carriers, "authorization");
+    for name in read {
+        take(&mut carriers, name);
+    }
+    if let Some(proof) = crate::issuer::seam::proof_field() {
+        take(&mut carriers, proof);
     }
     carriers.into()
 }
 
+/// The credential carriers a native route is judged on: what its gate consumes ([`gate_consumed`]) over every
+/// header D_CARRIER its chain's instances declare and the fields its `keys` member reads a key from. Built once
+/// when the route is bound and kept by the route's completion (released with its slot); every request on the
+/// route withholds exactly these from the plane. Off the request path in the kernel: every kernel caller is a
+/// route bind. The listener's unrouted and core-key refusals (`busbar::root`) also read it, on a refusal only.
 pub fn withheld_carriers(chain: &NativeChain) -> Arc<[Box<str>]> {
-    let mut carriers: Vec<Box<str>> = Vec::new();
-    for name in std::iter::once("authorization")
-        .chain(chain.carriers())
-        .chain(chain.key_carriers())
-    {
-        if !carriers
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(name))
-        {
-            carriers.push(name.to_ascii_lowercase().into_boxed_str());
-        }
-    }
-    carriers.into()
+    gate_consumed(chain.carriers().chain(chain.key_carriers()))
 }

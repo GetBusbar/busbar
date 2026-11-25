@@ -66,7 +66,6 @@ struct StagedRow {
     /// The trust the route dials under (the entry's `tls:` and its private reach).
     anchors: Anchors,
     provider: String,
-    connection_required: bool,
     attempt_timeout_ms: Option<u64>,
     source: UpstreamCredentialSource,
 }
@@ -112,7 +111,8 @@ impl StagedCatalog {
                 .as_ref()
                 .ok_or("catalog definition has no destination")?;
             let mut route = MemberRoute {
-                connection_required: row.connection_required,
+                // P6: the one source decides it, never a second field beside it.
+                connection_required: row.source == UpstreamCredentialSource::Connection,
                 need: row.allocation.need,
                 base_url: url.to_string(),
                 auth: Some(binding),
@@ -260,18 +260,11 @@ pub(crate) fn prepare(
         // BYOK-MODEL: the member's ONE credential source, fixed here. A Caller source (its carrier fixed at
         // assembly) presents the caller's own key through its own keyless instance
         // (`caller_source::bind_caller`): keyed or keyless provider, never the instance holding the provider's key.
-        let source = match (&target.caller_carrier, target.credential_mode) {
-            (Some(carrier), _) => UpstreamCredentialSource::Caller(carrier.clone()),
-            (None, busbar_contract::config::UpstreamCreds::Own) => {
-                UpstreamCredentialSource::Operator
-            }
-            (None, busbar_contract::config::UpstreamCreds::Connection) => {
-                UpstreamCredentialSource::Connection
-            }
-            (None, busbar_contract::config::UpstreamCreds::Passthrough) => {
-                return Err("a passthrough member has no caller carrier fixed at assembly".into())
-            }
-        };
+        let source = busbar_kernel::auth_bindings::caller_source::source_of(
+            target.credential_mode,
+            target.caller_carrier.as_ref(),
+        )
+        .ok_or("a passthrough member has no caller carrier fixed at assembly")?;
         let (selection, upstream_auth) = if let UpstreamCredentialSource::Caller(_) = &source {
             let name = bindings
                 .by_caller
@@ -419,8 +412,6 @@ pub(crate) fn prepare(
                 target: member_target,
                 anchors,
                 provider: target.provider.clone(),
-                connection_required: target.credential_mode
-                    == busbar_contract::config::UpstreamCreds::Connection,
                 attempt_timeout_ms: target.attempt_timeout_ms,
                 source,
             },
