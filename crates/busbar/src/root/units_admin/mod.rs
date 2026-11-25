@@ -2591,7 +2591,7 @@ pub(crate) async fn route(
         match recovery {
             RecoveryVerb::ChainBreak => {
                 // Admitted (scope, budget) first, then replayed by the root's one replay wrapper
-                // as the trust decisions are: a same-key retry is answered the first answer and
+                // as the trust verbs are: a same-key retry is answered the first answer and
                 // the store call is dropped unrun, so the chain is broken once.
                 let failed = Mutex::new(None);
                 let effect_context = walk.effect_context.as_ref();
