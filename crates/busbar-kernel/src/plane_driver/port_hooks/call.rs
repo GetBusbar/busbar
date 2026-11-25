@@ -628,8 +628,25 @@ pub(super) async fn chain(
     input: &Input<'_>,
     ran: &mut impl Extend<HookApplied>,
 ) -> Result<(Arc<Call>, Reply), Failed> {
+    chain_from(call, 0, point, input, ran)
+        .await
+        .map(|(called, answer, _)| (called, answer))
+}
+
+/// [`chain`], starting at position `from` of `call` and its fallbacks (0: `call` itself), so a
+/// stage can hand an answer it could not apply on to the calls after the one that gave it. The
+/// position returned is the one after the call that answered (past the last when `on_error`
+/// answered): the `from` that goes on to the next.
+pub(super) async fn chain_from(
+    call: &Arc<Call>,
+    from: usize,
+    point: u32,
+    input: &Input<'_>,
+    ran: &mut impl Extend<HookApplied>,
+) -> Result<(Arc<Call>, Reply, usize), Failed> {
     let routing = point == abi::POINT_ROUTE;
-    for attempted in std::iter::once(call).chain(call.fallbacks.iter()) {
+    let calls = std::iter::once(call).chain(call.fallbacks.iter());
+    for (at, attempted) in calls.enumerate().skip(from) {
         // Only a routing hook's failure is told apart as a timeout, so only it reads the clock.
         let started = routing.then(Instant::now);
         let answer = one(attempted, point, input).await;
@@ -649,7 +666,7 @@ pub(super) async fn chain(
                     );
                 }
             }
-            return Ok((Arc::clone(attempted), answer));
+            return Ok((Arc::clone(attempted), answer, at + 1));
         }
         if let Err(error @ (Failed::Unconfirmed | Failed::Unprojected)) = answer {
             return Err(error);
@@ -680,5 +697,6 @@ pub(super) async fn chain(
             message: None,
             rewrite: None,
         }),
+        call.fallbacks.len() + 1,
     ))
 }

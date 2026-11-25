@@ -657,70 +657,75 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 smallvec::SmallVec::<[busbar_kernel_audit::record::HookApplied; 2]>::new();
             let step = async {
                 let input = stage.input(None, None);
-                let (called, mut answer) =
-                    call::chain(&rewrite, abi::POINT_REWRITE, &input, &mut records)
-                        .await
-                        .map_err(|_| unavailable())?;
-                if answer.verb == abi::VERB_REJECT {
-                    return Err(rejected(
-                        &called,
-                        &answer,
-                        req.route,
-                        drive.refusals,
-                        stage.selected.counters.as_deref(),
-                    ));
-                }
-                if answer.verb != abi::VERB_REWRITE || !called.prompt.can_rewrite() {
-                    return Ok(());
-                }
-                let Some(bytes) = answer.rewrite.take() else {
-                    return Ok(());
-                };
-                let bytes = busbar_contract::secure::SecureVec::from(bytes);
-                // `chain` recorded the answering call last; the plane's answer decides what that
-                // record says, never the hook's request alone.
-                match task.rewrite(&bytes, effects) {
-                    Ok(mut answer) => {
-                        if let Some(row) = records.last_mut() {
-                            row.head = busbar_kernel_audit::record::HookHead::Modify;
-                        }
-                        // Before the money, the request's walk is already resolved and the
-                        // key's grant of it judged: a rewrite cannot restate the FORWARD onto
-                        // another walk. (With the unit open the task checks the same against
-                        // the admitted request.)
-                        if when == When::BeforeMoney {
-                            if let Some(forward) = &answer.forward {
-                                let stated = forward.walk();
-                                if !wants.as_ref().is_some_and(|resolved| {
-                                    resolved.member == stated.member
-                                        && resolved.upstream == stated.upstream
-                                }) {
-                                    return Err(SessionError::NotDriven);
+                // Where in the rewrite's chain (the hook, then its fallbacks, then `on_error`)
+                // the next call is asked from.
+                let mut from = 0;
+                loop {
+                    let (called, mut answer, next) =
+                        call::chain_from(&rewrite, from, abi::POINT_REWRITE, &input, &mut records)
+                            .await
+                            .map_err(|_| unavailable())?;
+                    if answer.verb == abi::VERB_REJECT {
+                        return Err(rejected(
+                            &called,
+                            &answer,
+                            req.route,
+                            drive.refusals,
+                            stage.selected.counters.as_deref(),
+                        ));
+                    }
+                    if answer.verb != abi::VERB_REWRITE || !called.prompt.can_rewrite() {
+                        return Ok(());
+                    }
+                    let Some(bytes) = answer.rewrite.take() else {
+                        return Ok(());
+                    };
+                    let bytes = busbar_contract::secure::SecureVec::from(bytes);
+                    // `chain_from` recorded the answering call last; the plane's answer decides
+                    // what that record says, never the hook's request alone.
+                    match task.rewrite(&bytes, effects) {
+                        Ok(mut answer) => {
+                            if let Some(row) = records.last_mut() {
+                                row.head = busbar_kernel_audit::record::HookHead::Modify;
+                            }
+                            // Before the money, the request's walk is already resolved and the
+                            // key's grant of it judged: a rewrite cannot restate the FORWARD
+                            // onto another walk. (With the unit open the task checks the same
+                            // against the admitted request.)
+                            if when == When::BeforeMoney {
+                                if let Some(forward) = &answer.forward {
+                                    let stated = forward.walk();
+                                    if !wants.as_ref().is_some_and(|resolved| {
+                                        resolved.member == stated.member
+                                            && resolved.upstream == stated.upstream
+                                    }) {
+                                        return Err(SessionError::NotDriven);
+                                    }
                                 }
                             }
+                            stage.projection.rewritten(bytes, &mut answer);
+                            answers.push(answer);
+                            return Ok::<(), SessionError>(());
                         }
-                        stage.projection.rewritten(bytes, &mut answer);
-                        answers.push(answer);
+                        // IF 8.6: the rewrite does not fit this request and the plane kept the
+                        // original. That is the answering call's failure, handled as its error
+                        // or timeout is (issue #460, Aikido 1074606944): the calls after it in
+                        // the chain are heard (a fallback that refuses refuses, one that
+                        // abstains keeps the original), then `on_error` decides: `reject`
+                        // refuses the request, so content the hook was granted to change never
+                        // goes on unchanged; any other keeps the original.
+                        Err(SessionError::Port(PortError::Refused {
+                            code: busbar_plugin_abi::fail::refused::R_INVALID,
+                            ..
+                        })) => {
+                            if let Some(row) = records.last_mut() {
+                                row.failed = true;
+                            }
+                            from = next;
+                        }
+                        Err(error) => return Err(error),
                     }
-                    // IF 8.6: the rewrite does not fit this request and the plane kept the
-                    // original. That is the rewriting hook's failure, so its `on_error` decides
-                    // (issue #460): `reject` refuses the request, so content the
-                    // hook was granted to change never goes on unchanged; any other keeps the
-                    // original.
-                    Err(SessionError::Port(PortError::Refused {
-                        code: busbar_plugin_abi::fail::refused::R_INVALID,
-                        ..
-                    })) => {
-                        if let Some(row) = records.last_mut() {
-                            row.failed = true;
-                        }
-                        if rewrite.on_error == crate::config::PolicyOnError::Reject {
-                            return Err(unavailable());
-                        }
-                    }
-                    Err(error) => return Err(error),
                 }
-                Ok::<(), SessionError>(())
             }
             .await;
             // The frame's records go on whatever the rewrite came to: a refusing or failing
