@@ -127,7 +127,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     // then the deployment served in the production boot order: its published generation carries
     // the native admin authority the operator's position is judged by.
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
-    // Two admin positions: the operator credential (bound at process start, never revocable by an
+    // Two admin positions: the operator credential (config.yaml's alone, never revocable by an
     // apply) and the built-in `keys` provider, which an apply may remove at runtime: the queued
     // effect below is admitted through `keys`, and its provider is revoked by a published apply.
     let mut document = serde_json::json!({
@@ -428,8 +428,8 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     // admin key with the full admin grant, verified natively on the serving generation); the
     // revocation is the operator's apply of the served document with that provider removed from
     // `auth.admin_auth`, published as a fresh generation as an apply publishes it. The operator
-    // credential itself is bound at process start (an apply that changes it is refused, nothing
-    // published), so the provider revoked at runtime is the one 1.6.0 lets an apply revoke.
+    // credential itself is config.yaml's (an apply that changes it is refused by the file policy,
+    // nothing published), so the provider revoked at runtime is the one 1.6.0 lets an apply revoke.
     {
         let gov = handle
             .load()
