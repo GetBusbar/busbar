@@ -1050,6 +1050,25 @@ async fn name_before_sealing(
     })
 }
 
+/// A boot that named its keys ([`name_before_sealing`]) and then failed before they were installed
+/// for sealing restores what the marker named before (Designer 2A-sec 22:17 c1), so the unchanged
+/// running config is not refused at its next boot. A restore that fails is logged: the boot is
+/// refused either way.
+async fn unname(
+    marker: Option<&governance::at_rest::marker::AtRestMarker>,
+    named: Option<governance::at_rest::marker::Named>,
+) {
+    let (Some(marker), Some(named)) = (marker, named) else {
+        return;
+    };
+    if let Err(error) = marker.unname(named).await {
+        tracing::warn!(
+            error = %error,
+            "auth.signing_key: the at-rest key marker could not be restored after the failed boot"
+        );
+    }
+}
+
 /// After the signing keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
 /// previous key's) were installed and the re-wrap pass ran: sealing runs under the first from now
 /// on, so the marker records it (alone once the pass `completed`; with the previous key while the
@@ -2453,6 +2472,12 @@ async fn build_app_native(
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("build.governance");
     let mut rotate_gov_credentials: Option<GovCredentialRotation> = None;
+    // A reload whose keys change names them in the marker as the build's LAST fallible step
+    // (Designer 2A-sec 22:17 c1): the marker and the at-rest ids to name.
+    let mut name_last: Option<(
+        Option<Arc<governance::at_rest::marker::AtRestMarker>>,
+        Vec<String>,
+    )> = None;
 
     let governance = if let Some(p) = prior {
         if let Some(gs) = p.governance.clone() {
@@ -2491,7 +2516,10 @@ async fn build_app_native(
                 admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
                 // The new key (and the previous one) is named BEFORE the rotation below installs
                 // it for sealing; a failed write refuses this apply (Designer 2A-sec 22:02 P1).
-                name_before_sealing(marker.as_deref(), &kids).await?;
+                // It is named as the build's LAST fallible step (at its end, below), so a build
+                // that fails before it leaves the marker as the running config left it (Designer
+                // 2A-sec 22:17 c1).
+                name_last = Some((marker.clone(), kids.clone()));
             }
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
                 rotate_gov_credentials = Some(Box::pin(async move {
@@ -2548,8 +2576,10 @@ async fn build_app_native(
         admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
         let kids = governance::at_rest::marker::config_kids(signer.as_ref());
         // The key (and the previous one) is named BEFORE governance below installs it for sealing;
-        // a failed write refuses the boot (Designer 2A-sec 22:02 P1).
-        name_before_sealing(marker.as_deref(), &kids).await?;
+        // a failed write refuses the boot (Designer 2A-sec 22:02 P1). Nothing fallible runs between
+        // it and the install but governance's own opening: when that fails the key was never
+        // installed, and the failed boot restores what the marker named (Designer 2A-sec 22:17 c1).
+        let named = name_before_sealing(marker.as_deref(), &kids).await?;
 
         // The operator credential is the operator row's own instance (OPERATOR-FROM-ADMITTED-AUTH
         // §3.8): core holds no operator token digest.
@@ -2618,7 +2648,10 @@ async fn build_app_native(
                 }
                 Some(gs)
             }
-            Err(e) => return Err(format!("governance init failed: {e}")),
+            Err(e) => {
+                unname(marker.as_deref(), named).await;
+                return Err(format!("governance init failed: {e}"));
+            }
         }
     };
 
@@ -3040,6 +3073,13 @@ async fn build_app_native(
         .unwrap_or(false);
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("build.end");
+    // The build's LAST fallible step (Designer 2A-sec 22:17 c1): a reload whose keys change names
+    // them in the marker only now, once every other step of the build succeeded, and BEFORE the
+    // published rotation installs them for sealing (Designer 2A-sec 22:02 P1). A failed write
+    // refuses the apply; a build that failed earlier never named them.
+    if let Some((marker, kids)) = name_last {
+        name_before_sealing(marker.as_deref(), &kids).await?;
+    }
     Ok((
         app,
         rotate_gov_credentials,
