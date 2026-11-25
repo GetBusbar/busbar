@@ -344,6 +344,10 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
     let original_key = key("vk_correction_original_owner", Some(ORIGINAL_GROUP));
     let corrected_key = key("vk_correction_second_owner", Some(CORRECTED_GROUP));
     let now = crate::store::now();
+    // THE COLD PATH (blocker 8's cure, SWITCH-FULL-READ-2300.md:115-116): the deleted no-op
+    // `flush_budgets` is replaced by what a running node does: its money writer commits the
+    // admission's tail and the housekeeping tick releases the cell (clean and idle).
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
     gov.try_admit(&original, &original_key, ORIGINAL_POOL, now)
         .unwrap();
     store.identity().put_key(&corrected_key).await.unwrap();
@@ -366,6 +370,8 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
     .await
     .unwrap()
     .unwrap();
+    node.commit().await;
+    gov.release_tailed_budgets();
 
     assert_eq!(gov.reclaim_group_cells(ORIGINAL_GROUP), 0);
     assert!(gov.try_admit(&corrected, &corrected_key, "", now).is_err());
