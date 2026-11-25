@@ -193,7 +193,7 @@ fn custody(
     PortDriver,
     ServeIn<'static>,
 ) {
-    let budget = ProcessAdmission::with_limits(2, 64, 8);
+    let budget = ProcessAdmission::with_limits(1, 64, 8);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let body = request.copy_input(payload).unwrap().into_bytes();
     let port = Arc::new(CustodyPlane {
@@ -344,7 +344,7 @@ async fn cancelling_a_suspended_walk_releases_the_original_input() {
 
 #[test]
 fn partial_native_body_backing_survives_http_owner_drop() {
-    let budget = ProcessAdmission::with_limits(2, 64, 8);
+    let budget = ProcessAdmission::with_limits(1, 64, 8);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let http = HttpIn::new(
         HttpHead::Text {
