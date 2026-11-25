@@ -2786,3 +2786,120 @@ fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].verb, b"POST".to_vec());
 }
+
+/// A Caller source reading `x-api-key` (as assembly fixes it from a plane's declaration).
+fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSource {
+    crate::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+        crate::auth_bindings::caller_source::choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-api-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .unwrap(),
+    )
+}
+
+/// BYOK-MODEL rule 5 (designer 2A-sec P1): what a walk captures of the admitted head is a fact of its ROUTE, fixed
+/// at assembly: a walk of a Caller-source member set captures that set's carrier; a walk of an Operator-source set
+/// on the same seat captures nothing; a seat with no Caller-source member holds no routes at all (rule 9).
+#[test]
+fn only_a_walk_of_a_caller_source_set_captures_the_admitted_head() {
+    use crate::auth_bindings::caller_source::UpstreamCredentialSource;
+    use crate::plane_driver::CallerRoutes;
+    let (caller, operator) = (caller_source(), UpstreamCredentialSource::Operator);
+    let routes = CallerRoutes::of([("byok", &caller), ("byok", &caller), ("own", &operator)])
+        .expect("a seat with a Caller-source member holds its routes");
+    assert_eq!(
+        routes.fields("byok"),
+        Some(&[Box::<str>::from("x-api-key")][..]),
+        "the Caller-source set's walk captures its carrier, once"
+    );
+    assert_eq!(
+        routes.fields("own"),
+        None,
+        "a walk of an Operator-source set captures nothing of the head"
+    );
+    assert!(
+        CallerRoutes::of([("own", &operator)]).is_none(),
+        "a seat with no Caller-source member holds no routes"
+    );
+}
+
+/// The WARN lines written while it is the thread's subscriber.
+#[derive(Clone, Default)]
+struct WarnLines(std::sync::Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarnLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl WarnLines {
+    fn carrying(&self, needle: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+}
+
+/// BYOK-MODEL rule 8 (designer 2A-sec P4): the refusal latch is per ROUTE (member set): two sets' refusals in one
+/// minute are two rows, each naming the set it counts; a set's repeats are its own.
+#[test]
+fn each_caller_route_counts_and_names_its_own_refusals() {
+    use crate::plane_driver::CallerRoutes;
+    const MINUTE: u64 = 60_000_000_000;
+    let lines = WarnLines::default();
+    let writer = lines.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish(),
+    );
+    let caller = caller_source();
+    let routes =
+        CallerRoutes::of([("p4-set-a", &caller), ("p4-set-b", &caller)]).expect("two routes");
+    let refuse = |set: &str, at: u64| {
+        crate::cold::far_end::caller_credential_refused(
+            routes
+                .refusals(set)
+                .expect("a Caller-source route has its latch"),
+            set,
+            "p4-provider",
+            "x-api-key",
+            at,
+        );
+    };
+    refuse("p4-set-a", 5);
+    refuse("p4-set-a", 6);
+    refuse("p4-set-b", 7);
+    assert_eq!(
+        lines.carrying("egress.caller_credential_refused"),
+        2,
+        "one row per route in the minute"
+    );
+    assert_eq!(lines.carrying("p4-set-a"), 1, "set A's row");
+    assert_eq!(
+        lines.carrying("p4-set-b"),
+        1,
+        "set B's row, under its own name"
+    );
+    refuse("p4-set-b", MINUTE + 5);
+    assert_eq!(
+        lines.carrying("repeats=0"),
+        3,
+        "set B's next row counts no repeat of set A's"
+    );
+}
