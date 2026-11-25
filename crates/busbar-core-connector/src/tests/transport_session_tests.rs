@@ -4597,7 +4597,7 @@ fn a_second_answer_hidden_behind_the_first_closes_the_dial() {
         }),
         wire::ROLE_CLIENT,
     );
-    let counted = crate::cold::conns::RESIDUE_CLOSED.load(Ordering::Relaxed);
+    let counted = crate::RESIDUE_CLOSED.load(Ordering::Relaxed);
     let read = [FIRST, SECOND].concat();
     let acts = s
         .conn
@@ -4614,7 +4614,7 @@ fn a_second_answer_hidden_behind_the_first_closes_the_dial() {
         "the session is closed"
     );
     assert!(
-        crate::cold::conns::RESIDUE_CLOSED.load(Ordering::Relaxed) > counted,
+        crate::RESIDUE_CLOSED.load(Ordering::Relaxed) > counted,
         "counted"
     );
     assert!(
