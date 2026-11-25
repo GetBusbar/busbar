@@ -93,30 +93,41 @@ pub const fn speaks_a_released_line(contract: &Contract) -> bool {
     false
 }
 
-/// An engine built for release that speaks an unreleased contract is refused at build: it would refuse every
-/// plugin built for it (the release distribution runs `scripts/release/released-pins.sh` at the pins commit).
-#[cfg(feature = "release-engine")]
+/// Whether a `release-engine` build of pipeline kind `kind` must speak a released line of every contract
+/// (designer 2B-console 19:41 B1). `kind` is busbar-release's one decision, `PIPELINE_KIND` (`tag`,
+/// `rehearsal` or `dev`, set by its workflow rules only; unset outside CI), as the build saw it.
+const fn binds(_kind: Option<&str>) -> bool {
+    // RED: the assertion binds no build yet (the feature alone decided it, and dev builds every feature).
+    false
+}
+
+/// An engine built for release on a tag that speaks an unreleased contract is refused at build: it would refuse
+/// every plugin built for it (the pins commit runs `scripts/release/released-pins.sh`). Only a tag build is
+/// bound ([`binds`]): dev compiles every feature, and at the next interface change dev speaks a version no
+/// release has yet.
 const _: () = {
-    assert!(
-        speaks_a_released_line(&core()),
-        "release-engine: the core contract this source speaks is not a released line in pins/core.pin"
-    );
-    let kinds = [
-        KindCode::Store,
-        KindCode::Secret,
-        KindCode::Auth,
-        KindCode::Hook,
-        KindCode::Export,
-        KindCode::Plane,
-        KindCode::Transport,
-    ];
-    let mut i = 0;
-    while i < kinds.len() {
+    if cfg!(feature = "release-engine") && binds(option_env!("PIPELINE_KIND")) {
         assert!(
-            speaks_a_released_line(&kind(kinds[i], crate::admit::kind_fp(kinds[i]))),
-            "release-engine: a kind contract this source speaks is not a released line in pins/<kind>.pin"
+            speaks_a_released_line(&core()),
+            "release-engine tag build: the core contract this source speaks is not a released line in pins/core.pin"
         );
-        i += 1;
+        let kinds = [
+            KindCode::Store,
+            KindCode::Secret,
+            KindCode::Auth,
+            KindCode::Hook,
+            KindCode::Export,
+            KindCode::Plane,
+            KindCode::Transport,
+        ];
+        let mut i = 0;
+        while i < kinds.len() {
+            assert!(
+                speaks_a_released_line(&kind(kinds[i], crate::admit::kind_fp(kinds[i]))),
+                "release-engine tag build: a kind contract this source speaks is not a released line in pins/<kind>.pin"
+            );
+            i += 1;
+        }
     }
 };
 

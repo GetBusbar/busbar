@@ -101,6 +101,14 @@ fn every_pin_s_last_line_is_the_frozen_value() {
         let last = *lines
             .last()
             .unwrap_or_else(|| panic!("{path} has a released line"));
+        // Designer 2B-console 19:41 B2: 0x0 is the move pin commit's placeholder, never a released fingerprint.
+        for line in &lines {
+            assert_ne!(
+                line.wire, 0,
+                "{path}: `{}` carries the 0x0 placeholder, not a fingerprint",
+                line.version
+            );
+        }
         let (first, wire) = frozen(&frozen_text, frozen_word);
         assert_eq!(
             first, contract.speaks.first,
@@ -299,4 +307,131 @@ fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
             version: core_last.version
         }
     );
+}
+
+/// Designer 2B-console 19:41 B1: the own-contract assertion of a `release-engine` build binds a TAG build only.
+/// Dev compiles and tests every feature (`release-engine` included), and at the next interface change dev
+/// speaks a version no release has yet: binding it there would fail dev at compile, curable only by a released
+/// line for an unreleased version. The kind is busbar-release's one decision (`PIPELINE_KIND`).
+#[test]
+fn the_own_contract_assertion_binds_tag_builds_only() {
+    assert!(super::binds(Some("tag")), "a tag build is bound");
+    for kind in [
+        None,
+        Some(""),
+        Some("dev"),
+        Some("rehearsal"),
+        Some("TAG"),
+        Some("tags"),
+    ] {
+        assert!(!super::binds(kind), "{kind:?} is not a tag build");
+    }
+}
+
+/// Designer 2B-console 19:41 B2: a pin line with the 0x0 placeholder fails the build (the loader's one parse);
+/// a real fingerprint parses.
+#[test]
+fn a_zero_fingerprint_is_not_a_pin_line() {
+    let parsed: [Line; 1] = super::parse("2.0 0x00000000000000a1\n");
+    assert_eq!(
+        parsed[0],
+        Line {
+            version: Version {
+                first: 2,
+                second: 0
+            },
+            wire: 0xa1
+        }
+    );
+    let zero = std::panic::catch_unwind(|| super::parse::<1>("2.0 0x0000000000000000\n"));
+    assert!(zero.is_err(), "a 0x0 pin line is refused");
+}
+
+/// A scratch repository holding a copy of `scripts/release/released-pins.sh`, a `versions.rs` speaking 2.0 of
+/// every contract and a `ci/abi.frozen` stating `wire` for every contract.
+#[cfg(unix)]
+fn script_tree(tag: &str, wire: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-released-pins-{tag}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["scripts/release", "ci", "crates/busbar-plugin-abi/src"] {
+        std::fs::create_dir_all(dir.join(sub)).expect("a scratch directory");
+    }
+    std::fs::write(
+        dir.join("scripts/release/released-pins.sh"),
+        read("scripts/release/released-pins.sh"),
+    )
+    .expect("the script copy");
+    let mut versions = String::new();
+    let mut frozen = String::new();
+    for (name, frozen_word) in [
+        ("CORE", "mechanism"),
+        ("STORE", "store"),
+        ("SECRET", "secret"),
+        ("AUTH", "auth"),
+        ("HOOK", "hook"),
+        ("EXPORT", "export"),
+        ("PLANE", "plane"),
+        ("TRANSPORT", "transport"),
+    ] {
+        versions.push_str(&format!(
+            "pub const {name}: u32 = 2;\npub const {name}_MINOR: u32 = 0;\n"
+        ));
+        frozen.push_str(&format!("{frozen_word} 2 {wire}\n"));
+    }
+    std::fs::write(
+        dir.join("crates/busbar-plugin-abi/src/versions.rs"),
+        versions,
+    )
+    .expect("the versions.rs copy");
+    std::fs::write(dir.join("ci/abi.frozen"), frozen).expect("the abi.frozen copy");
+    dir
+}
+
+/// `bash scripts/release/released-pins.sh [args]` in `dir`: whether it succeeded, and its stderr.
+#[cfg(unix)]
+fn run_script(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let out = std::process::Command::new("bash")
+        .arg(dir.join("scripts/release/released-pins.sh"))
+        .args(args)
+        .output()
+        .expect("bash runs the script");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Designer 2B-console 19:41 B2: the one writer refuses the 0x0 placeholder (in ci/abi.frozen, and in a pin
+/// file under --check) and writes nothing; a real fingerprint is written.
+#[cfg(unix)]
+#[test]
+fn the_script_refuses_a_zero_fingerprint() {
+    let zero = script_tree("zero", "0x0000000000000000");
+    let (ok, stderr) = run_script(&zero, &[]);
+    assert!(!ok, "the script refuses a 0x0 ci/abi.frozen line: {stderr}");
+    assert!(stderr.contains("0x0"), "it names the placeholder: {stderr}");
+    assert!(
+        !zero.join("pins/core.pin").exists(),
+        "nothing is written from a placeholder"
+    );
+    std::fs::create_dir_all(zero.join("pins")).expect("pins/");
+    std::fs::write(zero.join("pins/core.pin"), "2.0 0x0000000000000000\n").expect("a 0x0 pin");
+    let (ok, stderr) = run_script(&zero, &["--check"]);
+    assert!(!ok, "--check refuses a 0x0 pin line: {stderr}");
+    let _ = std::fs::remove_dir_all(&zero);
+
+    let real = script_tree("real", "0x00000000000000a1");
+    let (ok, stderr) = run_script(&real, &[]);
+    assert!(ok, "a real fingerprint is written: {stderr}");
+    assert_eq!(
+        std::fs::read_to_string(real.join("pins/core.pin")).expect("pins/core.pin"),
+        "2.0 0x00000000000000a1\n"
+    );
+    let (ok, stderr) = run_script(&real, &["--check"]);
+    assert!(ok, "--check passes what the script wrote: {stderr}");
+    let _ = std::fs::remove_dir_all(&real);
 }
