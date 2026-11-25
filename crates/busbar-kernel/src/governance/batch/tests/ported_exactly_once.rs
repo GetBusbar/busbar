@@ -823,6 +823,8 @@ async fn a_refused_tick_write_is_retried_and_charged_once_without_a_recovery_ope
     let capture = seam::capture();
     let (buckets, tail) = one_unit(&r, &capture, 0x78, &[vec![reported(0, FIRST_INPUT)]]);
     drop(capture);
+    // The cells the tail carries, era included (a plain sum of its cells, not the production fold).
+    let carried = expected(std::slice::from_ref(&tail));
     let mut node = Node::fresh(&store, 86).await;
     probe.refuse_money.store(1, Ordering::SeqCst);
     assert_eq!(
@@ -851,6 +853,36 @@ async fn a_refused_tick_write_is_retried_and_charged_once_without_a_recovery_ope
         "the retry charges once",
     )
     .await;
+    // THE FEE ERA (1A-switch ruling 24 Nov 20:5x: the era claim of the retired
+    // ledger_ownership_cases correction_hydration_preserves_an_older_inflight_eras_retry_and_group_owner):
+    // the retried write stores each bucket's one fee under the era the tail charged it to, no
+    // other era, never undated in its place.
+    for (bucket, window) in &buckets {
+        let fee_eras: Vec<(String, i128)> = carried
+            .iter()
+            .filter(|(cell, _)| {
+                cell.bucket == *bucket
+                    && cell.window == *window
+                    && cell.counter == Counter::BillableRequests
+            })
+            .map(|(cell, n)| (cell.era.clone(), *n))
+            .collect();
+        assert_eq!(
+            fee_eras.iter().map(|(_, n)| *n).sum::<i128>(),
+            1,
+            "{bucket}: the tail carries one fee"
+        );
+        let stored_fee_eras: Vec<(String, i128)> = stored_at(&store, bucket, *window)
+            .await
+            .into_iter()
+            .filter(|(cell, n)| cell.counter == Counter::BillableRequests && *n != 0)
+            .map(|(cell, n)| (cell.era, n))
+            .collect();
+        assert_eq!(
+            stored_fee_eras, fee_eras,
+            "{bucket}: the retried write keeps the fee's era"
+        );
+    }
     assert_eq!(node.carried(), 0, "nothing is kept after it");
 }
 
