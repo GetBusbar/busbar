@@ -930,3 +930,23 @@ async fn rb2_a_refused_caller_key_ends_the_walk_after_one_upstream_call_counted_
         "and takes the set's windowed row"
     );
 }
+
+/// RC2 (designer 2A-sec-B 16:32): the refusal latch of a Caller-source set is found by assembly, never by a
+/// process-wide fallback: an egress whose Caller-source binding's set has no route of its own (no carriers, no
+/// latch) is refused when it is assembled, naming the set; with the route it is accepted.
+#[test]
+fn rc2_an_egress_with_a_caller_set_it_holds_no_route_for_is_refused_at_assembly() {
+    let (mut rig, _) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+    assert_eq!(rig.egress.caller_routes_cover(), Ok(()), "control: routed");
+    rig.egress.caller_fields = None;
+    let refused = rig.egress.caller_routes_cover();
+    assert!(refused.is_err(), "a Caller set with no route is refused");
+    let refused = refused.unwrap_err();
+    assert!(refused.contains(&format!("`{POOL}`")), "{refused}");
+    let source = caller_source();
+    rig.egress.caller_fields = crate::plane_driver::CallerRoutes::of([("another-set", &source)]);
+    assert!(
+        rig.egress.caller_routes_cover().is_err(),
+        "a route of another set does not cover it"
+    );
+}
