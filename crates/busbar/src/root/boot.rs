@@ -123,13 +123,16 @@ pub(crate) async fn admit_format(
     // ordinary admission, overlay read, hydration or listener (#319 r4 §5).
     .with_format_chain(Arc::new(super::migrate_records::Chain));
     let mut waits = 0u32;
+    let mut first = true;
     loop {
         let advanced = match startup.advance().await {
             Err(busbar_kernel::persistence::startup::Error::UnsupportedFormat) => {
                 return Err(stored_format_refusal(stored.as_ref()).await);
             }
+            Err(error) if first => return Err(inspection_refusal(error)),
             other => other,
         };
+        first = false;
         match advanced.map_err(|error| format!("Store format admission refused: {error:?}"))? {
             Progress::Advanced => {}
             Progress::Admitted => return Ok(startup),
@@ -2133,6 +2136,22 @@ pub(crate) async fn stored_format_refusal(
         }
         Some(Format::Corrupt) => "CORRUPT: the store's format record disagrees with itself",
         _ => "UNSUPPORTED: the store's format record is not this busbar's",
+    };
+    format!("Store format admission refused: {word}; nothing was written")
+}
+
+/// The refusal of admission's first step: the one coherent read of the store's authority and
+/// format rows (`Startup::advance` in `Phase::Inspect`), which commits nothing (it only chooses the
+/// next phase), so nothing was written. The kernel's content-free `Corrupt` there covers an
+/// answer stamped by another clock authority than the store's own (never classified from it), an
+/// answer of the wrong shape, and rows that disagree with each other; the text names each.
+fn inspection_refusal(error: busbar_kernel::persistence::startup::Error) -> String {
+    let word = match error {
+        busbar_kernel::persistence::startup::Error::Corrupt => "CORRUPT: a read of the store's \
+            format and authority rows answered under another clock authority than the store's \
+            own or in the wrong shape, or those rows disagree with each other"
+            .to_owned(),
+        other => format!("{other:?}"),
     };
     format!("Store format admission refused: {word}; nothing was written")
 }
