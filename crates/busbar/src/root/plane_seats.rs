@@ -1223,6 +1223,7 @@ fn extend_sections(
             continue;
         };
         let mut members = Vec::with_capacity(routed.members.len());
+        let mut described = foldhash::HashMap::default();
         for member in &routed.members {
             let Some(registration) = seat
                 .members
@@ -1237,20 +1238,29 @@ fn extend_sections(
                 .members
                 .iter()
                 .position(|listed| listed == member);
-            members.push(section_member(
+            let written = at.and_then(|at| declared.config.members.get(at));
+            let taken = section_member(
                 instance,
                 registration.destination,
                 member,
                 at.and_then(|at| declared.tiers.get(at).copied())
                     .unwrap_or(0),
-                at.and_then(|at| declared.config.members.get(at)),
-            )?);
+                written,
+            )?;
+            if let Some(facts) = written.and_then(written_facts) {
+                described.insert(taken.name.as_str().to_owned(), facts);
+            }
+            members.push(taken);
         }
         let mut walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
             // A fallback that walks nothing here sheds instead.
             Ok(walked.contains_key(fallback).then(|| fallback.to_owned()))
         })?;
         walk.once = true;
+        if !described.is_empty() {
+            seat.described
+                .insert(walk.name.clone(), Arc::new(described));
+        }
         // Keyed by the set's own name: one shared text for both.
         seat.member_sets.insert(walk.name.clone(), walk);
     }
@@ -1370,6 +1380,7 @@ fn extend_catalog(
             return Err("catalog member group collides with the registration group".into());
         }
         let cfg = &configured.config;
+        let mut described = foldhash::HashMap::default();
         let members = cfg
             .members
             .iter()
@@ -1395,6 +1406,9 @@ fn extend_catalog(
                 .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
+                if let Some(facts) = written_facts(member) {
+                    described.insert(walked.name.as_str().to_owned(), facts);
+                }
                 Ok(walked)
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1408,6 +1422,10 @@ fn extend_catalog(
                 .ok_or("catalog fallback has no member group in this plane")?;
             Ok(Some(actual.clone()))
         })?;
+        if !described.is_empty() {
+            seat.described
+                .insert(walk.name.clone(), Arc::new(described));
+        }
         // Keyed by the set's own name: one shared text for both.
         seat.member_sets.insert(walk.name.clone(), walk);
     }
@@ -1487,6 +1505,25 @@ fn with_written_capacity(
     }
     walked.capacity = Arc::new(capacity);
     Ok(walked)
+}
+
+/// What the operator wrote of a set's member for the ordering hooks: its tags and its tier, as
+/// 1.5.5 fed every candidate its member's (v1.5.5 crates/busbar/src/proxy/hooks.rs:1032-1034).
+/// `None` for a member that wrote neither. Core states no price of a member (its prices are the
+/// plane's rates), so no cost is written here.
+fn written_facts(
+    written: &busbar_kernel::config::member_sets::MemberRef,
+) -> Option<busbar_kernel::plane_driver::MemberFacts> {
+    (!written.tags.is_empty() || written.tier.is_some()).then(|| {
+        busbar_kernel::plane_driver::MemberFacts {
+            tags: written.tags.iter().cloned().collect(),
+            tier: written
+                .tier
+                .as_deref()
+                .map(busbar_contract::kept::Text::from),
+            ..busbar_kernel::plane_driver::MemberFacts::default()
+        }
+    })
 }
 
 /// THE SECTION MEMBER HALF: registration `member` of a section member set as its walk offers it, at
@@ -1820,6 +1857,7 @@ fn egress_of(
             |l| l.request_body_max_bytes,
         ),
         caller_fields: caller_fields_of(catalog),
+        described: seat.described.clone(),
     };
     // RC2: every member set holding a passthrough member has its own caller route (its carriers and its refusal
     // latch); a seat that would count one set's refusals under no latch of its own is refused here.
@@ -2030,6 +2068,7 @@ pub(crate) fn compose(
         member_sets: registration.member_sets.clone(),
         routes: registration.routes.clone(),
         members: registration.members.clone(),
+        described: registration.described.clone(),
     };
     // The section's own groups walk natively over these registrations (#108), each judged first
     // against the registrations of every plane of this boot.
