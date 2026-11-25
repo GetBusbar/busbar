@@ -44,7 +44,7 @@ const EACH_DEFAULT: u64 = 900;
 /// One pinned plugin repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PluginPin {
-    /// The repository name (`busbar-plane-llm`).
+    /// The repository name, as its `plugins.yaml` entry's `repo:` states it.
     pub(crate) repo: String,
     /// The URL the engine names it by.
     pub(crate) url: String,
