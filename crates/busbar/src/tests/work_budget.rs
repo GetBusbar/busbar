@@ -910,7 +910,10 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
     use std::sync::Arc;
 
     const SECTION: &str = "run_create";
-    with_native_fixture(Deployment::bare(card()), |fixture| async move {
+    // The bare deployment configures no model, so its card prices no lane (a rate entry names a
+    // model defined under `pools.models`); the run create measured here bills nothing.
+    let deployment = Deployment::bare(RateCard::unpriced());
+    with_native_fixture(deployment, |fixture| async move {
         let store = fixture
             .app
             .load()
