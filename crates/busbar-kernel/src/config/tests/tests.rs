@@ -2961,6 +2961,7 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
     let error = parse("bogus_key: true\n").expect_err("unknown field");
     // `issuer` is named among the document's fields, in 1.5.5's spelling
     // (serde's backticked list). `config_version` is the 1.6.0 stamp (MIGRATE-ON-BOOT r42 §3, 257c).
+    // `node` is the X6A-NODEID section (operator `node.id`), declared after `shutdown`.
     // Rule 3's sentence follows the unknown-field refusal (4a7485fe98, prepass.rs).
     assert_eq!(
         error.to_string(),
@@ -2970,8 +2971,8 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
          `hooks`, `groups`, `store`, \
-         `secrets`, `advanced`, `shutdown`, `client_address`, `outbound`, `export`, `plugins`, \
-         `security`, `limits`, `health`, `routing`, \
+         `secrets`, `advanced`, `shutdown`, `node`, `client_address`, `outbound`, `export`, \
+         `plugins`, `security`, `limits`, `health`, `routing`, \
          `telemetry`, `records`, `audit`, `trust`. `bogus_key` is not a core section and no \
          admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
