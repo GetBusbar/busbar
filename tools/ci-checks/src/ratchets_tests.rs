@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::fleet_pins::{
     engine_urls, first_error, plugin_pins, plugin_repo, render_patch, run_fleet, Compiled, Fleet,
@@ -16,8 +17,8 @@ use super::binary_size::{
     Measured, Tolerance, Walk,
 };
 use super::forks::{
-    fork_findings, is_fixture, lock_sources, patch_pins, tracked_locks, Ancestry, LockFile,
-    SONIC_FIX, SONIC_FORK,
+    drift, fork_findings, is_fixture, lock_sources, patch_pins, tracked_locks, ForkHistory,
+    LockFile, SONIC_FIX, SONIC_FORK,
 };
 
 // ---- size ------------------------------------------------------------------------------------------
@@ -470,8 +471,8 @@ fn the_table_attributes_crates_and_families() {
 
 const H2_FORK: &str = "https://github.com/MattJackson/h2";
 const H2_REV: &str = "345627cc8d7616135be7662cb02dbe020053a0cb";
+/// The sonic-rs pin the parse tests read (no history is asked there).
 const SONIC_GOOD: &str = "1241c129cef83686109f820825206f56ff470f67";
-const SONIC_OLD: &str = "0000000000000000000000000000000000000001";
 
 fn manifest(h2_rev: &str, sonic_rev: &str) -> String {
     format!(
@@ -506,36 +507,77 @@ fn lock_file(path: &str, lock: String, manifest: Option<String>) -> LockFile {
     }
 }
 
-/// The fork's history as data: which commits contain the fix, and how often it was asked.
-struct History {
-    good: Vec<&'static str>,
-    asked: usize,
-    broken: bool,
+/// `git -C <at> <args>` with a fixed author and no signing: its trimmed stdout; git refusing is a
+/// broken fixture.
+fn git(at: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} in {}: {}",
+        at.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-impl Ancestry for History {
-    fn contains(&mut self, fix: &str, commit: &str) -> Result<bool, String> {
-        assert_eq!(fix, SONIC_FIX);
-        self.asked += 1;
-        if self.broken {
-            return Err("cannot fetch the fork".to_owned());
-        }
-        Ok(self.good.iter().any(|good| *good == commit))
+/// A real fork repository at `<root>/fork` whose line is `old`, then `fix`, then `good`: `old`
+/// lacks the fix, `good` holds it.
+struct Fork {
+    root: PathBuf,
+    old: String,
+    fix: String,
+    good: String,
+}
+
+fn fork(name: &str) -> Fork {
+    let root = scratch(name);
+    let repo = root.join("fork");
+    std::fs::create_dir_all(&repo).expect("fork dir");
+    git(&repo, &["init", "-q"]);
+    let commit = |message: &str| {
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let old = commit("old");
+    let fix = commit("the iterative skip");
+    let good = commit("good");
+    Fork {
+        root,
+        old,
+        fix,
+        good,
     }
 }
 
-fn history() -> History {
-    History {
-        good: vec![SONIC_GOOD],
-        asked: 0,
-        broken: false,
+impl Fork {
+    /// The fork's history as `fork-pins` reads it: a fresh bare clone under `<root>/<clone>`.
+    fn history(&self, clone: &str) -> ForkHistory {
+        let repo = self.root.join("fork");
+        ForkHistory::new(
+            repo.to_str().expect("a UTF-8 scratch path"),
+            &self.fix,
+            self.root.join(clone).join("fork.git"),
+        )
     }
 }
 
-fn pinned_lock() -> String {
+fn pinned_lock(sonic: &str) -> String {
     lock(&[
         ("h2", fork_source(H2_FORK, H2_REV)),
-        ("sonic-rs", fork_source(SONIC_FORK, SONIC_GOOD)),
+        ("sonic-rs", fork_source(SONIC_FORK, sonic)),
         ("serde", REGISTRY.to_owned()),
     ])
 }
@@ -554,7 +596,7 @@ fn patch_rows_pinning_a_fork_by_rev_are_read() {
 
 #[test]
 fn lock_sources_are_read() {
-    let sources = lock_sources(&pinned_lock(), "Cargo.lock").expect("parses");
+    let sources = lock_sources(&pinned_lock(SONIC_GOOD), "Cargo.lock").expect("parses");
     assert_eq!(sources.len(), 3, "the workspace package has no source");
     assert_eq!(sources[0], ("h2".to_owned(), fork_source(H2_FORK, H2_REV)));
 }
@@ -569,17 +611,19 @@ fn test_fixture_locks_are_not_the_engines() {
     assert!(!is_fixture("Cargo.lock"));
 }
 
-/// The decision table: (case, lockfiles, history, finding substrings in order).
+/// The decision table: (case, lockfiles, finding prefixes in order), the history a real fork's.
 #[test]
 fn fork_drift_is_decided_per_lock() {
+    let fork = fork("drift");
+    let (good, old) = (fork.good.as_str(), fork.old.as_str());
     let other_h2 = "1111111111111111111111111111111111111111";
-    let cases: Vec<(&str, Vec<LockFile>, Vec<&str>)> = vec![
+    let cases: Vec<(&str, Vec<LockFile>, Vec<String>)> = vec![
         (
             "every fork at its pin",
             vec![lock_file(
                 "Cargo.lock",
-                pinned_lock(),
-                Some(manifest(H2_REV, SONIC_GOOD)),
+                pinned_lock(good),
+                Some(manifest(H2_REV, good)),
             )],
             vec![],
         ),
@@ -598,11 +642,11 @@ fn fork_drift_is_decided_per_lock() {
                 "Cargo.lock",
                 lock(&[
                     ("h2", fork_source(H2_FORK, other_h2)),
-                    ("sonic-rs", fork_source(SONIC_FORK, SONIC_GOOD)),
+                    ("sonic-rs", fork_source(SONIC_FORK, good)),
                 ]),
-                Some(manifest(H2_REV, SONIC_GOOD)),
+                Some(manifest(H2_REV, good)),
             )],
-            vec!["Cargo.lock: h2 resolves"],
+            vec!["Cargo.lock: h2 resolves".to_owned()],
         ),
         (
             "the lock fell back to crates.io",
@@ -610,11 +654,11 @@ fn fork_drift_is_decided_per_lock() {
                 "Cargo.lock",
                 lock(&[
                     ("h2", REGISTRY.to_owned()),
-                    ("sonic-rs", fork_source(SONIC_FORK, SONIC_GOOD)),
+                    ("sonic-rs", fork_source(SONIC_FORK, good)),
                 ]),
-                Some(manifest(H2_REV, SONIC_GOOD)),
+                Some(manifest(H2_REV, good)),
             )],
-            vec!["Cargo.lock: h2 resolves `registry+"],
+            vec!["Cargo.lock: h2 resolves `registry+".to_owned()],
         ),
         (
             "sonic-rs from crates.io",
@@ -623,19 +667,16 @@ fn fork_drift_is_decided_per_lock() {
                 lock(&[("sonic-rs", REGISTRY.to_owned())]),
                 None,
             )],
-            vec!["tools/x/Cargo.lock: sonic-rs from `registry+"],
+            vec!["tools/x/Cargo.lock: sonic-rs from `registry+".to_owned()],
         ),
         (
             "sonic-rs on a fork branch, not a rev",
             vec![lock_file(
                 "tools/x/Cargo.lock",
-                lock(&[(
-                    "sonic-rs",
-                    format!("git+{SONIC_FORK}?branch=main#{SONIC_GOOD}"),
-                )]),
+                lock(&[("sonic-rs", format!("git+{SONIC_FORK}?branch=main#{good}"))]),
                 None,
             )],
-            vec!["tools/x/Cargo.lock: sonic-rs from `git+"],
+            vec!["tools/x/Cargo.lock: sonic-rs from `git+".to_owned()],
         ),
         (
             "the sonic-rs fork without the fix",
@@ -643,77 +684,102 @@ fn fork_drift_is_decided_per_lock() {
                 "Cargo.lock",
                 lock(&[
                     ("h2", fork_source(H2_FORK, H2_REV)),
-                    ("sonic-rs", fork_source(SONIC_FORK, SONIC_OLD)),
+                    ("sonic-rs", fork_source(SONIC_FORK, old)),
                 ]),
-                Some(manifest(H2_REV, SONIC_OLD)),
+                Some(manifest(H2_REV, old)),
             )],
-            vec!["Cargo.lock: the sonic-rs fork at 0000000000000000000000000000000000000001 lacks"],
+            vec![format!(
+                "Cargo.lock: the sonic-rs fork at {old} lacks {}",
+                fork.fix
+            )],
+        ),
+        (
+            "the sonic-rs fork at the fix itself",
+            vec![lock_file(
+                "Cargo.lock",
+                pinned_lock(&fork.fix),
+                Some(manifest(H2_REV, &fork.fix)),
+            )],
+            vec![],
         ),
         (
             "two workspaces pin two revs of one fork",
             vec![
                 lock_file(
                     "Cargo.lock",
-                    pinned_lock(),
-                    Some(manifest(H2_REV, SONIC_GOOD)),
+                    pinned_lock(good),
+                    Some(manifest(H2_REV, good)),
                 ),
                 lock_file(
                     "dist/default/Cargo.lock",
                     lock(&[
                         ("h2", fork_source(H2_FORK, other_h2)),
-                        ("sonic-rs", fork_source(SONIC_FORK, SONIC_GOOD)),
+                        ("sonic-rs", fork_source(SONIC_FORK, good)),
                     ]),
-                    Some(manifest(other_h2, SONIC_GOOD)),
+                    Some(manifest(other_h2, good)),
                 ),
             ],
-            vec!["h2: the engine's workspaces pin different forks"],
+            vec!["h2: the engine's workspaces pin different forks".to_owned()],
         ),
     ];
-    for (case, files, want) in cases {
-        let mut history = history();
+    for (n, (case, files, want)) in cases.into_iter().enumerate() {
+        let mut history = fork.history(&format!("case-{n}"));
         let findings = fork_findings(&files, &mut history).expect(case);
         assert_eq!(findings.len(), want.len(), "{case}: {findings:?}");
         for (finding, want) in findings.iter().zip(&want) {
             assert!(
-                finding.starts_with(want),
+                finding.starts_with(want.as_str()),
                 "{case}: `{finding}` is not `{want}...`"
             );
         }
     }
+    let _ = std::fs::remove_dir_all(&fork.root);
 }
 
 #[test]
 fn each_sonic_commit_is_asked_once() {
+    let fork = fork("asked-once");
+    let good = fork.good.as_str();
     let files = vec![
         lock_file(
             "Cargo.lock",
-            pinned_lock(),
-            Some(manifest(H2_REV, SONIC_GOOD)),
+            pinned_lock(good),
+            Some(manifest(H2_REV, good)),
         ),
         lock_file(
             "tools/system-hammer/Cargo.lock",
-            lock(&[("sonic-rs", fork_source(SONIC_FORK, SONIC_GOOD))]),
-            Some(manifest(H2_REV, SONIC_GOOD)),
+            lock(&[("sonic-rs", fork_source(SONIC_FORK, good))]),
+            Some(manifest(H2_REV, good)),
         ),
     ];
-    let mut history = history();
+    let mut history = fork.history("clone");
     assert_eq!(fork_findings(&files, &mut history), Ok(Vec::new()));
     assert_eq!(history.asked, 1);
+    let _ = std::fs::remove_dir_all(&fork.root);
 }
 
 #[test]
 fn an_unreadable_fork_history_is_an_error_not_a_pass() {
+    let root = scratch("unreadable");
     let files = vec![lock_file(
         "Cargo.lock",
-        pinned_lock(),
+        pinned_lock(SONIC_GOOD),
         Some(manifest(H2_REV, SONIC_GOOD)),
     )];
-    let mut history = History {
-        good: Vec::new(),
-        asked: 0,
-        broken: true,
-    };
-    assert!(fork_findings(&files, &mut history).is_err());
+    let gone = root.join("no-such-fork");
+    let mut history = ForkHistory::new(
+        gone.to_str().expect("a UTF-8 scratch path"),
+        SONIC_FIX,
+        root.join("clone").join("fork.git"),
+    );
+    let refused = fork_findings(&files, &mut history);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.starts_with("cannot fetch ") && e.contains("no-such-fork")),
+        "{refused:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -724,15 +790,10 @@ fn the_engines_own_locks_carry_their_fork_pins() {
         .iter()
         .any(|file| file.path == "dist/default/Cargo.lock"));
     assert!(files.iter().all(|file| !is_fixture(&file.path)));
-    // The history read is the network's; here every fork commit is taken to hold the fix.
-    struct Holds;
-    impl Ancestry for Holds {
-        fn contains(&mut self, _fix: &str, _commit: &str) -> Result<bool, String> {
-            Ok(true)
-        }
-    }
-    let findings = fork_findings(&files, &mut Holds).expect("reads");
-    assert!(findings.is_empty(), "{findings:?}");
+    // The fork history is the network's (the `fork-pins` job reads it); here every drift the
+    // locks and manifests decide alone.
+    let drift = drift(&files).expect("reads");
+    assert!(drift.findings.is_empty(), "{:?}", drift.findings);
 }
 
 // ---- fleet-compile ---------------------------------------------------------------------------------

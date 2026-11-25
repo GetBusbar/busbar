@@ -92,18 +92,17 @@ impl LockFile {
     }
 }
 
-/// Whether a fork commit contains a fix (the side effect: reading the fork's history).
-pub(crate) trait Ancestry {
-    fn contains(&mut self, fix: &str, commit: &str) -> Result<bool, String>;
+/// The drift findings that need no fork history, and every `(lockfile, commit)` of the sonic-rs
+/// fork the locks resolve (each to be checked for [`SONIC_FIX`]).
+pub(crate) struct Drift {
+    pub(crate) findings: Vec<String>,
+    pub(crate) sonic: Vec<(String, String)>,
 }
 
-/// The drift findings over the engine's lockfiles; an error when the fork's history cannot be read.
-pub(crate) fn fork_findings(
-    files: &[LockFile],
-    ancestry: &mut dyn Ancestry,
-) -> Result<Vec<String>, String> {
+/// The lockfiles' drift against their manifests and each other, the fork history aside.
+pub(crate) fn drift(files: &[LockFile]) -> Result<Drift, String> {
     let mut findings = Vec::new();
-    let mut ancestry = Memo::new(ancestry);
+    let mut sonic = Vec::new();
     // crate -> pin -> the manifests that pin it.
     let mut pinned_by: BTreeMap<String, BTreeMap<Pin, Vec<String>>> = BTreeMap::new();
     let sonic_prefix = format!("git+{SONIC_FORK}?rev=");
@@ -147,12 +146,7 @@ pub(crate) fn fork_findings(
                 ));
                 continue;
             };
-            if !ancestry.contains(SONIC_FIX, commit)? {
-                findings.push(format!(
-                    "{}: the sonic-rs fork at {commit} lacks {SONIC_FIX} (#451, the iterative skip)",
-                    file.path
-                ));
-            }
+            sonic.push((file.path.clone(), commit.to_owned()));
         }
     }
     for (name, by_pin) in &pinned_by {
@@ -166,6 +160,27 @@ pub(crate) fn fork_findings(
             findings.push(format!(
                 "{name}: the engine's workspaces pin different forks: {}",
                 pins.join("; ")
+            ));
+        }
+    }
+    Ok(Drift { findings, sonic })
+}
+
+/// The drift findings over the engine's lockfiles, the fork history's included; an error when the
+/// fork's history cannot be read.
+pub(crate) fn fork_findings(
+    files: &[LockFile],
+    history: &mut ForkHistory,
+) -> Result<Vec<String>, String> {
+    let Drift {
+        mut findings,
+        sonic,
+    } = drift(files)?;
+    for (path, commit) in sonic {
+        if !history.contains(&commit)? {
+            findings.push(format!(
+                "{path}: the sonic-rs fork at {commit} lacks {} (#451, the iterative skip)",
+                history.fix
             ));
         }
     }
@@ -209,49 +224,44 @@ pub(crate) fn tracked_locks(root: &Path) -> Result<Vec<LockFile>, String> {
     Ok(files)
 }
 
-/// The fork's history in a bare, blob-less clone under `dir`, fetched on first use.
-struct GitAncestry {
+/// A fork's history in a bare, blob-less clone under `dir`, fetched from `remote` on first use;
+/// each commit's answer is remembered (one fetch, one question per commit).
+pub(crate) struct ForkHistory {
+    remote: String,
+    fix: String,
     dir: PathBuf,
     fetched: bool,
+    answers: HashMap<String, bool>,
+    /// The questions put to git (a remembered answer asks none).
+    pub(crate) asked: usize,
 }
 
-impl GitAncestry {
-    fn git(&self, args: &[&str]) -> Result<std::process::Output, String> {
-        Command::new("git")
-            .arg("-C")
-            .arg(&self.dir)
-            .args(args)
-            .output()
-            .map_err(|error| format!("git {}: {error}", args.join(" ")))
-    }
-
-    fn fetch(&self, refspecs: &[&str]) -> Result<(), String> {
-        let mut args = vec!["fetch", "-q", "--filter=blob:none", SONIC_FORK];
-        args.extend_from_slice(refspecs);
-        let output = self.git(&args)?;
-        if !output.status.success() {
-            return Err(format!(
-                "cannot fetch {SONIC_FORK}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+impl ForkHistory {
+    /// The history of `remote` (a URL or a path), asked whether its commits contain `fix`.
+    pub(crate) fn new(remote: &str, fix: &str, dir: PathBuf) -> Self {
+        ForkHistory {
+            remote: remote.to_owned(),
+            fix: fix.to_owned(),
+            dir,
+            fetched: false,
+            answers: HashMap::new(),
+            asked: 0,
         }
-        Ok(())
     }
 
-    /// `Some(answer)`, or `None` when the commit is not in the clone.
-    fn is_ancestor(&self, fix: &str, commit: &str) -> Result<Option<bool>, String> {
-        let output = self.git(&["merge-base", "--is-ancestor", fix, commit])?;
-        Ok(match output.status.code() {
-            Some(0) => Some(true),
-            Some(1) => Some(false),
-            _ => None,
-        })
+    /// Whether `commit` contains the fix.
+    pub(crate) fn contains(&mut self, commit: &str) -> Result<bool, String> {
+        if let Some(&answer) = self.answers.get(commit) {
+            return Ok(answer);
+        }
+        self.asked += 1;
+        let answer = self.ask(commit)?;
+        self.answers.insert(commit.to_owned(), answer);
+        Ok(answer)
     }
-}
 
-impl Ancestry for GitAncestry {
-    fn contains(&mut self, fix: &str, commit: &str) -> Result<bool, String> {
-        if commit == fix {
+    fn ask(&mut self, commit: &str) -> Result<bool, String> {
+        if commit == self.fix {
             return Ok(true);
         }
         if !self.fetched {
@@ -269,13 +279,50 @@ impl Ancestry for GitAncestry {
             self.fetch(&["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"])?;
             self.fetched = true;
         }
-        if let Some(answer) = self.is_ancestor(fix, commit)? {
+        if let Some(answer) = self.is_ancestor(commit)? {
             return Ok(answer);
         }
         // A commit no branch or tag reaches: fetch it by name and ask again.
         self.fetch(&[commit])?;
-        self.is_ancestor(fix, commit)?
-            .ok_or_else(|| format!("{SONIC_FORK} has no commit {commit} (or no {fix})"))
+        self.is_ancestor(commit)?.ok_or_else(|| {
+            format!(
+                "{} has no commit {commit} (or no {})",
+                self.remote, self.fix
+            )
+        })
+    }
+
+    fn git(&self, args: &[&str]) -> Result<std::process::Output, String> {
+        Command::new("git")
+            .arg("-C")
+            .arg(&self.dir)
+            .args(args)
+            .output()
+            .map_err(|error| format!("git {}: {error}", args.join(" ")))
+    }
+
+    fn fetch(&self, refspecs: &[&str]) -> Result<(), String> {
+        let mut args = vec!["fetch", "-q", "--filter=blob:none", self.remote.as_str()];
+        args.extend_from_slice(refspecs);
+        let output = self.git(&args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "cannot fetch {}: {}",
+                self.remote,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+
+    /// `Some(answer)`, or `None` when the commit is not in the clone.
+    fn is_ancestor(&self, commit: &str) -> Result<Option<bool>, String> {
+        let output = self.git(&["merge-base", "--is-ancestor", &self.fix, commit])?;
+        Ok(match output.status.code() {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        })
     }
 }
 
@@ -285,12 +332,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
         return Err(format!("unexpected argument `{arg}`; usage: fork-pins"));
     }
     let files = tracked_locks(root)?;
-    let mut ancestry = GitAncestry {
-        dir: root.join("target").join("fork-pins").join("sonic-rs.git"),
-        fetched: false,
-    };
-    let findings = fork_findings(&files, &mut ancestry);
-    let _ = std::fs::remove_dir_all(&ancestry.dir);
+    let dir = root.join("target").join("fork-pins").join("sonic-rs.git");
+    let mut history = ForkHistory::new(SONIC_FORK, SONIC_FIX, dir.clone());
+    let findings = fork_findings(&files, &mut history);
+    let _ = std::fs::remove_dir_all(&dir);
     let findings = findings?;
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     println!(
@@ -298,29 +343,9 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
         paths.len(),
         paths.join(", ")
     );
+    println!(
+        "fork-pins: {} sonic-rs commit(s) asked of {SONIC_FORK}",
+        history.asked
+    );
     Ok(findings)
-}
-
-/// Remembers each commit's answer: one fetch, one question per commit.
-pub(crate) struct Memo<'a> {
-    inner: &'a mut dyn Ancestry,
-    answers: HashMap<String, bool>,
-}
-
-impl<'a> Memo<'a> {
-    pub(crate) fn new(inner: &'a mut dyn Ancestry) -> Self {
-        Memo {
-            inner,
-            answers: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn contains(&mut self, fix: &str, commit: &str) -> Result<bool, String> {
-        if let Some(&answer) = self.answers.get(commit) {
-            return Ok(answer);
-        }
-        let answer = self.inner.contains(fix, commit)?;
-        self.answers.insert(commit.to_owned(), answer);
-        Ok(answer)
-    }
 }
