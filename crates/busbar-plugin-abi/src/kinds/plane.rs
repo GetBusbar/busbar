@@ -1520,7 +1520,20 @@ crate::kind! {
                 /// never leaves the member's origin. Absent = the path joins under the member's url, as always.
                 UP_ORIGIN_PATH = 0x0205, since = 2, absent = not_stated;
             }
-            consts {}
+            // Plane revision 3 (2A-sec RULING S-LLM-PROVIDER-MISMATCH 25 Nov, PT1 item 35; NEXT-INTERFACE-OWED row
+            // S-LLM-PROVIDER-MISMATCH): a routine ADDED want, hashed into ADDITIONS_FP, never FP.
+            consts {
+                /// Plane revision 3, a want (FACT_TEXT): the configured provider the request names (the provider
+                /// word of the ad-hoc route `/{provider}/{model}/...`), a MEMBER-SELECTION CONSTRAINT on the walk.
+                /// Core walks only the members whose configured provider (their `providers:` entry; a registration
+                /// is its own) is exactly this text, on every pick, retry and fallback, and shows the hooks only
+                /// those; when no member of the walk's member set is served by it the request is refused before
+                /// any member is picked or dialled (`R_NOT_FOUND`, which the plane renders in its own words),
+                /// audited once (`provider_unserved`). Stated after a FORWARD, at most once, as text; beside an
+                /// RV_ACCEPT, twice, as a FACT number, or from an image built below revision 3 it is FAULT
+                /// BadRecords. Absent = no constraint: the walk is the one it always was.
+                W_PROVIDER: u32 = 0x10A, since = 3;
+            }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
@@ -1656,6 +1669,10 @@ crate::kind! {
             pub fn upstream_carrier(d: &mut crate::plugin::Describe<'_>, name: &str) {
                 d.item(tag::D_UPSTREAM_CARRIER, name.as_bytes());
             }
+
+            /// The plane revision that introduced W_PROVIDER (its `since`, the one ADDED constant): an image built
+            /// below it cannot state the want (the loader judges it by the image's `Additions::revision`).
+            pub const W_PROVIDER_SINCE: u32 = ADDED_CONST_SINCE[0];
 
             /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2; 2A-sec
             /// DESIGN-RULING XD-MCP-4): path-absolute (it begins with `/`), so it names no scheme and no authority;
