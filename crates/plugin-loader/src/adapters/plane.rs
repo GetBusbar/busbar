@@ -1295,6 +1295,8 @@ struct Seen {
     projected: u32,
     /// DATA-PUSH-HELD-TARGET: a held PUSH was stated (at most one per answer).
     held_push: bool,
+    /// The WORK_OPENs stated: the session's FORWARD may carry ONE (ruling XD-REC259 (a), c1).
+    work_opens: u8,
 }
 
 /// The most D_PROJECT_KEY items a plane declares (judged at describe, so at check): the PROJECT_FIELD
@@ -1811,7 +1813,11 @@ fn walk<'o>(
     if s.raised && !s.continues_walk {
         return Err(misplaced(g::FACT_TEXT));
     }
-    let late = s.forward && (s.intent || s.client);
+    // The session's one FORWARD (a `request` or `piece(FROM_CORE)` answer) may carry ONE WORK_OPEN, held with the
+    // writes and made at the one admission on that walk (ruling XD-REC259 (a), c1); a second is an intent beside
+    // it. One after the response is the kernel's to refuse (it alone knows the response began).
+    let opens_beside = s.work_opens > 1;
+    let late = s.forward && (s.intent || s.client || opens_beside);
     if late
         || (s.expect && !s.forward)
         || (s.no_client && s.client)
@@ -1992,6 +1998,9 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                 }
                 s.accepted_twice |= core::mem::replace(&mut s.accepted, true);
             }
+        }
+        t::WORK if rec.pod_tail::<p::WorkRec>().map_err(fault)?.0.op == p::WORK_OPEN => {
+            s.work_opens = s.work_opens.saturating_add(1);
         }
         t::WORK | t::CHANNEL => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
@@ -5270,6 +5279,78 @@ mod tests {
         let mut r3 = Reply::new();
         r3.put_fact(p::W_MEMBER, 1).unwrap();
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
+    }
+
+    /// The 2A-move + 2A-sec ruling (a), extended by c1 (XD-REC259): the answer that states the session's ONE
+    /// FORWARD, a `request` answer or a `piece(FROM_CORE)` answer before the response (a continuation's walk is known
+    /// only after its LOOKUP), may carry ONE WORK_OPEN beside it, in either order: core holds it with the writes,
+    /// makes it at the one admission on that walk and answers P_WORK before any upstream. Any other intent beside
+    /// the FORWARD (with the WORK_OPEN or without it) and a second WORK_OPEN stay FAULT, in either answer; a FORWARD
+    /// after the response (answer first) is the kernel's to refuse (`port_session` ForwardBesideIntent).
+    #[test]
+    fn the_sessions_forward_may_carry_one_work_open_and_no_other_intent() {
+        fn walk(r: &mut Reply) {
+            forward(r);
+            r.put_fact_text(p::W_MEMBER, "model-a").unwrap();
+        }
+        fn open(r: &mut Reply) {
+            work(r, p::WORK_OPEN, t::WK_TARGET, "/poll?id=1");
+        }
+        fn lookup(r: &mut Reply) {
+            r.put_pod_tail(t::LOOKUP, &p::LookupRec { flags: 0, limit: 1 }, b"k")
+                .unwrap();
+        }
+        let opened = "work 1 Some(\"/poll?id=1\") None";
+        let mut first = Reply::new();
+        open(&mut first);
+        walk(&mut first);
+        let mut after = Reply::new();
+        walk(&mut after);
+        open(&mut after);
+        for call in [Call::Request, Call::Piece(p::FROM_CORE)] {
+            assert_eq!(
+                run(call, &first).unwrap(),
+                [opened, "forward false", "want 0x106"],
+                "{call:?}: the work, then its walk"
+            );
+            assert_eq!(
+                run(call, &after).unwrap(),
+                ["forward false", "want 0x106", opened],
+                "{call:?}: the walk, then its work"
+            );
+            // A second WORK_OPEN.
+            let mut twice = Reply::new();
+            open(&mut twice);
+            open(&mut twice);
+            walk(&mut twice);
+            assert_eq!(run(call, &twice), Err(bad(t::FORWARD)), "{call:?}");
+            // The WORK_OPEN beside another intent, either order.
+            let mut read_first = Reply::new();
+            lookup(&mut read_first);
+            open(&mut read_first);
+            walk(&mut read_first);
+            assert_eq!(run(call, &read_first), Err(bad(t::FORWARD)), "{call:?}");
+            let mut read_after = Reply::new();
+            open(&mut read_after);
+            walk(&mut read_after);
+            lookup(&mut read_after);
+            assert_eq!(run(call, &read_after), Err(bad(t::FORWARD)), "{call:?}");
+            // Another WORK op is another intent.
+            let mut find = Reply::new();
+            work(&mut find, p::WORK_FIND, t::WK_REF, "run-1");
+            walk(&mut find);
+            assert_eq!(run(call, &find), Err(bad(t::FORWARD)), "{call:?}");
+            // Another intent alone beside the FORWARD.
+            let mut other = Reply::new();
+            walk(&mut other);
+            lookup(&mut other);
+            assert_eq!(run(call, &other), Err(bad(t::FORWARD)), "{call:?}");
+        }
+        // A FORWARD stands in no other answer, the work's included.
+        assert_eq!(
+            run(Call::Piece(p::FROM_CLIENT), &first),
+            Err(bad(t::FORWARD))
+        );
     }
 
     /// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST, SDP-NO-TICKET-WALK): an answer that accepts an offer (RENDEZVOUS
