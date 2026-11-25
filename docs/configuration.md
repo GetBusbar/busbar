@@ -1218,6 +1218,8 @@ store:
 
 `settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.
 
+**Atomic commit and the money store:** busbar keeps spend, budgets and its journal in the store, and refuses at `--validate` and at boot (BUSBAR-3180) any store image that does not declare `FB_ATOMIC_COMMIT`. The Valkey store declares it, with written conditions, and is not refused as the money store. Checked at open and refused at boot if unmet: a standalone Valkey 8 or newer primary (never Valkey Cluster), `maxmemory-policy noeviction`, and healthy AOF with `appendfsync always`. Kept by the operator: a single writing server (replication is asynchronous and the store issues no `WAIT`, so a failover can lose acknowledged commits), memory headroom for the largest commit, and nothing else writing the `busbar:v4:` keyspace. The full conditions, and what the store's tests do and do not cover, are in the Valkey store's README (section "Atomic commit: declared, and the conditions it holds under").
+
 **Fleet semantics (honest):** with a cluster-shared store behind N Busbar nodes,
 virtual keys, accumulated usage, the audit log, and the revocation denylist are genuinely shared.
 Each node admits against credit it reserved from the shared store by an atomic conditional write.
