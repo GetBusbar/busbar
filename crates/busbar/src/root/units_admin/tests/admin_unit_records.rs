@@ -191,6 +191,7 @@ async fn the_live_record_sink_writes_through_the_canonical_core_store() {
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
+        price_optional: &[],
         billable_classes: &[],
         class_parents: &[],
         fee_units: &[],

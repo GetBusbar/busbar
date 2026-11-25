@@ -58,6 +58,7 @@ fn export_image() -> Described {
         items: vec![(tag::D_SCOPES_PATH, b"/scopes".to_vec())],
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 

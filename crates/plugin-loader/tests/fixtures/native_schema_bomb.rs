@@ -37,7 +37,7 @@ impl Open for Bomb {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(bomb());
-        d.facts(wire::FB_EPHEMERAL);
+        d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
     }
 }
 

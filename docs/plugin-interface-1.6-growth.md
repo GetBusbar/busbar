@@ -63,6 +63,9 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Media sessions: `MS_REMOTE: u32 = 1`, `MS_MIRROR_ONLY: u32 = 2` (RouteMediaRec.flags); `SK_MEDIA: u32 = 1`, `SK_CHANNEL: u32 = 2` (StreamKindRec.kind); EX_MSG flags `MSG_FLUSH: u32 = 16` (alone, empty tail, on a media stream of a rendezvous exchange: discard what is queued) and `MSG_PACED: u32 = 32` (with TEXT/BINARY: send at media time); either anywhere else is FAULT.
 - `STREAM_KIND` 0x017E (call record, core-built): Pod `StreamKindRec { kind: u32, line: u32 }` + the opening's word (media kind or channel label); on a D_ROUTE_MEDIA route only, the first record after the stream's U64Rec in the stream's one P_HEAD piece, before its first message. A message on a stream with no such head is never delivered.
 - `ISSUE_ONCE: u32 = 1`, `MAX_ISSUED_RECORD: u64 = 65_536`, `P_ISSUED: u32 = 0x400_0000`.
+- The piece-flag word is full: the 32 `P_*` flags (retired names included, their bits reserved) are one bit each,
+  and `P_PUSH` 0x8000_0000 took the last free bit. The next FROM_CORE piece is an ADDED record with its own word,
+  never another `P_*` bit (`growth_items` asserts every bit distinct and the word full).
 - `FK_TEXT: u32 = 1`, `FK_LABEL: u32 = 2`, `FK_CORE_SERVED: u32 = 4`, `FK_CORE_NAMED: u32 = 8`. Plane fact key range `FACT_KEY_FIRST: u32 = 0x300`, `FACT_KEY_LAST: u32 = 0x3FF`.
 - Wants (FACT keys, 0x100 space): `W_MEMBER: u32 = 0x106` (FACT_TEXT: the member of the route's walk kind the request names; replaces W_MODEL), `W_NEEDS: u32 = 0x107` (FACT_TEXT `<want-key>=<decimal u64>`, repeatable: the member must carry tag `capacity.<want-key>` ≥ value; with FORWARD = initial need; in an answer whose ATTEMPT continues the walk (ATT_RETRY or ATT_HARD, any class) = the raised need for later members; replaces W_MAX_TOKENS and the context-window logic), `W_STICKY: u32 = 0x108` (FACT_TEXT ≤ 256: the sticky-routing key, under RQ_AFFINITY; replaces W_AFFINITY), `W_SIGHT: u32 = 0x109` (FACT 1, with FORWARD and W_UPSTREAM on an operator-admitted ROUTE_ADMIN route only: the operator's sighting fetch of that one member, e.g. a connect verb's listing request (an A2A card GET, an MCP `tools/list`); core walks the named member with TGT_SIGHT, sends only plain HTTP request/reply exchanges (no WebSocket, no message) and opens no unit; in any other session the walk reaches no member, R_NOT_TRUSTED; an operator FORWARD without it is never a sighting).
 - Failure classes: `FC_RETRY_ELSEWHERE: u32 = 11` (this member cannot serve this request; another may, possibly with W_NEEDS), `FC_MEMBER_DOWN: u32 = 12` (the member is unusable for every request until its breaker recovers; replaces BILLING). `FC_CLIENT` (1) is the plan's FC_CLIENT_FAULT (no new number; CONTENT_POLICY maps to it).
@@ -81,10 +84,12 @@ Retired tags: `CAT_MODEL` 0x0115, `MINT` 0x011D, `MINTED` 0x011E, `CONNECT` 0x01
 Values: `AUTH_PRINCIPAL` 1, `AUTH_OPTIONAL` 2, `AUTH_PUBLIC` 4, `AUTH_TICKET` 8, `AUTH_SIGNED_INGRESS` 16,
 `AUTH_OPERATOR` 32, `MINT_ONCE`, `MAX_TICKET_RECORD`, `P_MINTED` 0x4000, `P_CONNECT` 0x1_0000, `CONNECT_BEGIN/STATUS/
 REVOKE`, `CONN_*`, `CARRIER_GRPC` 2, `CARRIER_WEBSOCKET` 3, `W_MODEL` 0x100,
-`CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_AFFINITY` 0x105, `F_MODEL` 0x200, `F_TASK_ID` 0x206, `F_TOOL` 0x207, `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
+`CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_AFFINITY` 0x105, `F_MODEL` 0x200, `F_TASK_ID` 0x206, `F_TOOL` 0x207 (the name only: the fact is `F_NAMED_UNIT`, same number), `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
 `FC_CONTENT_POLICY` 10, `PRESENT_HEADER`/`PRESENT_SIGN` words, `USES_CONVERSATION`.
-Reworded (kept): `D_ATTEMPT_CLASS`, `D_ROUTE_RESOURCES`, `FB_ATTEMPT_USAGE`, `FB_PREPARED_ESTIMATES` (no plugin
-names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
+Reworded (kept): `D_ROUTE_RESOURCES` (no plugin names; kind terms only). Retired by INTERFACE-MOVE row 1-I (no plugin
+stated them; numbers on the plane retired lists, never reused): `D_ATTEMPT_CLASS` 0x0198, `SELECTED_RESOURCE` 0x0160,
+`PREPARED_ESTIMATES` 0x0161, `PREPARED_ESTIMATE` 0x0162, `ATTEMPT_USAGE` 0x0163, `ATTEMPT_USAGE_END` 0x0164 and the fact
+bits `FB_ATTEMPT_USAGE` (1 << 1) and `FB_PREPARED_ESTIMATES` (1 << 2); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
 
 ---
 
@@ -109,6 +114,7 @@ names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a provid
 | `V_URL` | 0x011A | TEXT absolute URL | VERIFY input: scheme://authority/path?query as the client addressed it (proofs that bind the URL) |
 | `V_FIELD` | 0x011B | pair shape name → value | VERIFY input: every presented carrier declared by this instance, proof fields included, and nothing else |
 | `CHAIN_SEED` | 0x010E | bytes 1..=1024 | OUTBOUND answer of a STYLE_FRAME style only (required there, FAULT from any other style): the first state of the held stream's message chain. Opaque to core; it may carry the style's session material. Kept per far-end attempt, never cached or shared, wiped with the attempt. |
+| `AUTHORIZATION_ENDPOINT` | 0x010F | TEXT, 1..=2048 bytes (`AUTHORIZATION_ENDPOINT_MAX`) | INTERFACE-MOVE row 26. The `open` answer only, written by `Open::settled`, LAST (after INSTANCE and any CONFIG / CORE_CFG*), at most one: the browser-redirect authorization endpoint the plugin found at open (OIDC discovery), stated only when no BROWSER_REDIRECT D_ENDPOINT_PATH position holds an operator value. Core judges it once: an absolute `https` URL (`http` only on an IP loopback or `localhost` host), no user info; it pins the URL's ORIGIN for the generation as the one origin that instance's browser login may be sent to. It grants nothing else (no fetch or private reach, never an operator-named host, never written back); nothing re-states it at refresh. Beside an operator value at a browser-redirect position, or unusable: the open is refused. A second one, one a record follows, or one in any other answer: FAULT. `--validate` prints where each auth instance takes its origin; a changed stated origin between generations writes one `plugin.authorization_origin_changed` audit row. |
 | `FR_PAYLOAD` | 0x0136 | bytes | FRAME input: the message to wrap (possibly empty; an empty one without FRAME_LAST is passed to the style, which may refuse it) |
 | `FR_CHAIN` | 0x0137 | bytes 1..=1024 | FRAME input: the current chain state (CHAIN_SEED, then each FR_CHAIN_NEXT) |
 | `FR_HEAD` | 0x0138 | Pod `FrameRec { flags: u32, _r: u32 }` | FRAME input: flags `FRAME_LAST` 1 = the orderly end (empty payload; the answer is the terminator) |
@@ -193,6 +199,24 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
   cells after the table id in each R0_ROW key); one TEXT 1.5.5 reference name per column, in R0_ROW value order.
   A row with no head, a duplicate name, an unknown role, or a cell count differing from its head: refused BOUNDS,
   nothing imported (DESIGN-REFINE §1; supersedes ARCH-X08's proposed `R0_ROW_NAMES`).
+- `FB_ATOMIC_COMMIT: u64 = 0b100` — store `D_FACTS` bit (designer ruling 3, the money cold path). Declares that one
+  `commit` applies the slot row, every `FENCE`, the guard, every `PREDICATE` and every `MUTATION` together or none of
+  them, on any error, timeout, cancellation or connection loss. Every `FENCE`, the guard and every `PREDICATE` are
+  judged before the first `MUTATION` is written, and an answer that applies nothing (FENCED, STALE, OPID_CONFLICT,
+  CONDITION_CONFLICT, TIME_GUARD_FAILED, CAPACITY_REFUSED, a REFUSED or FAILED status) leaves no `MUTATION`
+  written: at most an evaluated verdict's own slot row, written with that verdict. Required: a store image that does not declare it is refused at `check` (`--validate`) and at `open`
+  (`OpenError::Config`, `R_CONFIG`, BUSBAR-3180) before any read or write. A store states in its describe doc
+  which native mechanism makes the claim true (one transaction, one script whose checks all precede its first
+  write, one mutex). Adding the bit moves the store fingerprint (`ci/abi.pin` `store` line). That slot row is the
+  writer's (slot, seq) record of the evaluated CONDITION_CONFLICT or TIME_GUARD_FAILED verdict, never visible to
+  `read` or `scan` as data: a replay of the same candidate at that (slot, seq) answers the recorded verdict, and a
+  different body there is OPID_CONFLICT. A FENCED answer writes not even its slot row.
+- The commit bound (interface move row 12b, no new item): the largest encoded `commit` a store instance accepts is
+  its describe `max_out` (`Describe::max_out`, D_MAX_OUT, clamped by core), read by core as
+  `PersistenceBackend::max_commit_bytes`; core sizes every commit it builds under it. `INFO` (InfoRec) is unchanged
+  and carries no second bound. A store that accepts less than it declares is a store defect, caught when it refuses
+  (a journal group: BUSBAR-1019). The floor is 256 KiB (`MIN_COMMIT_BOUND`): a store declaring a smaller bound is
+  refused at boot, by name, when its journal opens (`CommitBoundTooSmall`).
 - Superseded (still in the 1.6.0 interface): `R0_KEY` 1, `R0_USAGE` 5, `R0_METERING` 6 column-order documentation (the values stay
   reserved).
 
@@ -222,6 +246,12 @@ candidate lines) and their record and flag are retired.
 | `PATH_TARGET` | 0x011F | TEXT `ip:port` | Datagram answer: a far address the session wants to reach. Core judges it with the egress guard before a path id exists or a byte goes to it: EV_PATH(PATH_NEW) or EV_PATH(PATH_DENIED), audited `datagram_target_denied`. |
 | `PATH_PROVEN` | 0x0120 | Pod `PathReqRec`, from = 0 | Datagram answer: the session's own reachability proof passed on `path`. Core accepts it only if it has itself received a datagram from that address on the session's port since the path was made (EV_PATH(PATH_VERIFIED)), else EV_PATH(PATH_REJECTED). Until then sends to the path are held to core's unproven-path budget (size and rate); SECURE needs a verified path; DG_SECURED goes only to the bound path; a bound path silent for 30 s ends the session. |
 
+Bytes taken (interface move row 18). Every `ingest` and every `timer` answer states, exactly once, how much of its
+input the session consumed; what it leaves is core's and is never dropped.
+| Name | Num | Shape | Meaning |
+|---|---|---|---|
+| `TAKEN` | 0x0121 | Pod `U32Rec` | Answer of `ingest` (at most the input's length) and `timer` (0). Missing, twice, larger, or in any other answer: FAULT BadRecords. Accepted connection: bytes left after a request core read to its end are the next request, held (nothing more is read) and offered first once that request is answered; after an answer core ended before its request was read to its end, or after NO_NEW_STREAMS / CLOSE, they are never offered and the session closes after the answer. Dialled connection: bytes left after a complete answer close the session (never reused), counted and audited `transport_residue_closed` (one row per window per instance). TAKEN 0 of a non-empty input twice in a row: FAULT BadRecords. |
+
 ## Need classes
 `need::egress::PROVIDER` (1) stays: the class of a providers-library dial (D2); doc names no plane.
 
@@ -243,6 +273,46 @@ no bound request. A serving plane calls `credential_mint` or `credential_revoke`
 `busbar_ports::codec::plane` and reads each result with `decode_credential_answer`.
 Core takes the verified authority and instance from the admitted unit and checks the instance
 against `delegated_mint.instances`.
+
+## The interface move: one line per row
+Rows 4 (`F_NAMED_UNIT`), 6 (`member_set`), 12 (`FB_ATOMIC_COMMIT`) and 18 (`TAKEN`) are in the sections above.
+- Row 2, run usage: the usage-observation intents and answers leave (`OBS_SCOPE` .. `OBS_REQUIRE`, 0x013B..=0x0145 on
+  `plane::RETIRED_TAGS`; `ObsScopeRec`, `ObsScopeAns`, `ObserveRec`, `ObsReceipt` deleted; `P_OBSERVED` 0x40_0000
+  stays a name only, never set). New `RUN_USAGE` 0x0201: nested `WK_REF` (the run id its WORK_OPEN answered) then
+  `RU_EVIDENCE` 0x0203 (32 bytes); the USAGE rows of that answer are the run's final usage, at most one per answer,
+  only from the image that opened the work. Every WORK_OPEN states `WK_LIFETIME` 0x0204 (U32Rec, 1..=
+  `RUN_LIFETIME_MAX_S`, 2,592,000 s); missing, 0 or larger is FAULT BadRecords, logged as BUSBAR-7116. A retired
+  number stated is refused, logged as BUSBAR-7115.
+- Row 3: the section keys `POOL_MEMBER_NAME_KEY` and `POOL_MEMBER_MODEL_KEY` leave `busbar_contract::section`; a plane
+  that used them keeps its own.
+- Row 5: `RefusalCode` (with `ChallengeExhausted`, `UnsentAuthFailed`) is `busbar_contract::caps::RefusalCode`, values
+  unchanged; `busbar_contract::plane::codes` no longer exports it.
+- Row 7: the conformance kit's `shapes.tsv` header names its first column `protocol` (was `dialect`).
+- Row 8: host signing leaves the plane kind: `SIGN` 0x011F, `SIGNED` 0x0120, `SG_PROTECTED` 0x012A, `SG_SIGNATURE`
+  0x012B are on `plane::RETIRED_TAGS`; `SignRec`, `SignedRec` and the `SIGN_JWS_*` flags are deleted; `P_SIGNED`
+  0x8000 stays a name only. A plane stating one is refused (BUSBAR-7115).
+- Row 9, held push target: describe `D_HELD_PUSH` 0x01CE (empty, at most once; SDK `plane::held_push(d)`); call record
+  `PUSH_TARGET` 0x0200 (`PushTargetRec { check, flags, ttl_s }`, flags 0 = SET or `PT_DELETE` 1, nested `PUSH_REF` =
+  the task); core answers in the `P_PUSH` 0x8000_0000 piece with `PushAns { check, status }` (+ the target's reference
+  after a SET). Without `D_HELD_PUSH` a PUSH_TARGET or held PUSH is answered R_UNSUPPORTED.
+- Row 10: `UsageClassRec { unit, flags, expected_units }`: `flags` replaces the reserved `_r`. 0 = price required (a lane
+  whose rate card does not price the class is refused at config apply); `UC_PRICE_OPTIONAL` 1 = unpriced costs
+  nothing; any other bit is DescribeInvalid.
+- Row 11: `USAGE_UNREAD` 0x0202, one reason byte `UR_UNREADABLE` 1 or `UR_TRUNCATED` 2 (any other is FAULT
+  BadRecords), at most once per answer: the one form of "this usage could not be read".
+- Row 14: the FFI `Call` record is 72 bytes, the pair mask `pairs` last (bit i: blob i is a pair list the host built);
+  Rust reads pairs only through `Args::pairs`, C through `bb_call_pairs`, and an unmarked blob is never read as pairs.
+  Moves CORE_FP.
+- Row 15: describe `D_PROTOCOL_CALLER_CARRIER` 0x01CD: `CarrierRec` + TEXT protocol word + `DC_FIELD` + `DC_SCHEME`?,
+  at most `CALLER_CARRIERS_PER_PROTOCOL` (4) per word, in preference order; SDK
+  `plane::protocol_caller_carrier(d, word, field, scheme)`. Absent: no protocol of the plane can be a Caller source.
+- Row 16 (doc text only, not hashed): a running USAGE report is cumulative and never lower than the previous one for
+  the same (class, source); `PROJECT_FIELD` states each declared name at most once per answer, and one `CONTENT` (or
+  one CONVERSATION) document of at most 4 MiB per answer.
+- Row 19: the contract trait `LendCredential` leaves `busbar-contract` with its one core impl; no plugin implemented it.
+- Row 20: usage sources `SRC_ESTIMATED` 2 and `SRC_FLOOR` 3 leave (on `plane::RETIRED_VALUES`, never reused):
+  `SRC_REPORTED` is the one source; a USAGE stating 2 or 3 is refused (BUSBAR-7115); EXPECT's `source` must be 0.
+  Usage a plane cannot read is stated with `USAGE_UNREAD`, never estimated.
 
 ## Loader acceptance (`crates/plugin-loader/src/adapters/plane.rs` `decode_describe`)
 Accepted and kept on `PlaneDescribe`: D_ROOT_TERM (`root_term`), D_ADOPTS_ROOT (`adopts_roots`), D_ROUTE_CALLER

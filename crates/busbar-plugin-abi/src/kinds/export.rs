@@ -60,6 +60,38 @@ crate::kind! {
         pub struct DeliveryRec {
             pub pending_capacity: u64,
         }
+        /// Row 21 (INTERFACE-MOVE, designer 2 14:00 (a)-(h), Q5 14:18). The head of one audit batch, the first
+        /// record of a `deliver` on STREAM_AUDIT, followed by one TEXT record per line in position order, each the
+        /// line exactly as `/audit/range` publishes it (the same JSON envelope; the line carries its own `hash`).
+        /// `node` = the ONE stable node identity at its full width (W2: the 128-bit id kept in the data dir,
+        /// NODE-IDENTITY; never a truncated form; it alone keys the chain, so two deployments on one sink never
+        /// collide); `first..=last` = the batch's positions (from 1, contiguous: `lines`
+        /// = last - first + 1); `prev_hash` = the hash of the line at `first - 1` (all zero at position 1);
+        /// `last_hash` = the hash of the line at `last`, the batch's commitment (there is no separate batch hash:
+        /// the last line is a signed stamp and its hash commits to every line before it). Core finished the chain
+        /// before the batch left; the exporter stores the lines opaque and alters none.
+        pub struct AuditBatchRec {
+            pub node: [u8; 16],
+            pub first: u64,
+            pub last: u64,
+            pub prev_hash: [u8; 32],
+            pub last_hash: [u8; 32],
+        }
+        /// Row 21. A position on one node's chain: `hash` = the hash of the line at `position`. In AUDIT_ACK it
+        /// repeats the batch's (node, last, last_hash); in AUDIT_GAP and AUDIT_HEAD it is the head the exporter
+        /// holds (position 0 with an all-zero hash = it holds nothing for `node`).
+        pub struct AuditMarkRec {
+            pub node: [u8; 16],
+            pub position: u64,
+            pub hash: [u8; 32],
+        }
+        /// Row 21. Describe: the image carries the audit stream, and the largest batch it takes (core splits to
+        /// fit): `max_bytes` = the sum of the line bodies, `max_lines` = the line count, stamp included (>= 2).
+        pub struct AuditBoundsRec {
+            pub max_bytes: u64,
+            pub max_lines: u32,
+            pub _r: u32,
+        }
         }
         tags {
             ACK = 0x0100;
@@ -70,6 +102,33 @@ crate::kind! {
             /// Round 33: CustodyRec. Optional after ACK in a `deliver` answer (never after APPEND); exactly one in a
             /// `confirm` answer; optional and last in an export `open` answer. Absent from a `deliver` answer = ACCEPTED.
             CUSTODY = 0x0104;
+            /// Row 21, the acknowledged audit stream (designer 2 14:00 (a)-(h)). Request: AuditBatchRec, first in a
+            /// `deliver` on STREAM_AUDIT, then the lines (TEXT*). Only to an image that stated D_AUDIT.
+            AUDIT_BATCH = 0x0105;
+            /// Answer, AuditMarkRec = (node, last, last_hash) of the batch: DURABLE. The exporter answers it only
+            /// when the bytes survive its own crash and read back in order (a remote sink: after the remote's own
+            /// durable acknowledgement). A file sink answers APPEND{dest} (empty tail: the lines verbatim) then
+            /// AUDIT_ACK, and core's disk lane makes the append durable (file and directory synced) before core
+            /// counts it. An AUDIT_ACK that repeats anything else is a fault of the instance, never durable. All or
+            /// nothing; idempotent on (node, first): a batch the sink already holds whole is acknowledged without a
+            /// second write, one it holds in part is completed or replaced, never appended twice.
+            AUDIT_ACK = 0x0106;
+            /// Answer, AuditMarkRec = the head the exporter holds for the batch's node: the batch does not continue
+            /// it (first or prev_hash differ). Core resends from that head or writes a signed break notice; it
+            /// never reissues a position. W3: the head is valid only strictly behind the batch's predecessor
+            /// (position < first - 1; position 0 = nothing held, all-zero hash only); (last, last_hash) reads as
+            /// AUDIT_ACK (the sink already holds the batch whole); any other head is a fault of the instance.
+            AUDIT_GAP = 0x0107;
+            /// Answer, empty body: not durable now (disk full, credentials, remote down). Core keeps the batch and
+            /// resends the same bytes; never dropped, never diverted. A REFUSED or FAILED status reads the same;
+            /// on STREAM_AUDIT core keeps only the code and records its own fixed text, never the plugin's.
+            AUDIT_NOT_DURABLE = 0x0108;
+            /// Open answer (written by `Open::settled`, before the optional last CUSTODY): AuditMarkRec, the head
+            /// the exporter holds per node, at most AUDIT_HEADS_MAX, one per node, only from an image that stated
+            /// D_AUDIT. A node it holds nothing for is not stated. W4 (ruling 15:06): never from a file sink (an
+            /// instance with a bound D_DEST_PATH destination): core reads that sink's head from the file itself; a
+            /// stated one is a fault and the open fails.
+            AUDIT_HEAD = 0x0109;
             /// metric snapshot (core-built): FAMILY*.
             M_FAMILY = 0x0110;
             M_NAME = 0x0111;
@@ -85,6 +144,12 @@ crate::kind! {
             D_SCOPE = 0x0181;
             D_RECORDER = 0x0182;
             D_DELIVERY = 0x0183;
+            /// Row 21: AuditBoundsRec. The image carries the audit stream (STREAM_AUDIT) and may be named in
+            /// `audit: { to: <instance> }`; at most once, only with M_DELIVER, `max_bytes` > 0, `max_lines` >= 2;
+            /// else DescribeInvalid. W5: the largest batch it states, framed (the AUDIT_BATCH record, each line a TEXT
+            /// record with its padding), must fit the instance's request buffer (its max_out), else the open fails
+            /// (FAULT BadRecords). Absent = the instance can never hold the audit record.
+            D_AUDIT = 0x0184;
             /// Export 4.0: the export-only describe item that left the core contract (the generic 0x0048 is
             /// retired there). A config position (RFC 6901 pointer text, `*` = every array element; `""` =
             /// the whole bag) that holds a file-sink destination (`{path, rotate_mb?, keep?}`). Core rewrites
@@ -114,8 +179,8 @@ crate::kind! {
         /// pseudonymization switch (a sink without it gets the same records with no subject). Round 33: ids 7
         /// and 8 are reserved and never produced; CONTENT is the one content stream (core-built content
         /// events; content lines are `busbar.content.v2`). A subscription to a stream with no producer is refused at config load (dev's HAS NO
-        /// PRODUCER rule), CONTENT included in 1.6.0. There is no AUDIT, SEALS or USAGE stream (audit = EVENTS,
-        /// spend = COSTS).
+        /// PRODUCER rule), CONTENT included in 1.6.0. There is no SEALS or USAGE stream (spend = COSTS); the
+        /// audit record is STREAM_AUDIT (row 21), outside D_STREAMS.
             STREAM_METRICS: u32 = 0;
             STREAM_LOGS: u32 = 1;
             STREAM_TRACES: u32 = 2;
@@ -130,6 +195,16 @@ crate::kind! {
             STREAM_RESPONSE_CONTENT: u32 = 8;
             STREAM_CONTENT: u32 = 9;
             STREAM_COUNT: u32 = 10;
+        /// Row 21: the acknowledged audit stream. Declared by D_AUDIT, never in D_STREAMS (it is outside the
+        /// `streams:` projection: `audit: { to: <instance> }` routes it). A `deliver` on it carries AUDIT_BATCH then
+        /// the lines, `delivery` 0 and `attempt` 0 (the batch is named by (node, first) and a retry is the same
+        /// bytes); its answer is AUDIT_ACK, APPEND then AUDIT_ACK, AUDIT_GAP or AUDIT_NOT_DURABLE (one of them).
+        /// Core sends a node's next batch only after this one is acknowledged (one in flight per node). W1 (designer
+        /// 2A 15:27): 0x100, outside the dense D_STREAMS id space (ids 0..STREAM_COUNT, one `u8` each, the bit
+        /// `1 << id` of the stream mask), so that space can grow and no projection stream ever collides with it.
+            STREAM_AUDIT: u32 = 0x100;
+        /// Row 21: the most AUDIT_HEAD records an open answer may carry.
+            AUDIT_HEADS_MAX: u32 = 4096;
         /// Round 33, custody levels, ascending (core compares a reported level with the required one; each plugin
         /// documents which levels it can honestly claim).
             CUSTODY_NONE: u32 = 0;
@@ -157,7 +232,8 @@ crate::kind! {
             M_CONFIRM: u64 = 1 << 2;
         }
         /// Push one batch of `stream` (a STREAM_* id; round 28: always one this instance declared in D_STREAMS, core's
-        /// routing never sends another). Round 29: on STREAM_TRACES, each line of a batch for an instance whose image
+        /// routing never sends another; row 21: or STREAM_AUDIT to an image that stated D_AUDIT, whose request and
+        /// answer grammar is that stream's own, see STREAM_AUDIT). Round 29: on STREAM_TRACES, each line of a batch for an instance whose image
         /// declared FB_SPAN_RECORDS carries the reserved member `span` (the full span record: events, status,
         /// exception data, ns timestamps; dev kernel export/traces.rs SPAN_MEMBER) beside the `fields:` projection;
         /// a sink without the bit never gets `span`, and core records tracing events at all only while at least one
@@ -278,3 +354,8 @@ crate::kind! {
         }
     }
 }
+
+// Row 21 W1: the audit stream is never a dense STREAM_* id (D_STREAMS, the `u8` pump id, the `[_; STREAM_COUNT]`
+// counters); STREAM_COUNT may grow up to it, never onto it.
+const _: () = assert!(export::STREAM_COUNT < export::STREAM_AUDIT);
+const _: () = assert!(export::STREAM_AUDIT > u8::MAX as u32);

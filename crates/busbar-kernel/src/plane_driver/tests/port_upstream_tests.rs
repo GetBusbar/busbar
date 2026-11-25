@@ -149,6 +149,8 @@ enum It {
     Attempt(u32, u32, u64),
     /// A USAGE the far end reported for `class` (SRC_REPORTED, scale 0): kept only for a declared class.
     Usage(&'static str, u64),
+    /// USAGE_UNREAD with its one UR_* reason byte.
+    Unread(u8),
     /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
     Output(&'static [u8]),
 }
@@ -196,6 +198,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 scale: 0,
                 source: busbar_plugin_abi::plane::SRC_REPORTED,
             },
+            It::Unread(reason) => PlaneOut::UsageUnread { reason: *reason },
             It::Output(bytes) => PlaneOut::Output {
                 content_type: "chat1.out",
                 bytes,
@@ -1455,6 +1458,78 @@ fn a_reply_cut_after_the_client_response_began_is_a_p_error_and_the_member_stays
     );
     assert_eq!(members.served, vec!["a"]);
     assert!(members.failed.is_empty());
+}
+
+/// XD-LLM-R1 (plane ABI, piece flags: a withheld END): the far end fails after the client response began and
+/// the plane answers the P_ERROR with its in-stream failure bytes and USAGE_UNREAD(UR_TRUNCATED), the usage it
+/// read before the fault already stated, and no END, so the caller's response is cut. That ending breaks no
+/// rule: the walk ends served with no `Violation` (the one thing `port_charge::charge` charges the image for),
+/// the member is recorded served and never failed (its breaker is fed no failure), the client is handed no
+/// END, the response is not ended, and the usage read before the fault stands as stated.
+#[test]
+fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_breaker_failure() {
+    let plane = Plane {
+        classes: &["text_tokens_out"],
+        ..forwarding()
+    };
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![It::Respond(200)],
+            vec![It::Body(b"half"), It::Usage("text_tokens_out", 7)],
+            vec![
+                It::Body(b"failed"),
+                It::Unread(busbar_plugin_abi::plane::UR_TRUNCATED),
+            ],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![(
+        200,
+        vec![Ok(Chunk::Body(b"h".to_vec())), Err(SendFailed)],
+    )]);
+    let effects = Streaming(Arc::clone(&tap));
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &effects,
+    )
+    .expect("a withheld END is no violation: nothing charges the plane's image");
+    assert!(matches!(out, Attempted::Served { attempts: 1, .. }));
+    assert_eq!(flags_fed(&plane), vec![P_HEAD, P_BODY, P_ERROR]);
+    assert_eq!(members.served, vec!["a"], "the member stays served");
+    assert!(
+        members.failed.is_empty(),
+        "no failure is fed to the member's breaker: {:?}",
+        members.failed
+    );
+    let got = tap.got.lock().unwrap().clone();
+    assert!(
+        got.iter()
+            .any(|item| matches!(item, ToClient::Body(b) if b == b"failed")),
+        "the in-stream failure reached the client: {got:?}"
+    );
+    assert!(
+        !got.iter().any(|item| matches!(item, ToClient::End)),
+        "no END was handed to the client: its response is cut, not ended: {got:?}"
+    );
+    assert!(!task.response_ended(), "the response was never ended");
+    assert_eq!(
+        task.usage().last(),
+        &[crate::plane_driver::usage::Reported {
+            class: "text_tokens_out".into(),
+            source: busbar_plugin_abi::plane::SRC_REPORTED,
+            amount: 7,
+            scale: 0,
+        }][..],
+        "the usage read before the fault stands as stated"
+    );
 }
 
 #[test]

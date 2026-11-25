@@ -1729,6 +1729,7 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             signing_domain: None,
             signing_kid_prefix: None,
             owned_config_sections: &[],
+            price_optional: &[],
             billable_classes: &[
                 busbar_kernel::plane_driver::registry::BillableClass {
                     class: "input",

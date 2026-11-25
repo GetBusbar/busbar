@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! INTERFACE-MOVE row 10 (RULING, lane 1A money, 24 Nov 20:5x) on what an admitted image declared:
+//! a present card naming a lane must price each price-REQUIRED class the image declared, and may
+//! leave a price-OPTIONAL one unpriced (it is then free).
+
+use std::collections::BTreeMap;
+
+use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
+
+use super::{judge_owner, PlaneUnits};
+use crate::config::RateEntryCfg;
+
+fn meters() -> PlaneUnits {
+    PlaneUnits {
+        instance: "meters".to_owned(),
+        section: "meters".to_owned(),
+        classes: vec!["calls".to_owned(), "bytes".to_owned(), "pings".to_owned()],
+        price_optional: vec!["bytes".to_owned()],
+        legacy: false,
+    }
+}
+
+fn card(entry: &str) -> BTreeMap<String, RateEntryCfg> {
+    [(
+        format!("meters{PLANE_LANE_SEP}a"),
+        busbar_contract::yaml::from_str(entry).expect("an entry parses"),
+    )]
+    .into()
+}
+
+#[test]
+fn an_optional_class_left_unpriced_is_not_refused() {
+    let mut errors = Vec::new();
+    judge_owner(
+        &meters(),
+        "meters",
+        &card("units: { calls: 1, pings: 1 }"),
+        &[],
+        &mut errors,
+    );
+    assert!(
+        errors.is_empty(),
+        "an unpriced optional class is free: {errors:?}"
+    );
+}
+
+#[test]
+fn a_required_class_left_unpriced_is_refused_naming_only_the_required_class() {
+    let mut errors = Vec::new();
+    judge_owner(
+        &meters(),
+        "meters",
+        &card("units: { calls: 1 }"),
+        &[],
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].starts_with("BUSBAR-3118: ")
+            && errors[0].contains("meters.rate_card['a'] prices none of class(es) pings,"),
+        "the required class alone is named: {errors:?}"
+    );
+}
