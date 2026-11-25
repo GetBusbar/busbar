@@ -175,7 +175,10 @@ impl DataSettlement {
 }
 
 /// The end a unit cut short is billed with, the one form every cut of this owner states: answered
-/// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut.
+/// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut. A
+/// settlement dropped before its terminal bills this cut also when its answer had gone out whole:
+/// its finish's checks never passed, so no fee is charged on an end nobody verified, while the usage
+/// the far end reported is charged (designer 1A-reds, 16:03).
 fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     let mut end = end_of(502, ran);
     end.cut = true;
@@ -390,10 +393,13 @@ impl DataSettlement {
             );
         }
         let settled = match self.authority.admitted() {
-            Some(admitted) => self
+            // A selected unit's money is not the ordinary callback's (its finish refuses it, above):
+            // its line is sealed only, until the selected admission is deleted
+            // (CORRECT-NOW-MONEY section 1; no production path admits one today).
+            Some(admitted) if admitted.selected.is_none() => self
                 .ordinary_terminal(&admitted.request, cut_end(self.ran))
                 .map(drop),
-            None => self.node.seal_ended().map(drop),
+            _ => self.node.seal_ended().map(drop),
         };
         if let Err(error) = settled {
             tracing::warn!(
