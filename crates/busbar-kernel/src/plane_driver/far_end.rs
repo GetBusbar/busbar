@@ -756,7 +756,6 @@ impl Egress {
             }),
             probe_of: None,
             described: None,
-            signals: None,
             constraint: Mutex::new(None),
             needs: Mutex::new(Needs::default()),
             scratch: Mutex::new(Vec::new()),
@@ -842,7 +841,6 @@ impl Egress {
             }),
             probe_of: Some(destination),
             described: None,
-            signals: None,
             constraint: Mutex::new(None),
             needs: Mutex::new(Needs::default()),
             scratch: Mutex::new(Vec::new()),
@@ -1198,8 +1196,6 @@ pub struct EgressFarEnd<'e> {
 
     described: Option<Arc<foldhash::HashMap<String, MemberFacts>>>,
 
-    signals: Option<Arc<dyn MemberSignals>>,
-
     constraint: Mutex<Option<Constraint>>,
 
     /// The needs (W_NEEDS) the walk's picks are made under: a member is taken only when its capacity
@@ -1214,30 +1210,6 @@ pub struct EgressFarEnd<'e> {
     /// The tiers of a pick under a preferred set (`Constraint::prioritize`), each (outside the set,
     /// configured tier) once in order: reused pick to pick.
     tiers: Mutex<Vec<(bool, u32)>>,
-}
-
-/// ONE MEMBER'S LIVE STANDING, as the ordering hooks read it (1.5.5 fed every candidate these from
-/// the lane store, and the ones a deployment declares as catalog signals): its latency signal, its
-/// free concurrency, its remaining lifetime budget, and its breaker state, recent error rate and
-/// p95 latency in the routing member set.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct MemberStanding {
-    /// The latency signal (milliseconds), once a sample is recorded.
-    pub latency_ms: Option<f64>,
-    /// The free concurrency.
-    pub available_concurrency: usize,
-    /// The remaining lifetime request budget; `None` = unlimited.
-    pub budget_remaining: Option<i64>,
-    /// The breaker state in the member set (`closed` | `open` | `half_open`).
-    pub breaker_state: Option<&'static str>,
-    /// The recent error rate in the member set, once an outcome is in its window.
-    pub error_rate: Option<f64>,
-    /// The p95 latency (whole milliseconds), once a sample is held.
-    pub latency_p95_ms: Option<u64>,
-}
-
-pub trait MemberSignals: Send + Sync {
-    fn standing(&self, member_set: &str, destination: DestinationId) -> MemberStanding;
 }
 
 /// What the operator states of one member for the hooks: its tags, its tier and its cost.
@@ -1272,12 +1244,6 @@ impl EgressFarEnd<'_> {
     #[must_use]
     pub fn described(mut self, facts: Arc<foldhash::HashMap<String, MemberFacts>>) -> Self {
         self.described = Some(facts);
-        self
-    }
-
-    #[must_use]
-    pub fn signals(mut self, signals: Arc<dyn MemberSignals>) -> Self {
-        self.signals = Some(signals);
         self
     }
 
@@ -4598,11 +4564,6 @@ impl FarEnd for EgressFarEnd<'_> {
                 continue;
             }
             let facts = self.facts_of(m);
-            let standing = self
-                .signals
-                .as_ref()
-                .map(|s| s.standing(&member_set.name, m.destination))
-                .unwrap_or_default();
             // Every text is shared: the operator's facts, the member's name, its route's provider.
             each(
                 CandidateFacts {
@@ -4623,12 +4584,12 @@ impl FarEnd for EgressFarEnd<'_> {
                     cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
                     route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
-                    latency_ms: standing.latency_ms,
-                    available_concurrency: standing.available_concurrency,
-                    budget_remaining: standing.budget_remaining,
-                    breaker_state: standing.breaker_state,
-                    error_rate: standing.error_rate,
-                    latency_p95_ms: standing.latency_p95_ms,
+                    latency_ms: None,
+                    available_concurrency: 0,
+                    budget_remaining: None,
+                    breaker_state: None,
+                    error_rate: None,
+                    latency_p95_ms: None,
                 },
                 &m.name,
             );
