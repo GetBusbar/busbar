@@ -161,6 +161,8 @@ impl Index {
             let rest = &hay[at..];
             for &i in &self.order[self.starts[b] as usize..self.starts[b + 1] as usize] {
                 let needle: &[u8] = &needles[i as usize];
+                #[cfg(test)]
+                tests::compared();
                 if rest.starts_with(needle) {
                     return Some((at, at + needle.len()));
                 }
@@ -1196,6 +1198,62 @@ mod tests {
                     want != text,
                     "needles {needles:?} text {text:?}"
                 );
+            }
+        }
+    }
+
+    std::thread_local! {
+        /// Needle candidates `Index::find` compared against the text on this thread (the test build only).
+        static COMPARES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    pub(super) fn compared() {
+        COMPARES.with(|c| c.set(c.get() + 1));
+    }
+
+    /// The candidates one `holds` scan of `text` compares, on this thread.
+    fn compares_of(s: &Scrub, text: &str) -> usize {
+        COMPARES.with(|c| c.set(0));
+        let _ = s.holds(text);
+        COMPARES.with(core::cell::Cell::get)
+    }
+
+    /// 1A c1: the matcher's work per text offset does not grow with the number of secrets that share a prefix.
+    /// `count` keys `sk-proj-<n>-<tail>` (each registered whole, so ~7 needles apiece: raw, base64 ×4, percent,
+    /// hex, which share their first bytes across keys) and texts that repeat the shared prefix (the worst
+    /// window for a first-bytes index), at 8 and at 1,024 keys: the compares stay ≤ 4 per text byte at either,
+    /// and every key is still found.
+    #[test]
+    fn c_scrub_matcher_work_is_bounded_under_many_shared_prefix_secrets() {
+        let key = |n: usize, tail: usize| {
+            let filler: String = (0..tail)
+                .map(|i| char::from(b'A' + ((n * 7 + i * 13) % 26) as u8))
+                .collect();
+            format!("sk-proj-{n:04}-{filler}")
+        };
+        for tail in [40, 12] {
+            for count in [8, 1_024] {
+                let s = Scrub::new();
+                for n in 0..count {
+                    s.register(n as u32, &[key(n, tail).as_bytes()]);
+                }
+                for text in [
+                    "sk-proj-".repeat(128),
+                    format!("{}{}", "sk-proj-00".repeat(100), "sk-proj-"),
+                    "c2stcHJvai".repeat(100),
+                    "736b2d70726f6a2d".repeat(64),
+                ] {
+                    let compares = compares_of(&s, &text);
+                    assert!(
+                        compares <= 4 * text.len(),
+                        "{count} keys (tail {tail}): {compares} compares over {} bytes",
+                        text.len()
+                    );
+                    assert!(!s.holds(&text));
+                }
+                let last = key(count - 1, tail);
+                let text = format!("{} {last} end", "sk-proj-".repeat(16));
+                assert_eq!(s.text(&text), format!("{} *** end", "sk-proj-".repeat(16)));
             }
         }
     }
