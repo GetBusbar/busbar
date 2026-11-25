@@ -102,12 +102,13 @@
 //! use dimpl::{certificate, Config, Dtls, Output};
 //!
 //! // Stub I/O to keep the example focused on the state machine
-//! enum Event { Udp(Vec<u8>), Timer(Instant) }
-//! fn wait_next_event(_next_wake: Option<Instant>) -> Event { Event::Udp(Vec::new()) }
+//! enum Event { Udp(Vec<u8>, Instant), Timer(Instant) }
+//! fn wait_next_event(_next_wake: Option<Instant>) -> Event { Event::Udp(Vec::new(), Instant::now()) }
 //! fn send_udp(_bytes: &[u8]) {}
 //!
 //! fn example_event_loop(mut dtls: Dtls) -> Result<(), dimpl::Error> {
 //!     let mut next_wake: Option<Instant> = None;
+//!     let mut received_packet: Option<Vec<u8>> = None;
 //!     loop {
 //!         // Drain engine output until we have to wait for I/O or a timer
 //!         let mut out_buf = vec![0u8; 2048];
@@ -138,9 +139,17 @@
 //!             }
 //!         }
 //!
+//!         if let Some(packet) = received_packet.take() {
+//!             dtls.handle_packet(&packet)?;
+//!             continue;
+//!         }
+//!
 //!         // Block waiting for either UDP input or the scheduled timeout
 //!         match wait_next_event(next_wake) {
-//!             Event::Udp(pkt) => dtls.handle_packet(&pkt)?,
+//!             Event::Udp(pkt, now) => {
+//!                 dtls.handle_timeout(now)?;
+//!                 received_packet = Some(pkt);
+//!             }
 //!             Event::Timer(now) => dtls.handle_timeout(now)?,
 //!         }
 //!     }
@@ -448,12 +457,12 @@ fn client_hello_wants_psk(packet: &[u8], config: &Config) -> bool {
     }
     let suites_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
     pos += 2;
-    if pos + suites_len > body.len() || suites_len % 2 != 0 {
+    if pos + suites_len > body.len() || !suites_len.is_multiple_of(2) {
         return false;
     }
 
     let allowed: Vec<_> = config.dtls12_cipher_suites().map(|cs| cs.suite()).collect();
-    for chunk in body[pos..pos + suites_len].chunks_exact(2) {
+    for chunk in body[pos..pos + suites_len].as_chunks::<2>().0 {
         let suite = Dtls12CipherSuite::from_u16(u16::from_be_bytes([chunk[0], chunk[1]]));
         if allowed.contains(&suite) {
             return suite.is_psk();
@@ -560,7 +569,7 @@ impl Dtls {
     /// [`poll_output`](Self::poll_output). Callers should continue polling
     /// until this returns false or [`is_closed`](Self::is_closed) returns true.
     ///
-    /// Pending auto-sense handshakes are neither closing nor closed.
+    /// Pending auto-sense handshakes close immediately when `close()` is called.
     pub fn is_closing(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return false;
@@ -589,7 +598,7 @@ impl Dtls {
     /// its internal closed state before the queued `close_notify` packet has
     /// been polled out; this method remains false until that output is drained.
     ///
-    /// Pending auto-sense handshakes are neither closing nor closed.
+    /// Pending auto-sense handshakes close immediately when `close()` is called.
     pub fn is_closed(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return false;
@@ -599,14 +608,8 @@ impl Dtls {
             Inner::Client12(client) => client.is_closed(),
             Inner::Server12(server) => server.is_closed(),
             Inner::Client13(client) => client.is_closed(),
-            Inner::Server13(server) => {
-                if server.is_auto_mode() {
-                    false
-                } else {
-                    server.is_closed()
-                }
-            }
-            Inner::ClientPending(_) => false,
+            Inner::Server13(server) => server.is_closed(),
+            Inner::ClientPending(client) => client.is_closed(),
         }
     }
 
@@ -651,7 +654,7 @@ impl Dtls {
                     }
                     Inner::Server13(s) => {
                         if s.is_auto_mode() {
-                            let (config, certificate, now, _) = s.into_parts();
+                            let (config, certificate, now, _, _) = s.into_parts();
                             let cp = ClientPending::new(config, certificate, now)
                                 .expect("failed to build hybrid ClientHello");
                             self.inner = Some(Inner::ClientPending(cp));
@@ -668,6 +671,13 @@ impl Dtls {
     }
 
     /// Process an incoming DTLS datagram.
+    ///
+    /// Refresh the logical clock with [`Self::handle_timeout`] before receiving
+    /// packets at a new instant, even if no advertised timer is due. A server's
+    /// overall handshake deadline starts at that time when the first structurally
+    /// valid ClientHello fragment is accepted. Later body validation failures do
+    /// not reset this peer's deadline. Unrelated input does not start the deadline.
+    /// Poll until [`Output::Timeout`] after each mutation.
     pub fn handle_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
         // unwrap is ok. The inner is only Option to work around borrowing
         // issues when doing auto-sensing of DTLS version.
@@ -685,7 +695,7 @@ impl Dtls {
             Inner::Server12(server) => server.handle_packet(packet),
             Inner::Client13(client) => client.handle_packet(packet),
             Inner::Server13(server) => server.handle_packet(packet),
-            Inner::ClientPending(_) => unreachable!(),
+            Inner::ClientPending(_) => Ok(()),
         }
     }
 
@@ -724,16 +734,11 @@ impl Dtls {
         let Inner::ClientPending(cp) = inner else {
             unreachable!()
         };
-        let (hybrid, config, certificate, now) = cp.into_parts();
+        let (hybrid, config, certificate, now, timers) = cp.into_parts();
         match version {
             auto::DetectedVersion::Dtls12 => {
-                let mut client12 = Client12::new_from_hybrid(
-                    hybrid.random,
-                    &hybrid.handshake_fragment,
-                    config,
-                    certificate,
-                    now,
-                )?;
+                let mut client12 =
+                    Client12::new_from_hybrid(hybrid, config, certificate, now, timers);
                 // Feed the HVR to Client12 — it enters
                 // AwaitHelloVerifyRequest and processes the cookie.
                 if let Err(e) = client12.handle_packet(packet) {
@@ -744,7 +749,8 @@ impl Dtls {
                 Ok(())
             }
             auto::DetectedVersion::Dtls13 => {
-                let mut client13 = Client13::new_from_hybrid(hybrid, config, certificate, now)?;
+                let mut client13 =
+                    Client13::new_from_hybrid(hybrid, config, certificate, now, timers);
                 if let Err(e) = client13.handle_packet(packet) {
                     self.inner = Some(Inner::Client13(client13));
                     return Err(e);
@@ -767,7 +773,7 @@ impl Dtls {
             _ => unreachable!(),
         };
 
-        let (config, cert, now, buffered) = server.into_parts();
+        let (config, cert, now, buffered, deadline) = server.into_parts();
 
         // A Server12 instance is either cert-auth or PSK-auth — the auth
         // mode must be chosen before construction. Peek at the buffered
@@ -781,6 +787,7 @@ impl Dtls {
         } else {
             Server12::new(config, cert, now)
         };
+        server12.set_handshake_deadline(deadline);
         server12.handle_timeout(now)?;
 
         self.inner = Some(Inner::Server12(server12));
@@ -792,6 +799,12 @@ impl Dtls {
     }
 
     /// Poll for pending output from the DTLS engine.
+    ///
+    /// Emitting the first ClientHello fragment starts the client's handshake
+    /// deadline; queuing output or returning [`Output::BufferTooSmall`] does not.
+    /// Uses the logical time from [`Self::handle_timeout`]; refresh it first if
+    /// time has advanced. Caller-side transport delays are outside dimpl.
+    /// Continue polling until [`Output::Timeout`].
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> Output<'a> {
         match self.inner.as_mut().unwrap() {
             Inner::Client12(client) => client.poll_output(buf),
@@ -803,6 +816,12 @@ impl Dtls {
     }
 
     /// Handle time-based events such as retransmission timers.
+    ///
+    /// Advances the logical clock for subsequent operations, even when no timer
+    /// is due. Time alone does not start handshake or unsent-flight timers.
+    /// Supply monotonically increasing instants and poll until [`Output::Timeout`]
+    /// after each mutation. See [`ConfigBuilder::handshake_timeout`] for the
+    /// overall deadline and retry policy.
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         match self.inner.as_mut().unwrap() {
             Inner::Client12(client) => client.handle_timeout(now),
@@ -815,15 +834,20 @@ impl Dtls {
 
     /// Send application data over the established DTLS session.
     ///
-    /// Returns [`Error::HandshakePending`] if the DTLS version has not
-    /// yet been resolved (auto-sense pending).  Callers should buffer
-    /// the data externally and retry after the handshake progresses.
-    pub fn send_application_data(&mut self, data: &[u8]) -> Result<(), Error> {
+    /// Returns the number of bytes accepted for buffering or transmission, not
+    /// delivery. Currently accepts the entire slice or none of it.
+    ///
+    /// Returns `Ok(0)` while an auto-sense instance has not resolved its DTLS
+    /// version. Retain unaccepted data and retry after the handshake progresses.
+    /// Once the version is selected, data sent before handshake completion is
+    /// buffered internally and returns `Ok(data.len())`. An empty slice also
+    /// returns `Ok(0)` on success; this does not indicate handshake readiness.
+    pub fn send_application_data(&mut self, data: &[u8]) -> Result<usize, Error> {
         // unwrap is ok, we only have an Option to deal with pending auto.
         let inner = self.inner.as_mut().unwrap();
 
         if inner.is_pending() {
-            return Err(Error::HandshakePending);
+            return Ok(0);
         }
 
         match inner {
@@ -831,8 +855,9 @@ impl Dtls {
             Inner::Server12(server) => server.send_application_data(data),
             Inner::Client13(client) => client.send_application_data(data),
             Inner::Server13(server) => server.send_application_data(data),
-            Inner::ClientPending(_) => Err(Error::HandshakePending),
+            Inner::ClientPending(_) => return Err(Error::ConnectionClosed),
         }
+        .map(|()| data.len())
     }
 
     /// Initiate graceful shutdown by sending a `close_notify` alert.
@@ -846,24 +871,19 @@ impl Dtls {
     /// [`send_application_data`](Self::send_application_data) will return
     /// an error.
     ///
-    /// **Pending** (version not yet resolved): returns
-    /// [`Error::HandshakePending`]. Callers who want to discard a pending
-    /// connection can simply drop the [`Dtls`] value.
+    /// **Pending** (version not yet resolved): aborts immediately without
+    /// sending an alert. Repeated calls to `close()` succeed.
     ///
     /// The alert is not retransmitted (per RFC 6347 §4.2.7 / RFC 9147 §5.10).
     pub fn close(&mut self) -> Result<(), Error> {
         let inner = self.inner.as_mut().unwrap();
-
-        if inner.is_pending() {
-            return Err(Error::HandshakePending);
-        }
 
         match inner {
             Inner::Client12(client) => client.close(),
             Inner::Server12(server) => server.close(),
             Inner::Client13(client) => client.close(),
             Inner::Server13(server) => server.close(),
-            Inner::ClientPending(_) => Err(Error::HandshakePending),
+            Inner::ClientPending(client) => client.close(),
         }
     }
 }
@@ -871,8 +891,8 @@ impl Dtls {
 impl Inner {
     fn is_pending(&self) -> bool {
         match self {
-            Inner::Server13(v) => v.is_auto_mode(),
-            Inner::ClientPending(_) => true,
+            Inner::Server13(v) => v.is_auto_mode() && !v.is_closed(),
+            Inner::ClientPending(client) => !client.is_closed(),
             _ => false,
         }
     }
@@ -1143,15 +1163,14 @@ mod test {
     #[test]
     fn test_auto_server_send_application_data_pending() {
         let mut dtls = new_instance_auto();
-        let err = dtls.send_application_data(b"early data").unwrap_err();
-        assert!(matches!(err, Error::HandshakePending));
+        assert_eq!(dtls.send_application_data(b"early data"), Ok(0));
     }
 
     #[test]
     fn test_auto_close_pending() {
         let mut dtls = new_instance_auto();
-        let err = dtls.close().unwrap_err();
-        assert!(matches!(err, Error::HandshakePending));
+        dtls.close().expect("close pending Auto server");
+        assert!(dtls.is_closed());
     }
 
     fn make_record(content_type: u8, body: &[u8]) -> Vec<u8> {

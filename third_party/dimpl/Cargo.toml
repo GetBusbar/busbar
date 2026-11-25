@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85.0"
+rust-version = "1.89.0"
 name = "dimpl"
-version = "0.7.6"
+version = "0.9.0"
 authors = ["Martin Algesten <martin@algesten.se>"]
 build = false
 autolib = false
@@ -38,7 +38,6 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/algesten/dimpl"
 
 [features]
-_seeded-rng = ["dep:rand"]
 _crypto-common = [
     "dep:der",
     "dep:pkcs8",
@@ -72,8 +71,6 @@ rust-crypto = [
     "dep:hmac",
     "dep:hkdf",
     "dep:ecdsa",
-    "dep:generic-array",
-    "dep:rand_core",
     "dep:ccm",
     "dep:aes",
     "_crypto-common",
@@ -88,6 +85,14 @@ name = "auto"
 path = "tests/auto/main.rs"
 
 [[test]]
+name = "auto_client_retry"
+path = "tests/auto_client_retry.rs"
+
+[[test]]
+name = "client_hello_recovery"
+path = "tests/client_hello_recovery.rs"
+
+[[test]]
 name = "dtls12"
 path = "tests/dtls12/main.rs"
 
@@ -99,12 +104,24 @@ path = "tests/dtls13/main.rs"
 name = "dtls13_cookie"
 path = "tests/dtls13_cookie.rs"
 
+[[test]]
+name = "pre_encryption"
+path = "tests/pre_encryption.rs"
+
+[[test]]
+name = "premature_records"
+path = "tests/premature_records.rs"
+
+[[test]]
+name = "timing"
+path = "tests/timing.rs"
+
 [dependencies.aes]
-version = "0.8"
+version = "0.9"
 optional = true
 
 [dependencies.aes-gcm]
-version = "0.10"
+version = "0.11"
 optional = true
 
 [dependencies.arrayvec]
@@ -120,40 +137,36 @@ optional = true
 default-features = false
 
 [dependencies.ccm]
-version = "0.5"
+version = "0.6"
 optional = true
 default-features = false
 
 [dependencies.chacha20]
-version = "0.9"
-optional = true
-
-[dependencies.chacha20poly1305]
 version = "0.10"
 optional = true
 
+[dependencies.chacha20poly1305]
+version = "0.11"
+optional = true
+
 [dependencies.der]
-version = "0.7"
+version = "0.8"
 optional = true
 
 [dependencies.ecdsa]
-version = "0.16"
+version = "0.17"
 features = [
-    "signing",
-    "verifying",
+    "algorithm",
+    "pkcs8",
 ]
 optional = true
 
-[dependencies.generic-array]
-version = "0.14"
-optional = true
-
 [dependencies.hkdf]
-version = "0.12"
+version = "0.13"
 optional = true
 
 [dependencies.hmac]
-version = "0.12"
+version = "0.13"
 optional = true
 
 [dependencies.log]
@@ -168,27 +181,22 @@ default-features = false
 version = "1.21.3"
 
 [dependencies.p256]
-version = "0.13"
+version = "0.14"
 features = ["ecdh"]
 optional = true
 
 [dependencies.p384]
-version = "0.13"
+version = "0.14"
 features = ["ecdh"]
 optional = true
 
 [dependencies.pkcs8]
-version = "0.10"
+version = "0.11"
 features = ["pem"]
 optional = true
 
 [dependencies.rand]
-version = "0.9"
-optional = true
-
-[dependencies.rand_core]
-version = "0.6"
-optional = true
+version = "0.10"
 
 [dependencies.rcgen]
 version = "0.14.7"
@@ -197,19 +205,19 @@ optional = true
 default-features = false
 
 [dependencies.sec1]
-version = "0.7"
+version = "0.8"
 optional = true
 
 [dependencies.sha2]
-version = "0.10"
+version = "0.11"
 optional = true
 
 [dependencies.signature]
-version = "2.2"
+version = "3"
 optional = true
 
 [dependencies.spki]
-version = "0.7"
+version = "0.8"
 optional = true
 
 [dependencies.subtle]
@@ -220,12 +228,15 @@ version = "0.3"
 features = ["formatting"]
 
 [dependencies.x25519-dalek]
-version = "2"
-features = ["static_secrets"]
+version = "3"
+features = [
+    "getrandom",
+    "static_secrets",
+]
 optional = true
 
 [dependencies.x509-cert]
-version = "0.2"
+version = "0.3"
 optional = true
 default-features = false
 
@@ -239,11 +250,11 @@ version = "0.11.9"
 version = "0.2"
 
 [dev-dependencies.openssl]
-version = "0.10.75"
+version = "0.10.80"
 features = ["vendored"]
 
 [dev-dependencies.x509-parser]
 version = "0.18"
 
 [target."cfg(not(windows))".dev-dependencies.wolfssl]
-version = "7.2.0"
+version = "8.1.0"
