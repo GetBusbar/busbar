@@ -119,128 +119,6 @@ pub enum Effect {
     Closed(&'static str),
 }
 
-/// One live transport session: the calls a datagram session takes, its handle inside. The one production form
-/// is the port's own session; a test supplies a scripted one.
-pub(crate) trait Live: Send {
-    /// `TransportPort::event`.
-    fn event(
-        &mut self,
-        ev: TransportEvent<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<(), PortError>;
-    /// `TransportPort::datagram`.
-    fn datagram(
-        &mut self,
-        path: u32,
-        secured: bool,
-        bytes: &[u8],
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<(), PortError>;
-    /// `TransportPort::timer`.
-    fn timer(&mut self, sink: &mut dyn FnMut(TransportOut<'_>)) -> Result<(), PortError>;
-    /// `TransportPort::emit` on `stream` (no credit: a datagram session takes none).
-    fn emit(
-        &mut self,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        parts: EmitParts<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<(), PortError>;
-}
-
-/// Begins live transport sessions, and says what the image declared about its datagram sessions.
-pub(crate) trait Opener: Send + Sync {
-    /// `TransportPort::begin`.
-    fn begin(
-        &self,
-        conn: &ConnIn<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<Box<dyn Live>, PortError>;
-    /// `TransportPort::flush_notice` (D_FLUSH).
-    fn flush_notice(&self) -> bool;
-    /// `TransportPort::paced_notice` (D_PACED).
-    fn paced_notice(&self) -> bool;
-}
-
-/// A transport image's port as an [`Opener`].
-struct Ported(Arc<dyn TransportPort>);
-
-/// One session of a [`Ported`] transport: dropping it drops the transport's session.
-struct PortedSession {
-    port: Arc<dyn TransportPort>,
-    handle: TransportSession,
-}
-
-impl Opener for Ported {
-    fn begin(
-        &self,
-        conn: &ConnIn<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<Box<dyn Live>, PortError> {
-        let handle = self.0.begin(conn, sink)?;
-        Ok(Box::new(PortedSession {
-            port: Arc::clone(&self.0),
-            handle,
-        }))
-    }
-
-    fn flush_notice(&self) -> bool {
-        self.0.flush_notice()
-    }
-
-    fn paced_notice(&self) -> bool {
-        self.0.paced_notice()
-    }
-}
-
-impl Live for PortedSession {
-    fn event(
-        &mut self,
-        ev: TransportEvent<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<(), PortError> {
-        self.port.event(&mut self.handle, ev, sink)
-    }
-
-    fn datagram(
-        &mut self,
-        path: u32,
-        secured: bool,
-        bytes: &[u8],
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<(), PortError> {
-        self.port
-            .datagram(&mut self.handle, path, secured, bytes, sink)
-    }
-
-    fn timer(&mut self, sink: &mut dyn FnMut(TransportOut<'_>)) -> Result<(), PortError> {
-        self.port.timer(&mut self.handle, sink)
-    }
-
-    fn emit(
-        &mut self,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        parts: EmitParts<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<(), PortError> {
-        self.port
-            .emit(&mut self.handle, stream, pieces, arg, 0, parts, sink)
-    }
-}
-
-/// [`Deps`] with the transport as an [`Opener`] (what a test scripts).
-pub(crate) struct Rules {
-    pub(crate) opener: Arc<dyn Opener>,
-    pub(crate) route: u32,
-    pub(crate) targets: Arc<EgressTargets>,
-    pub(crate) cert: Arc<DtlsHostCert>,
-    pub(crate) audit: Arc<DatagramAudit>,
-    pub(crate) accept_proven: fn(&Path, Instant) -> Result<(), PathRefusal>,
-}
-
 /// One answer of the transport, kept until its call returned (a `TransportOut` borrows the transport's
 /// buffer; the session acts on it only after the call).
 enum Act {
@@ -310,8 +188,9 @@ struct Stream {
 
 /// One transport-kind datagram session, as core's pure state.
 pub struct DatagramSession {
-    live: Option<Box<dyn Live>>,
-    rules: Rules,
+    /// The transport's own session (its port is `rules.transport`); `None` once closed.
+    live: Option<TransportSession>,
+    rules: Deps,
     side: Side,
     /// The image stated D_FLUSH / D_PACED.
     flush: bool,
@@ -466,36 +345,7 @@ impl DatagramSession {
     /// # Errors
     /// The transport refused (`Invalid`) or failed (`Unavailable`) `begin`, or closed the session in it.
     pub fn begin(
-        deps: Deps,
-        side: Side,
-        local: SocketAddr,
-        head: &[u8],
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<Self, RecordsDenied> {
-        let Deps {
-            transport,
-            route,
-            targets,
-            cert,
-            audit,
-            accept_proven,
-        } = deps;
-        let rules = Rules {
-            opener: Arc::new(Ported(transport)),
-            route,
-            targets,
-            cert,
-            audit,
-            accept_proven,
-        };
-        Self::begin_on(rules, side, local, head, now, mono_ns, fx)
-    }
-
-    /// [`Self::begin`] over any [`Opener`].
-    pub(crate) fn begin_on(
-        rules: Rules,
+        rules: Deps,
         side: Side,
         local: SocketAddr,
         head: &[u8],
@@ -524,12 +374,15 @@ impl DatagramSession {
                 mono_ns,
             };
             rules
-                .opener
+                .transport
                 .begin(&conn, &mut |out| capture(out, &mut acts))
                 .map_err(|e| refused(&e))?
         };
         let silence = Liveness::new(now);
-        let (flush, paced) = (rules.opener.flush_notice(), rules.opener.paced_notice());
+        let (flush, paced) = (
+            rules.transport.flush_notice(),
+            rules.transport.paced_notice(),
+        );
         let mut session = DatagramSession {
             live: Some(live),
             rules,
@@ -585,8 +438,8 @@ impl DatagramSession {
         if self.closed {
             return Err(RecordsDenied::Unavailable);
         }
-        self.call(now, mono_ns, fx, |live, sink| {
-            live.event(TransportEvent::Rendezvous(description), sink)
+        self.call(now, mono_ns, fx, |port, live, sink| {
+            port.event(live, TransportEvent::Rendezvous(description), sink)
         })?;
         if self.side == Side::Dial {
             self.answered = true;
@@ -702,7 +555,7 @@ impl DatagramSession {
         }
         if self.wake.is_some_and(|w| w <= now) {
             self.wake = None;
-            let _ = self.call(now, mono_ns, fx, |live, sink| live.timer(sink));
+            let _ = self.call(now, mono_ns, fx, |port, live, sink| port.timer(live, sink));
         }
         self.settle(now, mono_ns, fx);
     }
@@ -757,8 +610,16 @@ impl DatagramSession {
             if !self.flush {
                 return Ok(true);
             }
-            self.call(now, mono_ns, fx, |live, sink| {
-                live.emit(stream, wire::E_FLUSH, 0, EmitParts::default(), sink)
+            self.call(now, mono_ns, fx, |port, live, sink| {
+                port.emit(
+                    live,
+                    stream,
+                    wire::E_FLUSH,
+                    0,
+                    0,
+                    EmitParts::default(),
+                    sink,
+                )
             })
         } else {
             let paced = if flags & plane::MSG_PACED != 0 && self.paced {
@@ -771,8 +632,8 @@ impl DatagramSession {
                 body: Some(payload),
                 ..EmitParts::default()
             };
-            self.call(now, mono_ns, fx, |live, sink| {
-                live.emit(stream, wire::E_BODY | paced, arg, parts, sink)
+            self.call(now, mono_ns, fx, |port, live, sink| {
+                port.emit(live, stream, wire::E_BODY | paced, arg, 0, parts, sink)
             })
         };
         if taken.is_err() {
@@ -845,14 +706,20 @@ impl DatagramSession {
         now: Instant,
         mono_ns: u64,
         fx: &mut Vec<Effect>,
-        call: impl FnOnce(&mut dyn Live, &mut dyn FnMut(TransportOut<'_>)) -> Result<(), PortError>,
+        call: impl FnOnce(
+            &dyn TransportPort,
+            &mut TransportSession,
+            &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError>,
     ) -> Result<(), RecordsDenied> {
         let Some(mut live) = self.live.take() else {
             return Err(RecordsDenied::Unavailable);
         };
         let mut acts = std::mem::take(&mut self.acts);
         acts.clear();
-        let result = call(&mut *live, &mut |out| capture(out, &mut acts));
+        let result = call(&*self.rules.transport, &mut live, &mut |out| {
+            capture(out, &mut acts)
+        });
         self.live = Some(live);
         self.acts = acts;
         match result {
@@ -934,18 +801,22 @@ impl DatagramSession {
                 break;
             }
             let _ = match ev {
-                Ev::Path { path, flags, addr } => self.call(now, mono_ns, fx, |live, sink| {
-                    live.event(
-                        TransportEvent::Path {
-                            path,
-                            flags,
-                            addr: &addr,
-                        },
-                        sink,
-                    )
-                }),
-                Ev::Keying { path, keying } => self.call(now, mono_ns, fx, |live, sink| {
-                    live.event(
+                Ev::Path { path, flags, addr } => {
+                    self.call(now, mono_ns, fx, |port, live, sink| {
+                        port.event(
+                            live,
+                            TransportEvent::Path {
+                                path,
+                                flags,
+                                addr: &addr,
+                            },
+                            sink,
+                        )
+                    })
+                }
+                Ev::Keying { path, keying } => self.call(now, mono_ns, fx, |port, live, sink| {
+                    port.event(
+                        live,
                         TransportEvent::Keying {
                             path,
                             profile: keying.profile,
@@ -958,8 +829,8 @@ impl DatagramSession {
                     path,
                     secured,
                     bytes,
-                } => self.call(now, mono_ns, fx, |live, sink| {
-                    live.datagram(path, secured, &bytes, sink)
+                } => self.call(now, mono_ns, fx, |port, live, sink| {
+                    port.datagram(live, path, secured, &bytes, sink)
                 }),
             };
         }
@@ -1339,10 +1210,12 @@ impl DatagramSession {
         if let Some(mut live) = self.live.take() {
             let mut acts = std::mem::take(&mut self.acts);
             acts.clear();
-            let _ = live.emit(
+            let _ = self.rules.transport.emit(
+                &mut live,
                 0,
                 wire::E_CLOSE,
                 reason_code,
+                0,
                 EmitParts::default(),
                 &mut |out| capture(out, &mut acts),
             );

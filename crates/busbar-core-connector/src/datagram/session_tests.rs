@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The datagram session over a scripted transport and fake rules: what core decides about paths, security,
-//! liveness and the carry, with no socket and no plugin image.
+//! liveness and the carry, with no socket; the scripted port hands back real sessions of a linked framer it
+//! never calls.
 
 use super::*;
 use crate::datagram::secure::{PROFILE_AEAD_AES_128_GCM, PROFILE_AEAD_AES_256_GCM};
@@ -172,25 +173,26 @@ fn answer(script: &mut Script, when: When, sink: &mut dyn FnMut(TransportOut<'_>
     }
 }
 
+/// The scripted transport: a test impl of the port, answering from its script. Its sessions are real ones of the
+/// linked fixture framer ([`crate::datagram::framer_tests`]), which it never calls: the session holds what it holds
+/// in production, the port and a `TransportSession` of it.
 struct Fake(Shared);
-struct FakeLive(Shared);
 
-impl Opener for Fake {
-    fn begin(
-        &self,
-        conn: &ConnIn<'_>,
-        sink: &mut dyn FnMut(TransportOut<'_>),
-    ) -> Result<Box<dyn Live>, PortError> {
-        let mut script = self.0.lock().unwrap();
-        script.began = Some((
-            conn.role,
-            conn.flags,
-            String::from(conn.local),
-            Vec::from(conn.head),
-            String::from(conn.local_fingerprint),
-        ));
-        answer(&mut script, When::Begin, sink);
-        Ok(Box::new(FakeLive(Arc::clone(&self.0))))
+impl TransportPort for Fake {
+    fn alpn(&self, _: u32) -> &[Box<str>] {
+        &[]
+    }
+    fn defaults(&self, _: u32) -> &[(Box<str>, Box<str>)] {
+        &[]
+    }
+    fn protocols(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn listener_slots(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn facts(&self) -> u64 {
+        0
     }
 
     fn flush_notice(&self) -> bool {
@@ -200,11 +202,36 @@ impl Opener for Fake {
     fn paced_notice(&self) -> bool {
         self.0.lock().unwrap().paced
     }
-}
 
-impl Live for FakeLive {
+    fn begin(
+        &self,
+        conn: &ConnIn<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<TransportSession, PortError> {
+        let mut script = self.0.lock().unwrap();
+        script.began = Some((
+            conn.role,
+            conn.flags,
+            String::from(conn.local),
+            Vec::from(conn.head),
+            String::from(conn.local_fingerprint),
+        ));
+        answer(&mut script, When::Begin, sink);
+        Ok(crate::datagram::framer_tests::session())
+    }
+
+    fn ingest(
+        &self,
+        _: &mut TransportSession,
+        _: &[u8],
+        _: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        panic!("a datagram session ingests no connection bytes")
+    }
+
     fn event(
-        &mut self,
+        &self,
+        _: &mut TransportSession,
         ev: TransportEvent<'_>,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
@@ -228,7 +255,8 @@ impl Live for FakeLive {
     }
 
     fn datagram(
-        &mut self,
+        &self,
+        _: &mut TransportSession,
         path: u32,
         secured: bool,
         bytes: &[u8],
@@ -244,16 +272,22 @@ impl Live for FakeLive {
         Ok(())
     }
 
-    fn timer(&mut self, _sink: &mut dyn FnMut(TransportOut<'_>)) -> Result<(), PortError> {
+    fn timer(
+        &self,
+        _: &mut TransportSession,
+        _sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
         self.0.lock().unwrap().seen.push(Seen::Timer);
         Ok(())
     }
 
     fn emit(
-        &mut self,
+        &self,
+        _: &mut TransportSession,
         stream: u64,
         pieces: u32,
         arg: u32,
+        _credit: u64,
         parts: EmitParts<'_>,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
@@ -452,8 +486,8 @@ fn rig(setup: Setup) -> Rig {
         Arc::clone(&session_audit),
     ));
     let cert = DtlsHostCert::mint().expect("the facade states DTLS in this test graph");
-    let rules = Rules {
-        opener: Arc::new(Fake(Arc::clone(&script))),
+    let rules = Deps {
+        transport: Arc::new(Fake(Arc::clone(&script))),
         route: ROUTE,
         targets,
         cert: Arc::clone(&cert),
@@ -463,7 +497,7 @@ fn rig(setup: Setup) -> Rig {
     let side = if setup.dial { Side::Dial } else { Side::Accept };
     let t0 = Instant::now();
     let mut fx = Vec::new();
-    let s = match DatagramSession::begin_on(rules, side, local(), &setup.head, t0, 1, &mut fx) {
+    let s = match DatagramSession::begin(rules, side, local(), &setup.head, t0, 1, &mut fx) {
         Ok(s) => s,
         Err(e) => panic!("begin refused: {e:?}"),
     };

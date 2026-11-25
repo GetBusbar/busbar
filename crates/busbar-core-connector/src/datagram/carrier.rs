@@ -20,7 +20,7 @@ use busbar_kernel::plugin_records::RecordsDenied;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::transport::TransportPort;
 
-use super::port::{self, Engine, Sessions, Shared, CLOSED};
+use super::port::{self, Sessions, Shared, CLOSED};
 use super::secure::DtlsHostCert;
 use super::session::{DatagramSession, Deps, Effect, Side};
 use super::target::EgressTargets;
@@ -79,7 +79,7 @@ type Open = dyn Fn(
         Instant,
         u64,
         &mut Vec<Effect>,
-    ) -> Result<Box<dyn Engine>, RecordsDenied>
+    ) -> Result<DatagramSession, RecordsDenied>
     + Send
     + Sync;
 
@@ -114,7 +114,7 @@ impl ConnectorDatagramCarrier {
                   now: Instant,
                   mono_ns: u64,
                   fx: &mut Vec<Effect>|
-                  -> Result<Box<dyn Engine>, RecordsDenied> {
+                  -> Result<DatagramSession, RecordsDenied> {
                 let deps = Deps {
                     transport: Arc::clone(&transport),
                     route,
@@ -123,9 +123,7 @@ impl ConnectorDatagramCarrier {
                     audit: Arc::clone(&session_audit),
                     accept_proven: super::proof::accept_proven,
                 };
-                let session = DatagramSession::begin(deps, side, local, head, now, mono_ns, fx)?;
-                let engine: Box<dyn Engine> = Box::new(session);
-                Ok(engine)
+                DatagramSession::begin(deps, side, local, head, now, mono_ns, fx)
             },
         );
         Self::over(open, listeners, audit)
