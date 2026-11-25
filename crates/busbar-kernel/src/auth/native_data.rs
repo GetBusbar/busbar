@@ -2028,7 +2028,9 @@ impl NativeDataAllocation {
             allocation
         } else {
             allocation.counted()
-        };
+        }
+        // Its admission fee is the sum of the fees of the fee units the route charges.
+        .charging(plan.record.fee_units());
         let audit = crate::teller::native_data_audit::NativeAuditState::new(
             registration.context.clone(),
             authorization.key.clone(),

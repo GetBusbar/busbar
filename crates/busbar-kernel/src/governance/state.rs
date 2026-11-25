@@ -9,8 +9,8 @@ use super::*;
 use busbar_contract::kept::Text;
 use busbar_contract::redacted::Secret;
 use busbar_kernel_ledger::cost::{
-    fee_lane_of, plane_fee_lane, split_plane_lane, History, Money, MoneyError, MICROS_PER_CENT,
-    PER_REQUEST,
+    fee_lane_of, plane_fee_lane, split_plane_lane, FeeUnits, History, Money, MoneyError,
+    MICROS_PER_CENT, PER_REQUEST,
 };
 use std::collections::BTreeMap;
 
@@ -1040,9 +1040,10 @@ impl GovState {
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         member_set: &str,
+        units: busbar_kernel_ledger::cost::FeeUnits,
         now: u64,
     ) -> Result<(), LimitBlocked> {
-        self.check_observation_admission_on(cost, key, None, member_set, now)
+        self.check_observation_admission_on(cost, key, None, member_set, units, now)
             .await
     }
 
@@ -1054,6 +1055,7 @@ impl GovState {
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
         member_set: &str,
+        units: busbar_kernel_ledger::cost::FeeUnits,
         now: u64,
     ) -> Result<(), LimitBlocked> {
         use crate::persistence::observations::ObservationStore;
@@ -1147,7 +1149,7 @@ impl GovState {
                 .and_then(|b| u128::try_from(b.spend_micros_at_current_rate).ok())
                 .and_then(|v| v.checked_mul(1_000));
             let used = ordinary_nanos.and_then(|ordinary| liability.checked_add(ordinary));
-            let added = u128::try_from(cost.request_fee_on(plane))
+            let added = u128::try_from(cost.request_fee_on(plane, units))
                 .ok()
                 .and_then(|v| v.checked_mul(NANOS_PER_CENT));
             let cap_nanos = u128::try_from(cap)
@@ -1458,7 +1460,8 @@ impl GovState {
     ///
     /// PER-PLANE FEES (#47): a `member_set` qualified `"<plane>\u{1f}<set>"` is a request of THAT
     /// plane — the member set predicate reads the unqualified part — and it charges that plane's
-    /// own `fees.per_request`, counted on the plane's fee lane (dated, durable, never the flat
+    /// own fees, every fee unit (a unit whose route states no charges; a route's own units are
+    /// [`Self::try_admit_route`]'s), counted on the plane's fee lane (dated, durable, never the flat
     /// fee base). An unqualified member set names no plane and charges `per_request_fee:`.
     pub fn try_admit(
         &self,
@@ -1467,7 +1470,7 @@ impl GovState {
         member_set: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, None, true, &[])
+        self.admit_checked(cost, key, member_set, now, None, FeeUnits::EVERY, true, &[])
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1480,7 +1483,16 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, true, &[])
+        self.admit_checked(
+            cost,
+            key,
+            member_set,
+            now,
+            chain,
+            FeeUnits::EVERY,
+            true,
+            &[],
+        )
     }
 
     /// [`Self::try_admit_planned`] for a unit of work that states its estimates before the call:
@@ -1501,45 +1513,43 @@ impl GovState {
         chain: Option<&crate::cost::ChainPlan>,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, true, estimates)
+        self.admit_checked(
+            cost,
+            key,
+            member_set,
+            now,
+            chain,
+            FeeUnits::EVERY,
+            true,
+            estimates,
+        )
     }
 
-    /// [`Self::try_admit_estimated`]; `money` false admits a counted unit
-    /// ([`Self::try_admit_counted`]): its money budget is not judged, its budgets of a unit are,
-    /// and they reserve its estimates as any unit's.
-    pub(crate) fn try_admit_estimated_as(
+    /// A unit of a ROUTE (designer 1A CHANGE (a)): `units` are the fee units the route charges, so
+    /// its admission fee is the sum of their fees ([`crate::cost::CostBasis::request_fee_on`]) and
+    /// it counts one of each on the plane's fee lane. `money` false admits a counted unit
+    /// (DESIGN-REFINE MONEY-DECLARED-UNITS): its money budget is not judged, its budgets of a unit
+    /// are, and they reserve its `estimates` as any unit's. The other entries ([`Self::try_admit`]
+    /// and its kin) admit a unit whose route states no charges: it charges every fee unit.
+    pub(crate) fn try_admit_route(
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         member_set: &str,
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
+        units: FeeUnits,
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, money, estimates)
-    }
-
-    /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
-    /// it is admitted as [`Self::try_admit_planned`] admits a unit (frozen groups, concurrency, the
-    /// request and token windows, the one request it counts) with no budget judged. The flat fee is
-    /// charged and handed back exactly as any unit's: the unit's fee decider refunds it at its end
-    /// (its route charges no fee unit), so the unit settles at nothing.
-    pub(crate) fn try_admit_counted(
-        &self,
-        cost: &crate::cost::CostBasis,
-        key: &VirtualKey,
-        member_set: &str,
-        now: u64,
-        chain: Option<&crate::cost::ChainPlan>,
-    ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, false, &[])
+        self.admit_checked(cost, key, member_set, now, chain, units, money, estimates)
     }
 
     /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
     /// is not (DESIGN-REFINE MONEY-DECLARED-UNITS). Everything else is judged and charged alike.
     /// `estimates`: the unit of work's expected count per class ([`Self::try_admit_estimated`]);
     /// empty reserves nothing.
+    /// `units`: the fee units the unit's route charges ([`Self::try_admit_route`]).
     fn admit_checked(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1547,6 +1557,7 @@ impl GovState {
         member_set: &str,
         now: u64,
         carried: Option<&crate::cost::ChainPlan>,
+        units: FeeUnits,
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
@@ -1599,7 +1610,7 @@ impl GovState {
             grant.gauges.push(gauge);
         }
 
-        let fee = cost.request_fee_on(plane);
+        let fee = cost.request_fee_on(plane, units);
         let n = buckets.len();
         let mut shard_idx: ChainScratch<usize> = ChainScratch::new();
         shard_idx.extend(
@@ -1630,12 +1641,14 @@ impl GovState {
                 .expect("every bucket's shard was acquired")
         };
 
-        // One fee request on a plane's fee lane: the unit map is built once per process.
-        static PER_REQUEST_ONE: std::sync::OnceLock<BTreeMap<String, Count>> =
+        // One of each fee unit the route charges on a plane's fee lane: the unit maps (one per set
+        // of fee units) are built once per process.
+        static FEE_UNITS_ONE: std::sync::OnceLock<[BTreeMap<String, Count>; FeeUnits::SETS]> =
             std::sync::OnceLock::new();
-        let one =
-            PER_REQUEST_ONE.get_or_init(crate::cold::governance::state::state_per_request_one);
+        let one = &FEE_UNITS_ONE.get_or_init(crate::cold::governance::state::state_fee_units_one)
+            [units.index()];
         grant.charge.lane = (!plane.is_empty()).then(|| plane_fee_lane(plane));
+        grant.charge.units = units;
         let plane_fee = grant.charge.lane.as_deref();
         for (bi, bucket) in buckets.iter().enumerate() {
             let gi = guard_for(&guard_shards, shard_idx[bi]);
@@ -1785,7 +1798,8 @@ impl GovState {
                 cell.requests = cell.requests.saturating_add(1);
                 if let Some(lane) = plane_fee {
                     cell.add_checked_cohort(lane, era, one);
-                } else {
+                } else if units.charges(PER_REQUEST) {
+                    // The flat base has one fee unit, the request.
                     cell.billable_requests = cell.billable_requests.saturating_add(1);
                     cell.fee_eras.charge(era);
                 }
@@ -1960,10 +1974,11 @@ impl GovState {
         key: &VirtualKey,
         plane: &str,
         set: &str,
+        units: FeeUnits,
         now: u64,
     ) -> Option<Text> {
         let chain = cost.chain_carried(key, None).ok()?;
-        let fee = cost.request_fee_on(plane);
+        let fee = cost.request_fee_on(plane, units);
         for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
@@ -2087,38 +2102,42 @@ impl GovState {
         // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
         // off until SW).
         let _tail = super::batch::seam::grouped();
-        let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
         for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
                 release_without_cell(bucket_id);
                 continue;
             };
-            // M10 seam: the refund as applied (a clamp adds nothing).
-            let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
-            cell.mutate(|cell| {
-                if cell.window_start == *window {
-                    refund_in_place(cell, lane, charge.era);
-                } else if cell.window_start > *window {
-                    // A refund into a rolled window runs only for a request that failed.
-                    let (plain, dated) =
-                        crate::cold::governance::state::state_refund_debt(lane, charge.era);
-                    cell.park_eras(*window, dated);
-                    cell.park(*window, plain);
-                    cell.mark_dirty();
-                }
-            });
-            let after = super::batch::build::FeeLeg::of(cell, lane, charge.era);
-            let (bucket, at, start) = (bucket_id.as_str(), *window, cell.window_start);
-            super::batch::seam::add(|tail| {
-                if start == at {
-                    super::batch::build::refunded(tail, bucket, at, lane, charge.era, before, after)
-                } else if start > at {
-                    super::batch::build::refund_parked(tail, bucket, at, lane, charge.era)
-                } else {
-                    Ok(())
-                }
-            });
+            // Each fee the admission charged comes back: one per fee unit its route charged.
+            for lane in charge.fee_legs() {
+                // M10 seam: the refund as applied (a clamp adds nothing).
+                let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
+                cell.mutate(|cell| {
+                    if cell.window_start == *window {
+                        refund_in_place(cell, lane, charge.era);
+                    } else if cell.window_start > *window {
+                        // A refund into a rolled window runs only for a request that failed.
+                        let (plain, dated) =
+                            crate::cold::governance::state::state_refund_debt(lane, charge.era);
+                        cell.park_eras(*window, dated);
+                        cell.park(*window, plain);
+                        cell.mark_dirty();
+                    }
+                });
+                let after = super::batch::build::FeeLeg::of(cell, lane, charge.era);
+                let (bucket, at, start) = (bucket_id.as_str(), *window, cell.window_start);
+                super::batch::seam::add(|tail| {
+                    if start == at {
+                        super::batch::build::refunded(
+                            tail, bucket, at, lane, charge.era, before, after,
+                        )
+                    } else if start > at {
+                        super::batch::build::refund_parked(tail, bucket, at, lane, charge.era)
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
         }
     }
 

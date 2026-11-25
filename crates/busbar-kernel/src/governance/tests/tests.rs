@@ -5684,7 +5684,7 @@ async fn a_route_charging_a_session_and_a_request_fee_is_admitted_at_their_sum_o
     let (_store, gov, k) = team_gov().await;
     let cost = both_fees_cost(43);
     assert_eq!(
-        cost.request_fee_on("bp"),
+        cost.request_fee_on("bp", busbar_kernel_ledger::cost::FeeUnits::EVERY),
         43,
         "the admission fee is per_request + per_session"
     );

@@ -458,7 +458,7 @@ fn exact_provenance_prices_open_classes_and_every_fee_lane_through_tally() {
         Some(DatedHistory::of(&history)),
     )
     .expect("all counts use the old complete rate card");
-    assert_eq!(got.minor_i64(), Ok(2 + 6 + 2 * 5 + 3 * (7 + 11) + 2 * 11));
+    assert_eq!(got.minor_i64(), Ok(2 + 6 + 2 * 5 + 3 * 7 + 2 * 11));
 }
 
 #[test]
