@@ -240,6 +240,8 @@ pub(crate) fn owner() -> IssuerHandle {
             constraint_texts: TEXTS,
             // The test owner's every built handle issues: a generation with no handle serves nothing.
             serves: |_| true,
+            // The test owner keeps nothing sealed.
+            rewrap: |_, _| Box::pin(async { Ok(false) }),
         });
     });
     Arc::new(())
