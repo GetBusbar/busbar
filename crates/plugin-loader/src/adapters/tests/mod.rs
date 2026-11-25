@@ -12,6 +12,7 @@ mod head_span;
 mod interface_move_plane;
 mod metric_labels;
 mod mount;
+mod origin_path;
 mod protocol_caller_carrier;
 mod pull_scopes;
 mod requires_section;
