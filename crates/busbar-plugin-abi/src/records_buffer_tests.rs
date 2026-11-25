@@ -343,3 +343,76 @@ fn put_records_full_inside_a_nested_record_writes_nothing() {
     let records: Vec<_> = Records::new(fixed.as_bytes()).collect();
     assert_eq!(records.len(), 1);
 }
+
+/// A writer that does not override `put_records`: every other method is `Fixed`'s.
+struct Defaulted<'a>(Fixed<'a>);
+impl Writer for Defaulted<'_> {
+    fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
+        self.0.put(tag, body)
+    }
+    fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+        self.0.put_parts(tag, parts)
+    }
+    fn put_pod_nested<T: Pod>(
+        &mut self,
+        tag: u16,
+        prefix: &T,
+        fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.0.put_pod_nested(tag, prefix, fill)
+    }
+    fn put_u32s(
+        &mut self,
+        tag: u16,
+        fill: impl FnOnce(&mut U32s<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.0.put_u32s(tag, fill)
+    }
+    fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
+        self.0.put_pod(tag, v)
+    }
+    fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
+        self.0.put_pod_tail(tag, v, tail)
+    }
+    fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+        self.0.put_text(tag, s)
+    }
+    fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.0.put_pair(tag, name, value)
+    }
+    fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
+        self.0.put_fact(key, value)
+    }
+    fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
+        self.0.put_fact_text(key, value)
+    }
+    fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full> {
+        self.0.put_metric(id, op, value, labels)
+    }
+    fn put_nested(
+        &mut self,
+        tag: u16,
+        f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.0.put_nested(tag, f)
+    }
+}
+
+/// A writer that does not override `put_records` refuses (fails closed): Full, with ample room, and
+/// its output byte-identical, never a loop over `put` that could leave a partial append.
+#[test]
+fn a_writer_without_its_own_put_records_refuses_and_writes_nothing() {
+    let one = record_size(5).unwrap();
+    let mut bytes = vec![0u8; 8 * one];
+    let mut writer = Defaulted(Fixed::new(&mut bytes));
+    writer.put_text(tag::TEXT, "prior").unwrap();
+    let before = writer.0.as_bytes().to_vec();
+    assert!(writer.put_records(&two_records()).is_err());
+    assert_eq!(writer.0.as_bytes(), before.as_slice());
+    drop(writer);
+    let mut expected = vec![0u8; 8 * one];
+    let mut again = Fixed::new(&mut expected);
+    again.put_text(tag::TEXT, "prior").unwrap();
+    drop(again);
+    assert_eq!(bytes, expected, "the whole backing is byte-identical");
+}
