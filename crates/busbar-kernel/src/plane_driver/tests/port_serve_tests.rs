@@ -84,6 +84,8 @@ enum It {
     Rendezvous(u32),
     /// ATTEMPT: the plane fails the attempt with this verdict (class FC_SERVER), the walk moves on.
     Attempt(u32),
+    /// WORK(WORK_OPEN) of `/runs/1` (an ordinary open: no run lifetime).
+    WorkOpen,
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -141,6 +143,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 retry_after_s: 0,
                 reason: "why",
             },
+            It::WorkOpen => PlaneOut::Work {
+                check: 9,
+                op: busbar_plugin_abi::plane::WORK_OPEN,
+                target: Some("/runs/1"),
+                reference: None,
+                lifetime_s: None,
+            },
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -167,6 +176,8 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
+    /// For each `upstream` call, how many pieces the plane had been handed before it.
+    upstream_after: Mutex<Vec<usize>>,
     render_log: Mutex<Vec<(u32, Vec<u8>)>>,
     /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
@@ -301,6 +312,8 @@ impl Calls for Plane {
         _: &TargetIn<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        let handed = self.piece_log.lock().unwrap().len();
+        self.upstream_after.lock().unwrap().push(handed);
         let items = self
             .upstream
             .lock()
@@ -1478,6 +1491,293 @@ fn an_exhausted_piece_names_why_nothing_was_sent() {
         named_client, plain_client,
         "the client's answer is the same"
     );
+}
+
+/// A record host whose WORK opens: each it is asked is counted, and answered live with its reference. Its
+/// records answer as [`Store`]'s.
+#[derive(Default)]
+struct Opens(std::sync::atomic::AtomicUsize);
+
+impl IntentHost for Opens {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        key: &'a [u8],
+        looked: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        looked.push(&[key], b"v");
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn work<'a>(
+        &'a self,
+        _: &'a crate::plane_driver::port_intents::WorkIntent<'a>,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(WorkOutcome {
+            status: 0,
+            state: busbar_plugin_abi::plane::WORK_LIVE,
+            reference: "ref-1".into(),
+            target: "/runs/1".into(),
+        }))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
+
+/// [`run`] with its intents resolved by `host`.
+fn run_on(
+    plane: &Plane,
+    walk: &mut Walk,
+    host: &dyn IntentHost,
+) -> Result<super::Ran, SessionError> {
+    let resolver = Resolver::new(host, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let mut far = Far;
+    run_walked(
+        plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: Some(walk),
+            send: Some(&mut far),
+            protocol: "openai",
+            refusals: &refusals,
+            effects: &Quiet,
+            books: &Log::default(),
+            carrier: None,
+        },
+    )
+}
+
+/// A FORWARD that carries its one WORK_OPEN (ruling XD-REC259 (a), 2A-move + 2A-sec).
+fn forwarding_work() -> Plane {
+    let plane = Plane {
+        request: vec![It::WorkOpen, It::Forward, It::Want(W_MEMBER, "m")],
+        ..Plane::default()
+    };
+    *plane.upstream.lock().unwrap() =
+        VecDeque::from([vec![It::UpMethod("POST"), It::UpPath("/p"), It::UpEnd]]);
+    plane
+}
+
+/// Ruling XD-REC259 (a): the WORK_OPEN a FORWARD carries is made before the walk, once, and its answer (P_WORK) is
+/// the first piece the plane is handed: before any `upstream` encodes the paid send. The walk then serves.
+#[test]
+fn a_forwards_work_is_answered_before_the_first_upstream() {
+    use busbar_plugin_abi::plane::P_WORK;
+    let plane = forwarding_work();
+    *plane.pieces.lock().unwrap() = VecDeque::from([
+        Vec::new(),
+        vec![It::Respond(200)],
+        vec![It::Body(b"hi")],
+        vec![It::End],
+    ]);
+    let host = Opens::default();
+    let mut walk = Walk {
+        queue: [candidate()].into(),
+        ..Walk::default()
+    };
+    let ran = run_on(&plane, &mut walk, &host).unwrap();
+    assert_eq!(
+        host.0.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the work is made once"
+    );
+    let log = plane.piece_log.lock().unwrap().clone();
+    assert_eq!((log[0].0, log[0].2), (FROM_CORE, P_WORK), "{log:?}");
+    assert_eq!(
+        *plane.upstream_after.lock().unwrap(),
+        [1],
+        "one upstream, after the P_WORK alone"
+    );
+    assert_eq!(walk.served, ["m1"]);
+    assert!(!ran.exhausted);
+}
+
+/// 2A-sec ruling XD-REC259 c2: core dials nothing for a FORWARD whose WORK_OPEN it refused (core decides, never the
+/// plane's decline): no `upstream` is asked, no member is picked or dialled, and the walk ends unsent on the
+/// work's own refusal code, told to the plane once (P_EXHAUSTED).
+#[test]
+fn a_forward_whose_work_core_refused_dials_nothing_and_ends_on_the_works_refusal() {
+    use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
+    use busbar_plugin_abi::plane::P_WORK;
+    let plane = forwarding_work();
+    // `Store` refuses every WORK (`WorkOutcome::unsupported`).
+    let mut walk = Walk {
+        queue: [candidate()].into(),
+        ..Walk::default()
+    };
+    let ran = run_on(&plane, &mut walk, &Store).unwrap();
+    let log = plane.piece_log.lock().unwrap().clone();
+    let flags: Vec<u32> = log.iter().map(|piece| piece.2).collect();
+    assert_eq!(flags, [P_WORK, P_EXHAUSTED], "{log:?}");
+    assert!(
+        plane.upstream_after.lock().unwrap().is_empty(),
+        "no upstream was encoded"
+    );
+    assert_eq!(walk.queue.len(), 1, "no member was picked");
+    assert!(walk.served.is_empty());
+    assert!(ran.exhausted);
+    assert_eq!(ran.walk_refusal, Some(R_UNSUPPORTED), "the work's refusal");
+}
+
+/// Ruling XD-REC259 (a), 2A-sec: the WORK_OPEN a FORWARD carries is held until the request is admitted, so a hook
+/// that refuses the walk leaves no work made: the hook's refusal is the caller's, no `upstream` is asked and nothing
+/// is dialled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_refusal_leaves_a_forwards_work_unmade() {
+    use crate::config::{PromptAccess, UserAccess};
+    use crate::plane_driver::hooks::{CandidateFacts, Constraint};
+    use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+    use crate::plane_driver::port_hooks::Invocation;
+    use crate::plane_driver::port_upstream::Wants;
+    use busbar_contract::kept::Text;
+    use busbar_plugin_abi::kinds::hook::hook as abi;
+    use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+    use busbar_ports::CallCx;
+
+    struct Rejects;
+    impl HookPort for Rejects {
+        fn points(&self) -> u32 {
+            1 << abi::POINT_ROUTE
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+            HookCall::Done(Ok(HookAnswer {
+                verb: abi::VERB_REJECT,
+                reject_status: Some(409),
+                order: Vec::new(),
+                restrict: Vec::new(),
+                message: None,
+                rewrite: None,
+            }))
+        }
+    }
+    struct Hooked {
+        invocation: Invocation,
+        context: crate::host_services::InvocationContext,
+    }
+    impl Effects for Hooked {
+        fn hooks(&self) -> Option<&Invocation> {
+            Some(&self.invocation)
+        }
+        fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
+            Some(&self.context)
+        }
+        fn emit(&self, _: u64, _: &[u8]) {}
+    }
+    /// The pool walk the hook is shown: one member.
+    struct Scoped(VecDeque<Candidate>);
+    impl Members for Scoped {
+        fn hook_scope(&mut self, _: &Wants) -> Option<crate::plane_driver::RoutedScope> {
+            Some(crate::plane_driver::RoutedScope {
+                member_set: Text::fixed("pool"),
+                container: Text::EMPTY,
+            })
+        }
+        fn hook_candidates(
+            &mut self,
+            _: &Wants,
+            each: &mut dyn FnMut(CandidateFacts, &Text),
+        ) -> bool {
+            each(CandidateFacts::default(), &Text::fixed("lane-0"));
+            true
+        }
+        fn hook_constrain(&mut self, _: &Wants, _: Constraint) -> bool {
+            true
+        }
+        async fn next(&mut self, _: &Wants) -> Option<Candidate> {
+            self.0.pop_front()
+        }
+        fn declined(&mut self, _: &Candidate) {}
+        fn failed(&mut self, _: &Candidate, _: &Failure) {}
+        fn served(&mut self, _: &Candidate) {}
+    }
+
+    let fixture = Fixture::new();
+    let mut selected = fixture.selected.clone();
+    selected.gates = vec![configured(
+        Arc::new(Rejects),
+        PromptAccess::No,
+        UserAccess::No,
+    )]
+    .into();
+    let context = fixture.context.clone();
+    let governance = gov_state().await;
+    let (refused, made, upstreams, picked) = tokio::task::spawn_blocking(move || {
+        let effects = Hooked {
+            invocation: Invocation {
+                binder: bindings(&selected, governance),
+                principal: None,
+                now_s: 1,
+                classes: Arc::default(),
+                journal: None,
+                unit: UnitKey::new(7),
+                records: None,
+            },
+            context,
+        };
+        let plane = forwarding_work();
+        let host = Opens::default();
+        let resolver = Resolver::new(&host, Some([1; 32]));
+        let refusals = CoreRefusals::new();
+        let books = Log::default();
+        let mut walk = Scoped(VecDeque::from([candidate()]));
+        let mut far = Far;
+        let result = run_walked(
+            &plane,
+            &req(),
+            b"{}",
+            Drive {
+                resolver: &resolver,
+                members: Some(&mut walk),
+                send: Some(&mut far),
+                protocol: "openai",
+                refusals: &refusals,
+                effects: &effects,
+                books: &books,
+                carrier: None,
+            },
+        );
+        let refused =
+            matches!(&result, Err(SessionError::HookRefused(refusal)) if refusal.status == 409);
+        let made = host.0.load(std::sync::atomic::Ordering::SeqCst);
+        let upstreams = plane.upstream_after.lock().unwrap().len();
+        (refused, made, upstreams, walk.0.is_empty())
+    })
+    .await
+    .unwrap();
+    assert!(refused, "the hook's refusal is the caller's");
+    assert_eq!(made, 0, "no work is made for a refused request");
+    assert_eq!(upstreams, 0, "no upstream was encoded");
+    assert!(!picked, "no member was picked");
 }
 
 #[test]
