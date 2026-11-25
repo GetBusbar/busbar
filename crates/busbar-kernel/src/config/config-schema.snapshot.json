@@ -327,6 +327,10 @@
           "optional": true,
           "type": "String"
         },
+        "node": {
+          "optional": true,
+          "type": "NodeCfg"
+        },
         "outbound": {
           "optional": true,
           "type": "OutboundCfg"

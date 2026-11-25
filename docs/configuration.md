@@ -55,6 +55,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [`advanced`](#advanced)
   - [`client_address`](#client_address)
   - [`shutdown`](#shutdown)
+  - [`node`](#node)
   - [`telemetry.response_headers`](#telemetryresponse_headers)
   - [`outbound`](#outbound)
   - [Advanced settings reference](#advanced-settings-reference)
@@ -2355,6 +2356,42 @@ Persistence safety shutdown bypasses the allowance; a second signal also expires
 Repeated operator requests cannot extend either interval. Reserve at least
 `deregister_delay + 20s + 6s + operator margin` in the process supervisor. The six seconds covers
 the existing bounded exit handover.
+
+### `node`
+
+`node.id` names this node's stable identity: the one its audit chain follows across restarts,
+beside the fresh incarnation (`node_` + 16 hex) each boot takes.
+
+```yaml
+node:
+  id: edge-1
+```
+
+**Default: unset.** Left out, the node keeps the identity its data directory (`BUSBAR_DATA_DIR`)
+holds in the file `node-identity`: minted at its first boot as `nid_` + 32 hex and read back at
+every later one. With no data directory a node takes a new identity at every boot.
+
+The value takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a
+letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine
+generates and are refused. A value outside these rules refuses the configuration as
+[BUSBAR-1058](/docs/1.6/errors/BUSBAR-1058/) at `--validate`, at startup and in the admin document
+edit.
+
+The first boot with `node.id` set keeps that id in the data directory, exactly as it keeps a
+minted one. From then on the data directory's identity is the node's:
+
+- `node.id` unset: the kept identity is used.
+- `node.id` equal to the kept identity: the node boots.
+- `node.id` different from the kept identity, because the data directory is another node's or
+  because `node.id` was changed between boots: the boot is refused as
+  [BUSBAR-1059](/docs/1.6/errors/BUSBAR-1059/), naming both identities. The configuration never
+  wins and the kept identity is never rewritten. Remove `node.id` (or set it to the kept identity)
+  to boot as this node, or point `BUSBAR_DATA_DIR` at the data directory of the node `node.id`
+  names. To give a node a new identity on purpose, start it on a new data directory.
+
+Two live processes cannot run as one identity: the second is refused at boot as
+[BUSBAR-1056](/docs/1.6/errors/BUSBAR-1056/). The value is read at boot only; an edit through the
+configuration document is reported under `/node/id` as pending restart.
 
 ### `telemetry.response_headers`
 

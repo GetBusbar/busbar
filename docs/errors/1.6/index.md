@@ -31,6 +31,8 @@ The thousands digit is the area.
 | [BUSBAR-1019](/docs/1.6/errors/BUSBAR-1019/) | The store refused a journal commit with no effect; the journal waits on it | 1.6.0 |
 | [BUSBAR-1049](/docs/1.6/errors/BUSBAR-1049/) | The node's persisted identity does not read (boot refuses to start) | 1.6.0 |
 | [BUSBAR-1056](/docs/1.6/errors/BUSBAR-1056/) | Another live process already runs as this node (boot refuses to start) | 1.6.0 |
+| [BUSBAR-1058](/docs/1.6/errors/BUSBAR-1058/) | node.id is not a node id (configuration refused) | 1.6.0 |
+| [BUSBAR-1059](/docs/1.6/errors/BUSBAR-1059/) | node.id differs from the identity the data directory keeps (boot refuses to start) | 1.6.0 |
 
 ## 2xxx: Audit chain
 
