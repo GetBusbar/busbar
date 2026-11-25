@@ -43,13 +43,17 @@ pub(crate) fn run(
     convert_by_protocol(root, resolved, catalog, facts, report)?;
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
-    write_absent_auth(root, resolved, report);
+    // ONE predicate for every 1.5.5 spelling of the empty chain (`open_chain_spelling`), in ONE writer: the
+    // caller-credential grant is that writer's answer and a passthrough member (read once).
+    let passthrough = has_passthrough_member(resolved);
+    let opened = write_absent_auth(root, resolved, passthrough, report) && passthrough;
     let grant = group_grant(facts);
     bind_ungoverned_principals(
         root,
         grant
             .as_ref()
             .map(|(field, kind)| (field.as_str(), kind.as_str())),
+        opened,
         report,
     );
     keep_group_reach(
@@ -570,16 +574,26 @@ fn retire_metadata_carve_outs(root: &mut Pairs, report: &mut Vec<String>) {
 /// by omission, `EMPTY_CHAIN_REFUSED` for an empty list). The upgrade writes the ONE explicit
 /// spelling of what 1.5.5 served, `chain: [anonymous]` (the rest of an `auth:` block kept as
 /// written), and [`bind_ungoverned_principals`] then writes the binding that keeps the 1.5.5 reach
-/// (`role_bindings.anonymous."*": { <group grant>: ["*"] }`). One loud BUSBAR-8014 line names the
-/// spelling found, says the node still serves callers that present no credential, and how to close
-/// it. Decided once, on the resolved document, as 1.5.5 decided it.
-fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
+/// (`role_bindings.anonymous."*": { <group grant>: ["*"] }`) and, when `passthrough` (the config has a
+/// passthrough member, [`has_passthrough_member`], BYOK-MODEL rule 3), the caller-credential grant
+/// (`allow_caller_credential: ["*"]`). ONE loud BUSBAR-8014 line names the spelling found, says the node
+/// still serves callers that present no credential (and, with a passthrough member, forwards the
+/// caller's own credential), and how to close it. Decided once, on the resolved document, as 1.5.5
+/// decided it. Answers whether it opened the chain: the ONE answer the grant is read from.
+fn write_absent_auth(
+    root: &mut Pairs,
+    resolved: &Value,
+    passthrough: bool,
+    report: &mut Vec<String>,
+) -> bool {
     const CODE: busbar_contract::diagnostic::Banner =
         busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH.banner();
     let Some(found) = open_chain_spelling(resolved) else {
-        return;
+        return false;
     };
-    let anonymous = Value::Array(vec![Value::from("anonymous")]);
+    let anonymous = Value::Array(vec![Value::from(
+        busbar_kernel::auth::native_chain::ANONYMOUS,
+    )]);
     // An `auth:` block keeps its place and every key it states; only its chain is written. Else, at
     // the position the 1.6.0 schema declares (patch writer, MIGRATE-ON-BOOT §A7), as every other
     // top-level key a pass adds: appended last, it moved the block the store step adds after it. A
@@ -596,13 +610,51 @@ fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String
             Value::Map(vec![(Value::from("chain"), anonymous)]),
         ),
     }
+    let (forwarded, grant) = if passthrough {
+        (
+            " and, with `upstream_credentials: passthrough`, forwarded the caller's own credential",
+            " and every passthrough member set (`allow_caller_credential: [\"*\"]`)",
+        )
+    } else {
+        ("", "")
+    };
     report.push(format!(
-        "{CODE}: {found}: 1.5.5 ran this config as an open relay, so the upgrade wrote \
+        "{CODE}: {found}: 1.5.5 ran this config as an open relay{forwarded}, so the upgrade wrote \
          `auth: {{ chain: [anonymous] }}` and a `role_bindings.anonymous` binding granting every \
-         item, which keeps serving callers that present no credential exactly as 1.5.5 did. \
+         item{grant}, which keeps serving callers that present no credential exactly as 1.5.5 did. \
          Anyone who can reach the listener can spend the configured provider credentials: {}",
         busbar_kernel::config_validate::OPEN_RELAY_REMEDY
     ));
+    true
+}
+
+/// Whether the 1.5.5 config has a passthrough member: a 1.5.5 pool whose `upstream_credentials` is
+/// `passthrough`, stated on the pool or inherited from the all-pools default `pools.upstream_credentials`
+/// (a pool's own scalar replaces the default). The pools are enumerated as the migrator reads the legacy
+/// block everywhere: every key of `pools:` but its section knobs
+/// ([`crate::overlay_hooks::GROUP_SECTION_KNOBS`]) that is a 1.5.5 pool, a mapping stating `members`
+/// (1.5.5 `PoolCfg`'s required field), so no other mapping counts as a pool. BYOK-MODEL rule 3: only such a
+/// config gets the caller-credential grant on the open relay's binding; a set added later is the
+/// operator's decision. Read once per upgrade.
+fn has_passthrough_member(resolved: &Value) -> bool {
+    const PASSTHROUGH: &str = "passthrough";
+    let Some(pools) = resolved.get("pools").and_then(|pools| pools.as_mapping()) else {
+        return false;
+    };
+    let default = pools
+        .get_key("upstream_credentials")
+        .and_then(|mode| mode.as_str());
+    pools.iter().any(|(name, pool)| {
+        name.as_str()
+            .is_some_and(|name| !crate::overlay_hooks::GROUP_SECTION_KNOBS.contains(&name))
+            && pool.as_mapping().is_some()
+            && pool.get("members").is_some()
+            && pool
+                .get("upstream_credentials")
+                .filter(|mode| !mode.is_null())
+                .map_or(default, |mode| mode.as_str())
+                == Some(PASSTHROUGH)
+    })
 }
 
 /// The one predicate of [`write_absent_auth`]: the data chain 1.5.5 resolved is empty. `Some` names
@@ -849,6 +901,7 @@ fn keep_group_reach(root: &mut Pairs, grant: Option<&str>, report: &mut Vec<Stri
 fn bind_ungoverned_principals(
     root: &mut Pairs,
     grant: Option<(&str, &str)>,
+    opened: bool,
     report: &mut Vec<String>,
 ) {
     let Some((grant, kind)) = grant else {
@@ -884,6 +937,15 @@ fn bind_ungoverned_principals(
         let had_roles = !table.is_empty();
         let mut every_item = Pairs::new();
         every_item.insert_key(grant, Value::Array(vec![Value::from(EVERY)]));
+        // BYOK-MODEL rule 3: the open relay a 1.5.5 `chain: []` ran ([`write_absent_auth`]) relayed the caller's
+        // own upstream key on its passthrough pools; its anonymous binding keeps that with the caller-credential
+        // grant (BUSBAR-8014 says so at every boot).
+        if opened && provider == busbar_kernel::auth::native_chain::ANONYMOUS {
+            every_item.insert_key(
+                busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL,
+                Value::Array(vec![Value::from(EVERY)]),
+            );
+        }
         table.insert_key(role, Value::Map(every_item));
         let who = if had_roles {
             "a principal it identifies that asserts no roles"

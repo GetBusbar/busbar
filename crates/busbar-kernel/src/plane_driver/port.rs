@@ -102,6 +102,10 @@ struct ServeEffects<'a> {
     /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
     /// issued for a member of the route's walk kind admitted it.
     issued_member: Option<Box<str>>,
+    /// The request's admitted head as it arrived, borrowed for the walk (BYOK-MODEL rule 5): nothing is captured
+    /// of it here; only a walk of a Caller-source member set copies its carrier lines out, once, into wiped bytes
+    /// (`PortEgress::far_end_bound`). A line or a recovery poll has none.
+    http: Option<&'a HttpIn>,
 }
 
 impl ServeEffects<'_> {
@@ -1335,6 +1339,8 @@ impl Seated<'_> {
             line_key: None,
             // A line carries no bearer: no issued credential admits it.
             issued_member: None,
+            // A line or a recovery poll is no admitted head: no Caller-source member is given a key.
+            http: None,
         }
     }
 
@@ -1793,8 +1799,8 @@ pub struct HttpIn {
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
 /// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
 /// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
-/// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
-/// never through the plane.
+/// through a Caller source (`upstream_credentials: passthrough`), read at its one resolution point from the carrier
+/// assembly fixed (`caller_source::AdmittedHead`), never through the plane.
 pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
     "authorization",
     "proxy-authorization",
@@ -2030,6 +2036,21 @@ impl HttpIn {
                 field(name, value);
             }
         });
+    }
+
+    /// BYOK-MODEL rule 5 (designer 2A-sec P1): what a walk of a Caller-source member set holds of this head: for
+    /// each of its route's carriers `fields` (lowercase), the line the gate's grammar reads, copied once, here,
+    /// into wiped bytes ([`crate::auth_bindings::caller_source::AdmittedHead`]); nothing else is copied. Core's
+    /// own read for the one resolution point; never lent to a plane (each declared caller carrier is withheld
+    /// from [`Self::each_header`]).
+    pub(crate) fn caller_head(
+        &self,
+        fields: &[Box<str>],
+        unit: crate::auth_bindings::caller_source::CallerUnit,
+    ) -> crate::auth_bindings::caller_source::AdmittedHead {
+        crate::auth_bindings::caller_source::AdmittedHead::capture(fields, unit, |keep| {
+            self.each_field(|name, value| keep(name, value));
+        })
     }
 
     /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
@@ -2390,6 +2411,7 @@ async fn serve_session(
         summary,
         line_key: None,
         issued_member,
+        http: Some(&http),
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -2640,6 +2662,7 @@ async fn drive_session(
             effects,
             books,
             carrier: session.as_ref(),
+            head: effects.http,
         };
         match upstream {
             Some(upstream) => {
