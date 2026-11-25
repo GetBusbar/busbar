@@ -7,8 +7,8 @@
 //! (`/readyz` 503, `/healthz` 503 `draining`). When the listeners drain, the held session's plane is
 //! told why (P_ENDING, END_DRAINING) and the session is closed in band as a restart (`CR_DRAIN`, WebSocket 1012) well before the drain window ends, a new session
 //! is refused, the request in flight is answered in full, and the process exits 0: the writer
-//! retired with every unit's spend settled. Started again on the same store, the node serves both
-//! units' records.
+//! retired with every unit's spend settled. Started again on the same store, the node serves the
+//! spend of the request answered during the drain.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -26,7 +26,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonValueTrait as _};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _};
 use e2e_support::{
     bearer, chat_answer, realtime, realtime_section, Deployment, Node, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,
@@ -156,8 +156,8 @@ fn runtime() -> tokio::runtime::Runtime {
 
 /// The streaming plane over the Realtime provider at `rt` and the llm plane's pool `e2e` over the
 /// chat provider at `chat`, on a listener that can carry an upgrade, over the application Store: the
-/// records the stopped process settled are read after its restart, which the in-memory Store (its
-/// journal ends with the process) can never serve.
+/// spend the stopped process settled is read after its restart, which the in-memory Store (its
+/// usage ends with the process) can never serve.
 fn boot(rt: u16, chat: u16) -> Node {
     realtime(
         Deployment::new("session-drain"),
@@ -374,9 +374,34 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         "a graceful stop with a held session and a request in flight exits clean: {status:?}"
     );
 
-    // Started again on the same store, the node serves the records the stopped one settled: the
-    // held session's unit (its 101) and the request answered during the drain.
+    // Started again on the same store, the node serves the spend the stopped one settled: the
+    // request answered during the drain is filed under its model, once. `/records` is not read
+    // here: it serves one node's own sealed chain, and a restarted process is a new node that opens
+    // a new chain (docs/operations.md, docs/admin-api.md `GET /records`), so no restarted node
+    // serves its predecessor's unit records.
     node.reboot();
-    node.settled_where(&key, |record| record["status"] == 101);
-    node.settled_where(&key, |record| record["status"] == 200);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reply = node.operator("GET", "/api/v1/admin/usage", None);
+        assert_eq!(reply.status, 200, "the usage read: {}", reply.text());
+        let usage = reply.json();
+        let filed = usage["by_member"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["member"] == "chat-model")
+                .and_then(|row| row["requests"].as_u64())
+        });
+        if filed.is_some() {
+            assert_eq!(
+                filed,
+                Some(1),
+                "the request answered during the drain is filed once, read back after the restart: {usage}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the spend of the request answered during the drain was not served after the restart: {usage}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
