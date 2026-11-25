@@ -26,6 +26,9 @@ pub struct PlaneUnits {
     pub section: String,
     /// Every billable class its image declared at describe, in declared order.
     pub classes: Vec<String>,
+    /// The classes of [`Self::classes`] its image declared price-optional (`UC_PRICE_OPTIONAL`,
+    /// INTERFACE-MOVE row 10): a present rate card may leave one unpriced, and it then costs nothing.
+    pub price_optional: Vec<String>,
     /// Whether its image declared legacy names (`D_LEGACY_CLASS`): an unqualified rate card lane (a
     /// 1.5.5 lane) belongs to it.
     pub legacy: bool,
@@ -157,3 +160,7 @@ fn judge_owner(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/declared_units_tests.rs"]
+mod tests;

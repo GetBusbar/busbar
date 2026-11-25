@@ -855,6 +855,9 @@ pub(crate) fn plane_units(
                     .iter()
                     .map(|class| class.class.to_string())
                     .collect(),
+                price_optional: (describe.price_optional.iter())
+                    .map(|class| class.to_string())
+                    .collect(),
                 legacy: !describe.legacy_classes.is_empty(),
             })
         })

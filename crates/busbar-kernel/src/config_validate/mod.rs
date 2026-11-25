@@ -2427,6 +2427,10 @@ mod media_route_hooks_tests;
 mod rate_card_sums;
 
 #[cfg(test)]
+#[path = "tests/price_optional.rs"]
+mod price_optional_tests;
+
+#[cfg(test)]
 #[path = "tests/scoped_units.rs"]
 mod scoped_units_tests;
 

@@ -1531,6 +1531,7 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &["examples"],
+        price_optional: &[],
         billable_classes: &[busbar_contract::plane::BillableClass {
             class: "calls",
             family: "count",

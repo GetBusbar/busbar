@@ -65,6 +65,7 @@ pub(crate) fn declaration_of(reg: &'static PlaneRegistration) -> PlaneDeclaratio
         signing_domain: reg.signing.map(|(d, _)| d),
         signing_kid_prefix: reg.signing.map(|(_, p)| p),
         owned_config_sections: reg.owns.as_slice(),
+        price_optional: &[],
         billable_classes: billable_classes_of(reg),
         class_parents: reg.class_parents.as_slice(),
         fee_units: reg.fee_units.as_slice(),

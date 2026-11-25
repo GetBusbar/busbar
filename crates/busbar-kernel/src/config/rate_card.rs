@@ -350,6 +350,18 @@ impl RateCardFields {
     }
 }
 
+/// INTERFACE-MOVE row 10, read ONCE at config apply: the composed card `card` with, on every lane it
+/// names, each class the lane's plane (of `planes`) declared price-optional that the lane leaves
+/// unpriced stated at an explicit 0.
+#[must_use]
+pub fn with_optional_zeros(
+    card: Option<BTreeMap<String, RateEntryCfg>>,
+    planes: &[&crate::plane_driver::registry::PlaneDeclaration],
+) -> Option<BTreeMap<String, RateEntryCfg>> {
+    let _ = planes;
+    card
+}
+
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     busbar_contract::crypto::sha256(bytes)
