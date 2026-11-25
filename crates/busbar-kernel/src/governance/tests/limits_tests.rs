@@ -5,6 +5,9 @@ use super::native_ledger_fixture;
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
+use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
+use crate::governance::batch::{seam, MoneyTail};
+use crate::governance::state::ledger_adjust::KERNEL_TEST_NODE;
 use crate::persistence::facade::CoreStore;
 use native_ledger_fixture::*;
 use std::collections::BTreeMap;
@@ -1234,6 +1237,66 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
         .expect("the memory store accepts a metering delta");
 }
 
+// ---- SW-ARMS CHANGE 1 (CORR3 deleted settle's test-only early return): a correction that leans
+// on counts this node still holds in memory (or is refused on counts while memory holds some)
+// waits for this node's money writer to commit them. A test that corrects in-memory counts
+// captures the tails its accruals build (`seam::capture`, started before the accruals) and runs
+// the correction while this node's money writer (the real MoneyWriter, node KERNEL_TEST_NODE)
+// ticks them, exactly as correction_memory_tests does. ----
+
+/// The money tails the seam built on this thread since the capture began, as the writer takes them.
+fn tails(capture: &seam::Capture) -> Vec<(TailId, MoneyTail)> {
+    capture
+        .take()
+        .into_iter()
+        .enumerate()
+        .map(|(at, built)| {
+            (
+                TailId(u64::try_from(at).expect("a few tails")),
+                built.tail.expect("the tail was built"),
+            )
+        })
+        .collect()
+}
+
+/// This node's money writer over `g`'s store (a fresh node).
+async fn money_writer(g: &GovState) -> MoneyWriter {
+    MoneyWriter::open(
+        g.core_store_handle().expect("the store"),
+        KERNEL_TEST_NODE,
+        MoneyLatch::new(
+            std::time::Duration::from_millis(100),
+            1_000_000,
+            tokio::time::Instant::now(),
+        ),
+    )
+    .await
+    .expect("a fresh node opens")
+}
+
+/// ONE MONEY TICK as the node's money flusher runs it (root `money_tails`): a new generation
+/// begins, the tails built so far are committed, and every change stamped before the tick began
+/// is marked committed.
+async fn money_tick(writer: &mut MoneyWriter, built: Vec<(TailId, MoneyTail)>) {
+    let closed = seam::advance_generation();
+    writer.tick(built).await;
+    seam::mark_committed(closed.saturating_add(1));
+}
+
+/// `correct` while this node's money flusher ticks the tails captured so far 30 ms in.
+async fn while_flushing<F: std::future::Future>(
+    correct: F,
+    writer: &mut MoneyWriter,
+    capture: &seam::Capture,
+) -> F::Output {
+    let tick = async {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        money_tick(writer, tails(capture)).await;
+    };
+    let (outcome, ()) = tokio::join!(correct, tick);
+    outcome
+}
+
 #[tokio::test]
 async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
     use busbar_contract::test_units::UNIT_INPUT;
@@ -1252,6 +1315,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
         .await
         .expect("key persists");
     let now = crate::store::now();
+    let capture = seam::capture();
     g.record_usage(&cm, &k, "", "m", &toks(1_000_000, 0), now);
     metered(&g, &k.id, "m", 1_000_000, now).await;
     let read = async |g: &GovState| {
@@ -1287,11 +1351,17 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
         delta: &delta,
         now,
     };
-    g.adjust_usage_async(&cm, &adjustment)
-        .await
-        .expect("the store reads")
-        .expect("the correction applies");
+    let mut writer = money_writer(&g).await;
+    while_flushing(
+        g.adjust_usage_async(&cm, &adjustment),
+        &mut writer,
+        &capture,
+    )
+    .await
+    .expect("the store reads")
+    .expect("the correction applies");
     assert_eq!(read(&g).await, (200, 800_000, 200, 800_000), "as corrected");
+    drop(capture);
 }
 
 #[tokio::test]
@@ -1312,6 +1382,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
         .await
         .expect("key persists");
     let now = crate::store::now();
+    let capture = seam::capture();
     g.record_usage(&cm, &k, "", "m", &toks(1_000, 0), now);
     metered(&g, &k.id, "m", 1_000, now).await;
     let read = async |g: &GovState| {
@@ -1337,10 +1408,14 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
         delta: &delta,
         now,
     };
-    match g
-        .adjust_usage_async(&cm, &adjustment)
-        .await
-        .expect("the store reads")
+    let mut writer = money_writer(&g).await;
+    match while_flushing(
+        g.adjust_usage_async(&cm, &adjustment),
+        &mut writer,
+        &capture,
+    )
+    .await
+    .expect("the store reads")
     {
         Err(super::AdjustRefused::Exceeds { count, delta, .. }) => {
             assert_eq!(
@@ -1392,6 +1467,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
             .expect("the store reads"),
         Err(super::AdjustRefused::Empty)
     );
+    drop(capture);
 }
 
 async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> (bool, i64) {
@@ -1412,6 +1488,7 @@ async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> 
         .await
         .expect("key persists");
     let now = crate::store::now();
+    let capture = seam::capture();
     g.record_usage(&cm, &k, "", "m", &toks(recorded, 0), now);
     metered(&g, &k.id, "m", recorded, now).await;
     let signed = |n: u64| i64::try_from(n).expect("the fixture's counts fit i64");
@@ -1426,10 +1503,15 @@ async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> 
         delta: &delta,
         now,
     };
-    g.adjust_usage_async(&cm, &adjustment)
-        .await
-        .expect("the store reads")
-        .expect("the correction applies");
+    let mut writer = money_writer(&g).await;
+    while_flushing(
+        g.adjust_usage_async(&cm, &adjustment),
+        &mut writer,
+        &capture,
+    )
+    .await
+    .expect("the store reads")
+    .expect("the correction applies");
     let bucket = format!("group:{group}@day");
     let read = (g
         .derived_bucket_usage_async(&cm, &bucket, "day", true, now)
@@ -1457,10 +1539,11 @@ async fn a_downward_adjust_under_the_cap_admits_at_admission() {
     );
 }
 
+/// The two-pool rig, with the capture of the tails its accruals built (started before them).
 async fn q64_two_pools(
     id: &'static str,
     group: &'static str,
-) -> (GovState, CostBasis, VirtualKey, u64) {
+) -> (GovState, CostBasis, VirtualKey, u64, seam::Capture) {
     let g = gov().await;
     let limits = vec![
         limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day)),
@@ -1480,13 +1563,22 @@ async fn q64_two_pools(
         .await
         .expect("key persists");
     let now = crate::store::now();
+    let capture = seam::capture();
     g.record_usage(&cm, &k, "pool-a", "m", &toks(1_000_000, 0), now);
     g.record_usage(&cm, &k, "pool-b", "m", &toks(1_000_000, 0), now);
     metered(&g, &k.id, "m", 2_000_000, now).await;
-    (g, cm, k, now)
+    (g, cm, k, now, capture)
 }
 
-async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Option<&str>) {
+/// The -200_000 correction, while this node's money writer ticks the tails `capture` holds.
+async fn q64_adjust(
+    g: &GovState,
+    cm: &CostBasis,
+    id: &str,
+    now: u64,
+    pool: Option<&str>,
+    capture: &seam::Capture,
+) {
     use busbar_contract::test_units::UNIT_INPUT;
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
@@ -1499,7 +1591,8 @@ async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Opti
         delta: &delta,
         now,
     };
-    g.adjust_usage_async(cm, &adjustment)
+    let mut writer = money_writer(g).await;
+    while_flushing(g.adjust_usage_async(cm, &adjustment), &mut writer, capture)
         .await
         .expect("the store reads")
         .expect("the correction applies");
@@ -1538,7 +1631,7 @@ async fn q64_read(
 
 #[tokio::test]
 async fn a_pooled_adjust_moves_its_own_pool_bucket_and_no_other() {
-    let (g, cm, k, now) = q64_two_pools("vk_q64_pooled", "q64p").await;
+    let (g, cm, k, now, capture) = q64_two_pools("vk_q64_pooled", "q64p").await;
     let read = || q64_read(&g, &cm, &k, "q64p", now);
     let recorded = [
         (500, 2_000_000),
@@ -1547,7 +1640,7 @@ async fn a_pooled_adjust_moves_its_own_pool_bucket_and_no_other() {
         (250, 1_000_000),
     ];
     assert_eq!(read().await, recorded, "as recorded");
-    q64_adjust(&g, &cm, "vk_q64_pooled", now, Some("pool-a")).await;
+    q64_adjust(&g, &cm, "vk_q64_pooled", now, Some("pool-a"), &capture).await;
     assert_eq!(
         read().await,
         [
@@ -1562,8 +1655,8 @@ async fn a_pooled_adjust_moves_its_own_pool_bucket_and_no_other() {
 
 #[tokio::test]
 async fn an_adjust_naming_no_pool_moves_no_pool_bucket() {
-    let (g, cm, k, now) = q64_two_pools("vk_q64_unscoped", "q64u").await;
-    q64_adjust(&g, &cm, "vk_q64_unscoped", now, None).await;
+    let (g, cm, k, now, capture) = q64_two_pools("vk_q64_unscoped", "q64u").await;
+    q64_adjust(&g, &cm, "vk_q64_unscoped", now, None, &capture).await;
     assert_eq!(
         q64_read(&g, &cm, &k, "q64u", now).await,
         [
@@ -2436,6 +2529,7 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     let now = crate::store::now();
     let read = || q64_read(&g, &cm, &k, "q64c", now);
     // What pool-b and pool-a hold before the unit: one earlier accrual each.
+    let capture = seam::capture();
     g.record_usage(&cm, &k, &qualified, "m", &toks(1_000_000, 0), now);
     g.record_usage(&cm, &k, "pool-b", "m", &toks(1_000_000, 0), now);
     metered(&g, &k.id, "m", 2_000_000, now).await;
@@ -2484,7 +2578,8 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
             .expect("the store reads")
             .expect("the correction applies");
     };
-    correct(-200_000).await;
+    let mut writer = money_writer(&g).await;
+    while_flushing(correct(-200_000), &mut writer, &capture).await;
     let corrected = read().await;
     assert_eq!(
         corrected[2], before[2],
@@ -2559,6 +2654,7 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     );
     // Not covered here: a correction made before an upgrade is not replayed. No cheap fixture in
     // this file drives one store across an upgrade.
+    drop(capture);
 }
 
 /// A nested child shares its parent's admission: it took no request count of its own, so a child

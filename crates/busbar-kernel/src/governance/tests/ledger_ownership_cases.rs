@@ -20,6 +20,9 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     );
     let cm = model(&[]);
     let now = crate::store::now();
+    // SW-ARMS CHANGE 1: the first node's correction leans on these counts while they are still in
+    // its memory, so it waits for its money writer to commit them (ticked below).
+    let capture = seam::capture();
     first_node.record_usage(&cm, &key, "", MODEL, &toks(INITIAL_INPUT_UNITS, 0), now);
     first_node.flush_budgets().await;
     metered(&first_node, &key.id, MODEL, INITIAL_INPUT_UNITS, now).await;
@@ -63,9 +66,14 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             .await
     });
 
-    let paused = tokio::time::timeout(COORDINATION_TIMEOUT, observed)
-        .await
-        .unwrap();
+    let mut writer = money_writer(&first_node).await;
+    let paused = while_flushing(
+        tokio::time::timeout(COORDINATION_TIMEOUT, observed),
+        &mut writer,
+        &capture,
+    )
+    .await
+    .unwrap();
     let delta = BTreeMap::from([(
         busbar_contract::test_units::UNIT_INPUT.to_string(),
         CORRECTION_INPUT_UNITS,
@@ -128,6 +136,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             .tokens_for_whole_test(MODEL),
         Some(u64::try_from(ACCEPTED_INPUT_UNITS).unwrap())
     );
+    drop(capture);
 }
 
 #[tokio::test]
