@@ -42,7 +42,9 @@ pub(crate) fn unix_now() -> u64 {
 /// reads besides the cell's own counts.
 pub(crate) struct PluginBreaker {
     pub(crate) cell: BreakerCell,
-    pub(crate) cfg: BreakerCfg,
+    /// The configuration the cell is judged by: built from the lease's source, re-pointed when a generation's settings
+    /// come into force ([`SlotTable::set_breaker_cfgs`], S1). Read and written under the cold mutex only.
+    pub(crate) cfg: arc_swap::ArcSwap<BreakerCfg>,
     /// Unix second of the last transition (0 = none since the lease began).
     since: AtomicU64,
     /// Why the instance last opened or stopped ([`HealthCause::code`]; 0 = never).
@@ -63,7 +65,7 @@ impl PluginBreaker {
     pub(crate) fn new(cfg: BreakerCfg) -> Self {
         PluginBreaker {
             cell: BreakerCell::escalating_on_reopen(),
-            cfg,
+            cfg: arc_swap::ArcSwap::from_pointee(cfg),
             since: AtomicU64::new(0),
             last: AtomicU8::new(0),
             trips: AtomicU64::new(0),
@@ -76,9 +78,10 @@ impl PluginBreaker {
     /// the ladder (the probe failed); any other opens at its current rung.
     pub(crate) fn force_open(&self, now: u64) {
         if self.cell.state() == BreakerState::HalfOpen {
-            self.cell.record_failure(now, &self.cfg, None, WAIT_CAP);
+            self.cell
+                .record_failure(now, &self.cfg.load(), None, WAIT_CAP);
         } else {
-            self.cell.open(now, &self.cfg, None, WAIT_CAP);
+            self.cell.open(now, &self.cfg.load(), None, WAIT_CAP);
         }
     }
 }
@@ -161,13 +164,26 @@ pub enum Reopen {
 }
 
 impl SlotTable {
-    /// Install where each instance's breaker configuration comes from (boot and every apply). Instances leased
-    /// after this call take it; a lease already held keeps the cell it was built with.
+    /// Install where each instance's breaker configuration comes from (boot, and every apply at its publication).
+    /// Instances leased after this call take it, and so does every instance already running (designer 2A-sec-A
+    /// S1: the bootstrap's instances serve on into the serving generation, and an apply re-leases only what it
+    /// reopens): its cell keeps its state and counts and is judged by the installed configuration from its next
+    /// transition. Cold: takes the table's mutex.
     pub fn set_breaker_cfgs(&self, cfgs: BreakerCfgs) {
+        let cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = cold.1;
+        for slot in 0..next {
+            let Some(e) = self.entry(slot) else { continue };
+            let (Some(rec), Some(breaker)) = (e.record.load_full(), e.breaker.load_full()) else {
+                continue;
+            };
+            breaker.cfg.store(Arc::new(cfgs(rec.kind, &rec.name)));
+        }
         *self
             .breaker_cfgs
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(cfgs);
+        drop(cold);
     }
 
     /// The breaker configuration in force for a new lease of `(kind, name)`: what the installed source
@@ -511,7 +527,7 @@ impl SlotTable {
         }
         match breaker
             .cell
-            .record_failure(now, &breaker.cfg, None, WAIT_CAP)
+            .record_failure(now, &breaker.cfg.load(), None, WAIT_CAP)
         {
             FailureEffect::Tripped | FailureEffect::Reopened => {
                 let tripped = cell.shift(epoch, SlotCell::LIVE, SlotCell::OPEN)
@@ -713,7 +729,7 @@ impl SlotTable {
                 }
                 breaker
                     .cell
-                    .record_failure(now, &breaker.cfg, None, WAIT_CAP);
+                    .record_failure(now, &breaker.cfg.load(), None, WAIT_CAP);
                 cell.shift(epoch, SlotCell::PROBE, SlotCell::OPEN);
                 if cell.state(epoch) == Some(SlotCell::OPEN) {
                     self.moved(
