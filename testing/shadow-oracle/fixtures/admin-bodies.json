@@ -1191,33 +1191,6 @@
    "restart": false,
    "scope": "full"
   },
-  "PostAdjust": {
-   "bad_body": null,
-   "idempotent": false,
-   "if_match": false,
-   "method": "POST",
-   "mutating": true,
-   "not_found": null,
-   "notes": "Owner ruling Q9: a correction to a recorded unit's COUNTS (decimal text per class), never money; answers 200 {seq,hash,amends,lane,card_epoch_ms,now}. A plain scoped verb (#77(9)): the oracle's full-scope admin token is admitted with no operator key. This cell's body names no `pool`, so the effect answers 400 invalid_request \"`pool` is required: name the pool the corrected unit was dispatched through\". Baseline: [400]. 1.6.0-additive: the published 1.5.5 binary has no such route, so its recording of this call is the admin router's generic 404 not_found envelope.",
-   "ok": {
-    "body": {
-     "amends": "0000000000000000000000000000000000000000000000000000000000000000",
-     "now": {
-      "input_tokens": "1"
-     },
-     "reason": "oracle count correction"
-    },
-    "expect": [
-     400
-    ],
-    "headers": {
-     "Content-Type": "application/json"
-    }
-   },
-   "path": "/api/v1/admin/adjust",
-   "restart": false,
-   "scope": "full"
-  },
   "PostAgentsNameApprove": {
    "bad_body": null,
    "idempotent": false,

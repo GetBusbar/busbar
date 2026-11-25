@@ -1240,7 +1240,7 @@ async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
             cache,
             Some(&replay_store),
             super::ReplayScope {
-                verb: KernelVerb::Adjust,
+                verb: KernelVerb::AmendRateHistory,
                 actor: "op",
             },
             request,
