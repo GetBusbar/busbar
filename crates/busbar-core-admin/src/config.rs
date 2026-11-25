@@ -82,4 +82,26 @@ mod tests {
             assert!(validate_public_url(url, &[]).is_err(), "{url}");
         }
     }
+
+    #[test]
+    fn operator_origin_with_userinfo_is_refused_without_echoing_it() {
+        for url in [
+            "https://u:p@host.example",
+            "https://u@host.example",
+            "https://:p@host.example",
+            "http://u:p@127.0.0.1:8080",
+        ] {
+            let errors = validate_public_url(url, &[]).expect_err(url);
+            assert!(
+                errors.iter().any(|e| e.contains("userinfo")),
+                "{url}: the refusal names the userinfo: {errors:?}"
+            );
+            for e in &errors {
+                assert!(
+                    !e.contains("u:p") && !e.contains("u@") && !e.contains(":p@"),
+                    "{url}: the refusal echoes no credential: {e}"
+                );
+            }
+        }
+    }
 }
