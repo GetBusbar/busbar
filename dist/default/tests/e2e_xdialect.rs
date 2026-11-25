@@ -28,9 +28,9 @@ use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, aip193_refusal_holds, answer_valid, bare_refusal_holds, bill_holds, billing_identity,
     bind_call_id, caller_request_valid, carriers_declared, cell_line, crc32, door_entries,
-    ends_failed, ends_whole, semantics, stream_holds, tool_call_id, unheld_admitted, Aftermath,
-    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, PlaneBilling, Rule,
-    Run, StreamEvent, StreamExpect,
+    ends_failed, ends_whole, run_bill_holds, semantics, stream_holds, tool_call_id,
+    unheld_admitted, Aftermath, AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing,
+    Messages, PlaneBilling, Rule, Run, RunBill, StreamEvent, StreamExpect,
 };
 
 /// A plane's table as several tests: part `n` of `of` runs the cells of its share of the table's
@@ -1112,6 +1112,89 @@ fn e2e_xdialect_tool_call_id_comes_from_the_members_frame() {
         bind_call_id(&named, "call_weather_abc").to_string(),
         named.to_string()
     );
+}
+
+/// CHECK 6, a run's one bill (`run_bill_holds`, the pure judgement `Matrix::run_bill` polls the
+/// payer's `GET /usage` row with): a create and a read of one run (two units under one key) bill
+/// the run's 18/2/8 exactly once. No bill is Short (waited for, a fault at `WAIT`); one bill holds;
+/// two bills, or a class nothing stated, is Over (a fault at once: a count never falls). Fee units
+/// are the request's, judged on its record, never here. A plain `#[test]`: no executor, no node.
+#[test]
+fn e2e_xdialect_selftest_a_run_is_billed_once_to_its_payer() {
+    let billing = PlaneBilling::of(&tree(
+        r#"{"fee_units":["per_request"],"billable_classes":[
+            {"class":"input","family":"count"},{"class":"cache_read","family":"count"},
+            {"class":"output","family":"count"},{"class":"per_request","family":"count"}]}"#,
+    ))
+    .expect("declared facts read");
+    let want: BTreeMap<String, u64> = [("input", 18), ("cache_read", 2), ("output", 8)]
+        .into_iter()
+        .map(|(class, count)| (class.to_owned(), count))
+        .collect();
+    // The payer's `by_key` row as `GET /usage` serves it: `requests` filed, each class's count.
+    let row = |requests: u64, classes: &str| {
+        tree(&format!(
+            r#"{{"id":"vk_payer","requests":{requests},"classes":{{{classes}}}}}"#
+        ))
+    };
+    let fees = r#""per_request":{"count":2,"cost":0}"#;
+    let once = r#""input":{"count":18,"cost":0},"cache_read":{"count":2,"cost":0},"output":{"count":8.0,"cost":0}"#;
+    let short = |judged: RunBill| matches!(judged, RunBill::Short(_));
+    let over = |judged: RunBill, words: &[&str]| match judged {
+        RunBill::Over(why) => words.iter().all(|w| why.contains(w)),
+        _ => false,
+    };
+
+    // 0 bills: the run's units are not on the payer's bill (the fees alone, or no class at all).
+    assert!(short(run_bill_holds(&row(2, fees), &want, 2, &billing)));
+    assert!(short(run_bill_holds(&row(2, ""), &want, 2, &billing)));
+    // Part of the bill: still short, never Holds.
+    let part = r#""input":{"count":18,"cost":0},"output":{"count":8,"cost":0}"#;
+    assert!(short(run_bill_holds(&row(2, part), &want, 2, &billing)));
+    // Exactly one bill, every unit filed (a whole count may arrive as `8.0`): Holds.
+    assert_eq!(
+        run_bill_holds(&row(2, &format!("{once},{fees}")), &want, 2, &billing),
+        RunBill::Holds
+    );
+    // One bill, but the read's unit is not filed yet: Short.
+    assert!(short(run_bill_holds(
+        &row(1, &format!("{once},{fees}")),
+        &want,
+        2,
+        &billing
+    )));
+    // Two bills (the read billed the run again): Over, naming the first class over (in class order).
+    let twice = r#""input":{"count":36,"cost":0},"cache_read":{"count":4,"cost":0},"output":{"count":16,"cost":0}"#;
+    assert!(over(
+        run_bill_holds(&row(2, &format!("{twice},{fees}")), &want, 2, &billing),
+        &["cache_read", "4", "more than once"]
+    ));
+    // A class nothing stated: Over.
+    assert!(over(
+        run_bill_holds(
+            &row(
+                2,
+                &format!(r#"{once},"cache_write":{{"count":5,"cost":0}},{fees}"#)
+            ),
+            &want,
+            2,
+            &billing
+        ),
+        &["cache_write", "5"]
+    ));
+    // A count that is not whole: Over.
+    assert!(over(
+        run_bill_holds(
+            &row(
+                2,
+                r#""input":{"count":18.5,"cost":0},"cache_read":{"count":2,"cost":0},"output":{"count":8,"cost":0}"#
+            ),
+            &want,
+            2,
+            &billing
+        ),
+        &["input", "not a whole count"]
+    ));
 }
 
 /// A stream row's failing far end is charged to its member as one failure, and the models plane
