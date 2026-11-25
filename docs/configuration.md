@@ -2524,7 +2524,9 @@ response is committed.
   "N requests refused for reason R on listener L between T1 and T2".
 - `true`: a metered response puts one line in its core's outbox, asks the flusher to flush at
   once, and releases its last byte only after the group commit that holds that line. If the
-  response's deadline passes first, the response is not released.
+  response's deadline passes first, the response is not released. A verified answer on a route
+  that opens no unit (a listing) is not metered: its one line is staged and never waited for, in
+  both modes.
 
 Administrative changes (configuration edits, key changes, every operator action through the admin
 API) are acknowledged only after their record is committed, whatever this is set to.

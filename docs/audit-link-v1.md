@@ -12,7 +12,13 @@ is needed. A line that carries selected billing evidence is sealed under
 [audit-billing-link-v1.md](audit-billing-link-v1.md), and it is vouched for by the page stamps on this page.
 
 The link line (journal tag `audit.link_line.v1`) is the audit line every unit seals on a node that has a
-`store:` (with no store there is no audit book and no line is written). It is linked to its
+`store:` (with no store there is no audit book and no line is written). A request whose caller was
+verified to a key, on a route that opens no unit (a listing, a route that moves no money), writes
+exactly one such line too: its principal, the status it was answered, no usage, no fee and no
+billing evidence. Nothing ledgered it, so nothing is counted for it. Answered with a refusal, the
+line states that refusal, never a completed request. That line never waits for its commit, even
+under `advanced.wait_for_commit`. An unverified or public answer writes no line of its own, and a
+refusal of a caller nobody verified is only counted. It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
 page of lines at once by a page stamp (`audit.stamp.v1`) over the newest line's fingerprint: a
 stamp over line M, together with the digest-and-link walk from a line up to M, vouches for every
