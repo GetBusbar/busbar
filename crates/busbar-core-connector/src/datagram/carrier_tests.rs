@@ -25,9 +25,10 @@ use busbar_ports::PortError;
 use crate::guard::Guard;
 
 use super::super::port::{Engine, Sessions, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
+use super::super::secure::DtlsHostCert;
 use super::super::session::{Effect, Side};
 use super::super::target::EgressTargets;
-use super::super::{DatagramAudit, HostCertificate, PathSecurity, PeerDigest, SecureRole};
+use super::super::DatagramAudit;
 use super::{ConnectorDatagramCarrier, Leg, MediaListeners, Open, RENDEZVOUS_TIMEOUT};
 
 const ROUTE: u32 = 7;
@@ -138,20 +139,9 @@ fn egress(audit: &Arc<DatagramAudit>) -> Arc<EgressTargets> {
     ))
 }
 
-struct NoCert;
-
-impl HostCertificate for NoCert {
-    fn fingerprint_text(&self) -> &str {
-        "sha-256 00"
-    }
-    fn secure(
-        &self,
-        _: SecureRole,
-        _: PeerDigest,
-        _: Instant,
-    ) -> Result<Box<dyn PathSecurity>, &'static str> {
-        Err("no security in this test")
-    }
+/// The process's real host certificate (minted on the facade's DTLS): the carriers here never secure a path.
+fn host_cert() -> Arc<DtlsHostCert> {
+    DtlsHostCert::mint().expect("the facade states DTLS in this test graph")
 }
 
 /// The audit rows written, in order: each `datagram_session_ended` row's message.
@@ -327,7 +317,7 @@ async fn a_route_with_no_listen_address_is_unavailable_and_binds_nothing() {
         Arc::clone(&transport) as Arc<dyn TransportPort>,
         listening(None),
         egress(&audit),
-        Arc::new(NoCert),
+        host_cert(),
         audit,
     );
     assert!(matches!(
