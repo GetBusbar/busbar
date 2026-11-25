@@ -172,6 +172,41 @@ pub(crate) struct FleetCaps {
     /// identically by the next tick before anything new is planned
     /// ([`GovState::renew_fleet_grants`]). In memory only: it dies with the process.
     renewal: RenewalCustody<Vec<Asked>>,
+    /// TEST ONLY: run once where a lease is opened or restarted, after the cell's figures it opens
+    /// at are read ([`LeaseGap`]).
+    #[cfg(test)]
+    gap: LeaseGap,
+}
+
+/// TEST ONLY: a hook run once at the point a lease opens or restarts, after the bucket cell's
+/// figures it opens at (`current`) are read and before the leases are locked. A test lands a cold
+/// read's merge there from another thread: the lease must still measure it (FX-FLEET, designer
+/// 1A-switch BLOCKER 3).
+#[cfg(test)]
+#[derive(Default)]
+struct LeaseGap(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for LeaseGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LeaseGap")
+    }
+}
+
+#[cfg(test)]
+impl FleetCaps {
+    /// Run `hook` once, at the next lease open or restart, between its read of the cell and its
+    /// lock of the leases.
+    pub(crate) fn on_lease_gap(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.gap.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
+    }
+
+    fn in_the_gap(&self) {
+        let hook = self.gap.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 /// One lease's ask in a tick's renewal, kept with the renewal while it is in doubt so its answer
@@ -613,6 +648,8 @@ impl GovState {
             let Some(current) = current else {
                 continue;
             };
+            #[cfg(test)]
+            self.fleet.in_the_gap();
             let (base, granted, floored, generation) = {
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
@@ -962,6 +999,8 @@ impl GovState {
             let Some(current) = current else {
                 continue;
             };
+            #[cfg(test)]
+            self.fleet.in_the_gap();
             let mut leases = self.fleet.leases();
             match leases.get_mut(bucket.bucket_id) {
                 Some(lease) if lease.serves(window, caps, unit, &extras) => {}
@@ -2058,3 +2097,7 @@ mod merge_bound_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_cold_read_cases.rs"]
 mod cold_read_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_lease_open_cases.rs"]
+mod lease_open_cases;
