@@ -1077,6 +1077,8 @@ async fn served_and_committed(r: &Rig, widgets: u64, now: u64, era: u64, node: u
 /// configuration). Run again: already applied, nothing moves. (On the cold path the resume is the
 /// caller's retry under the same action id, not a background flusher: the sources' reactor and
 /// journal-wait assertions test the removed recovery flusher.)
+/// Port of budget_flusher_recovery_cases:10, :18 and recovery_flusher_actual:250 (their money only).
+#[tokio::test]
 async fn a_correction_that_never_landed_reruns_once_under_the_current_cost() {
     let (store, probe) = probe_store().await;
     let old = group_cost(LimitWindow::Month);
@@ -1221,20 +1223,6 @@ async fn a_correction_that_never_landed_reruns_once_under_the_current_cost() {
             );
         }
     }
-}
-
-/// budget_flusher_recovery_cases:10: see
-/// [`a_correction_that_never_landed_reruns_once_under_the_current_cost`].
-#[tokio::test]
-async fn live_flusher_resumes_not_landed_with_current_cost_without_blocking_reactor() {
-    a_correction_that_never_landed_reruns_once_under_the_current_cost().await;
-}
-
-/// recovery_flusher_actual:250 (the root's actual-Store variant of budget_flusher_recovery_cases:10,
-/// the same money): see [`a_correction_that_never_landed_reruns_once_under_the_current_cost`].
-#[tokio::test]
-async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_blocking_reactor() {
-    a_correction_that_never_landed_reruns_once_under_the_current_cost().await;
 }
 
 // ---- governance/tests/metering_flush_custody.rs ----

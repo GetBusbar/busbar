@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use super::ported_support::*;
 use crate::governance::batch::final_flush::commit::MoneyCommitError;
-use crate::governance::batch::{decode_range, fold, CellKey, MoneyTail, OutboxItem, Segment};
+use crate::governance::batch::{fold, CellKey, MoneyTail, Segment};
 use crate::off_path::governance::persistence::node_cells::{
     read_bucket, usage_ledger, Counter, UsageCell,
 };
@@ -169,9 +169,6 @@ fn signed_counts_survive_the_stored_encoding_byte_for_byte() {
     let mut bytes = Vec::new();
     money.encode_into(&mut bytes).expect("encodes");
     assert_eq!(MoneyTail::decode(&bytes).expect("decodes"), money);
-    let item = OutboxItem::line_with(Vec::<u8>::new(), &money).expect("carried");
-    assert_eq!(item.tail().unwrap().as_bytes(), &bytes[..]);
-    assert_eq!(item.tail().unwrap().decode().unwrap(), money);
 }
 
 #[test]
@@ -482,51 +479,16 @@ async fn two_unknown_charges_then_one_refund_end_at_zero() {
     }
 }
 
-/// root unit_checkpoint_tests:1322, restated under AUDIT-FINAL (CORRECT-NOW-MONEY 4.1-4.2): with
-/// audit off a unit's money rides alone (a tail-only item; there is no line) and is charged once.
+/// root unit_checkpoint_tests:1322, restated under AUDIT-FINAL (CORRECT-NOW-MONEY 4.1-4.2): a
+/// unit's money rides alone (its tail is handed to the money writer, never inside an audit line,
+/// signed, unsigned or absent) and is charged once.
 #[tokio::test]
 async fn with_audit_off_each_unit_s_money_rides_alone_and_is_charged_once() {
     let money = units(3);
-    let items: Vec<OutboxItem<Vec<u8>>> = money
-        .iter()
-        .enumerate()
-        .map(|(mono, tail)| {
-            OutboxItem::tail_only(mono as u64, tail)
-                .expect("carried")
-                .expect("it moves money")
-        })
-        .collect();
-    let pulled = decode_range(&items, 0..0).expect("no line: the range covers every item");
-    assert_eq!(pulled, money, "every unit, once, in order");
     let store = crate::real_store::core().await;
     let mut node = Node::fresh(&store, 33).await;
-    assert_eq!(node.flush(&pulled).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.flush(&money).await.unwrap(), Flushed::Applied);
     assert_eq!(stored(&store, BUCKET).await, rows_of_units(WINDOW, 3));
-}
-
-/// root unit_checkpoint_tests:1322: an unsigned (or refused) audit line changes nothing in the
-/// bill: the money is the tail, never the line.
-#[test]
-fn an_unsigned_line_carries_its_unit_s_money_exactly_as_a_signed_one() {
-    let money = units(3);
-    let range = |line: &dyn Fn(usize) -> Vec<u8>| -> Vec<MoneyTail> {
-        let items: Vec<OutboxItem<Vec<u8>>> = money
-            .iter()
-            .enumerate()
-            .map(|(n, tail)| OutboxItem::line_with(line(n), tail).expect("carried"))
-            .collect();
-        decode_range(&items, 0..3).expect("decodes")
-    };
-    let signed = range(&|n| format!("signed line {n}").into_bytes());
-    let unsigned = range(&|n| {
-        if n == 1 {
-            b"unsigned".to_vec()
-        } else {
-            format!("signed line {n}").into_bytes()
-        }
-    });
-    assert_eq!(signed, money);
-    assert_eq!(unsigned, signed, "the line's signature never moves money");
 }
 
 /// root unit_checkpoint_tests:1391: units piled up before a restart are charged once after it:
