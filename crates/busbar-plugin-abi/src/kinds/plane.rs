@@ -691,6 +691,8 @@ crate::kind! {
             /// the provider's terminal snapshot the plane read; recorded, never compared). At most one per answer,
             /// in any answer that may state USAGE; only from an image that opened that work. USAGE rows without it
             /// bill the answering request as before.
+            /// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it;
+            /// only the other rows are the run's usage.
             RUN_USAGE = 0x0201;
             RU_EVIDENCE = 0x0203;
             /// Nested in WORK (WORK_OPEN only), after WK_TARGET: U32Rec, the run's lifetime in seconds.
