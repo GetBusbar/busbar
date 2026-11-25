@@ -1567,3 +1567,7 @@ mod switch_money_hang_tests;
 #[cfg(test)]
 #[path = "tests/switch_money_idle.rs"]
 mod switch_money_idle_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_drain.rs"]
+mod switch_money_drain_tests;
