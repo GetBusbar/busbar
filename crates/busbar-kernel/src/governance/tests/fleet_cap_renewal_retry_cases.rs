@@ -354,7 +354,7 @@ fn work_held(node: &GovState, cm: &CostBasis, key: &VirtualKey) -> bool {
 
 /// The tick's grant renewal on `node`; its answer is not what these cases judge.
 async fn tick(node: &GovState, cm: &CostBasis) {
-    let _ = node.renew_fleet_grants(cm, 0, NOW).await;
+    let _ = node.renew_fleet_grants(cm, NOW).await;
 }
 
 /// The credit (gadget micro-units) THIS node's lease holds: what admission may spend.
@@ -446,12 +446,9 @@ async fn a_renewal_the_store_never_answers_is_adopted_once_when_the_store_recove
 
     faulty.arm(Fault::ApplyNeverAnswer);
     assert!(
-        tokio::time::timeout(
-            Duration::from_millis(200),
-            a.renew_fleet_grants(&cm, 0, NOW)
-        )
-        .await
-        .is_err(),
+        tokio::time::timeout(Duration::from_millis(200), a.renew_fleet_grants(&cm, NOW))
+            .await
+            .is_err(),
         "the store never answers: the tick gives up"
     );
     assert_eq!(faulty.crossings(), [Seen::Applied], "the store granted");
@@ -472,12 +469,9 @@ async fn a_renewal_the_store_never_answers_is_adopted_once_when_the_store_recove
     assert!(work_held(&a, &cm, &k), "the adopted grant is spent");
     faulty.arm(Fault::Hold);
     assert!(
-        tokio::time::timeout(
-            Duration::from_millis(200),
-            a.renew_fleet_grants(&cm, 0, NOW)
-        )
-        .await
-        .is_err(),
+        tokio::time::timeout(Duration::from_millis(200), a.renew_fleet_grants(&cm, NOW))
+            .await
+            .is_err(),
         "the send waits unanswered: the tick gives up"
     );
     let before = record_micros(&store).await;
@@ -510,10 +504,10 @@ async fn two_ticks_racing_one_renewal_grant_it_once() {
     a.open_fleet_leases(&cm, &k, NOW);
 
     faulty.arm(Fault::Hold);
-    let first = a.renew_fleet_grants(&cm, 0, NOW);
+    let first = a.renew_fleet_grants(&cm, NOW);
     let second = async {
         faulty.entered.notified().await;
-        let raced = a.renew_fleet_grants(&cm, 0, NOW).await;
+        let raced = a.renew_fleet_grants(&cm, NOW).await;
         faulty.release.notify_one();
         raced
     };
@@ -633,7 +627,7 @@ async fn admissions_racing_a_redriven_renewal_never_see_credit_twice() {
         tokio::time::sleep(Duration::from_millis(20)).await;
         faulty.release.notify_one();
     };
-    let (_, ()) = tokio::join!(a.renew_fleet_grants(&cm, 0, NOW), release);
+    let (_, ()) = tokio::join!(a.renew_fleet_grants(&cm, NOW), release);
     // The node keeps renewing while the spenders spend.
     for _ in 0..4 * CAP {
         tick(&a, &cm).await;
@@ -691,11 +685,8 @@ async fn a_store_in_doubt_for_many_ticks_plans_nothing_new_and_never_over_admits
 
     // The store applies the next renewal and never answers: the tick is cancelled.
     faulty.arm(Fault::ApplyNeverAnswer);
-    let cancelled = tokio::time::timeout(
-        Duration::from_millis(200),
-        a.renew_fleet_grants(&cm, 0, NOW),
-    )
-    .await;
+    let cancelled =
+        tokio::time::timeout(Duration::from_millis(200), a.renew_fleet_grants(&cm, NOW)).await;
     assert!(cancelled.is_err(), "the tick never got its answer");
     let recorded = record_micros(&store).await;
     assert!(recorded > before, "the store applied the renewal");

@@ -100,7 +100,7 @@ fn admit_until_refused(node: &GovState, cm: &CostBasis, key: &VirtualKey, most: 
 
 /// The tick's grant renewal on `node`.
 async fn tick(node: &GovState, cm: &CostBasis) {
-    let _ = node.renew_fleet_grants(cm, 0, NOW).await;
+    let _ = node.renew_fleet_grants(cm, NOW).await;
 }
 
 /// Run `f` on this node's lease on the bucket.

@@ -107,7 +107,7 @@ async fn a_group_delete_keeps_a_cell_its_live_fleet_lease_measures() {
     // The lease opens with no cell, the tick grants credit, and the node spends all of it: the
     // cell its first admission made holds every admission.
     a.open_fleet_leases(&cm, &k, NOW);
-    let _ = a.renew_fleet_grants(&cm, 0, NOW).await;
+    let _ = a.renew_fleet_grants(&cm, NOW).await;
     let spent = admit_until_refused(&a, &cm, &k, CAP);
     assert!(spent >= 1, "the node holds credit and spends it ({spent})");
     assert_eq!(cell_requests(&a), Some(spent));
