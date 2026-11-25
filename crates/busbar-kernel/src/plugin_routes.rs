@@ -458,34 +458,75 @@ pub fn plane_routes(seats: &[crate::plane_driver::port::PortSeat]) -> Vec<PlaneR
                 .chain(&routes.upgrade)
                 .map(move |route| PlaneRoute {
                     instance: &seat.instance,
-                    pattern: &route.pattern,
+                    pattern: &*route.pattern,
                     methods: route.methods,
                 })
         })
         .collect()
 }
 
-/// The routes a plane image's describe states that core mounts on the data listeners, as claims
-/// of `instance` (RED STUB: none yet).
+/// The routes a plane image's describe states that core mounts on the data listeners (its data and
+/// upgrade routes: every route that is not `ROUTE_ADMIN`, `ROUTE_LINE` or `ROUTE_RECOVERY`, as
+/// `plane_driver::port_routes::plan` sorts them), as claims of `instance`: the same claims
+/// [`plane_routes`] reads from a seat once the plane is open.
 #[must_use]
 pub fn described_plane_routes<'a>(
     instance: &'a str,
     routes: &'a [busbar_ports::plane::RouteInfo],
 ) -> Vec<PlaneRoute<'a>> {
-    let _ = (instance, routes);
-    Vec::new()
+    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY};
+    routes
+        .iter()
+        .filter(|route| route.flags & (ROUTE_ADMIN | ROUTE_LINE | ROUTE_RECOVERY) == 0)
+        .map(|route| PlaneRoute {
+            instance,
+            pattern: &*route.pattern,
+            methods: route.methods,
+        })
+        .collect()
 }
 
-/// Publish the described plane routes the configuration check judges (RED STUB: nothing kept).
+/// The admitted plane images' data-listener routes, `(instance, pattern, methods)`, as the stage
+/// that prepares the images publishes them ([`publish_described_plane_routes`]).
+static DESCRIBED_PLANE_ROUTES: std::sync::RwLock<Vec<(Box<str>, Box<str>, u32)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Publish every admitted plane image's described data-listener routes ([`described_plane_routes`]),
+/// replacing any set published before: the plane claims the configuration check judges beside the
+/// plugin routes ([`build_route_table_beside_described`]), before any plane is open.
 pub fn publish_described_plane_routes(routes: &[PlaneRoute<'_>]) {
-    let _ = routes;
+    *DESCRIBED_PLANE_ROUTES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = routes
+        .iter()
+        .map(|route| {
+            (
+                Box::from(route.instance),
+                Box::from(route.pattern),
+                route.methods,
+            )
+        })
+        .collect();
 }
 
-/// [`build_route_table`] beside the published described plane routes (RED STUB: no planes).
+/// [`build_route_table`] beside the published described plane routes: the configuration check
+/// (boot preflight and `--validate`) judges the claims the boot judges with the seated planes
+/// (`export::plugin::assemble_routes`), so the check and the boot agree.
 pub fn build_route_table_beside_described(
     decls: Vec<RouteDecl>,
 ) -> Result<PluginRouteTable, String> {
-    build_route_table(decls)
+    let described = DESCRIBED_PLANE_ROUTES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let planes: Vec<PlaneRoute<'_>> = described
+        .iter()
+        .map(|(instance, pattern, methods)| PlaneRoute {
+            instance: &**instance,
+            pattern: &**pattern,
+            methods: *methods,
+        })
+        .collect();
+    build_route_table_beside(decls, &planes)
 }
 
 /// Judge every declaration by the one path-claim rule ([`confine`] for placement, then
@@ -585,11 +626,18 @@ pub fn build_route_table_beside(
             Some(at) => decls[at].route.method.as_str().to_string(),
             None => plane_verbs(claims[second].methods),
         };
+        // Both patterns are named: the first claim's too when it is written differently (another
+        // parameter name or letter case, a catch-all beside a parameter, a namespace it sits in).
+        let first_owner = if claims[first].pattern == claims[second].pattern {
+            owners[first].clone()
+        } else {
+            format!("{} ({})", owners[first], claims[first].pattern)
+        };
         return Err(crate::diagnostics::coded::config_path_claim_overlap(
             &owners[second],
             method,
             claims[second].pattern,
-            &owners[first],
+            &first_owner,
         )
         .to_string());
     }
