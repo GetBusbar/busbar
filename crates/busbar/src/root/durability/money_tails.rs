@@ -606,6 +606,17 @@ impl TailBook {
         pass
     }
 
+    /// TEST ONLY: whether any live generation's run work lane still has work queued (a committed
+    /// binding whose work row is unwritten, or a receipted run unsettled).
+    #[cfg(test)]
+    pub(crate) fn lanes_queued(&self) -> bool {
+        self.runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|run_work| run_work.lane.has_queued())
+    }
+
     /// Whether any money is not yet committed: handed and pending here, in a running tick, or
     /// held by the writer after a tick that did not apply. Read on every exit (it walks the
     /// workers' outboxes: no shared counter on the request path).
