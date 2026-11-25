@@ -669,3 +669,100 @@ async fn a_final_past_a_cap_is_posted_in_full_and_the_next_create_is_refused() {
         "the cap refuses the next create"
     );
 }
+
+/// IX-D REVIEW 15:26 CHANGE 3 (join): the run's expiry close meets its RIDING final and is
+/// consumed by it; that final is then refused alone (Unwritable). No receipt exists, so the run
+/// is closed at its ceiling like any other: StoreWork hands it out again (one owner of expiry),
+/// its unread close commits, and its live slot frees.
+#[tokio::test]
+async fn a_final_refused_alone_still_closes_at_the_ceiling_and_frees_its_slot() {
+    use crate::host_work::{RecoveryBinding, WorkBounds, RUN_CLOSE_MARGIN_MS};
+    use crate::plane_driver::port_auth::subject_identity;
+    use crate::plane_driver::port_intents::Namespace;
+    use crate::plane_driver::port_work::Binder;
+
+    const OPENED: u64 = 1_000_000;
+    let clock = Arc::new(AtomicU64::new(OPENED));
+    let wall = Arc::clone(&clock);
+    let binder: Arc<Binder> = Arc::new(|subject: &str, _: u64| {
+        Ok(RecoveryBinding {
+            principal: subject.to_owned(),
+            generation: "g1".into(),
+            created_at: 7,
+            expires_at: None,
+        })
+    });
+    let work = StoreWork::new(
+        crate::real_store::core().await,
+        binder,
+        Arc::new(move || wall.load(Ordering::SeqCst)),
+    )
+    .with_bounds(WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    });
+    work.set_recovery_ready(true);
+    let who = Namespace {
+        plugin: "plane-widgets".into(),
+        name: INSTANCE.into(),
+        instance: 1,
+        slot: 0,
+    };
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    let id = RunId::new(INSTANCE, opening.run()).unwrap();
+    let mut book = RunBook::new();
+    book.bind(id.clone(), binding());
+    let bind = book.board();
+    book.rode(bind[0].id, Rode::Committed);
+    assert_eq!(after_commit(&mut book, &work).await.written, 1);
+    opening
+        .committed(std::time::Instant::now() + PATIENCE)
+        .await
+        .expect("the run is recorded");
+
+    let usage = RunUsage {
+        run: id.clone(),
+        evidence: [1; 32],
+        units: [("widgets".to_string(), Count::from_micros(3_000_000))]
+            .into_iter()
+            .collect(),
+    };
+    book.close(RunTail::stated(&binding(), &usage, &reading(), 7).unwrap());
+    let final_ride = book.board();
+    assert_eq!(final_ride.len(), 1, "the final rides");
+
+    clock.store(OPENED + 60_000 + RUN_CLOSE_MARGIN_MS, Ordering::SeqCst);
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    assert_eq!(
+        expire(&mut book, &work, 7),
+        1,
+        "handed out once; it meets the riding final"
+    );
+    assert!(
+        book.board().is_empty(),
+        "never boarded beside the riding final"
+    );
+    book.rode(final_ride[0].id, Rode::Refused("TooLarge".into()));
+    let _ = after_commit(&mut book, &work).await;
+    assert_eq!(
+        book.stats().unwritable,
+        1,
+        "the final is a lost bill, counted"
+    );
+
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    assert_eq!(
+        expire(&mut book, &work, 7),
+        1,
+        "no receipt: the run is closed at its ceiling like any other"
+    );
+    let close = book.board();
+    assert_eq!(close.len(), 1);
+    book.rode(close[0].id, Rode::Committed);
+    let _ = after_commit(&mut book, &work).await;
+    assert_eq!(book.stats().closed, 1, "closed once, unread");
+    work.open_run(&caller, &alice, "/runs/2", 60)
+        .expect("the closed run freed its slot");
+}

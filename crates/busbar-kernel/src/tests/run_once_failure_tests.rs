@@ -30,13 +30,14 @@
 //! Kind-neutral: a made-up plane instance, made-up classes (widgets, gadgets).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::count::Count;
 use busbar_contract::persistence::{
-    Candidate, Decision, ExpectedValue, Mutation, Predicate, PreparedCandidate, Read, ReadResult,
+    BackendInfo, Call, Candidate, ClockObservation, CommitKey, DatasetId, Decision, ExpectedValue,
+    Mutation, Page, PersistenceBackend, Predicate, PreparedCandidate, Read, ReadResult, Scan,
     CANDIDATE_VERSION,
 };
 use busbar_contract::plane::codes::{wire_code, RefusalCode};
@@ -114,6 +115,124 @@ async fn far_store() -> (Arc<Backend>, Arc<CoreStore>) {
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend.clone()).await);
     (backend, store)
+}
+
+/// The store mock behind a switch that PARKS every commit until released, so two nodes both read
+/// and both send before either applies (IX-G REVIEW 15:32 CHANGE 1).
+struct Parked {
+    inner: Arc<Backend>,
+    paused: AtomicBool,
+    /// Commits received (parked or not).
+    parked: AtomicUsize,
+    released: tokio::sync::Notify,
+}
+
+impl Parked {
+    fn new(inner: Arc<Backend>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            paused: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
+            released: tokio::sync::Notify::new(),
+        })
+    }
+    fn pause(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+        if !paused {
+            self.released.notify_waiters();
+        }
+    }
+    async fn ready(&self) {
+        loop {
+            let released = self.released.notified();
+            if !self.paused.load(Ordering::SeqCst) {
+                return;
+            }
+            released.await;
+        }
+    }
+}
+
+impl PersistenceBackend for Parked {
+    fn info(&self) -> BackendInfo {
+        self.inner.info()
+    }
+    fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+        self.inner.scan(request)
+    }
+    fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+        self.inner.clock(dataset)
+    }
+    fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+        Box::pin(async move {
+            self.parked.fetch_add(1, Ordering::SeqCst);
+            self.ready().await;
+            self.inner.commit(prepared, key).await
+        })
+    }
+}
+
+/// One more process's store over `parked` (its own writer), as the test store attaches.
+async fn parked_store(parked: &Arc<Parked>, writer: u8) -> Arc<CoreStore> {
+    use crate::persistence::facade::{Limits, WriterAuthority};
+    let backend: Arc<dyn PersistenceBackend> = parked.clone();
+    let store = CoreStore::attach(
+        backend,
+        WriterAuthority {
+            writer_epoch: 2,
+            writer: [writer; 16],
+            execution_epoch: 3,
+        },
+        Limits {
+            pending_operations: 16,
+            conflict_retries: 2,
+            scan_items: 2,
+            scan_bytes: 8192,
+        },
+    )
+    .await
+    .expect("the test store attaches");
+    store
+        .open_record_generation()
+        .await
+        .expect("the record generation opens");
+    Arc::new(store)
+}
+
+/// The log lines written while a [`Logs`] is the default subscriber (the coded reports).
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    /// Capture this thread's log lines until the guard drops.
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let writer = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        guard
+    }
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
 }
 
 fn binding() -> RunBinding {
@@ -543,10 +662,15 @@ async fn a_lost_ack_on_a_binding_writes_no_work_row_until_the_binding_is_known_c
 }
 
 /// A final stated CONCURRENTLY on two nodes (two evidence digests, one final: amendment F): one
-/// receipt, billed once; the loser is already applied.
+/// receipt, billed once; the loser is already applied. IX-G REVIEW 15:32 CHANGE 1: two stores
+/// attached to one backend, and the mock PARKS every commit until both nodes have read and sent,
+/// so neither applies before the other has sent.
 #[tokio::test]
 async fn a_final_stated_concurrently_on_two_nodes_bills_once() {
-    let (backend, store) = far_store().await;
+    let backend = Arc::new(Backend::default());
+    let parked = Parked::new(Arc::clone(&backend));
+    let store = parked_store(&parked, 4).await;
+    let other_store = parked_store(&parked, 5).await;
     let clock = Arc::new(AtomicU64::new(OPENED_MS));
     let far = FarEnd::default();
     let w = work(&store, &clock, 8);
@@ -555,7 +679,19 @@ async fn a_final_stated_concurrently_on_two_nodes_bills_once() {
     let mut b = Node::new(8);
     a.book.state(usage(run, 1, 3_000_000, 0), reading());
     b.book.state(usage(run, 2, 3_000_000, 0), reading());
-    let (first, second) = tokio::join!(tick(&store, &mut a), tick(&store, &mut b));
+    let from = parked.parked.load(Ordering::SeqCst);
+    parked.pause(true);
+    let release = async {
+        while parked.parked.load(Ordering::SeqCst) < from + 2 {
+            tokio::task::yield_now().await;
+        }
+        parked.pause(false);
+    };
+    let (first, second, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(tick(&store, &mut a), tick(&other_store, &mut b), release)
+    })
+    .await
+    .expect("both nodes send before either applies, then both decide");
     let mut decided = [first, second];
     decided.sort_by_key(|c| *c as u8);
     assert_eq!(decided, [Commit::Applied, Commit::Conflict]);
@@ -590,22 +726,27 @@ async fn a_final_after_a_restart_bills_the_run_once() {
     let _in_flight = old.book.board();
     drop(old);
     drop(old_work);
+    drop(store);
     assert!(
         held_receipt(&backend, run).is_none(),
         "nothing committed before the crash"
     );
 
+    // IX-G REVIEW 15:32 CHANGE 2: a FRESH store attached to the backend, and the final is stated
+    // for the run the fresh process's recovery scan finds, not by hand.
+    let store = Arc::new(attach(backend.clone()).await);
     let fresh_work = work(&store, &clock, 8);
     let mut fresh = Node::new(9);
     let who = who();
-    assert_eq!(
-        fresh_work.recoverable(&who.caller()).await.unwrap().len(),
-        1,
-        "the fresh process polls the live run"
-    );
-    fresh.book.state(usage(run, 2, 3_000_000, 0), reading());
+    let recovered = fresh_work.recoverable(&who.caller()).await.unwrap();
+    assert_eq!(recovered.len(), 1, "the fresh process polls the live run");
+    let found = crate::host_work::parse_reference(recovered[0].reference().as_bytes())
+        .expect("the recovered work names its run");
+    drop(recovered);
+    assert_eq!(found, run, "the run the old process opened");
+    fresh.book.state(usage(found, 2, 3_000_000, 0), reading());
     assert_eq!(tick(&store, &mut fresh).await, Commit::Applied);
-    fresh.book.state(usage(run, 3, 3_000_000, 0), reading());
+    fresh.book.state(usage(found, 3, 3_000_000, 0), reading());
     assert_eq!(tick(&store, &mut fresh).await, Commit::Conflict);
     assert_eq!(fresh.book.stats().billed, 1);
     assert_eq!(fresh.book.stats().already_applied, 1);
@@ -636,7 +777,25 @@ async fn a_duplicate_final_is_already_applied_and_another_digest_is_refused() {
     node.book.state(usage(run, 5, 3_000_000, 0), reading());
     assert_eq!(tick(&store, &mut node).await, Commit::Conflict);
     node.book.state(usage(run, 1, 4_000_000, 0), reading());
+    let logs = Logs::default();
+    let capture = logs.capture();
     assert_eq!(tick(&store, &mut node).await, Commit::Conflict);
+    drop(capture);
+    // IX-G REVIEW 15:32 (still missing): the restated digest is the CODED line, not only a count.
+    let text = logs.text();
+    let coded: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("BUSBAR-8035"))
+        .collect();
+    assert_eq!(
+        coded.len(),
+        1,
+        "one coded line for the restated final: {text}"
+    );
+    assert!(
+        coded[0].contains(&run_id(run).to_string()) && coded[0].contains("Restated"),
+        "the line names the run and the cause: {text}"
+    );
     let stats = node.book.stats();
     assert_eq!(
         (stats.billed, stats.already_applied, stats.refused),
@@ -710,25 +869,26 @@ async fn a_final_after_expiry_bills_nothing_and_the_run_closes_once() {
     let who = who();
     let caller = who.caller();
 
-    clock.store(OPENED_MS + u64::from(LIFETIME_S) * 1_000, Ordering::SeqCst);
+    // At its ceiling and the close margin (IX-C REVIEW 15:30 CHANGE 6 moves the close time; the
+    // clock of this set-up follows it).
+    clock.store(
+        OPENED_MS + u64::from(LIFETIME_S) * 1_000 + crate::host_work::RUN_CLOSE_MARGIN_MS,
+        Ordering::SeqCst,
+    );
     assert!(
         w.recoverable(&caller).await.unwrap().is_empty(),
         "a run at its ceiling is never polled"
     );
     let instance: Arc<str> = Arc::from(INSTANCE);
     let expired = w.expired_runs();
-    assert_eq!(
-        expired,
-        [ExpiredRun {
-            instance: Arc::clone(&instance),
-            run
-        }]
-    );
+    assert_eq!(expired, [ExpiredRun::unleased(Arc::clone(&instance), run)]);
     assert!(w.recoverable(&caller).await.unwrap().is_empty());
     assert!(w.expired_runs().is_empty(), "handed out once");
     for gone in expired {
+        // The money writer takes the close (IX-C REVIEW 15:30 CHANGE 7).
+        let (gone_instance, gone_run) = gone.hand_over();
         node.book.close(RunTail::closed(
-            RunId::new(&gone.instance, gone.run).unwrap(),
+            RunId::new(&gone_instance, gone_run).unwrap(),
             UnreadReason::Expired,
             [0; 32],
             node.id,
@@ -792,6 +952,11 @@ async fn a_run_lifetime_is_refused_at_zero_and_above_thirty_days() {
             crate::host_work::MAX_RUN_LIFETIME_S,
         )
         .expect("thirty days is accepted");
+    // IX-G REVIEW 15:32 CHANGE 4: the ACCEPTED open made no store call either.
+    assert!(
+        backend.state.lock().unwrap().sent.is_empty(),
+        "the accepted open sent nothing to the store"
+    );
     drop(opening);
 }
 

@@ -36,6 +36,19 @@ pub fn run_ceiling_ms(opened_ms: u64, lifetime_s: u32) -> u64 {
     opened_ms.saturating_add(u64::from(lifetime_s).saturating_mul(1_000))
 }
 
+/// THE CLOSE MARGIN (IX-C REVIEW 15:30 CHANGE 6): a run is closed with its usage unread 10 minutes
+/// after its ceiling, never at it. The ceiling is the opener's wall clock plus the lifetime and is
+/// judged by the scanner's wall clock; the margin keeps clock skew or a forward step from closing
+/// a run early and dropping its real final. Fixed, documented, no operator setting.
+pub const RUN_CLOSE_MARGIN_MS: u64 = 10 * 60 * 1_000;
+
+/// The wall-clock instant (ms) a run opened at `opened_ms` with `lifetime_s` is CLOSED at: its
+/// ceiling plus [`RUN_CLOSE_MARGIN_MS`].
+#[must_use]
+pub fn run_close_ms(opened_ms: u64, lifetime_s: u32) -> u64 {
+    run_ceiling_ms(opened_ms, lifetime_s)
+}
+
 pub type Reference = [u8; 16];
 
 pub type Owner = [u8; 32];

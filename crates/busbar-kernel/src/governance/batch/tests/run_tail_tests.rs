@@ -818,3 +818,192 @@ fn every_refused_run_entry_is_coded_once() {
 }
 
 const RUN_RECEIPT_REFUSED_BANNER: &str = "BUSBAR-8035";
+
+// ---- IX-J shift 3b: the designer's 15:26 review of IX-D (CHANGE 2, 4) and 15:30 of IX-C (2, 6) ----
+
+/// IX-D REVIEW 15:26 CHANGE 2 (a lost bill must be correctable): a close the money candidate
+/// refused ALONE is a bill lost for a run already served. It has its own counter (never
+/// `refused`), and its one coded line carries the cells, the deltas and the pricing version.
+#[test]
+fn a_run_row_refused_alone_is_counted_unwritable_and_its_line_carries_the_bill() {
+    let (stats, logs) = logged(|| {
+        let mut book = RunBook::new();
+        book.close(stated(1, 3_000_000, 0, 7));
+        let boarded = book.board();
+        book.rode(boarded[0].id, Rode::Refused("TooLarge".into()));
+        book.stats()
+    });
+    assert_eq!(
+        (stats.unwritable, stats.refused),
+        (1, 0),
+        "a lost bill has its own counter"
+    );
+    let coded: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains(RUN_RECEIPT_REFUSED_BANNER))
+        .collect();
+    assert_eq!(coded.len(), 1, "one coded line: {logs}");
+    for wanted in [
+        run().to_string(),
+        TEAM.to_string(),
+        ORG.to_string(),
+        "3000000".to_string(),
+        "widget-card-v3".to_string(),
+        "TooLarge".to_string(),
+    ] {
+        assert!(
+            coded[0].contains(&wanted),
+            "the line names {wanted}: {}",
+            coded[0]
+        );
+    }
+}
+
+/// IX-D REVIEW 15:26 CHANGE 4 (bound): the book holds at most MAX_BOOK_RUNS entries. Past it a
+/// request's final (and a create's binding) is refused and counted: NOT billed, NOT settled (the
+/// next GET or poll states it again), never dropped silently.
+#[test]
+fn a_full_book_refuses_a_final_and_a_binding_counted_and_never_billed() {
+    let mut book = RunBook::new();
+    for n in 0..MAX_BOOK_RUNS {
+        let mut reference = [0u8; 16];
+        reference[..8].copy_from_slice(&u64::try_from(n).unwrap().to_be_bytes());
+        let id = RunId::new(INSTANCE, reference).unwrap();
+        assert!(book.state(usage(id, 1, 3_000_000, 0), reading()));
+    }
+    assert!(
+        !book.state(usage(run(), 1, 3_000_000, 0), reading()),
+        "full: the final is refused"
+    );
+    assert!(!book.bind(run(), binding()), "full: the binding is refused");
+    assert_eq!(book.stats().full, 2);
+    assert_eq!(book.stated(), MAX_BOOK_RUNS);
+    assert!(book.held().is_empty());
+    let mut ends = Vec::new();
+    book.settle(|run, end, receipted| ends.push((run.clone(), end, receipted)));
+    assert!(ends.is_empty(), "neither billed nor settled");
+}
+
+/// IX-D REVIEW 15:26 CHANGE 4 (bound): the bound set holds the runs still open; a run whose
+/// receipt committed leaves it (its later finals read the binding row and meet the receipt).
+#[test]
+fn a_receipted_run_leaves_the_bound_set() {
+    let mut book = RunBook::new();
+    book.bind(run(), binding());
+    let bind = book.board();
+    book.rode(bind[0].id, Rode::Committed);
+    assert!(book.bound(INSTANCE, &REFERENCE));
+    book.close(stated(1, 3_000_000, 0, 7));
+    let close = book.board();
+    book.rode(close[0].id, Rode::Committed);
+    assert!(
+        !book.bound(INSTANCE, &REFERENCE),
+        "a receipted run is no longer held as bound"
+    );
+    assert!(book.bound_runs().is_empty());
+}
+
+/// IX-C REVIEW 15:30 CHANGE 2 (orphan binding): the binding carries the run's ceiling, and the
+/// money writer closes a committed binding past its ceiling and the margin ONCE, unread (reason
+/// expired): one receipt, nothing billed; the binding leaves the book.
+#[test]
+fn an_unwritten_binding_is_closed_once_at_its_ceiling_and_bills_nothing() {
+    use crate::host_work::RUN_CLOSE_MARGIN_MS;
+    const CEILING: u64 = 1_060_000;
+    assert_eq!(
+        RunBinding::decode(&binding().until(CEILING).encode()).map(|b| b.ceiling_ms()),
+        Ok(CEILING),
+        "the binding row carries the ceiling"
+    );
+    let mut book = RunBook::new();
+    book.bind(run(), binding().until(CEILING));
+    let bind = book.board();
+    book.rode(bind[0].id, Rode::Committed);
+    assert_eq!(
+        book.expire_bound(CEILING + RUN_CLOSE_MARGIN_MS - 1, 7),
+        0,
+        "not before the ceiling and the margin"
+    );
+    assert_eq!(book.expire_bound(CEILING + RUN_CLOSE_MARGIN_MS, 7), 1);
+    assert_eq!(
+        book.expire_bound(CEILING + RUN_CLOSE_MARGIN_MS, 7),
+        0,
+        "once while its close is pending"
+    );
+    let close = book.board();
+    assert_eq!(close.len(), 1);
+    assert_eq!(close[0].address, receipt_address(&run()).unwrap());
+    assert!(
+        close[0].money.as_ref().is_some_and(MoneyTail::is_empty),
+        "bills nothing"
+    );
+    let seal = crate::seal::lend();
+    assert_eq!(
+        RunReceipt::decode(close[0].value.expose(&seal))
+            .unwrap()
+            .mark,
+        RunMark::Unread(UnreadReason::Expired)
+    );
+    book.rode(close[0].id, Rode::Committed);
+    assert_eq!(book.stats().closed, 1);
+    assert!(
+        !book.bound(INSTANCE, &REFERENCE),
+        "the orphan binding leaves the book"
+    );
+    assert_eq!(book.expire_bound(u64::MAX, 7), 0, "closed once");
+    let mut ends = Vec::new();
+    book.settle(|run, end, receipted| ends.push((run.clone(), end, receipted)));
+    assert_eq!(
+        ends,
+        vec![
+            (run(), RunEnd::Bound, false),
+            (run(), RunEnd::Closed(UnreadReason::Expired), true),
+        ]
+    );
+}
+
+/// IX-C REVIEW 15:30 CHANGE 6: a final that meets the run's EXPIRED receipt (read back after a
+/// conflict, or met in the book itself while the expiry close rides) is already applied and bills
+/// nothing, and it has its own counter and a coded line with its bill: visible, correctable.
+#[test]
+fn a_final_after_an_expired_receipt_is_counted_late_and_coded_with_its_bill() {
+    let expired = RunTail::closed(run(), UnreadReason::Expired, [0; 32], 7)
+        .receipt()
+        .encode();
+    let (stats, logs) = logged(move || {
+        let mut book = RunBook::new();
+        book.close(stated(1, 3_000_000, 0, 8));
+        let boarded = book.board();
+        book.rode(boarded[0].id, Rode::Conflicted(vec![Some(expired)]));
+        book.close(RunTail::closed(
+            other_run(),
+            UnreadReason::Expired,
+            [0; 32],
+            7,
+        ));
+        let riding = book.board();
+        assert_eq!(riding.len(), 1);
+        book.close(
+            RunTail::stated(
+                &binding(),
+                &usage(other_run(), 2, 5_000_000, 0),
+                &reading(),
+                8,
+            )
+            .unwrap(),
+        );
+        book.stats()
+    });
+    assert_eq!(
+        (stats.already_applied, stats.late, stats.billed),
+        (2, 2, 0),
+        "already applied, counted late, nothing billed"
+    );
+    let coded: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains(RUN_RECEIPT_REFUSED_BANNER))
+        .collect();
+    assert_eq!(coded.len(), 2, "one coded line per late final: {logs}");
+    assert!(coded[0].contains(&run().to_string()) && coded[0].contains("3000000"));
+    assert!(coded[1].contains(&other_run().to_string()) && coded[1].contains("5000000"));
+}

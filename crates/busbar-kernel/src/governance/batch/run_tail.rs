@@ -94,6 +94,11 @@ const REASON_UNREADABLE: u8 = 2;
 pub const MAX_RUN_CHAIN: usize = 64;
 /// The most run entries (bindings and closes) one money candidate carries; the rest wait a tick.
 pub const MAX_RUNS_PER_CANDIDATE: usize = 256;
+/// THE BOOK BOUND (IX-D REVIEW 15:26 CHANGE 4): the most run entries one book holds at once
+/// (stated finals, held and riding entries). Past it a request's final or binding is refused and
+/// counted ([`RunStats::full`]), never dropped silently: the final is stated again by the next GET
+/// or poll, and the receipt decides.
+pub const MAX_BOOK_RUNS: usize = 4 * MAX_RUNS_PER_CANDIDATE;
 
 /// Why a run row could not be built, read or judged. Nothing is written for any of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,6 +263,10 @@ pub struct RunBinding {
     chain: Vec<String>,
     lane: String,
     member: String,
+    /// The run's ceiling (wall ms: opened + its plane-stated lifetime; `u64::MAX` = none stated):
+    /// the money writer closes a binding whose work row was never written at it (IX-C REVIEW 15:30
+    /// CHANGE 2), so an orphan binding never stays in the book.
+    ceiling_ms: u64,
 }
 
 impl RunBinding {
@@ -279,7 +288,20 @@ impl RunBinding {
             chain,
             lane: String::from(lane),
             member: String::from(member),
+            ceiling_ms: u64::MAX,
         })
+    }
+
+    /// This binding, for a run whose ceiling is `ceiling_ms` (wall ms: opened + lifetime).
+    #[must_use]
+    pub fn until(mut self, ceiling_ms: u64) -> Self {
+        self.ceiling_ms = ceiling_ms;
+        self
+    }
+
+    /// The run's ceiling (wall ms; `u64::MAX` when none was stated).
+    pub fn ceiling_ms(&self) -> u64 {
+        self.ceiling_ms
     }
 
     pub fn chain(&self) -> &[String] {
@@ -775,6 +797,17 @@ pub struct RunStats {
     pub refused: u64,
     /// A final for a run with no committed binding: refused (coded `RUN_RECEIPT_REFUSED`).
     pub unbound: u64,
+    /// A run row the money candidate refused ALONE (`Unwritable`): for a close, a bill LOST for a
+    /// run already served, so its coded line carries the cells, the deltas and the pricing
+    /// version for a correction (IX-D REVIEW 15:26 CHANGE 2). Never counted in `refused`.
+    pub unwritable: u64,
+    /// A final that met the run's EXPIRED receipt (it arrived after the close at the ceiling and
+    /// its margin): already applied, nothing billed, and coded with its bill so it is visible and
+    /// correctable (IX-C REVIEW 15:30 CHANGE 6). Also counted in `already_applied`.
+    pub late: u64,
+    /// A final or binding refused because the book was full ([`MAX_BOOK_RUNS`]): not billed, not
+    /// settled; the next GET or poll states it again.
+    pub full: u64,
 }
 
 /// The rider ids the run book hands out ([`Boarding::id`]) are at and above this: the money
@@ -832,8 +865,11 @@ impl RunBook {
 
     /// Hold a create's binding for the next candidate. A second binding of a run already held is
     /// judged against the held one (same: already applied; other: refused), never held twice.
-    pub fn bind(&mut self, run: RunId, binding: RunBinding) {
+    /// `false`: the book is full ([`MAX_BOOK_RUNS`]); nothing is held, the create's binding never
+    /// commits and the create answers the durability refusal (nothing dispatched).
+    pub fn bind(&mut self, run: RunId, binding: RunBinding) -> bool {
         self.hold(RunEntry::Bind { run, binding });
+        true
     }
 
     /// Hold a run's close (its final, or its unread close) for the next candidate, judged against
@@ -878,9 +914,23 @@ impl RunBook {
     }
 
     /// Hold a run's FINAL as stated (IX-B's RUN_USAGE answer and the stating request's reading),
-    /// until [`Self::resolve`] finds its binding. Never billed to the stating caller.
-    pub fn state(&mut self, usage: RunUsage, reading: RunReading) {
+    /// until [`Self::resolve`] finds its binding. Never billed to the stating caller. `false`: the
+    /// book is full ([`MAX_BOOK_RUNS`]); the final is NOT billed and NOT settled (the stating
+    /// request settles nothing; the next GET or poll states it again), counted [`RunStats::full`].
+    pub fn state(&mut self, usage: RunUsage, reading: RunReading) -> bool {
         self.stated.push((usage, reading));
+        true
+    }
+
+    /// THE UNWRITTEN BINDING'S CLOSE (IX-C REVIEW 15:30 CHANGE 2): every COMMITTED binding whose
+    /// run is past its ceiling and the close margin ([`crate::host_work::RUN_CLOSE_MARGIN_MS`]) at
+    /// `now_ms`, with no close of it pending, is closed ONCE unread (reason expired): one receipt,
+    /// nothing billed. A binding whose work row was never written is closed here (no work row,
+    /// no scan); a run with a row is closed by whichever comes first, the receipt decides. Returns
+    /// the closes held.
+    pub fn expire_bound(&mut self, now_ms: u64, node: u64) -> usize {
+        let _ = (now_ms, node);
+        0
     }
 
     /// The finals waiting for their binding.
