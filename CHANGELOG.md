@@ -42,6 +42,20 @@ All notable changes to Busbar are documented here. The format is based on
 - **Hook signal, export stream and export field names are kind-generic.**
   1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names).
 
+- **Hosted GitHub, OIDC and LDAP sign-in through native auth plugins.**
+  1.6.0 Changed: a native auth plugin that declares login serves hosted sign-in at `/auth/token`
+  when its provider has a `browser_login` block. GitHub and OIDC sign in by redirect: Busbar
+  creates the state and nonce and checks the state before the plugin is called; the plugin checks the
+  nonce against the identity provider's answer. Busbar accepts each sign-in once, sends the browser
+  only to the origin of the authorization endpoint the provider's settings name (`authorize_base`,
+  `authorization_endpoint` or `authorize_url`; no other setting qualifies, an OIDC `issuer` included), limits redirect sign-in begins per source, and
+  returns the browser to `<public_url>/auth/token`. LDAP signs in through Busbar's username and password form, which forwards only those two fields to the plugin. Hosted sign-in needs top-level `public_url` set to
+  an absolute `https` URL (`http` only for a loopback host) and `auth.signing_key`; boot and reload
+  are refused without either. A provider whose plugin declares no login is refused at boot and reload while it has
+  `browser_login`; a redirect provider whose settings name no authorization endpoint (GitHub: set
+  `authorize_base`) leaves only that login unserved, with a warning (BUSBAR-3177), and boots.
+  [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
+
 - Connections for all five planes are in [the connection catalog](docs/providers.md), scoped delegates in [delegated credentials](docs/delegated-credentials.md), nested route isolation in [architecture](docs/architecture.md), response screening in [output gates](docs/hooks.md#output-gates) and deploy-time session closure in [readiness and shutdown](docs/operations.md#readiness-propagation-before-shutdown).
 
 - **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**
@@ -127,8 +141,8 @@ All notable changes to Busbar are documented here. The format is based on
   set `client_address.trusted_proxies` and select the forwarded header with `client_address.header`
   so the limiter can identify each client. [Client address](docs/configuration.md#client_address)
 
-  Native plugins cannot serve hosted credential sign-in in this build.
-  The credential-form implementation adds these protections:
+  The hosted credential form at `/auth/token` (LDAP's) has
+  these protections:
   - Hosted credential sign-in refuses the 4th failed attempt for one account within 15 minutes with 429 "Too many sign-in attempts" and Retry-After, without contacting the directory.
   - Hosted credential sign-in limits each client source (20 failures per 15 minutes per IPv4 address or IPv6 /64, with /48 and /32 aggregates, 30 submissions per minute) and answers 429 with Retry-After.
   - Credential sign-in writes audit records auth.login_throttled, auth.login_failed and auth.login_succeeded (first per account and window, within a per-node budget, with a suppressed-count summary).
@@ -209,9 +223,11 @@ All notable changes to Busbar are documented here. The format is based on
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
 - A request whose key row has a passed `expires_at` is refused with `401`, and the refusal is audited.
 - When an auth plugin's `max_inflight` is full, or an inbound auth plugin's `verify` gives no verdict (for example an OIDC key set that is unavailable), a request is answered `503` with `Retry-After: 1` instead of `401`. A rejected credential is still `401`.
-- Native auth plugins with `browser_login` set are refused at boot or reload, including plugins
-  that declare `M_LOGIN`. Inbound verification and `POST /auth/token` use `auth.chain`.
-  [Token exchange](docs/token-exchange.md)
+- An identity provider with `browser_login` is refused at boot or reload when its native auth
+  plugin declares no login, or when top-level `public_url` is not an absolute `https` URL without
+  user info (`http` only for a loopback host). The message names
+  `identity-providers.<name>.browser_login`. Inbound verification and `POST /auth/token` use
+  `auth.chain`. [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
 - A hook with `on_error: reject` whose transform fails answers `503`; 1.5.5 passed the request through.
 - `allow_unsigned` no longer admits a plugin signed by a retired busbar release key (`retired_key`); name the key under `plugins.trust.publishers` to opt in.
 - `POST /api/v1/admin/keys` with `issue_aws_credential: true` and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
@@ -1136,14 +1152,16 @@ each dialect translates, field by field, is listed in the
 - **A present `rate_card` must name every configured model and lane, or boot refuses.** Startup,
   `--validate` and `PUT /api/v1/admin/config/settings` (400 `invalid_request`) refuse a card that
   leaves out a configured model, and print a paste-ready zero stub of exactly the missing entries,
-  as 1.5.5 did. A named entry missing an open class (`search_units`, `classifications`,
-  `web_fetch_requests`, `unitemized_tokens`, `images`, `audio_ms` and the nine Bedrock
-  `guardrail_*` units) only warns (BUSBAR-3026), so a 1.5.5 card boots unchanged. The count is
-  still ledgered and the class is unpriced, never billed 0. **Once a named entry's missing open
-  class is hit, usage and cost reads that cover it refuse with 409 `unpriced_class` until a rate
-  is configured (`units: { <class>: 0 }` for free).** Before upgrading a 1.5.5 card, add `units:`
-  for every open class your models can produce (for example Anthropic `web_fetch_requests`,
-  Cohere `classifications`, Bedrock `guardrail_*`).
+  as 1.5.5 did. A named entry must also price every class the plane requires, or boot refuses
+  (BUSBAR-3118, naming the entry and the classes; `units: { <class>: 0 }` makes a class free): a
+  required class nobody priced is never served at no charge. A class the plane declares
+  price-optional may stay unpriced and costs nothing. The upgrade writes a 1.5.5 card with an
+  explicit price for every class a 1.5.5 entry left unstated, each named in the upgrade report: 0
+  for `search_units`, `classifications`, `web_fetch_requests`, `unitemized_tokens`, `images`,
+  `audio_ms`, the nine Bedrock `guardrail_*` units and the other open classes (1.5.5 billed them
+  at nothing, so 0 keeps the same money), and the cache-write TTL classes at the entry's write
+  rate, so a 1.5.5 card boots. With no rate card a plane's usage pricing is off, as in 1.5.5
+  (BUSBAR-3026, a warning).
 - **Every count a provider reports is ledgered under its own class** (owner ruling LEDGER-100).
   Beside its tokens, a turn now ledgers Cohere's billed `classifications`, Anthropic's
   `web_fetch_requests`, the tokens a provider's stated total counts above its itemized buckets

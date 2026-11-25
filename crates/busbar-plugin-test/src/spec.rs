@@ -28,7 +28,7 @@
 //!
 //! ## `shapes.tsv`: where each message is defined
 //!
-//! Header exactly `dialect op kind document sha256 reader pointer` (the first column
+//! Header exactly `protocol op kind document sha256 reader pointer` (the first column
 //! names the protocol). `kind` is `request` (what a caller sends;
 //! for a session, a client event), `answer` (a whole answer), `event` (one stream or
 //! session event the server sends) or `error` (an error answer). `document` is a path relative to
@@ -2254,7 +2254,7 @@ impl MessageKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShapeRow {
     pub line: usize,
-    pub dialect: String,
+    pub protocol: String,
     pub op: String,
     pub kind: MessageKind,
     pub document: String,
@@ -2344,7 +2344,7 @@ fn document_path(file: &str, line: usize, value: &str) -> Result<String, SpecErr
 pub fn shape_rows(text: &str) -> Result<Vec<ShapeRow>, SpecError> {
     const FILE: &str = "shapes.tsv";
     let header = [
-        "dialect", "op", "kind", "document", "sha256", "reader", "pointer",
+        "protocol", "op", "kind", "document", "sha256", "reader", "pointer",
     ];
     let mut rows = Vec::new();
     for (line, c) in tsv_rows(FILE, text, &header)? {
@@ -2358,7 +2358,7 @@ pub fn shape_rows(text: &str) -> Result<Vec<ShapeRow>, SpecError> {
         verify_digest_shape(FILE, line, &sha256)?;
         rows.push(ShapeRow {
             line,
-            dialect: name_column(FILE, line, "dialect", c[0])?,
+            protocol: name_column(FILE, line, "protocol", c[0])?,
             op: name_column(FILE, line, "operation", c[1])?,
             kind,
             document: document_path(FILE, line, c[3])?,
@@ -2427,7 +2427,7 @@ impl Shapes {
                 .map_err(|e| SpecError::new(format!("shapes.tsv:{}: {e}", row.line)))?;
             shapes
                 .by
-                .entry((row.dialect.clone(), row.op.clone(), row.kind))
+                .entry((row.protocol.clone(), row.op.clone(), row.kind))
                 .or_default()
                 .push(shape);
         }
@@ -2587,9 +2587,9 @@ pub struct Cell {
     pub mode: Mode,
     pub case: String,
     pub expect: Expect,
-    /// An `unheld` row (`expect` column; RULING XD-A2A-GRPC-REST (ii)): a task verb whose
+    /// An `unheld` row (`expect` column; the cross-protocol unheld-verb ruling, point (ii)): a task verb whose
     /// prerequisite send the build refuses (it declares no carrier for the upstream's transport).
-    /// `expect` is the refusal the verb itself is answered (the caller dialect's TaskNotFound): the
+    /// `expect` is the refusal the verb itself is answered (the caller protocol's TaskNotFound): the
     /// engine's runner asserts the prerequisite refused with the pair's own row of the
     /// prerequisite's operation, then still sends the verb for a task no send created. Never
     /// served, and not a refused row of its own: a reader that judges only `expect` sees the verb's
@@ -3761,6 +3761,25 @@ mod tests {
         assert!(cells("a\tb\n").is_err());
     }
 
+    /// INTERFACE-MOVE row 7 (G16): the first column of `shapes.tsv` is `protocol`, the word core and
+    /// the plane kind use for it; a table still headed by the old word is refused, never read.
+    #[test]
+    fn shapes_header_names_the_protocol_column_and_the_old_header_is_refused() {
+        let digest = "0".repeat(64);
+        let row = format!("a\tgenerate\trequest\td.json\t{digest}\tschema\t-\n");
+        let rows = shape_rows(&format!(
+            "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n{row}"
+        ))
+        .expect("a table headed by `protocol`");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].protocol, "a");
+        let old = shape_rows(&format!(
+            "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n{row}"
+        ))
+        .expect_err("the old header is refused");
+        assert!(old.why().contains("the header is"), "{old}");
+    }
+
     /// An `unheld` row (RULING XD-A2A-GRPC-REST (ii)) states the refusal its verb is answered, in the
     /// refused grammar: it is read as that refusal (its upstream is never reached), never as served,
     /// and an `unheld` row without a refusal is refused like a refused one.
@@ -3791,7 +3810,7 @@ mod tests {
 
     #[test]
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
-        let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
+        let head = "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n";
         let digest = "0".repeat(64);
         assert!(shape_rows(&format!(
             "{head}a\tgenerate\trequest\td.json\t{digest}\tschema\t-\n"
@@ -3887,7 +3906,7 @@ mod table_regressions {
             std::fs::write(fixture.0.join("plane/Cargo.toml"), "[workspace]\n").expect("workspace");
             std::fs::write(
                 table.join("shapes.tsv"),
-                "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n",
+                "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n",
             )
             .expect("empty shapes");
             std::fs::write(table.join("deploy.yaml"), "{}").expect("deploy");

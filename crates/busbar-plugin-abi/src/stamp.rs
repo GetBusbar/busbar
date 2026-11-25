@@ -25,7 +25,8 @@ pub struct Stamp {
     pub core_layout: u64, //  48  the core contract's wire fingerprint at core_abi.core_minor (CORE_FP)
     pub kind_minor: u32,  //  56  the kind contract's second number
     pub core_minor: u32,  //  60  the core contract's second number
-    pub _reserved2: [u8; 8], //  64  0 (format 2's duplicate "semantic" word, returned to reserve)
+    pub kind_revision: u32, //  64  the kind interface revision the image was built against (<kind>::REVISION, row 24)
+    pub _reserved2: [u8; 4], //  68  0 (the rest of format 2's duplicate "semantic" word, returned to reserve)
     pub engine_min: EngineVersion, //  72
     pub engine_max: EngineVersion, //  80
     pub name: [u8; 64], //  88  plugin identity (CARGO_PKG_NAME of the logic crate | name: arm | BUSBAR_PLUGIN_NAME)
@@ -41,6 +42,12 @@ const _: () = assert!(
     core::mem::size_of::<Stamp>() == busbar_ffi::header::STAMP_SIZE
         && core::mem::size_of::<Stamp>() == core::mem::size_of::<busbar_ffi::StampBytes>()
         && core::mem::align_of::<Stamp>() == core::mem::align_of::<busbar_ffi::StampBytes>()
+);
+// Row 24: `kind_revision` sits in the first half of the old reserve word; nothing else moved.
+const _: () = assert!(
+    core::mem::offset_of!(Stamp, kind_revision) == 64
+        && core::mem::offset_of!(Stamp, _reserved2) == 68
+        && core::mem::offset_of!(Stamp, engine_min) == 72
 );
 pub const STAMP_MAGIC: [u8; 16] = *b"BUSBAR\0PLUGSTAMP";
 pub const STAMP_LOCAL_BUILD: u32 = 1;
@@ -205,6 +212,12 @@ pub const fn emit(spec: &Spec<'_>) -> busbar_ffi::StampBytes {
     put(&mut b, 48, &core.to_le_bytes());
     put(&mut b, 56, &spec.kind_minor.to_le_bytes());
     put(&mut b, 60, &CORE_MINOR.to_le_bytes());
+    // The SDK writes the revision this crate speaks for the kind: the image states what it was built against.
+    put(
+        &mut b,
+        64,
+        &crate::versions::revision_of(spec.kind).to_le_bytes(),
+    );
     put_engine(&mut b, 72, engine_min);
     put_engine(&mut b, 80, engine_max);
     put(&mut b, 88, spec.name.as_bytes());
@@ -227,6 +240,14 @@ pub const fn pick_name<'a>(
         (Some(name), _) | (None, Some(name)) => name,
         (None, None) => package,
     }
+}
+
+/// The stamp version (RC1-VERSION-STRINGS): the logic crate's `CARGO_PKG_VERSION`, or the release version it was
+/// built for (`BUSBAR_RELEASE_VERSION`, the tag's version, which must be that crate version or a pre-release of it):
+/// a plugin built from v1.6.0-rc.1 states 1.6.0-rc.1, and its pack's manifest (read from the stamp) says the same.
+#[doc(hidden)]
+pub const fn pick_version<'a>(package: &'a str, stamp: Option<&'a str>) -> &'a str {
+    crate::versions::release(package, stamp)
 }
 
 /// The header's `former_names` (round 11): comma-separated stamp names, each `valid_name`; none = empty.
@@ -322,8 +343,9 @@ const fn valid_crypto(crypto: &str) -> bool {
 }
 
 /// The stamp format this source writes and its loader accepts (interface revision C.4): per contract a
-/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words.
-pub const STAMP_FORMAT: u32 = 3;
+/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words. 1.6.0 ships it
+/// as format 1 (RULE VERSIONS-ARE-155-PLUS-ONE: 1.5.5 had no stamp; the dev builds wrote 2 and 3, which are refused).
+pub const STAMP_FORMAT: u32 = 1;
 
 /// Whether `a` is a later engine version than `b`.
 const fn engine_above(a: EngineVersion, b: EngineVersion) -> bool {
@@ -442,7 +464,11 @@ mod tests {
         let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
         let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8"));
         assert_eq!(&bytes[..16], b"BUSBAR\0PLUGSTAMP");
-        assert_eq!(u32_at(16), 3, "format 3 (interface revision C.4)");
+        assert_eq!(
+            u32_at(16),
+            1,
+            "format 1 (interface revision C.4, numbered 1 for 1.6.0)"
+        );
         assert_eq!(u32_at(20), 272);
         assert_eq!(u32_at(24), KindCode::Secret as u32);
         assert_eq!(u32_at(28), 3, "the kind's first number: secret 3");
@@ -514,6 +540,27 @@ mod tests {
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
         );
         assert!(text.starts_with(std::env::consts::ARCH), "{text}");
+    }
+
+    /// RC1-VERSION-STRINGS: a plugin built from v1.6.0-rc.1 (crate 1.6.0, `BUSBAR_RELEASE_VERSION` 1.6.0-rc.1)
+    /// states 1.6.0-rc.1 to core, and its pack's manifest (read from this stamp) says the same; unstamped, 1.6.0.
+    #[test]
+    fn a_plugin_built_from_the_rc_tag_states_the_rc() {
+        assert_eq!(pick_version("1.6.0", Some("1.6.0-rc.1")), "1.6.0-rc.1");
+        assert_eq!(pick_version("1.6.0", None), "1.6.0");
+        assert_eq!(pick_version("2.0.0", Some("2.0.0")), "2.0.0");
+        let mut s = spec("busbar-secret-env", false, "host");
+        s.version = pick_version("1.6.0", Some("1.6.0-rc.1"));
+        let bytes = emit(&s);
+        let stamp = Stamp::read_from_bytes(&bytes.0[..]).expect("a stamp");
+        assert_eq!(&stamp.version[..10], b"1.6.0-rc.1");
+        assert!(stamp.version[10..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "BUSBAR_RELEASE_VERSION")]
+    fn a_plugin_stamped_with_another_release_is_refused() {
+        let _ = pick_version("1.6.0", Some("1.7.0"));
     }
 
     #[test]

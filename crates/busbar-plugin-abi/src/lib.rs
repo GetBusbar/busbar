@@ -39,7 +39,6 @@ macro_rules! mechanism {
 pub mod bridge;
 pub mod call;
 pub mod fail;
-pub mod fallback_usage;
 pub mod fp;
 pub mod host;
 #[cfg(feature = "host")]

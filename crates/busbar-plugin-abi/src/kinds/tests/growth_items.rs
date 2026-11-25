@@ -129,6 +129,58 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
     ] {
         assert_eq!(bit & plane::P_ISSUED, 0, "P_ISSUED is a bit of its own");
     }
+    // Every piece flag (P_*), the retired names whose bits stay reserved included, is one bit of its own: no two
+    // share a bit. Together they fill the whole u32 word (P_PUSH 0x8000_0000 took the last free bit), so the next
+    // FROM_CORE piece is an ADDED record with its own word, never another P_* bit.
+    let flags: [(&str, u32); 32] = [
+        ("P_HEAD", plane::P_HEAD),
+        ("P_BODY", plane::P_BODY),
+        ("P_END", plane::P_END),
+        ("P_TRAILERS", plane::P_TRAILERS),
+        ("P_ERROR", plane::P_ERROR),
+        ("P_TEXT", plane::P_TEXT),
+        ("P_BINARY", plane::P_BINARY),
+        ("P_FIN", plane::P_FIN),
+        ("P_LOOKUP", plane::P_LOOKUP),
+        ("P_STORE_FAILED", plane::P_STORE_FAILED),
+        ("P_TIMER", plane::P_TIMER),
+        ("P_ENTITLE", plane::P_ENTITLE),
+        ("P_RENDEZVOUS", plane::P_RENDEZVOUS),
+        ("P_RV_FAILED", plane::P_RV_FAILED),
+        ("P_MINTED", plane::P_MINTED),
+        ("P_SIGNED", plane::P_SIGNED),
+        ("P_CONNECT", plane::P_CONNECT),
+        ("P_SIGNAL", plane::P_SIGNAL),
+        ("P_CLIENT_GONE", plane::P_CLIENT_GONE),
+        ("P_COMMITTED", plane::P_COMMITTED),
+        ("P_TRUST", plane::P_TRUST),
+        ("P_CHANNEL", plane::P_CHANNEL),
+        ("P_OBSERVED", plane::P_OBSERVED),
+        ("P_EXHAUSTED", plane::P_EXHAUSTED),
+        ("P_WORK", plane::P_WORK),
+        ("P_JUDGED", plane::P_JUDGED),
+        ("P_ISSUED", plane::P_ISSUED),
+        ("P_SET", plane::P_SET),
+        ("P_ENDING", plane::P_ENDING),
+        ("P_LOW_BALANCE", plane::P_LOW_BALANCE),
+        ("P_CREDENTIAL", plane::P_CREDENTIAL),
+        ("P_PUSH", plane::P_PUSH),
+    ];
+    let mut seen = 0u32;
+    for (name, bit) in flags {
+        assert_eq!(bit.count_ones(), 1, "{name} {bit:#x} is exactly one bit");
+        assert_eq!(
+            seen & bit,
+            0,
+            "{name} {bit:#x} shares its bit with another P_*"
+        );
+        seen |= bit;
+    }
+    assert_eq!(
+        seen,
+        u32::MAX,
+        "the 32 P_* flags fill the piece-flag word: the next FROM_CORE piece is an ADDED record with its own word"
+    );
 
     use auth::tag as a;
     check(
@@ -468,6 +520,20 @@ fn store_legacy_head() {
     }
 }
 
+/// Designer ruling 3 (board M17): the atomic-commit describe fact has its frozen bit, a bit of its own beside
+/// every store describe fact before it.
+#[test]
+fn store_atomic_commit_fact() {
+    assert_eq!(store::FB_ATOMIC_COMMIT, 0b100);
+    for bit in [store::F_BLOCKING_FILE, store::FB_EPHEMERAL] {
+        assert_eq!(
+            bit & store::FB_ATOMIC_COMMIT,
+            0,
+            "FB_ATOMIC_COMMIT is a bit of its own"
+        );
+    }
+}
+
 /// DESIGN-REFINE section 13: Target.flags TGT_CALLER_OWNED, distinct from TGT_SIGHT.
 #[test]
 fn target_caller_owned() {
@@ -544,6 +610,25 @@ fn common_formats() {
     assert_eq!(size_of::<FormatsRec>(), 24);
     assert_eq!(FMT_CHECK_SETTLES, 2);
     assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES | crate::records::FMT_NARRATES);
+}
+
+/// INTERFACE-MOVE row 17 (row 13 folded in): `D_ENDPOINT_PATH` is a common describe item, the next free number of
+/// the describe range after D_FORMATS, never a retired one; its body is the 8-byte EndpointPathRec + pointer; the
+/// two purpose words are fetch 1 and browser-redirect 2; the bound is 16; an OK answer may carry it.
+#[test]
+fn common_endpoint_path() {
+    use crate::records::{ENDPOINT_PATH_MAX, EndpointPathRec, endpoint_purpose, tag};
+    assert_eq!(tag::D_ENDPOINT_PATH, 0x004F);
+    assert_eq!(tag::D_ENDPOINT_PATH, tag::D_FORMATS + 1);
+    assert!(!tag::RETIRED.contains(&tag::D_ENDPOINT_PATH));
+    assert_eq!(size_of::<EndpointPathRec>(), 8);
+    assert_eq!(
+        (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT),
+        (1, 2)
+    );
+    assert_eq!(ENDPOINT_PATH_MAX, 16);
+    #[cfg(feature = "host")]
+    assert!(crate::host_side::answer::top_level(tag::D_ENDPOINT_PATH).is_ok());
 }
 
 /// D295: `BOOT_LINE` is a common answer tag with its frozen number, distinct from every other common tag and

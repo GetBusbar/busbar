@@ -198,6 +198,30 @@ crate::kind! {
         pub struct PushRec {
             pub ttl_s: u64,
         }
+        /// DATA-PUSH-HELD-TARGET: a held push target, set or deleted by a verified caller's session (never the
+        /// anonymous caller's). flags 0 = SET: tail = nested H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF (the task
+        /// the target is for, 1..=128 bytes), PAIR* (the headers every delivery presents, the caller's credential
+        /// among them). Core judges the address (`https` only, no userinfo, the destination guard as JUDGE runs
+        /// it), seals the headers and the address's query under a key bound to (instance, reference), binds the
+        /// target to the verified subject, the instance and the task, and answers one PUSH_TARGET record
+        /// (PushAns + TEXT: the target's reference, 32 lower-case hex digits, 128 bits from core's generator, never
+        /// derived from the task or the address) in the P_PUSH piece. A second SET for the same task replaces the
+        /// first, whose reference is then dead. `ttl_s` is mandatory (0 is refused) and clamped to core's ceiling.
+        /// PT_DELETE: tail = PUSH_REF alone; the task's target is removed. The plane never gets the address, the
+        /// headers or the credential back.
+        pub struct PushTargetRec {
+            pub check: u32,
+            pub flags: u32,
+            pub ttl_s: u64,
+        }
+        /// Core-built, in the P_PUSH piece, in intent order: one PUSH_TARGET record (PushAns + TEXT reference) per
+        /// PUSH_TARGET, and one PUSH record (PushAns, check 0, no tail) for a held PUSH. status 0 = done, else a
+        /// generic REFUSED code (R_NOT_FOUND for a reference this node does not hold: retryable, it may not have
+        /// learned it yet). The tail is empty unless a SET was done.
+        pub struct PushAns {
+            pub check: u32,
+            pub status: u32,
+        }
         pub struct WakeAt {
             pub mono_ns: u64,
         }
@@ -208,49 +232,28 @@ crate::kind! {
             pub code: u32,
         }
         /// Billable usage. `amount` × 10^-`scale` units of the declared class (D_USAGE_CLASS); scale 0..=9.
-        /// source = SRC_*. Tail = class text (`[a-z0-9_.:]{1,64}`). Core maps it to the ledger (§12.4).
+        /// source = SRC_REPORTED (the one source). Tail = class text (`[a-z0-9_.:]{1,64}`). Core maps it to the ledger (§12.4).
         /// Round 11: **cumulative**. A USAGE states the session's running total for (class, source) so
         /// far; a later USAGE for the same (class, source) in any answer of the same session replaces it,
         /// never adds. Core posts only the last value per (class, source), once, when the session ends
         /// (`end`, or core's cancel rule of §12.4), so a plane may repeat it on every `piece`.
+        /// A running report is cumulative and NEVER LOWER than the previous report of the same (class, source):
+        /// usage that went down is not a report a plane may state.
         pub struct UsageRec {
             pub amount: u64,
             pub scale: u32,
             pub source: u32,
         }
-        /// Current selected exchange-zero correlation; tail = configured resource, empty only if unbound.
-        pub struct SelectedResourceRec {
-            pub attempt: u32,
-            pub exchange: u32,
-        }
-        /// Complete candidate estimate replacement; tail = PREPARED_ESTIMATE records, one per declared class.
-        pub struct PreparedEstimatesRec {
-            pub attempt: u32,
-            pub exchange: u32,
-        }
-        /// Tail = class. knowledge 1 = known (scale <= 9), 2 = unknown (amount and scale exactly zero).
-        pub struct PreparedEstimateRec {
-            pub amount: u64,
-            pub scale: u32,
-            pub knowledge: u32,
-        }
-        /// Cumulative current-attempt usage; tail = declared attempt class, never a session total.
-        pub struct AttemptUsageRec {
-            pub attempt: u32,
-            pub _r: u32,
-            pub usage: UsageRec,
-        }
-        /// Current attempt terminal coverage: 1 complete, 2 partial, 3 unknown. No tail.
-        pub struct AttemptUsageEndRec {
-            pub attempt: u32,
-            pub completeness: u32,
-        }
         /// Describe: one billable class this plane may report. unit = UNIT_*. expected_units = the amount
         /// of this class one request is expected to use when the plane states no EXPECT for it (NaN = no
-        /// default: the class is left out of candidate cost recipes). Tail = class text.
+        /// default: the class is left out of candidate cost recipes). Tail = class text. INTERFACE-MOVE row 10:
+        /// flags = UC_* (was a reserved zero). With no flag the class is PRICE-REQUIRED (fail closed): a
+        /// configured lane whose rate card does not price it refuses the configuration at apply.
+        /// UC_PRICE_OPTIONAL: an unpriced class costs nothing at any amount. Judged once, at config apply;
+        /// no request meets an unpriced class after that. Any other bit is DescribeInvalid.
         pub struct UsageClassRec {
             pub unit: u32,
-            pub _r: u32,
+            pub flags: u32,
             pub expected_units: f64,
         }
         /// The outcome of one upstream attempt, stated as a fact for core to decide on (185). verdict =
@@ -270,43 +273,6 @@ crate::kind! {
             pub verdict: u32,
             pub action_len: u32,
         }
-        /// "Create, reattach or close usage-observation custody" (today's ScopeRequest, busbar-contract
-        /// abi/sdk/plane/observation.rs:22-70). op = OBS_CREATE | OBS_ATTACH | OBS_CLOSE. Tail = nested
-        /// OBS_SCOPE_ID (32 bytes; ATTACH, CLOSE), OBS_REQUIRE* (class text: each must be priced in the
-        /// original binding before paid work, ≤ 64). Answered by OBS_SCOPE_ANS (P_OBSERVED).
-        pub struct ObsScopeRec {
-            pub check: u32,
-            pub op: u32,
-        }
-        /// Core-built. status = OBS_READY | OBS_CLOSED | OBS_PENDING | OBS_REFUSED. Tail = the 32-byte scope id
-        /// (READY, CLOSED): opaque custody, possession grants nothing; core rebinds it only to the original
-        /// authenticated principal on ATTACH.
-        pub struct ObsScopeAns {
-            pub check: u32,
-            pub status: u32,
-        }
-        /// One owned usage observation (today's Observation, observation.rs:219-260). state = OBS_PROVISIONAL
-        /// (evidence only, never an additive charge) | OBS_FINAL (authoritative component totals).
-        /// rated_subject = index into core-approved accounting subjects, 0 = the serving subject.
-        /// revision_order = authenticated strictly increasing order (0 with no OBS_REVISION). Tail = nested
-        /// OBS_SCOPE_ID (32), OBS_EVENT (bytes ≤ 128), OBS_COMPONENT (bytes ≤ 128), OBS_REVISION? (identity
-        /// bytes ≤ 128), OBS_COUNT* (UsageRec + class text, declared classes only), OBS_EVIDENCE? (≤ 256).
-        /// Answered by OBS_RECEIPT (P_OBSERVED). Classes counted here must not also be sent as USAGE for the
-        /// same event: core drops such USAGE and audits `plane_usage_double`.
-        pub struct ObserveRec {
-            pub check: u32,
-            pub state: u32,
-            pub rated_subject: u32,
-            pub _r: u32,
-            pub revision_order: u64,
-        }
-        /// Core-built. status = OBS_ACCEPTED (durable; tail = receipt bytes ≤ 256, quarantined evidence
-        /// included) | OBS_PENDING (the commit may have applied: keep the scope and intent for
-        /// reconciliation, never issue another paid create, never substitute zero usage) | OBS_REFUSED.
-        pub struct ObsReceipt {
-            pub check: u32,
-            pub status: u32,
-        }
         /// "Does the caller hold this grant?" Tail = grant name text (operator vocabulary, e.g.
         /// `alpha:search`, `beta:live`). `check` = plane-chosen id echoed in ENTITLE_ANS.
         pub struct EntitleRec {
@@ -321,21 +287,23 @@ crate::kind! {
         /// A far-end session description. RV_ACCEPT: a client brought this offer; core creates a media session
         /// accepting it as client exchange `exchange`. RV_REMOTE: the far end's answer for upstream exchange
         /// `exchange` opened with CARRIER_DATAGRAM. Tail = session description text.
+        /// Answer first (MEDIA-ANSWER-FIRST): an RV_ACCEPT in a `request` or `piece(FROM_CORE)` answer of a session
+        /// that has not forwarded may be followed, in the same answer, by the W_* wants (FACT/FACT_TEXT) of the walk
+        /// the session will forward after its answer (W_MEMBER: the member). Core admits that walk with the request,
+        /// once: the key's grant and the money are judged on that member, an issued credential's member must be it,
+        /// and the deferred FORWARD must restate the same walk (else refused). An accept stating no W_MEMBER admits
+        /// the route's unnamed walk; a member named only later is a second admission and is refused. A want before
+        /// the accept, after an RV_REMOTE, or in any other answer with no FORWARD = FAULT. The walk is stated ONCE:
+        /// beside the one RV_ACCEPT of its answer, the session's first accept, before the unit is admitted and before
+        /// any FORWARD, each W_* key at most once (W_NEEDS may repeat). A second W_MEMBER (another member or the same),
+        /// wants beside two accepts, an accept after the wants, the wants of a later accept, and wants stated after
+        /// the admission or after a FORWARD = FAULT (never resolved to the first or the last). Beside the accept stand
+        /// only the wants core reads, in their shape: W_MEMBER, W_CAPABILITY, W_UPSTREAM, W_STICKY, W_AFFINITY as
+        /// FACT_TEXT, W_STREAM, W_SIGHT as FACT, W_NEEDS as for a FORWARD; at most 16 W_NEEDS, so at most 23 wants.
+        /// Any other W_* key, another shape or a 17th need = FAULT. No new tag.
         pub struct RendezvousRec {
             pub exchange: u32,
             pub flags: u32,
-        }
-        /// "Sign this with the host's key" (core picks key, alg and kid). flags = SIGN_JWS_COMPACT (tail =
-        /// payload bytes; answer = compact JWS) or SIGN_JWS_DETACHED (tail = payload; answer = nested
-        /// SG_PROTECTED + SG_SIGNATURE, the JWS JSON pieces).
-        pub struct SignRec {
-            pub check: u32,
-            pub flags: u32,
-        }
-        /// Core-built. status 0 = signed (tail as SignRec.flags says), else a REFUSED code.
-        pub struct SignedRec {
-            pub check: u32,
-            pub status: u32,
         }
         /// The session outlives its client response: core keeps driving its upstream exchanges, WAKE_AT and
         /// FROM_CORE pieces until FINISH or `ttl_s` (clamped) passes, then calls `end`. Tail = signal key
@@ -488,8 +456,15 @@ crate::kind! {
             pub carrier: u64,
         }
         /// Round 10, durable paid work (§12.24). op = WORK_OPEN (tail: nested WK_TARGET, the path + query of
-        /// the poll core will deliver; it must match one of this plane's ROUTE_RECOVERY routes) | WORK_FIND
-        /// (tail: WK_REF) | WORK_SETTLE (tail: WK_REF). Core binds the row to the request's verified principal
+        /// the poll core will deliver; it must match one of this plane's ROUTE_RECOVERY routes, then WK_LIFETIME:
+        /// U32Rec, the run's lifetime in whole seconds, 1..=RUN_LIFETIME_MAX_S, required: a provider fact the plane
+        /// knows) | WORK_FIND (tail: WK_REF) | WORK_SETTLE (tail: WK_REF). A run
+        /// whose final usage the plane states with RUN_USAGE is settled by core when its run receipt commits; the
+        /// plane writes no settle of its own for it (WORK_SETTLE stays for work that states no run usage). A
+        /// WORK_OPEN whose lifetime is missing, 0 or past RUN_LIFETIME_MAX_S has ONE outcome: the answer is FAULT
+        /// BadRecords, refused whole, nothing in it takes effect; that same refusal is what the operator log names
+        /// BUSBAR-7116 (`plane-run-lifetime-invalid`), never a plane-visible code. Core binds the row to the
+        /// request's verified principal
         /// (the verified principal's identity, or the restored principal of an RQ_RECOVERY request); possession of a
         /// reference grants nothing to another principal. Answered by WORK_ANS (P_WORK), after the store commit.
         pub struct WorkRec {
@@ -630,7 +605,17 @@ crate::kind! {
             /// PUSH-CORE, additive: nested in PUSH only, at most once. TEXT, 1..=128 bytes: the plane's own reference
             /// for this delivery (for a task plane: busbar's task id). Core audits the delivery's outcome under it and hands the
             /// outcome back with admin(ADMIN_PUSH_OUTCOME). Absent = the plane is told nothing.
+            /// DATA-PUSH-HELD-TARGET: a PUSH whose tail OPENS with PUSH_REF is a held push, the one push a DATA unit
+            /// (an anonymous callback among them) states: tail = PUSH_REF, BODY, nothing else (no address, method or
+            /// header is expressible). Its PUSH_REF text is the target's reference (32 lower-case hex digits), a dot,
+            /// then the task the target was set for (1..=128 bytes). Core resolves it in memory (never a store read on
+            /// the request), refuses an unknown, expired or other instance's reference alike, a task that is not the
+            /// target's, a body over its cap and a reference over its delivery rate, and answers in P_PUSH. At most
+            /// one per answer; never in a tick. In PUSH_TARGET, PUSH_REF is the task.
             PUSH_REF = 0x0167;
+            /// DATA-PUSH-HELD-TARGET: set or delete a held push target (PushTargetRec + nested); also core's answer
+            /// record for it in P_PUSH (PushAns + TEXT). A call record, numbered from the interface move's tag table.
+            PUSH_TARGET = 0x0200;
             /// per-session timer (keepalives, protocol timeouts).
             WAKE_AT = 0x0113;
             /// `render` inputs: REFUSAL (RefusalRec + text) and CAT_MEMBER* (the catalog members core shows).
@@ -642,19 +627,23 @@ crate::kind! {
             UP_SCOPE = 0x0117;
             /// billable usage, cumulative per (class, source) (any answer; the last one counts; UsageRec).
             USAGE = 0x0118;
+            /// INTERFACE-MOVE row 11: the one form of "this usage could not be read". Body: exactly one reason
+            /// byte, UR_*; at most once per answer, in any answer that may state USAGE. The wire set is what a
+            /// plane can know: UR_UNREADABLE (the usage could not be read) or UR_TRUNCATED (the answer was cut
+            /// before its usage arrived). Core's own judgements (unpriced, a refused class, scale or source, an
+            /// expired run) are never encoded on the wire. Any other byte is FAULT BadRecords. The USAGE the answer does
+            /// state stands as stated (a fee, a zero); absence of a class means zero; a gap is stated, never
+            /// inferred, never estimated.
+            USAGE_UNREAD = 0x0202;
             /// core-resolved intents and their core-built answers (delivered as FROM_CORE pieces).
             ENTITLE = 0x0119;
             ENTITLE_ANS = 0x011A;
             RENDEZVOUS = 0x011B;
             EX_MSG = 0x011C;
-            SIGN = 0x011F;
-            SIGNED = 0x0120;
             /// session lifetime.
             DETACH = 0x0123;
             SIGNAL = 0x0124;
             FINISH = 0x0125;
-            SG_PROTECTED = 0x012A;
-            SG_SIGNATURE = 0x012B;
             /// atomic record commit (intent) and its core-built answer.
             COMMIT = 0x012C;
             COMMITTED = 0x012D;
@@ -677,18 +666,10 @@ crate::kind! {
             /// per-attempt outcome (AttemptRec + reason), compliance audit row (AuditRec + action + resource).
             ATTEMPT = 0x0138;
             AUDIT = 0x0139;
-            /// `request` answer: expected usage of one class for this request (UsageRec + class text; source
-            /// must be SRC_ESTIMATED). Core prices it per candidate into C_COST_TERM (§8.4). Plane-local.
+            /// `request` answer: expected usage of one class for this request (UsageRec + class text; `source`
+            /// is reserved and must be 0: core refuses anything else). Core prices it per candidate into
+            /// C_COST_TERM (§8.4). Plane-local.
             EXPECT = 0x013A;
-            /// Selected preparation input/echo; upstream answer only (SelectedResourceRec + resource).
-            SELECTED_RESOURCE = 0x0160;
-            /// Complete typed estimate view in upstream preparation (PreparedEstimatesRec + nested entries).
-            PREPARED_ESTIMATES = 0x0161;
-            /// Nested only in PREPARED_ESTIMATES (PreparedEstimateRec + class).
-            PREPARED_ESTIMATE = 0x0162;
-            /// Cumulative current-attempt facts; FROM_UPSTREAM exchange zero or current unsealed session end.
-            ATTEMPT_USAGE = 0x0163;
-            ATTEMPT_USAGE_END = 0x0164;
             /// Plane 2.0, additive: the server-issued handle this session acts on (a protocol session-id header,
             /// a task id), as TEXT, 1..=128 bytes (the key-text bound of the IF's SIGNAL and CHANNEL
             /// keys). Request and FROM_CORE piece answers only. For a caller the chain verified it changes
@@ -701,18 +682,16 @@ crate::kind! {
             /// anonymous caller with no scope for the rest of the session. Without one the anonymous
             /// caller's caller-scoped intents are refused, the host never asked.
             HANDLE = 0x0165;
-            /// usage-observation custody (§12.4): intents, their core-built answers, nested pieces.
-            OBS_SCOPE = 0x013B;
-            OBS_SCOPE_ANS = 0x013C;
-            OBSERVE = 0x013D;
-            OBS_RECEIPT = 0x013E;
-            OBS_SCOPE_ID = 0x013F;
-            OBS_EVENT = 0x0140;
-            OBS_COMPONENT = 0x0141;
-            OBS_REVISION = 0x0142;
-            OBS_COUNT = 0x0143;
-            OBS_EVIDENCE = 0x0144;
-            OBS_REQUIRE = 0x0145;
+            /// INTERFACE-MOVE row 2 (RUN-ONCE-BILLING): the USAGE rows of this answer are the final usage of the run
+            /// named here, billed once to the run's creator, never to the answering request. Nested: WK_REF (the run
+            /// id: the reference its WORK_OPEN answered, 1..=128 bytes), then RU_EVIDENCE (32 bytes: the digest of
+            /// the provider's terminal snapshot the plane read; recorded, never compared). At most one per answer,
+            /// in any answer that may state USAGE; only from an image that opened that work. USAGE rows without it
+            /// bill the answering request as before.
+            RUN_USAGE = 0x0201;
+            RU_EVIDENCE = 0x0203;
+            /// Nested in WORK (WORK_OPEN only), after WK_TARGET: U32Rec, the run's lifetime in seconds.
+            WK_LIFETIME = 0x0204;
             /// Round 10: EMIT (EmitRec + bytes, §12.23); WORK intent, its core-built answer and its nested
             /// texts (WK_TARGET: path + query, ≤ 512 bytes; WK_REF: reference text, ≤ 128 bytes; §12.24).
             EMIT = 0x0149;
@@ -736,9 +715,6 @@ crate::kind! {
             D_ROUTE = 0x0180;
             D_TICK_S = 0x0182;
             D_USAGE_CLASS = 0x0183;
-            /// Unique attempt-owned subset of D_USAGE_CLASS: the classes the attempt reports cumulatively.
-            /// Physical token quantities must be producer-normalized and disjoint; no semantic dedup in core.
-            D_ATTEMPT_CLASS = 0x0198;
             D_PROVIDER_SCHEMA = 0x0185;
             /// Round 8, describe: the OpenAPI path fragment of this plane's ROUTE_ADMIN routes (UTF-8 JSON object:
             /// keys = those routes' path patterns relative to the instance's admin mount, plus an optional
@@ -1048,6 +1024,25 @@ crate::kind! {
             /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
             /// declares no upstream carrier.
             D_UPSTREAM_CARRIER = 0x01CC;
+            /// 1.6 growth (BYOK rule 1, INTERFACE-MOVE row 15), describe, repeatable: one head field a caller may
+            /// present ITS OWN upstream credential on for a protocol this plane serves (a provider key, BYOK). Body: the auth
+            /// kind's carrier grammar, reused: Pod `auth::CarrierRec` (place CF_HEADER only; flags 0, no CF_PROOF), then nested
+            /// TEXT protocol word (one of this image's D_PROVIDER_PROTOCOL words), `auth::DC_FIELD` (lowercase
+            /// `[a-z0-9_-]{1,128}`), `auth::DC_SCHEME`? (only `Bearer`, and only on `authorization`: the reading core's
+            /// carrier parser gives that field). At most [`CALLER_CARRIERS_PER_PROTOCOL`] per word, in preference order, no
+            /// field twice for one word. Core fixes ONE carrier per Caller-source member at assembly (the first the
+            /// route's data chain does not declare as D_CARRIER; all consumed or none declared = refused), strips every
+            /// declared caller carrier from the head the plane and the upstream receive, and reads only the chosen one's
+            /// value, at its one resolution point. Anything else is DescribeInvalid (`describe.protocol_caller_carrier`).
+            /// Absent: no protocol of the plane can be a Caller source.
+            D_PROTOCOL_CALLER_CARRIER = 0x01CD;
+            /// DATA-PUSH-HELD-TARGET (interface move row 9), describe, additive, at most once, empty body: this
+            /// plane's sessions state PUSH_TARGET and the held PUSH. Core assembles held push for the instance
+            /// (its in-memory target table and the cold-path refresh that keeps it current) only when it is
+            /// stated; absent, the instance has no held push at all (no table, no timer, no store scan) and a
+            /// PUSH_TARGET or held PUSH it states is answered R_UNSUPPORTED. A body or a second item is
+            /// DescribeInvalid (`describe.held_push`). A describe written without it still loads.
+            D_HELD_PUSH = 0x01CE;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1070,6 +1065,11 @@ crate::kind! {
         /// piece flags. FROM_CLIENT/FROM_UPSTREAM: HEAD (records: H_STATUS + PAIR*), BODY, END, TRAILERS
         /// (PAIR*), ERROR (upstream failed after the client response began; bytes = one REFUSAL record to
         /// render in-stream), TEXT/BINARY + FIN (one duplex message or fragment; FIN = last fragment).
+        /// A plane that withholds END after the client response began (its ERROR answer, or any later one,
+        /// states none) has the caller's response cut: core hands on what was written, then ends the
+        /// transfer as failed, never in order, ends the session with `end` and settles the unit as served
+        /// on the USAGE it stated (usage the cut kept it from reading is USAGE_UNREAD UR_TRUNCATED); the
+        /// withheld END is no plugin fault and feeds the member's breaker no failure.
         /// On a rendezvous or CARRIER_DATAGRAM exchange, bytes start with one U64Rec (the stream id).
             P_HEAD: u32 = 1;
             P_BODY: u32 = 2;
@@ -1082,7 +1082,7 @@ crate::kind! {
         /// FROM_UPSTREAM P_HEAD bytes: H_STATUS, PAIR*, then core-written generic FACT(FACT_TLS_PIN)? and
         /// FACT(FACT_TLS_CLIENT_ID)? (§4.1) for an upstream with a configured pin / client identity.
         /// FROM_CORE (exchange 0 unless noted): LOOKUP results (LOOKUP_HIT*), a STORE/DELETE not applied
-        /// (bytes = the key), the WAKE_AT time passed (empty), ENTITLE_ANS*, SIGNED*,
+        /// (bytes = the key), the WAKE_AT time passed (empty), ENTITLE_ANS*,
         /// a SIGNAL's key (round 18: with P_TEXT set, the bytes are instead one DX_BROADCAST channel message,
         /// §12.19), the client went away while DETACHed (empty). P_RENDEZVOUS: exchange = the
         /// rendezvous exchange, bytes = the local description text; P_RV_FAILED: bytes = one REFUSAL.
@@ -1095,7 +1095,8 @@ crate::kind! {
             P_RENDEZVOUS: u32 = 0x1000;
             P_RV_FAILED: u32 = 0x2000;
         /// 1.6.0: 0x4000 and 0x1_0000 were the FROM_CORE bits of the retired ticket-mint and caller-connect
-        /// answers. Core never sets them; the names stay only so the bits are never reused.
+        /// answers, 0x8000 that of the retired host-signing answer (INTERFACE-MOVE row 8). Core never sets
+        /// them; the names stay only so the bits are never reused.
             P_MINTED: u32 = 0x4000;
             P_SIGNED: u32 = 0x8000;
             P_CONNECT: u32 = 0x1_0000;
@@ -1104,7 +1105,8 @@ crate::kind! {
             P_COMMITTED: u32 = 0x8_0000;
             P_TRUST: u32 = 0x10_0000;
             P_CHANNEL: u32 = 0x20_0000;
-        /// P_OBSERVED: OBS_SCOPE_ANS* and OBS_RECEIPT*, in intent order. P_EXHAUSTED (exchange 0): core
+        /// P_OBSERVED (0x40_0000) was the FROM_CORE bit of the retired usage-observation answers (INTERFACE-MOVE
+        /// row 2): core never sets it; the name stays only so the bit is never reused. P_EXHAUSTED (exchange 0): core
         /// stopped trying after the plane's ATTEMPT(RETRY|HARD) verdicts (walk exhausted, deadline, or policy);
         /// bytes = one REFUSAL (generic code from §12.15); the plane answers the client now (RESPOND..END),
         /// and may render the last upstream failure it holds in its session, in the client's protocol.
@@ -1234,13 +1236,17 @@ crate::kind! {
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
             RV_REMOTE: u32 = 2;
-            SIGN_JWS_COMPACT: u32 = 1;
-            SIGN_JWS_DETACHED: u32 = 2;
-        /// usage sources (map 1:1 to the ledger's existing sources, §12.4) and units.
+        /// usage sources (map 1:1 to the ledger's existing sources, §12.4) and units. INTERFACE-MOVE row 20: 2 was
+        /// SRC_ESTIMATED and 3 SRC_FLOOR, both retired (RETIRED_VALUES), never reused: usage a plane read is
+        /// SRC_REPORTED; usage it could not read is stated with USAGE_UNREAD, never estimated or floored. A USAGE
+        /// stating 2 or 3 is refused (BUSBAR-7115).
             SRC_REPORTED: u32 = 1;
-            SRC_ESTIMATED: u32 = 2;
-            SRC_FLOOR: u32 = 3;
+        /// USAGE_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse).
+            UR_UNREADABLE: u8 = 1;
+            UR_TRUNCATED: u8 = 2;
             UNIT_COUNT: u32 = 1;
+        /// UsageClassRec.flags (INTERFACE-MOVE row 10): the class may stay unpriced (it then costs nothing).
+            UC_PRICE_OPTIONAL: u32 = 1;
         /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
         /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.
             UNIT_BYTES: u32 = 3;
@@ -1250,7 +1256,9 @@ crate::kind! {
         /// describe fact bits: FB_PROBES = core may call `probe` per member (today's TAIL_PROBES).
             FB_PROBES: u64 = 1;
         /// Fact bit 3 was FB_RESOURCE_ADMISSION: retired (plane 1.0). It restated "some route's scope is
-        /// selected", which the route record says itself.
+        /// selected", which the route record says itself. INTERFACE-MOVE row 1-I: fact bits 1 (FB_ATTEMPT_USAGE) and
+        /// 2 (FB_PREPARED_ESTIMATES) are retired with the selected-session words (RETIRED_VALUES); the loader
+        /// refuses an image declaring either.
             FB_RETIRED: u64 = 1 << 3;
         /// The image serves `channel`: the pure preparation of one admitted selected command channel on a
         /// live session (answer: the channel's upstream exchange records, never a TOKEN). Requires `channel`
@@ -1263,13 +1271,6 @@ crate::kind! {
             FB_TRIP_ONLY: u64 = 1 << 5;
             RESOURCE_INVENTORY: u32 = 1;
             RESOURCE_SELECT: u32 = 2;
-            /// Opt-in cumulative attempt accounting. Attempt classes cannot also use USAGE/OBS_COUNT in forwarded sessions.
-            /// A statement of how the plane reports usage and nothing else: it is not tied to selection.
-            /// E.9: keep, implemented by a plane (with D_ATTEMPT_CLASS and the ATTEMPT_* records).
-            FB_ATTEMPT_USAGE: u64 = 1 << 1;
-            /// Independent opt-in: every successful preparation returns a complete known/unknown estimate view.
-            /// E.9: keep, implemented by a plane.
-            FB_PREPARED_ESTIMATES: u64 = 1 << 2;
         /// wants (core reads them to choose candidates; plane-local keys, never forwarded to another kind)
         /// Round 10: W_UPSTREAM (FACT_TEXT = a configured upstream name the plane saw in `Target.upstream`):
         /// core's walk tries only that member and never reroutes; RETRY/HARD then yield P_EXHAUSTED (a
@@ -1282,14 +1283,25 @@ crate::kind! {
         /// 0x100: retired, never reused (the requested member is W_MEMBER 0x106; the old name is in RETIRED_VALUES).
         /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
         /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
-            RETIRED_VALUES: &[(&str, u32)] = &[("W_MODEL", 0x100), ("W_MAX_TOKENS", 0x103), ("UNIT_TOKENS", 2)];
+            RETIRED_VALUES: &[(&str, u32)] = &[
+                ("W_MODEL", 0x100),
+                ("W_MAX_TOKENS", 0x103),
+                ("UNIT_TOKENS", 2),
+                ("SRC_ESTIMATED", 2),
+                ("SRC_FLOOR", 3),
+                ("FB_ATTEMPT_USAGE", 1 << 1),
+                ("FB_PREPARED_ESTIMATES", 1 << 2),
+            ];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
+        /// F_NAMED_UNIT (FACT_TEXT): the name of the unit of work the request asks the far end to run, in the
+        /// protocol's own vocabulary (a callable's name, an operation's name); core reads no word of it. The
+        /// number 0x207 is unchanged; only its name changed.
             F_MEMBER: u32 = 0x200;
             F_TASK_ID: u32 = 0x206;
-            F_TOOL: u32 = 0x207;
+            F_NAMED_UNIT: u32 = 0x207;
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
             F_UPSTREAM_STATUS: u32 = 0x209;
             F_PROBE_OK: u32 = 0x20B;
@@ -1332,16 +1344,6 @@ crate::kind! {
             AUDIT_APPLIED: u32 = 1;
             AUDIT_REJECTED: u32 = 2;
             AUDIT_DEGRADED: u32 = 3;
-            OBS_CREATE: u32 = 1;
-            OBS_ATTACH: u32 = 2;
-            OBS_CLOSE: u32 = 3;
-            OBS_READY: u32 = 1;
-            OBS_CLOSED: u32 = 2;
-            OBS_PENDING: u32 = 3;
-            OBS_REFUSED: u32 = 4;
-            OBS_ACCEPTED: u32 = 5;
-            OBS_PROVISIONAL: u32 = 1;
-            OBS_FINAL: u32 = 2;
         /// Round 10: WORK ops and work states (today's WORK_LIVE/WORK_SETTLED, busbar-contract
         /// abi/host/service.rs:613-615, same numbers).
             WORK_OPEN: u32 = 1;
@@ -1349,6 +1351,8 @@ crate::kind! {
             WORK_SETTLE: u32 = 3;
             WORK_LIVE: u32 = 1;
             WORK_SETTLED: u32 = 2;
+        /// The longest run lifetime a WORK_OPEN may state (WK_LIFETIME): 30 days, core's maximum.
+            RUN_LIFETIME_MAX_S: u32 = 2_592_000;
         /// Round 16: JudgeRec.flags (busbar-contract abi/host/service.rs:500-504 DEST_RESOLVE/DEST_REFUSE_PRIVATE,
         /// same bits) and JudgeAns.verdict (service.rs:507-523 DEST_*, same numbers; a future verdict is a new
         /// number, never a reuse, and a plane renders an unknown one as a refusal).
@@ -1378,6 +1382,11 @@ crate::kind! {
             PUSH_REFUSED: u32 = 2;
             PUSH_FAILED: u32 = 3;
             PUSH_EXPIRED: u32 = 4;
+            /// DATA-PUSH-HELD-TARGET: PushTargetRec.flags (0 = SET), and the FROM_CORE flag carrying PUSH_TARGET and
+            /// PUSH answer records (PushAns), in intent order. A held push's delivery outcome is counted by core, never
+            /// handed back per delivery.
+            PT_DELETE: u32 = 1;
+            P_PUSH: u32 = 0x8000_0000;
             M_REQUEST: u64 = 1 << 0;
             M_UPSTREAM: u64 = 1 << 1;
             M_PIECE: u64 = 1 << 2;
@@ -1479,20 +1488,28 @@ crate::kind! {
         // 0x0127, 0x014F, 0x0150; the caller-connect intent 0x0121, 0x0122 and its nested 0x0128, 0x0129;
         // the old forward facts 0x016E, 0x016F, 0x0172; the old protocol word 0x0181; the outbound
         // presentation rows 0x0186..=0x018D; the route credential header 0x018E; the route challenge
-        // 0x019B. Never reused; one seen in a describe or an answer is refused.
+        // 0x019B. INTERFACE-MOVE row 8: the host-signing intent 0x011F, its answer 0x0120 and their nested
+        // 0x012A, 0x012B (no production signer was ever wired). Never reused; one seen in a describe or an
+        // answer is refused. INTERFACE-MOVE row 2: the usage-observation custody intents and answers
+        // 0x013B..=0x0145 (replaced by RUN_USAGE). INTERFACE-MOVE row 1-I: the selected-session words
+        // SELECTED_RESOURCE 0x0160, PREPARED_ESTIMATES 0x0161, PREPARED_ESTIMATE 0x0162, ATTEMPT_USAGE 0x0163,
+        // ATTEMPT_USAGE_END 0x0164 and D_ATTEMPT_CLASS 0x0198 (no plugin stated them; core keeps its reader in
+        // busbar_ports::codec::fallback_wire until DEL-SELECTED deletes it).
         retired {
             0x0107, 0x0108, 0x0109, 0x0115, 0x011D, 0x011E, 0x0121, 0x0122, 0x0126, 0x0127, 0x0128,
             0x0129, 0x014F, 0x0150, 0x016E, 0x016F, 0x0172, 0x0181, 0x0186, 0x0187, 0x0188, 0x0189,
             0x018A, 0x018B, 0x018C, 0x018D, 0x018E, 0x019B,
+            0x011F, 0x0120, 0x012A, 0x012B,
+            0x013B, 0x013C, 0x013D, 0x013E, 0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0144, 0x0145,
+            0x0160, 0x0161, 0x0162, 0x0163, 0x0164, 0x0198,
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
-        /// (LOOKUP*, ENTITLE*, JUDGE*, SIGN*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
+        /// (LOOKUP*, ENTITLE*, JUDGE*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
         /// before anything else, e.g. a protocol session, a task lookup, list filtering, a signalling door). With
         /// RQ_PROJECT it also carries PJ_* facts and one CONVERSATION. With FORWARD it may carry EXPECT* (this
-        /// request's expected usage per class, for candidate cost recipes). OBS_SCOPE*/OBSERVE* are intents like
-        /// LOOKUP (a paid create waits for P_OBSERVED before answering the client). Any answer may add FACT*,
-        /// USAGE*, METRIC*, AUDIT*, STORE*, DELETE*, COMMIT*, SIGHT*, PUSH*, WAKE_AT, DETACH, SIGNAL*, EMIT*. Err = no
+        /// request's expected usage per class, for candidate cost recipes). Any answer may add FACT*,
+        /// USAGE*, USAGE_UNREAD, RUN_USAGE, METRIC*, AUDIT*, STORE*, DELETE*, COMMIT*, SIGHT*, PUSH*, WAKE_AT, DETACH, SIGNAL*, EMIT*. Err = no
         /// session (REFUSED/FAILED, no TOKEN; the proxy returns no handle, §10.4). Round 10, a ROUTE_LINE request
         /// (`req.carrier` != 0): body = one line without its terminator; the to-client BODY bytes are written
         /// as one line (core adds `\n`), an empty body writes nothing (a notification, or a line answered only
@@ -1545,8 +1562,7 @@ crate::kind! {
         /// record after the response = FAULT.
         sync fn piece(&self, h: &Host, s: &mut Session, from: u32, exchange: u32, flags: u32, bytes: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail>;
         /// The request is over (normally, by FINISH, by DETACH ttl, or by a probe's response). Answer: final
-        /// FACT*, USAGE*, OBSERVE* (fire-and-record: no P_OBSERVED follows `end`; core still writes them durably
-        /// and audits a refusal), AUDIT*, STORE*, DELETE*, PUSH*, EMIT*. The session is consumed. A session core drops without `end`
+        /// FACT*, USAGE*, USAGE_UNREAD, RUN_USAGE, AUDIT*, STORE*, DELETE*, PUSH*, EMIT*. The session is consumed. A session core drops without `end`
         /// (abort, timeout, shutdown) is dropped by `cancel` and produces no answer; round 11: core bills it by its own
         /// cancel rule over its own facts and the last cumulative USAGE the session already answered (§12.4).
         sync end fn end(&self, h: &Host, s: Session, out: &mut Out<'_>) -> Result<(), Fail>;
@@ -1620,6 +1636,45 @@ crate::kind! {
             /// in (see the tag).
             pub fn upstream_carrier(d: &mut crate::plugin::Describe<'_>, name: &str) {
                 d.item(tag::D_UPSTREAM_CARRIER, name.as_bytes());
+            }
+
+            /// States D_HELD_PUSH: this plane's sessions state PUSH_TARGET and the held PUSH (see the tag).
+            pub fn held_push(d: &mut crate::plugin::Describe<'_>) {
+                d.item(tag::D_HELD_PUSH, &[]);
+            }
+
+            /// The most D_PROTOCOL_CALLER_CARRIER items one protocol word may state (see the tag).
+            pub const CALLER_CARRIERS_PER_PROTOCOL: usize = 4;
+
+            /// The most bytes one WK_REF text holds (a run's work reference; §12.24): the one bound core reads
+            /// WORK_FIND, WORK_SETTLE and RUN_USAGE with and a plane sizes its own reference check by.
+            pub const WK_REF_MAX: usize = 128;
+
+            /// States one D_PROTOCOL_CALLER_CARRIER item: protocol `word`'s callers may present their own upstream
+            /// credential on head field `field` (`scheme`: the word its value starts with), in preference order (see
+            /// the tag).
+            pub fn protocol_caller_carrier(
+                d: &mut crate::plugin::Describe<'_>,
+                word: &str,
+                field: &str,
+                scheme: Option<&str>,
+            ) {
+                use crate::records::Writer as _;
+                d.item_pod_nested(
+                    tag::D_PROTOCOL_CALLER_CARRIER,
+                    &crate::auth::CarrierRec {
+                        place: crate::auth::CF_HEADER,
+                        flags: 0,
+                    },
+                    |w| {
+                        w.put_text(crate::records::tag::TEXT, word)?;
+                        w.put_text(crate::auth::tag::DC_FIELD, field)?;
+                        match scheme {
+                            Some(scheme) => w.put_text(crate::auth::tag::DC_SCHEME, scheme),
+                            None => Ok(()),
+                        }
+                    },
+                );
             }
 
             /// States one D_ROUTE_ISSUES item: the units of declared route `route` issue a credential (see the tag).
