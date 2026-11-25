@@ -752,3 +752,56 @@ fn ac4_a_caller_set_falling_back_to_no_set_is_refused_3184() {
     );
     assert!(refused_with(&resolved, "BUSBAR-3184"), "{resolved:?}");
 }
+
+/// TC5 (designer 2A-sec-B 16:19; RC7 owed): P1 "the read key is wiped and not copied". The capture copies the
+/// carrier's one line once into wiped bytes and nothing else of the head; every reading of it, by the unit and by
+/// each attempt's holder of the same head, is that held line read in place (the same bytes at the same address, no
+/// second copy); dropping an attempt's holder drops nothing; dropping the unit's last holder wipes the held line
+/// exactly once (the wiping buffer's own drop count, `busbar_contract::secure::wipe_counts`).
+#[test]
+fn tc5_the_held_caller_key_is_read_in_place_never_copied_and_wiped_once() {
+    use busbar_contract::secure::wipe_counts;
+    let chosen = carrier("x-api-key", None);
+    let (_, dropped) = wipe_counts();
+    let held = AdmittedHead::capture(&[Box::from("x-api-key")], CallerUnit::default(), |keep| {
+        keep("authorization", &b"Bearer bbk_busbar-virtual-key"[..]);
+        keep("x-api-key", &b"sk-provider-own-key"[..]);
+        keep("x-api-key", &b"sk-second-line"[..]);
+        keep("content-type", &b"application/json"[..]);
+    });
+    let first = held.presented(&chosen).expect("the carrier's line is held");
+    assert_eq!(first, b"sk-provider-own-key");
+    let at = first.as_ptr();
+    let attempt = held.clone();
+    let again = attempt
+        .presented(&chosen)
+        .expect("an attempt reads the same head");
+    assert_eq!(again, b"sk-provider-own-key");
+    assert_eq!(
+        again.as_ptr(),
+        at,
+        "an attempt reads the one held line in place: no copy"
+    );
+    assert_eq!(
+        held.presented(&chosen).map(<[u8]>::as_ptr),
+        Some(at),
+        "a second reading is the same bytes"
+    );
+    assert_eq!(
+        wipe_counts().1,
+        dropped,
+        "reading copies nothing into a wiping buffer"
+    );
+    drop(attempt);
+    assert_eq!(
+        wipe_counts().1,
+        dropped,
+        "an attempt's holder is the one holder: dropping it wipes nothing"
+    );
+    drop(held);
+    assert_eq!(
+        wipe_counts().1 - dropped,
+        1,
+        "the one held line (and nothing else of the head) is wiped once, when the unit drops it"
+    );
+}
