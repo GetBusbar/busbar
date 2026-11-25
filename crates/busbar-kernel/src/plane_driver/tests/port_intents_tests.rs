@@ -129,6 +129,11 @@ enum It {
     },
     /// RUN_USAGE naming this run (WK_REF text), evidence digest [5; 32].
     RunUsage(&'static str),
+    /// USAGE of `class` (one of the script's declared classes), reported, scale 0.
+    Usage {
+        class: &'static str,
+        amount: u64,
+    },
     /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
     Issue {
         resource: &'static str,
@@ -246,6 +251,12 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 run,
                 evidence: [5; 32],
             })),
+            It::Usage { class, amount } => sink(PlaneOut::Usage {
+                class,
+                amount: *amount,
+                scale: 0,
+                source: busbar_plugin_abi::plane::SRC_REPORTED,
+            }),
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
                 party: "example",
@@ -290,6 +301,8 @@ struct Script {
     pieces: Mutex<Vec<(u32, u32, Vec<u8>)>>,
     /// What the session's route says of media sessions (`Calls::route_media`); default closed.
     media: MediaRule,
+    /// The plane's declared usage classes (`Calls::usage_metadata`); none by default.
+    classes: Arc<[busbar_ports::plane::UsageClass]>,
 }
 
 impl Script {
@@ -313,6 +326,10 @@ fn refused() -> PortError {
 
 impl Calls for Script {
     type Session = Live;
+
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        (0, Arc::clone(&self.classes), Arc::default())
+    }
 
     fn route_media(&self, _: u32) -> MediaRule {
         self.media
@@ -3417,6 +3434,104 @@ fn j1_a_recovery_poll_states_its_run_with_no_caller() {
         .with_recovery(Some("wk-1"));
     resolve_with(&states_wk1(), &resolver);
     assert_eq!(*host.run_callers.lock().unwrap(), ["recovery wk-1"]);
+}
+
+// R13-RUNBILL (Q1, 2A-move c1): the session routes an answer's USAGE by the instance's declared fee units its
+// resolver carries (`Resolver::with_fee_units`, as `drive_session` builds it from the driver). Executor: the
+// first answer is checked synchronously (`Task::begin_booked`); the intents resolve under `finish` (block_on).
+
+/// Books that keep nothing: the session's own usage is read off the task.
+struct NoBooks;
+
+impl crate::plane_driver::port_serve::Books for NoBooks {
+    fn ended(
+        &self,
+        _: crate::plane_driver::usage::Ending,
+        _: &crate::plane_driver::usage::SessionUsage,
+    ) {
+    }
+    fn audit(&self, _: &crate::plane_driver::port_money::AuditRow) {}
+}
+
+/// The instance declares its fee unit at index 0, then `widgets`.
+const R13_FEE_UNITS: &[u32] = &[0];
+
+/// A create that answers its run's final at once: its fee-unit row, the run's usage, and RUN_USAGE.
+fn r13_final_at_once() -> Script {
+    Script {
+        request: vec![
+            It::Usage {
+                class: busbar_contract::plane::PER_REQUEST,
+                amount: 1,
+            },
+            It::Usage {
+                class: "widgets",
+                amount: 18,
+            },
+            It::RunUsage("wk-1"),
+        ],
+        classes: [busbar_contract::plane::PER_REQUEST, "widgets"]
+            .into_iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect(),
+        ..Script::default()
+    }
+}
+
+#[test]
+fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_only_the_rest() {
+    let host = taking_host();
+    let script = r13_final_at_once();
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_fee_units(R13_FEE_UNITS);
+    let (mut task, first) =
+        Task::begin_booked(&script, &req(), b"", &Quiet, &NoBooks, &resolver).expect("opens");
+    let fee = crate::plane_driver::port_session::UsageItem {
+        class: busbar_contract::plane::PER_REQUEST.into(),
+        amount: 1,
+        scale: 0,
+        source: busbar_plugin_abi::plane::SRC_REPORTED,
+    };
+    assert_eq!(
+        first.usage,
+        vec![fee],
+        "the fee-unit row stays on the stating answer"
+    );
+    // The unit's own usage holds its fee report, so its fee is kept (`FeeRefund::PlaneFeeUnits` reads it).
+    let kept: Vec<(&str, u64)> = task
+        .usage()
+        .last()
+        .iter()
+        .map(|row| (&*row.class, row.amount))
+        .collect();
+    assert_eq!(kept, [(busbar_contract::plane::PER_REQUEST, 1)]);
+    let mut answers = Vec::new();
+    finish(task.resolve(first, &mut answers, &resolver, &Quiet)).expect("resolves");
+    // The run's statement (what its receipt digest is taken over) carries no fee-unit row.
+    assert_eq!(
+        host.seen(),
+        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18, 0)]"#]
+    );
+}
+
+#[test]
+fn r13_a_recovery_answer_stating_a_fee_unit_row_is_bad_records() {
+    let host = taking_host();
+    let script = r13_final_at_once();
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_recovery(Some("wk-1"))
+        .with_fee_units(R13_FEE_UNITS);
+    assert!(matches!(
+        Task::begin_booked(&script, &req(), b"", &Quiet, &NoBooks, &resolver),
+        Err(SessionError::Violation(Violation::BadRecords))
+    ));
+    assert!(host.seen().is_empty(), "nothing is stated to any run");
 }
 
 /// The durable runs of two plane instances: `widgets-a` opened `wk-1` for the principal `alice-id`; nothing
