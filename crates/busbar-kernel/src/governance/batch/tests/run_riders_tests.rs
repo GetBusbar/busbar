@@ -1396,3 +1396,105 @@ async fn a_committed_final_for_an_earlier_window_leaves_a_later_cell_alone() {
     );
     assert!(capped.admit(later), "W2's cap is untouched by W1's spend");
 }
+
+/// The counters recorded while this recorder is the thread's local one, by `name{labels}`.
+#[derive(Default)]
+struct Counters(Mutex<BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Counters {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for Counters {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// IX-J REVIEW 15:53 CHANGE 4, the metric half (still open at 17:17): the committed run cells
+/// this node's admission view did not take are EXPORTED as `busbar_run_spend_unposted_total`, by
+/// exactly the number `ended` returns, not only logged.
+#[tokio::test]
+async fn committed_run_cells_the_view_did_not_take_are_counted_on_the_metric() {
+    let seen = Seen::new();
+    let store = store(&seen).await;
+    let money = writer(&store, 9).await;
+    let gov =
+        crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .expect("native Store constructs");
+    let mut book = RunBook::new();
+    book.close(stated(4, 150_000_000, 9));
+    let boarded = book.board();
+    assert_eq!(boarded.len(), 1, "the final boards");
+    let outcome = TickOutcome {
+        chunks: 0,
+        committed: Vec::new(),
+        refused: Vec::new(),
+        riders: vec![RiderEnd::Committed(RiderId(boarded[0].id))],
+        end: TickEnd::Applied,
+        watermark: money.watermark(),
+    };
+    let counters = Counters::default();
+    let spend = GovSpend { gov: &gov };
+    let unposted =
+        metrics::with_local_recorder(&counters, || ended(&mut book, &outcome, Some(&spend)));
+    assert!(
+        unposted > 0,
+        "no cell of the run's bucket is held here: its cells are not taken"
+    );
+    assert_eq!(
+        counters.get("busbar_run_spend_unposted_total{}"),
+        u64::try_from(unposted).unwrap(),
+        "every cell not taken is counted on the metric"
+    );
+}

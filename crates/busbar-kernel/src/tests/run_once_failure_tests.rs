@@ -989,10 +989,36 @@ async fn store_down_at_create_answers_503_with_the_stall_code_and_dispatches_not
         .expect_err("a create whose run is not recorded may not dispatch");
 
     assert!(far.received().is_empty(), "the far end received nothing");
-    assert!(
-        !backend.state.lock().unwrap().sent.is_empty(),
-        "the store mock received the binding's commits"
+    // IX-G REVIEW 15:32 CHANGE 3: the EXACT commits, not just some: one per refused tick, each
+    // carrying only the binding (its `Absent` predicate and its one put), nothing else.
+    let at = binding_address(&run_id(run)).unwrap();
+    let sent = backend.state.lock().unwrap().sent.clone();
+    assert_eq!(
+        sent.len(),
+        3,
+        "the store mock received one commit per refused tick"
     );
+    for prepared in &sent {
+        let candidate = prepared.candidate();
+        assert!(
+            matches!(
+                candidate.predicates.as_slice(),
+                [Predicate {
+                    address,
+                    expected: ExpectedValue::Absent,
+                    ..
+                }] if *address == at
+            ),
+            "only the binding's Absent predicate"
+        );
+        assert!(
+            matches!(
+                candidate.mutations.as_slice(),
+                [Mutation::Put { address, .. }] if *address == at
+            ),
+            "only the binding's put"
+        );
+    }
     assert_eq!(
         received_puts_outside_run_money(&backend),
         0,

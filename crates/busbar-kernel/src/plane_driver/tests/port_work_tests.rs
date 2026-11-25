@@ -2492,3 +2492,126 @@ async fn the_v1_and_v2_rows_read_and_settle_byte_equal_to_dev() {
         "the v1 row reads back byte-equal"
     );
 }
+
+/// A StoreWork over the test store mock, its clock at `now`, at most one live run.
+async fn one_live_run_over_the_mock(
+    now: &Arc<AtomicU64>,
+) -> (Arc<crate::persistence::test_backend::Backend>, StoreWork) {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let clock = Arc::clone(now);
+    let work = StoreWork::new(
+        core,
+        Arc::new(binding_of),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    )
+    .with_bounds(WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    });
+    work.set_recovery_ready(true);
+    (backend, work)
+}
+
+/// IX-J REVIEW 17:17 on IX-C CHANGE 3 (a REAL error through `flush_runs`): the put's receipt read,
+/// before anything is submitted, fails in the store. That error may not prove the row absent, so
+/// the put is undecided: nothing reached the store's commit, the run keeps its slot, and the next
+/// tick sends the same row again, writes it and wakes its create.
+#[tokio::test]
+async fn a_put_that_meets_a_real_store_error_is_kept_and_sent_again() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let (backend, work) = one_live_run_over_the_mock(&now).await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    backend.fail_next_read.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            failed: 1,
+            ..RunFlush::default()
+        },
+        "the store's error leaves the put undecided"
+    );
+    assert!(
+        backend.state.lock().unwrap().sent.is_empty(),
+        "the error came before any commit reached the store"
+    );
+    assert_eq!(
+        work.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED),
+        "an undecided put holds its slot"
+    );
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            written: 1,
+            ..RunFlush::default()
+        },
+        "the same row is sent again and written"
+    );
+    opening
+        .committed(later())
+        .await
+        .expect("the row is written: the create may dispatch");
+}
+
+/// IX-J REVIEW 17:17 (`of_error` on a RESEND): once a run's put was attempted and left
+/// undecided, a later put of the same row that answers "not applied" (here the store refuses it
+/// before any effect; `Invalid` / `Unauthorized` likewise) proves only that THAT put did not
+/// apply: the earlier one may still. The run stays undecided, its slot held, even though its
+/// create gave up, until the run's close time frees it; never freed as if no row could exist.
+#[tokio::test]
+async fn a_resend_that_is_not_applied_after_an_undecided_put_keeps_the_run_undecided() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let (backend, work) = one_live_run_over_the_mock(&now).await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    backend.fail_next_read.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            failed: 1,
+            ..RunFlush::default()
+        },
+        "the first put is undecided"
+    );
+    drop(opening);
+    assert_eq!(
+        work.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED),
+        "a create that gave up after an undecided put keeps the slot"
+    );
+    backend.refuse_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            failed: 1,
+            ..RunFlush::default()
+        },
+        "the resend's own no-effect leaves the run undecided, not abandoned"
+    );
+    assert_eq!(
+        work.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED),
+        "the earlier put may still apply: the slot is held"
+    );
+    now.store(
+        1_000_000 + 60_000 + crate::host_work::RUN_CLOSE_MARGIN_MS,
+        Ordering::SeqCst,
+    );
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            expired: 1,
+            ..RunFlush::default()
+        },
+        "bounded by the run's close time"
+    );
+    work.open_run(&caller, &alice, "/runs/2", 60)
+        .expect("the slot is freed at the run's close time");
+}
