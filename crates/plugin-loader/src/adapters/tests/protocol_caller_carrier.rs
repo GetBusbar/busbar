@@ -18,6 +18,25 @@ const BAD: DescribeInvalid = DescribeInvalid("describe.protocol_caller_carrier")
 type Stated<'a> = (&'a str, u32, u32, &'a str, Option<&'a str>);
 
 fn describe(carriers: &[Stated<'_>]) -> Result<PlaneDescribe, DescribeInvalid> {
+    describe_shaped(carriers, Shape::Whole)
+}
+
+/// How a stated carrier's body departs from the grammar (`Whole`: it does not).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Whole,
+    /// No protocol word first.
+    NoWord,
+    /// No DC_FIELD.
+    NoField,
+    /// A nested record the grammar does not hold, after the scheme.
+    UnknownNested,
+}
+
+fn describe_shaped(
+    carriers: &[Stated<'_>],
+    shape: Shape,
+) -> Result<PlaneDescribe, DescribeInvalid> {
     let mut r = Reply::new();
     r.put_pod(
         t::D_ROUTE_CALLER,
@@ -50,12 +69,19 @@ fn describe(carriers: &[Stated<'_>]) -> Result<PlaneDescribe, DescribeInvalid> {
                 flags: *flags,
             },
             |w| {
-                w.put_text(g::TEXT, word)?;
-                w.put_text(a::tag::DC_FIELD, field)?;
-                match scheme {
-                    Some(scheme) => w.put_text(a::tag::DC_SCHEME, scheme),
-                    None => Ok(()),
+                if shape != Shape::NoWord {
+                    w.put_text(g::TEXT, word)?;
                 }
+                if shape != Shape::NoField {
+                    w.put_text(a::tag::DC_FIELD, field)?;
+                }
+                if let Some(scheme) = scheme {
+                    w.put_text(a::tag::DC_SCHEME, scheme)?;
+                }
+                if shape == Shape::UnknownNested {
+                    w.put_text(g::TEXT, "extra")?;
+                }
+                Ok(())
             },
         )
         .unwrap();
@@ -132,6 +158,50 @@ fn only_a_head_field_without_proof_in_the_carrier_grammar_is_admitted() {
             describe(&[("alpha", place, flags, field, None)]).unwrap_err(),
             BAD,
             "{place} {flags} {field}"
+        );
+    }
+}
+
+/// Row 15 (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER): `DC_SCHEME` is only `Bearer`, and only on `authorization`. Any
+/// other scheme, or a scheme on another field, is a describe the loader refuses; `Bearer` on `authorization`, and no
+/// scheme on any field, load.
+#[test]
+fn a_scheme_is_only_bearer_on_authorization() {
+    for (field, scheme) in [
+        ("authorization", "Basic"),
+        ("authorization", "bearer"),
+        ("authorization", "Token"),
+        ("x-api-key", "Bearer"),
+        ("x-api-key", "Basic"),
+    ] {
+        assert_eq!(
+            describe(&[("alpha", a::CF_HEADER, 0, field, Some(scheme))]).err(),
+            Some(BAD),
+            "{field} {scheme}"
+        );
+    }
+    assert!(describe(&[("alpha", a::CF_HEADER, 0, "authorization", Some("Bearer"))]).is_ok());
+    assert!(describe(&[("alpha", a::CF_HEADER, 0, "authorization", None)]).is_ok());
+    assert!(describe(&[("alpha", a::CF_HEADER, 0, "x-api-key", None)]).is_ok());
+}
+
+/// Row 15: a carrier body off the grammar is refused: an unknown nested field (after the scheme), no DC_FIELD, no
+/// protocol word.
+#[test]
+fn a_carrier_body_off_the_grammar_is_refused() {
+    for (what, shape) in [
+        ("unknown nested field", Shape::UnknownNested),
+        ("missing DC_FIELD", Shape::NoField),
+        ("missing protocol word", Shape::NoWord),
+    ] {
+        assert_eq!(
+            describe_shaped(
+                &[("alpha", a::CF_HEADER, 0, "authorization", Some("Bearer"))],
+                shape
+            )
+            .err(),
+            Some(BAD),
+            "{what}"
         );
     }
 }
