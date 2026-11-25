@@ -23,7 +23,7 @@ use busbar_contract::conn::codes::EGRESS_DEFAULT;
 use busbar_core_connector::datagram::carrier::{ConnectorDatagramCarrier, MediaListeners};
 use busbar_core_connector::datagram::secure::DtlsHostCert;
 use busbar_core_connector::datagram::target::EgressTargets;
-use busbar_core_connector::datagram::{DatagramAudit, HostCertificate};
+use busbar_core_connector::datagram::DatagramAudit;
 use busbar_core_connector::guard::Guard;
 use busbar_kernel::config::min3::RouteMediaListens;
 use busbar_kernel::media::{DatagramCarrier, Rendezvous};
@@ -45,15 +45,15 @@ pub(crate) fn datagram_transport(framers: &NativeFramers) -> Option<&ServedTrans
 
 /// The process's datagram host certificate, as the carrier sees it; `Err` when the linked crypto states no
 /// datagram TLS.
-pub(crate) fn host_certificate() -> Result<Arc<dyn HostCertificate>, &'static str> {
-    DtlsHostCert::mint().map(|cert| cert as Arc<dyn HostCertificate>)
+pub(crate) fn host_certificate() -> Result<Arc<DtlsHostCert>, &'static str> {
+    DtlsHostCert::mint()
 }
 
 /// What one boot generation builds every seat's RENDEZVOUS over: its datagram transport, the host certificate,
 /// its egress guard and its routes' media listen addresses.
 pub(crate) struct MediaBoot {
     transport: Arc<dyn TransportPort>,
-    cert: Arc<dyn HostCertificate>,
+    cert: Arc<DtlsHostCert>,
     guard: Arc<Guard>,
     listens: RouteMediaListens,
 }
@@ -64,7 +64,7 @@ impl MediaBoot {
     /// datagram TLS (`mint` refused; it is not asked while nothing could use it).
     pub(crate) fn of(
         datagram: Option<&ServedTransport>,
-        mint: impl FnOnce() -> Result<Arc<dyn HostCertificate>, &'static str>,
+        mint: impl FnOnce() -> Result<Arc<DtlsHostCert>, &'static str>,
         guard: Guard,
         listens: &RouteMediaListens,
     ) -> Option<Self> {

@@ -24,7 +24,7 @@ use busbar_contract::crypto;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::transport::{FP_SHA256, FP_SHA384, FP_SHA512};
 
-use super::{HostCertificate, Keying, PathSecurity, PeerDigest, SecureRole, SecureStep};
+use super::{Keying, PeerDigest, SecureRole, SecureStep};
 // The DTLS engine names its protection-profile type after the media keying RFC; one alias keeps that name here.
 use dimpl::SrtpProfile as EngineProfile;
 
@@ -42,10 +42,10 @@ pub const PROFILE_REFUSED: &str = "profile_refused";
 pub const DTLS_FAILED: &str = "dtls_failed";
 /// [`SecureStep::Failed`]: the far end closed the association (close_notify).
 pub const CLOSED_BY_PEER: &str = "closed_by_peer";
-/// `PathSecurity::seal` before the handshake finished on a verified far certificate: nothing is sealed.
+/// `DtlsAssociation::seal` before the handshake finished on a verified far certificate: nothing is sealed.
 pub const NOT_SECURED: &str = "not_secured";
 
-/// `HostCertificate::secure` refused the stated digest: an algorithm other than FP_SHA256/384/512 (sha-1
+/// `DtlsHostCert::secure` refused the stated digest: an algorithm other than FP_SHA256/384/512 (sha-1
 /// included) or a digest not exactly its algorithm's length. No handshake exists.
 pub const DIGEST_REFUSED: &str = "digest_refused";
 /// The crypto facade has no DTLS (a backend that states none, or a build without it).
@@ -83,7 +83,7 @@ impl DtlsHostCert {
     }
 
     /// A newly minted certificate (not the process's one: [`Self::mint`] keeps that).
-    fn fresh() -> Result<DtlsHostCert, &'static str> {
+    pub(crate) fn fresh() -> Result<DtlsHostCert, &'static str> {
         let cert = crypto::dtls::dtls_self_signed().map_err(|_| DTLS_UNAVAILABLE)?;
         let fingerprint = crypto::sha256(cert.der());
         let text = fingerprint_text(&fingerprint)?;
@@ -130,23 +130,31 @@ fn digest_len(alg: u32) -> Option<usize> {
     }
 }
 
-impl HostCertificate for DtlsHostCert {
-    fn fingerprint_text(&self) -> &str {
+impl DtlsHostCert {
+    /// `<hash name> <colon-separated upper-case hex>` of the certificate (`sha-256 AB:CD:…`,
+    /// `ConnIn.local_fingerprint`). The key never leaves the crypto provider.
+    #[must_use]
+    pub fn fingerprint_text(&self) -> &str {
         &self.text
     }
 
-    fn secure(
+    /// A new association for one path with this certificate; the far end's certificate is compared with `peer`
+    /// after the handshake and before any key export.
+    ///
+    /// # Errors
+    /// [`DIGEST_REFUSED`] for a digest this host does not check, [`DTLS_UNAVAILABLE`] and [`DTLS_FAILED`] when
+    /// the facade has no DTLS or the engine will not start.
+    pub fn secure(
         &self,
         role: SecureRole,
         peer: PeerDigest,
         now: Instant,
-    ) -> Result<Box<dyn PathSecurity>, &'static str> {
-        let association = DtlsAssociation::new(self, role, peer, now)?;
-        Ok(Box::new(association))
+    ) -> Result<DtlsAssociation, &'static str> {
+        DtlsAssociation::new(self, role, peer, now)
     }
 }
 
-/// Datagram TLS on one verified path: built only by [`HostCertificate::secure`] on a [`DtlsHostCert`].
+/// Datagram TLS on one verified path: built only by [`DtlsHostCert::secure`].
 pub struct DtlsAssociation {
     role: SecureRole,
     /// The digest SECURE stated (algorithm and length already checked).
@@ -155,7 +163,7 @@ pub struct DtlsAssociation {
     dtls: Option<dimpl::Dtls>,
     /// The engine's one output buffer, kept for the association's life.
     record: Vec<u8>,
-    /// When [`PathSecurity::timeout`] is next owed.
+    /// When [`DtlsAssociation::timeout`] is next owed.
     due: Option<Instant>,
     /// The far certificate hashed to the stated digest.
     peer_verified: bool,
@@ -333,8 +341,10 @@ fn owned(bytes: &[u8]) -> Vec<u8> {
     v
 }
 
-impl PathSecurity for DtlsAssociation {
-    fn input(&mut self, bytes: &[u8], _now: Instant, out: &mut Vec<SecureStep>) {
+impl DtlsAssociation {
+    /// A datagram from the path that is a security record (core hands the session's datagrams to this object
+    /// once SECURE ran on the path; what is not a record of it is the session's own and goes to `datagram`).
+    pub fn input(&mut self, bytes: &[u8], _now: Instant, out: &mut Vec<SecureStep>) {
         let start = out.len();
         let Some(dtls) = self.dtls.as_mut() else {
             return;
@@ -346,7 +356,12 @@ impl PathSecurity for DtlsAssociation {
         self.drive(out, start);
     }
 
-    fn seal(&mut self, plain: &[u8], out: &mut Vec<SecureStep>) -> Result<(), &'static str> {
+    /// Seal application data from the transport (SEND_TO with DG_SECURED) for this path.
+    ///
+    /// # Errors
+    /// The reason the association cannot seal: it failed, or the handshake has not finished on a verified far
+    /// certificate ([`NOT_SECURED`]).
+    pub fn seal(&mut self, plain: &[u8], out: &mut Vec<SecureStep>) -> Result<(), &'static str> {
         if let Some(reason) = self.failed {
             return Err(reason);
         }
@@ -365,7 +380,8 @@ impl PathSecurity for DtlsAssociation {
         self.failed.map_or(Ok(()), Err)
     }
 
-    fn timeout(&mut self, now: Instant, out: &mut Vec<SecureStep>) {
+    /// The retransmit clock.
+    pub fn timeout(&mut self, now: Instant, out: &mut Vec<SecureStep>) {
         if !self.due.is_some_and(|t| t <= now) {
             return;
         }
@@ -381,7 +397,9 @@ impl PathSecurity for DtlsAssociation {
         self.drive(out, start);
     }
 
-    fn deadline(&self) -> Option<Instant> {
+    /// When `timeout` is next due.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
         if self.failed.is_some() {
             return None;
         }
