@@ -515,13 +515,10 @@ impl CredentialMeta {
 /// The owned secret allocation is erased on drop, including hydrated rows and decoded mint
 /// requests. This does not erase copies made by a caller or a serializer's internal scratch.
 ///
-/// DOES carry `Serialize`/`Deserialize`: persisted records use JSON over a
-/// ptr+len boundary (see `plugin-abi`), and this type is exactly what a backend both persists and
-/// returns across that wire, so the derive is load-bearing, not optional. The leak surface this
-/// closes is DEBUG-LOGGING (`tracing` records via `Debug`, never serde), so that is where the
-/// redaction lives: the manual `Debug` below never prints `secret`, mirroring
-/// `VirtualKey`'s own `generation_hash` — same pattern, same reasoning, applied consistently.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Carries no serde: the store writes `secret` through its own byte accessor, so no serde output
+/// (record, log, admin view) can carry the value (SA-15). The manual `Debug` below never prints
+/// `secret` either, mirroring `VirtualKey`'s own `generation_hash`.
+#[derive(Clone, PartialEq)]
 pub struct CredentialSecret {
     pub meta: CredentialMeta,
     /// SECRET-EQUIVALENT for a `Recoverable`-form credential — never log it. Format
