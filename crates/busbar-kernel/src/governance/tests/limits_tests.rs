@@ -653,6 +653,10 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
     let g = GovState::new_with_core(store.core(), None, None)
         .await
         .unwrap();
+    // THE COLD COMMIT (FX-B8, BLOCKER 8; was `assert!(flush_budgets() >= 1)` on a no-op that
+    // answered 0): node 1 commits the chain's tails; the restart hydrates as fresh node 2 through
+    // the production `hydrate_node_budgets`.
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
     let cm = model_with_card(
         &[(
             "g",
@@ -691,11 +695,22 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
         );
     }
 
-    assert!(g.flush_budgets().await >= 1);
+    assert!(
+        node.commit().await >= 2,
+        "the admission's charge and the usage left in tails"
+    );
+    for (bucket, window) in [
+        ("vk_acc", 0),
+        ("group:g@day", budget_window(super::WINDOW_DAY, now)),
+        ("group:g@month", budget_window(super::WINDOW_MONTH, now)),
+    ] {
+        let row = cold_commit::stored(&store, bucket, window).await;
+        assert_eq!(row.requests, 1, "bucket {bucket} committed the admission");
+    }
     let g2 = GovState::new_with_core(store.core(), None, None)
         .await
         .unwrap();
-    g2.hydrate_budgets_async(&cm, now).await.unwrap();
+    g2.hydrate_node_budgets(&cm, 2, now).await.unwrap();
     let day = g2
         .derived_bucket_usage_async(&cm, "group:g@day", "day", true, now)
         .await
@@ -1693,12 +1708,15 @@ fn minute_fee_model() -> CostBasis {
     )
 }
 
-async fn minute_row(store: &CoreStore, bucket: &str, at: u64) -> (u64, u64, u64, u64) {
-    let row = store
-        .ledger()
-        .get_usage(bucket, crate::governance::budget_window("minute", at))
-        .await
-        .expect("the store reads");
+/// A minute bucket-window's (requests, billable, input, output), read through the one reader (FX-B8:
+/// the shared row has no writer since the switch; a test's spend is in its cold node's rows).
+async fn minute_row(store: &Arc<CoreStore>, bucket: &str, at: u64) -> (u64, u64, u64, u64) {
+    let row = cold_commit::stored(
+        store,
+        bucket,
+        crate::governance::budget_window("minute", at),
+    )
+    .await;
     let m = row.lanes.iter().find(|m| m.lane == "m");
     let unit = |u: &str| {
         m.map(|m| {
@@ -1727,136 +1745,31 @@ async fn a_window_roll_before_the_flush_keeps_the_old_windows_counts() {
     let w = 1_700_000_040;
     let w1 = w + 60;
     let bucket = "group:g@minute";
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): every tail carries
+    // its own window by value; node 1 commits them and the one reader answers each window.
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
 
     g.try_admit(&cm, &k, "", w).expect("W admits");
     g.record_usage(&cm, &k, "", "m", &toks(1_000, 200), w);
     g.try_admit(&cm, &k, "", w1)
         .expect("W+1 admits and rolls the cell");
-    g.flush_budgets().await;
+    node.commit().await;
 
     assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w).await,
+        minute_row(&store.core(), bucket, w).await,
         (1, 1, 1_000, 200),
         "W's request, fee and tokens reach W's durable row"
     );
     assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w1).await,
+        minute_row(&store.core(), bucket, w1).await,
         (1, 1, 0, 0),
         "W+1 holds only its own request"
     );
-    g.flush_budgets().await;
+    assert_eq!(node.commit().await, 0, "an idle tick commits no tail");
     assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w).await,
+        minute_row(&store.core(), bucket, w).await,
         (1, 1, 1_000, 200),
         "a second flush writes nothing twice"
-    );
-}
-
-#[tokio::test]
-async fn a_store_outage_across_a_window_roll_retries_the_old_windows_delta() {
-    let store = Arc::new(FlakyStore::new().await);
-    let g = GovState::new_with_core(store.core(), None, None)
-        .await
-        .expect("store constructs");
-    let cm = minute_fee_model();
-    let k = key("vk_roll_outage", Some("g"));
-    let w = 1_700_000_040;
-    let w1 = w + 60;
-    let bucket = "group:g@minute";
-
-    store.set_down(true);
-    g.try_admit(&cm, &k, "", w).expect("W admits");
-    g.record_usage(&cm, &k, "", "m", &toks(500, 50), w);
-    g.flush_budgets().await;
-    g.try_admit(&cm, &k, "", w1)
-        .expect("W+1 admits and rolls the cell");
-    g.flush_budgets().await;
-    store.set_down(false);
-    g.flush_budgets().await;
-
-    assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w).await,
-        (1, 1, 500, 50)
-    );
-    assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w1).await,
-        (1, 1, 0, 0)
-    );
-}
-
-#[tokio::test]
-async fn a_stale_cell_still_owing_the_store_survives_the_sweep_and_is_written() {
-    let store = Arc::new(FlakyStore::new().await);
-    let g = GovState::new_with_core(store.core(), None, None)
-        .await
-        .expect("store constructs");
-    let w = 1_700_000_040;
-    let now = w + 32 * super::SECS_PER_DAY;
-    let window = crate::governance::budget_window("minute", w);
-    let owed = "group:gone@minute";
-
-    {
-        let mut map = g.budget.write("vk_sweep_owed");
-        let mut cell = BudgetCell::fresh(window);
-        cell.park(
-            window,
-            crate::governance::exact_debt::ExactUsageDelta::from_signed(&UsageDelta {
-                requests: 1,
-                billable_requests: 1,
-                ..UsageDelta::default()
-            }),
-        );
-        cell.dirty = true;
-        map.insert(owed.into(), cell);
-    }
-
-    g.try_admit(&minute_fee_model(), &key("vk_sweep_owed", None), "", now)
-        .expect("the key admits");
-    g.sweep_budgets(&minute_fee_model(), now);
-    g.flush_budgets().await;
-
-    assert_eq!(
-        minute_row(store.core().as_ref(), owed, w).await,
-        (1, 1, 0, 0),
-        "the old window's parked counts reach its durable row"
-    );
-}
-
-#[tokio::test]
-async fn a_window_roll_during_an_in_flight_flush_writes_the_old_window_once() {
-    let store = Arc::new(FlakyStore::new().await);
-    let g = Arc::new(
-        GovState::new_with_core(store.core(), None, None)
-            .await
-            .expect("store constructs"),
-    );
-    let cm = minute_fee_model();
-    let k = key("vk_roll_inflight", Some("g"));
-    let w = 1_700_000_040;
-    let w1 = w + 60;
-    let bucket = "group:g@minute";
-
-    g.try_admit(&cm, &k, "", w).expect("W admits");
-    g.record_usage(&cm, &k, "", "m", &toks(300, 30), w);
-    let (roller, cm2, k2) = (g.clone(), minute_fee_model(), k.clone());
-    *store.before_add.lock().unwrap() = Some(Box::new(move || {
-        Box::pin(async move {
-            roller
-                .try_admit(&cm2, &k2, "", w1)
-                .expect("W+1 admits mid-flush");
-        })
-    }));
-    g.flush_budgets().await;
-    g.flush_budgets().await;
-    g.flush_budgets().await;
-
-    assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w).await,
-        (1, 1, 300, 30)
-    );
-    assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w1).await,
-        (1, 1, 0, 0)
     );
 }
 
@@ -1871,6 +1784,9 @@ async fn a_refund_after_a_roll_returns_the_fee_from_the_window_it_was_charged_in
     let w = 1_700_000_040;
     let w1 = w + 60;
     let bucket = "group:g@minute";
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): every tail carries
+    // its own window by value; node 1 commits them and the one reader answers each window.
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
 
     let a = (g.try_admit(&cm, &k, "", w)).expect("A admits in W, on W's cell");
     g.try_admit(&cm, &k, "", w1)
@@ -1882,16 +1798,15 @@ async fn a_refund_after_a_roll_returns_the_fee_from_the_window_it_was_charged_in
         .await)
         .expect("W+1 reads");
     assert_eq!(live.spend_cents, 10, "B's fee stays on W+1");
-    g.flush_budgets().await;
+    // A's admission ends: its charge's one tail, on W (carried by value).
+    drop(a);
+    node.commit().await;
     assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w).await,
+        minute_row(&store.core(), bucket, w).await,
         (1, 0, 0, 0),
         "W keeps A's request slot; A's fee came back from W"
     );
-    assert_eq!(
-        minute_row(store.core().as_ref(), bucket, w1).await,
-        (1, 1, 0, 0)
-    );
+    assert_eq!(minute_row(&store.core(), bucket, w1).await, (1, 1, 0, 0));
 }
 
 async fn captured<R>(f: impl std::future::Future<Output = R>) -> (R, Vec<String>) {
@@ -2017,78 +1932,20 @@ async fn deleting_a_group_keeps_its_unflushed_spend_until_the_flush() {
     let cm = minute_fee_model();
     let k = key("vk_reclaim", Some("g"));
     let w = 1_700_000_040;
+    // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): every tail carries
+    // its own window by value; node 1 commits them and the one reader answers each window.
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
     g.try_admit(&cm, &k, "", w).expect("admits");
     g.record_usage(&cm, &k, "", "m", &toks(1_000, 200), w);
 
     g.reclaim_group_cells("g");
-    g.flush_budgets().await;
+    node.commit().await;
 
     assert_eq!(
-        minute_row(store.core().as_ref(), "group:g@minute", w).await,
+        minute_row(&store.core(), "group:g@minute", w).await,
         (1, 1, 1_000, 200),
         "the deleted group's usage row is complete"
     );
-}
-
-#[tokio::test]
-async fn a_shutdown_flush_against_a_down_store_names_what_is_unrecorded() {
-    let store = Arc::new(FlakyStore::new().await);
-    let g = GovState::new_with_core(store.core(), None, None)
-        .await
-        .expect("store constructs");
-    let cm = minute_fee_model();
-    let k = key("vk_shutdown", Some("g"));
-    let w = 1_700_000_040;
-    g.try_admit(&cm, &k, "", w).expect("admits");
-    g.record_usage(&cm, &k, "", "m", &toks(10, 2), w);
-    store.set_down(true);
-    store
-        .meter_down
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-
-    assert!(g.has_unsettled_persistence());
-    let (_, lines) = captured(Box::pin(async {
-        g.flush_budgets_final().await;
-        g.flush_metering_final().await;
-    }))
-    .await;
-    let errs: Vec<_> = lines
-        .iter()
-        .filter(|l| l.contains("shutdown") && l.contains("group:g@minute"))
-        .collect();
-    assert_eq!(
-        errs.len(),
-        1,
-        "one shutdown error naming the bucket: {lines:?}"
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|l| l.contains("retains exact operations for retry")),
-        "the shutdown path never promises a retry: {lines:?}"
-    );
-    assert!(
-        g.has_unsettled_persistence(),
-        "failed flush retains its actual owner queues"
-    );
-
-    let (_, lines) = captured(Box::pin(async {
-        g.flush_budgets().await;
-    }))
-    .await;
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("retains exact operations for retry")),
-        "{lines:?}"
-    );
-    store.set_down(false);
-    store
-        .meter_down
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    g.flush_budgets_final().await;
-    g.flush_metering_final().await;
-    assert!(!g.has_unsettled_persistence());
 }
 
 #[tokio::test]
@@ -2216,6 +2073,97 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
         busbar_contract::count::MAX
     );
     assert!(g.pending_metering_totals().1.is_zero());
+}
+
+/// BLOCKER 9 (FX-B8): THE REAL PORT of BASE (bd57ed6fee) unit_checkpoint_book_tests.rs::
+/// recovered_index_matches_book_after_every_mutation's race (:309-339): admissions on four
+/// threads run while a unit's end fails to apply on the same bucket. What BASE asserted of money
+/// there carries over: every concurrent answer is an admission or the bucket's own limit refusal,
+/// and the failed apply changes no count (its cell's lane counts are exactly what they were).
+/// The cold path adds what the race must keep exact: every admission's request is counted once
+/// on the cell (no lost update), the cap holds, and the refused end leaves no pending metering.
+/// BASE's custody half (the failed end blocked D's later admissions as recovered custody, and
+/// its recovered index) is mechanism the unit checkpoint book deleted (DEL6 D2): on the cold path
+/// a refused end applies nothing and blocks nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_end_racing_four_admitting_threads_changes_no_count() {
+    const CAP: u64 = 40;
+    let g = gov().await;
+    let cm = model(&[(
+        "race",
+        group_cfg(
+            None,
+            true,
+            vec![limit(LimitMetric::Requests, CAP, Some(LimitWindow::Day))],
+        ),
+    )]);
+    let k = key("vk_race_failed_end", Some("race"));
+    let now = 1_700_000_000;
+    let era = RawRateEra::legacy(0);
+    let bucket = "group:race@day";
+    // The bucket's cell already holds the most input a count can: the end's input overflows it.
+    let mut full = BudgetCell::fresh(budget_window("day", now));
+    full.accrue_raw(
+        "m",
+        era,
+        &BTreeMap::from([("input".into(), busbar_contract::count::MAX)]),
+    )
+    .unwrap();
+    g.budget.write(bucket).insert(bucket.into(), full);
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    let admitted = std::sync::atomic::AtomicU64::new(0);
+    let failed = std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let done = finished.load(std::sync::atomic::Ordering::SeqCst);
+                match g.try_admit(&cm, &k, "", now) {
+                    Ok(grant) => {
+                        drop(grant);
+                        admitted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    Err(refusal) => assert_blocked(refusal, "race", "requests", Some("day"), true),
+                }
+                if done {
+                    break;
+                }
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let failed = g.record_counts_served_in_era(
+            &cm,
+            &k,
+            "",
+            "m",
+            Some("p"),
+            &BTreeMap::from([("input".into(), Count::EPSILON)]),
+            now,
+            era,
+        );
+        finished.store(true, std::sync::atomic::Ordering::SeqCst);
+        failed
+    });
+    assert_eq!(failed, Err(CountError::Overflow), "the end's apply fails");
+    let admitted = admitted.load(std::sync::atomic::Ordering::SeqCst);
+    let map = g.budget.read(bucket);
+    let cell = &map[bucket];
+    assert_eq!(
+        cell.unit_total("tokens"),
+        busbar_contract::count::MAX,
+        "a failed apply changes no count, whatever admissions race it"
+    );
+    assert_eq!(
+        cell.requests, admitted,
+        "every concurrent admission is counted once on the cell"
+    );
+    assert!(
+        (1..=CAP).contains(&admitted),
+        "the race admits, and never past the cap: {admitted}"
+    );
+    drop(map);
+    assert!(
+        g.pending_metering_totals().1.is_zero(),
+        "the refused end leaves no pending metering"
+    );
 }
 
 /// The pre-publish check is name-free: a report whose own class fits, but whose bucket's total

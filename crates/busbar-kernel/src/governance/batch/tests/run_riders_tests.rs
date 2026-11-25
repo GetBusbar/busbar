@@ -1280,9 +1280,9 @@ impl Capped {
         tail
     }
 
-    /// The bucket's cell as the view holds it now: its window, its widgets (count and flushed
-    /// watermark) on the run lane, and the same for its correction branch's accepted copy.
-    fn held(&self) -> (u64, (i128, i128), Option<(u64, (i128, i128))>) {
+    /// The bucket's cell as the view holds it now: its window and its widgets (count and flushed
+    /// watermark) on the run lane.
+    fn held(&self) -> (u64, (i128, i128)) {
         let cells = self.gov.budget.read(&self.bucket);
         let cell = cells
             .get(self.bucket.as_str())
@@ -1298,13 +1298,7 @@ impl Capped {
                     (cur + of(&row.cur), flushed + of(&row.flushed))
                 })
         };
-        (
-            cell.window_start,
-            widgets(cell),
-            cell.correction
-                .as_deref()
-                .map(|branch| (branch.accepted.window_start, widgets(&branch.accepted))),
-        )
+        (cell.window_start, widgets(cell))
     }
 }
 
@@ -1333,44 +1327,12 @@ async fn a_committed_final_for_a_later_window_rolls_the_cell_and_the_cap_refuses
     let spent = crate::governance::whole_count(150).micros();
     assert_eq!(
         capped.held(),
-        (w2, (spent, spent), None),
+        (w2, (spent, spent)),
         "rolled to W2 and raised there, count and flushed watermark together (no debt)"
     );
     assert!(
         !capped.admit(later),
         "the cap refuses the next create in W2 by the run's own spend"
-    );
-}
-
-/// IX-J REVIEW 17:17 BLOCKER: a cell carrying an unresolved correction branch is raised in BOTH
-/// copies (whichever the correction resolves to keeps the run's spend), still with no debt.
-#[tokio::test]
-async fn a_committed_final_raises_both_copies_of_a_cell_under_a_correction() {
-    let capped = Capped::new().await;
-    assert!(capped.admit(NOW), "the create is admitted under its cap");
-    let window = crate::governance::budget_window("month", NOW);
-    {
-        let mut cells = capped.gov.budget.write(&capped.bucket);
-        let cell = cells
-            .get_mut(capped.bucket.as_str())
-            .expect("the admitted cell");
-        let mut accepted = cell.clone();
-        accepted.correction = None;
-        cell.correction = Some(Box::new(crate::governance::CorrectionBranch {
-            op_id: busbar_contract::records::OpId::from_parts(7, 1),
-            window,
-            accepted,
-        }));
-    }
-
-    let spend = GovSpend { gov: &capped.gov };
-    let untaken = spend.spent(&capped.final_of(window, 150));
-    assert_eq!(untaken, 0, "the view takes the final under the correction");
-    let spent = crate::governance::whole_count(150).micros();
-    assert_eq!(
-        capped.held(),
-        (window, (spent, spent), Some((window, (spent, spent)))),
-        "both copies raised, count and flushed watermark together"
     );
 }
 
@@ -1391,7 +1353,7 @@ async fn a_committed_final_for_an_earlier_window_leaves_a_later_cell_alone() {
     assert_eq!(untaken, 1, "the W1 cell is not taken: counted");
     assert_eq!(
         capped.held(),
-        (w2, (0, 0), None),
+        (w2, (0, 0)),
         "the W2 cell is unchanged: no roll back, no widgets"
     );
     assert!(capped.admit(later), "W2's cap is untouched by W1's spend");
