@@ -22,6 +22,10 @@ fn declared() -> Vec<FetchPaths> {
             words: vec!["ldap".to_owned()],
             pointers: vec!["/servers/*/url".to_owned(), "/web".to_owned()],
         },
+        FetchPaths {
+            words: vec!["postgres".to_owned()],
+            pointers: vec!["/url".to_owned()],
+        },
     ]
 }
 
@@ -156,22 +160,33 @@ fn nothing_declared_reads_nothing() {
     assert!(report.is_empty());
 }
 
-/// BND-OPERATOR-HOSTS-B h1 (designer 2A-sec 21:46): a comma host list is left as written and named, never
-/// half-rewritten.
+/// BND-OPERATOR-HOSTS-B h1 (designer 2A-sec 21:46), expectation changed by PT1 MULTIHOST (doctor
+/// DECIDED-UNATTENDED on 2A-sec h3 21:53, asked): 1.6 reads each host of a comma host list, so each listed host
+/// with no port gets the scheme's port, per host as one host gets it, and one line names the setting. A list
+/// with an entry the upgrade cannot read is still left as written and named, never half-rewritten.
 #[test]
 fn a_comma_host_list_is_left_as_written_and_named_never_half_rewritten() {
-    for url in [
-        "postgres://a,b/db",
-        "postgres://a,b:5433/db",
-        "mongodb://busbar:corpus-store-password@h1:27017,h2/app?replicaSet=rs0",
-        "redis://cache-a,[fd00::9]",
+    for (url, upgraded_url) in [
+        ("postgres://a,b/db", "postgres://a:5432,b:5432/db"),
+        ("postgres://a,b:5433/db", "postgres://a:5432,b:5433/db"),
+        (
+            "mongodb://busbar:corpus-store-password@h1:27017,h2/app?replicaSet=rs0",
+            "mongodb://busbar:corpus-store-password@h1:27017,h2:27017/app?replicaSet=rs0",
+        ),
+        (
+            "redis://cache-a,[fd00::9]",
+            "redis://cache-a:6379,[fd00::9]:6379",
+        ),
+        ("postgres://a,,b/db", "postgres://a,,b/db"),
+        ("postgres://a,b:99999/db", "postgres://a,b:99999/db"),
+        ("postgres://a,[fd00::9/db", "postgres://a,[fd00::9/db"),
     ] {
         let text = format!("store:\n  module: valkey\n  settings:\n    url: \"{url}\"\n");
         let (after, report) = upgraded(&text);
         assert_eq!(
             after.at("store").at("settings").at("url").as_str(),
-            Some(url),
-            "a comma host list is kept byte-identical"
+            Some(upgraded_url),
+            "each listed host with no port gets the port; an unreadable list is kept byte-identical"
         );
         assert_eq!(report.len(), 1, "{url}: {report:?}");
         assert!(
@@ -199,4 +214,50 @@ fn a_comma_in_the_userinfo_alone_is_not_a_host_list() {
     );
     assert_eq!(report.len(), 1, "{report:?}");
     assert!(report[0].contains("a redis URL with no port"), "{report:?}");
+}
+
+/// PT1 MULTIHOST (doctor DECIDED-UNATTENDED on 2A-sec h3 21:53, asked): 1.5.5's postgres store dialled each host
+/// of a comma host list, at the scheme's port when that host stated none; 1.6 reads each listed host and refuses
+/// one with no port, so the upgrade writes the port after each such host. One line names the setting, never the
+/// URL; a list whose every host states its port is left as written, with no line.
+#[test]
+fn a_comma_host_list_gets_the_scheme_port_after_each_host_that_states_none() {
+    for (url, upgraded_url) in [
+        ("postgres://a,b/d", "postgres://a:5432,b:5432/d"),
+        ("postgres://a:1,b/d", "postgres://a:1,b:5432/d"),
+        (
+            "postgresql://busbar:corpus-store-password@a.internal,[fd00::9]:5433/d?sslmode=require",
+            "postgresql://busbar:corpus-store-password@a.internal:5432,[fd00::9]:5433/d?sslmode=require",
+        ),
+    ] {
+        let text = format!("store:\n  module: postgres\n  settings:\n    url: \"{url}\"\n");
+        let (after, report) = upgraded(&text);
+        assert_eq!(
+            after.at("store").at("settings").at("url").as_str(),
+            Some(upgraded_url),
+            "{url}"
+        );
+        assert_eq!(report.len(), 1, "{url}: {report:?}");
+        assert!(
+            report[0].starts_with("store.settings.url: a postgres")
+                && report[0].contains("URL listing more than one host")
+                && report[0].contains(":5432")
+                && report[0].contains("BUSBAR-3164"),
+            "{report:?}"
+        );
+        assert!(
+            !report[0].contains("://")
+                && !report[0].contains(PASSWORD)
+                && !report[0].contains("a.internal")
+                && !report[0].contains("fd00"),
+            "the URL is never printed: {report:?}"
+        );
+    }
+    let text = "store:\n  module: postgres\n  settings:\n    url: \"postgres://a:1,b:2/d\"\n";
+    let (after, report) = upgraded(text);
+    assert_eq!(
+        after.at("store").at("settings").at("url").as_str(),
+        Some("postgres://a:1,b:2/d")
+    );
+    assert!(report.is_empty(), "{report:?}");
 }
