@@ -355,7 +355,7 @@ fn caller_binding(port: Arc<NativePort>) -> NativeBinding {
     NativeBinding::new(spec, port, cache()).unwrap()
 }
 
-fn admitted(lines: &[(&str, &str)]) -> http::HeaderMap {
+fn admitted(lines: &[(&str, &str)]) -> super::caller_source::AdmittedHead {
     let mut head = http::HeaderMap::new();
     for (name, value) in lines {
         head.append(
@@ -363,7 +363,7 @@ fn admitted(lines: &[(&str, &str)]) -> http::HeaderMap {
             http::HeaderValue::from_str(value).unwrap(),
         );
     }
-    head
+    super::caller_source::AdmittedHead::new(head)
 }
 
 /// BYOK-MODEL rule 5, the one resolution point: a Caller source reads the carrier assembly fixed from the
@@ -412,13 +412,10 @@ async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called(
         ..NativePort::default()
     });
     let binding = caller_binding(Arc::clone(&port));
-    // The refusal is R_AUTH_REQUIRED (the 401 naming the carrier), never another error (designer 2A-sec T7).
-    let auth_required = |refused: Result<NativeCredential, busbar_ports::PortError>| {
-        matches!(
-            refused,
-            Err(busbar_ports::PortError::Refused { code, .. })
-                if code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED
-        )
+    // The refusal is "no key on the carrier" (the 401 naming the carrier, R_AUTH_REQUIRED at the far end), never
+    // another error (designer 2A-sec T7): the cause the one resolution point states.
+    let auth_required = |refused: Result<NativeCredential, super::native::CredentialRefusal>| {
+        matches!(refused, Err(super::native::CredentialRefusal::NoCallerKey))
     };
     assert!(
         auth_required(binding.credential(cx(), &input(None), None).await),
