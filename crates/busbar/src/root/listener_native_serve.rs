@@ -453,12 +453,10 @@ struct Waiting {
     ready: Option<ReadyInput>,
 }
 
-/// The housekeeping tick's period now: `advanced.usage_flush_interval_ms`, bounded as the core
-/// flusher bounds it (`plane_node::Node::run_core_flusher`).
+/// The housekeeping tick's period now: the one effective flush interval, unclamped, as the core
+/// flusher reads it (`plane_node::Node::run_core_flusher`).
 fn housekeeping_every() -> std::time::Duration {
-    std::time::Duration::from_millis(
-        busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
-    )
+    busbar_kernel::config::limits::flush_interval()
 }
 
 /// The head whose turn it is, once its input is complete. The queue's array goes with its last
