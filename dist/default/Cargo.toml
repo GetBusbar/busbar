@@ -216,6 +216,10 @@ openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-sch
 loom = ["busbar-kernel/loom"]
 # The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
 crossing-witness = ["busbar-plugin-loader/crossing-witness"]
+# An engine built for release (opt-in; RELEASE-ENGINE): at load it admits released contract lines only, compiled
+# in from pins/ (scripts/release/released-pins.sh), so a dev-stamped plugin is refused. busbar-release passes it
+# for the tag builds (vN.N.N, vN.N.N-rc.N) and their rehearsal; every other build is a dev engine.
+release-engine = ["busbar-plugin-loader/release-engine"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
 # `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the
