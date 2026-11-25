@@ -1601,6 +1601,182 @@ fn a_client_that_went_away_stops_the_reading() {
     assert!(seen.lock().unwrap().is_empty(), "no chunk was read");
 }
 
+/// A client side with a core-decided end ([`ClientSink::cut`]): what it is handed goes to `tap`.
+struct CutTap {
+    tap: Arc<Tap>,
+    cut: tokio_util::sync::CancellationToken,
+}
+
+impl ClientSink for CutTap {
+    fn poll_items(
+        &self,
+        cx: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        self.tap.poll_items(cx, items)
+    }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        Some(self.cut.clone())
+    }
+}
+
+struct CutStreaming(CutTap);
+
+impl Effects for CutStreaming {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn client(&self) -> Option<&dyn ClientSink> {
+        Some(&self.0)
+    }
+}
+
+/// A far end whose first reply streams and whose follow exchange's reply is held: the unit's cut
+/// fires while the walk waits on it. Were the wait unraced, the reply would come on its next poll.
+struct CutOnFollow {
+    first: Option<(u16, Vec<Result<Chunk, SendFailed>>)>,
+    cut: tokio_util::sync::CancellationToken,
+    tap: Arc<Tap>,
+    seen: Seen,
+    /// The follow exchange was sent (the walk waited on its reply).
+    asked: Arc<AtomicBool>,
+    /// The follow exchange's reply was handed to the walk (its wait outlived the cut).
+    answered: Arc<AtomicBool>,
+}
+
+impl CutOnFollow {
+    fn reader(&self, chunks: Vec<Result<Chunk, SendFailed>>) -> Reader {
+        Reader {
+            items: chunks.into(),
+            tap: Arc::clone(&self.tap),
+            seen: Arc::clone(&self.seen),
+        }
+    }
+}
+
+impl UpSend for CutOnFollow {
+    type Rest<'a> = Reader;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: UpExchange,
+    ) -> Result<UpOpen<Reader>, SendFailed> {
+        let (status, chunks) = self.first.take().ok_or(SendFailed)?;
+        Ok(UpOpen {
+            status,
+            headers: vec![(b"content-type".to_vec(), b"text/event-stream".to_vec())],
+            rest: self.reader(chunks),
+        })
+    }
+
+    async fn follow<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: UpExchange,
+    ) -> Result<UpOpen<Reader>, SendFailed> {
+        self.asked.store(true, Ordering::SeqCst);
+        // The unit is cut (its client gone, its key revoked, a drain) while its far end holds the reply.
+        self.cut.cancel();
+        tokio::task::yield_now().await;
+        self.answered.store(true, Ordering::SeqCst);
+        Ok(UpOpen {
+            status: 200,
+            headers: vec![(b"content-type".to_vec(), b"text/event-stream".to_vec())],
+            rest: self.reader(vec![Ok(Chunk::Body(b"late".to_vec()))]),
+        })
+    }
+}
+
+/// ADMITTED-UNIT c2 (reviewer 1, round-2245): a cut that arrives while the walk waits on a FOLLOW
+/// exchange's reply (`UpSend::follow`, an UP_NEW the plane opened) lets that far end go at the cut:
+/// its reply is never taken, nothing of it is fed to the plane, the member is not failed and no
+/// usage is stated, so the unit's owner closes it once at the cut (the 502 cut, nothing charged,
+/// its place released) as for a cut during the first open.
+#[test]
+fn a_cut_while_the_walk_waits_on_a_follow_exchange_lets_the_far_end_go_at_the_cut() {
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![It::Respond(200)],
+            vec![
+                It::Body(b"first"),
+                It::UpNew(1, 0, 0),
+                It::UpMethod("POST"),
+                It::UpPath("/more"),
+            ],
+            // The first reply ends upstream; the follow exchange goes out after it.
+            vec![],
+            // The follow reply's HEAD and BODY, were they ever fed.
+            vec![It::Body(b"late")],
+            vec![It::Body(b"late")],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let tap = Arc::new(Tap::default());
+    let cut = tokio_util::sync::CancellationToken::new();
+    let asked = Arc::new(AtomicBool::new(false));
+    let answered = Arc::new(AtomicBool::new(false));
+    let mut far = CutOnFollow {
+        first: Some((200, vec![Ok(Chunk::Body(b"first".to_vec()))])),
+        cut: cut.clone(),
+        tap: Arc::clone(&tap),
+        seen: Seen::default(),
+        asked: Arc::clone(&asked),
+        answered: Arc::clone(&answered),
+    };
+    let effects = CutStreaming(CutTap {
+        tap: Arc::clone(&tap),
+        cut,
+    });
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &effects,
+    );
+    assert!(asked.load(Ordering::SeqCst), "the follow exchange was sent");
+    assert!(
+        !answered.load(Ordering::SeqCst),
+        "the far end's follow reply was let go at the cut, never taken"
+    );
+    let fed: Vec<_> = plane
+        .piece_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
+        .collect();
+    assert_eq!(
+        fed,
+        vec![
+            (FROM_UPSTREAM, 0, P_HEAD),
+            (FROM_UPSTREAM, 0, P_BODY),
+            (FROM_UPSTREAM, 0, P_END),
+        ],
+        "nothing of the follow exchange's reply is fed to the plane after the cut"
+    );
+    assert!(
+        members.failed.is_empty(),
+        "a cut is no member failure: {:?}",
+        members.failed
+    );
+    assert!(
+        task.usage().last().is_empty(),
+        "nothing is stated to charge: {:?}",
+        task.usage().last()
+    );
+    // The follow arm ends as a client gone (`fed.gone`), as the reply loop's cut does (reviewer 1):
+    // the walk ends at once and the unit's owner settles it at the cut.
+    assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
+}
+
 /// The attempt walk's DATA guard is exactly as narrow as it must be: a session with no native DATA
 /// unit runs the walk; a DATA unit with a resource selection is not walked (the borrowed sender
 /// never runs a selection); a DATA unit with no selection (its route selects nothing) runs it.
