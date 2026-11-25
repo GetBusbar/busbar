@@ -761,8 +761,13 @@ async fn the_cold_read_reads_only_what_changed_is_near_its_cap_or_is_due() {
     assert_eq!(due.read, reads.tracked());
 }
 
+/// FX-FLEET (designer 1A-switch area 6, "keep one"): the pre-release custody scan runs ONCE per
+/// boot, root boot's (`boot.rs` OpenJournal phase, before the journal opens and before this
+/// hydrate), so hydrate no longer repeats it. This pins the one scan boot runs on the store this
+/// test always built: it refuses with BUSBAR-9029 and installs no cell. (Boot's runtime refusal
+/// with nothing written is root's test, `crates/busbar/src/root/tests`.)
 #[tokio::test]
-async fn hydrate_refuses_to_open_admission_when_leftover_custody_refuses() {
+async fn the_one_custody_scan_boot_runs_before_hydrate_refuses_leftover_custody() {
     let cost = cost(5);
     let (bucket, window) = day_bucket(&cost);
     let core = crate::real_store::core().await;
@@ -791,14 +796,14 @@ async fn hydrate_refuses_to_open_admission_when_leftover_custody_refuses() {
     )
     .await;
     let g = gov_over(core.clone()).await;
-    match g.hydrate_node_budgets(&cost, 1, NOW).await {
-        Err(HydrateRefusal::Custody(leftover)) => {
+    match crate::governance::persistence::custody_leftover::leftover_custody(&core).await {
+        Ok(Some(leftover)) => {
             assert_eq!(leftover.refusal().code(), 9029);
         }
-        Err(other) => panic!("refused for another reason: {other}"),
-        Ok(_) => panic!("admission opened over pre-release custody"),
+        Ok(None) => panic!("the scan passed a store holding pre-release custody"),
+        Err(error) => panic!("the scan could not read the store: {error:?}"),
     }
-    assert!(cell_of(&g, &bucket).is_none(), "no cell was hydrated");
+    assert!(cell_of(&g, &bucket).is_none(), "the scan installed no cell");
 }
 
 #[tokio::test]
