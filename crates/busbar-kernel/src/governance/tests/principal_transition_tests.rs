@@ -127,6 +127,7 @@ impl Fixture {
             fail: AtomicBool::new(false),
             fail_key: AtomicBool::new(false),
             pending: Mutex::new(None),
+            before_commit: Mutex::new(None),
         });
         let store = crate::real_store::core_over(backend.clone()).await;
         let overlay = OverlayStore::from_core(store.clone()).unwrap();
@@ -564,6 +565,8 @@ struct UnknownUsage {
     fail: AtomicBool,
     fail_key: AtomicBool,
     pending: Mutex<Option<PendingId>>,
+    /// LEASE: a write another node makes, awaited once before the next commit reaches the store.
+    before_commit: Mutex<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
 }
 impl PersistenceBackend for UnknownUsage {
     fn info(&self) -> BackendInfo {
@@ -584,6 +587,10 @@ impl PersistenceBackend for UnknownUsage {
         key: busbar_contract::persistence::CommitKey,
     ) -> Call<'_, NativeDecision> {
         Box::pin(async move {
+            let before = self.before_commit.lock().unwrap().take();
+            if let Some(write) = before {
+                write.await;
+            }
             let fail_key = self.fail_key.load(Ordering::SeqCst);
             let target = candidate.candidate().mutations.iter().any(|mutation| {
                 let busbar_contract::persistence::Mutation::Put { address, .. } = mutation else {
@@ -2708,6 +2715,79 @@ async fn cold_principal_transition_apply_refuses_while_another_node_s_lease_is_l
     assert!(
         error.contains("stop every node"),
         "the refusal names its way out: {error}"
+    );
+    assert!(
+        read_head(&TestRows(f.store.clone()))
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was written: no pending fence"
+    );
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        UsageLedger::default(),
+        "nothing was carried"
+    );
+}
+
+/// LEASE (freeze bars 1 + 3; BAR13 NEEDS): apply's check of the node registry is a READ; a node
+/// that renews its lease (or starts again on a host that ran one) after that read and before
+/// apply's first write must make that write fail, never let the transition run beside a live
+/// node. The registry read finds `lease:older-host` released (0: not live); the node takes it
+/// again just before apply's first commit. The fence-installing commit carries every lease row
+/// the check observed as an exact predicate, so it fails and nothing is written. Before LEASE it
+/// carried none of them and the transition ran.
+#[tokio::test]
+async fn cold_principal_transition_apply_fails_when_a_node_renews_its_lease_after_the_check() {
+    use crate::persistence::boot_identity::{INSTANCE, NODE_SCHEMA};
+    use crate::persistence::scoped::{store_now, Outcome, ScopedStore};
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    let plan = f.plan().await;
+    let registry = ScopedStore::host_private(f.store.clone(), INSTANCE, [NODE_SCHEMA])
+        .expect("the node registry");
+    // `LeaseRow` (`persistence/boot_identity.rs`): holder (16) ‖ expires_ms (8, big-endian).
+    let lease = |expires_ms: u64| {
+        let mut row = vec![7u8; 16];
+        row.extend_from_slice(&expires_ms.to_be_bytes());
+        busbar_contract::Secret::new(row)
+    };
+    assert_eq!(
+        registry
+            .put(NODE_SCHEMA, b"lease:older-host", lease(0))
+            .await
+            .unwrap(),
+        Outcome::Applied
+    );
+    let renewed = lease((store_now(&f.store).await.unwrap() + 60) * 1_000);
+    let write: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        Box::pin(async move {
+            assert_eq!(
+                registry
+                    .put(NODE_SCHEMA, b"lease:older-host", renewed)
+                    .await
+                    .unwrap(),
+                Outcome::Applied,
+                "the node took its host lease again"
+            );
+        });
+    *f.backend.before_commit.lock().unwrap() = Some(write);
+    let result = apply(
+        &plan,
+        &f.attest(&plan, 1),
+        f.store.clone(),
+        &f.overlay,
+        NOW,
+        &sha(),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "apply ran although a node took its lease after the check: {result:?}"
+    );
+    assert!(
+        f.backend.before_commit.lock().unwrap().is_none(),
+        "the node's write ran before apply's first commit"
     );
     assert!(
         read_head(&TestRows(f.store.clone()))
