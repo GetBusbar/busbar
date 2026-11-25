@@ -1110,9 +1110,6 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         "http://localhost:9/token",
         "http://[::1]:9/token",
         "http://[::ffff:127.0.0.1]:9/token",
-        // INTERFACE-MOVE row 26 R2: the one loopback rule (busbar_contract::net::host_is_loopback).
-        "http://[::127.0.0.1]:9/token",
-        "http://app.localhost:9/token",
     ] {
         assert_eq!(provider_acceptance_refusal("p", Some(url)), None, "{url}");
     }
@@ -1122,6 +1119,10 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         "http://token.example.com/token",
         "http://127.0.0.1.example.com/token",
         "http://[::ffff:10.0.0.1]/token",
+        // Designer 2A R2a: the GRANT reading (busbar_contract::net::host_is_loopback): neither an IPv4-compatible
+        // address nor a name under localhost is loopback for plaintext.
+        "http://[::127.0.0.1]:9/token",
+        "http://app.localhost:9/token",
         "https://login.example.com/token",
     ] {
         let refusal = provider_acceptance_refusal("p", Some(url))

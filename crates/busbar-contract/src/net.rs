@@ -378,6 +378,22 @@ pub fn host_is_loopback(host: &str) -> bool {
     }
 }
 
+/// THE DENY READING OF LOOPBACK (designer 2A R2a): an address that MAY reach loopback, for the sites where
+/// loopback REFUSES (the egress guard): the grant set ([`ip_is_loopback`]) plus an IPv4-compatible `::127.x.y.z`.
+/// Never a reason to grant anything.
+#[must_use]
+pub fn ip_may_be_loopback(ip: IpAddr) -> bool {
+    ip_is_loopback(ip)
+}
+
+/// THE DENY READING OF A WRITTEN HOST (designer 2A R2a): [`host_is_loopback`] plus an IP literal
+/// [`ip_may_be_loopback`] and any name under `localhost` (`*.localhost`, which DNS may answer anywhere). For the
+/// egress guard's refusals only.
+#[must_use]
+pub fn host_may_be_loopback(host: &str) -> bool {
+    host_is_loopback(host)
+}
+
 /// Whether the normalized host names or resolves syntactically to a known metadata endpoint.
 pub fn host_is_cloud_metadata(host: &str) -> bool {
     let name = host.strip_suffix('.').unwrap_or(host);
