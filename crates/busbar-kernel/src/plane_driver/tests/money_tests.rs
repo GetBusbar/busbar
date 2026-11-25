@@ -4165,6 +4165,107 @@ async fn two_sessions_on_one_key_on_two_nodes_both_stop() {
     );
 }
 
+// ---------------------------------------------------------------------------------------------
+// X4U-UNREAD point 1 (reviewer 1 RULING X4 Q-A, 25 Nov): unread is decided ONCE per unit. A unit
+// the seam holds (open, or already ledgered) is told the first time only, from its own entry; a
+// unit the seam no longer (or never) holds has nothing left to mark and writes no row, however
+// often it is stated. No memory of absent units is kept.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_unread_statement_is_decided_once_per_unit_whatever_its_state() {
+    // An ordinary open unit: the first statement marks the reason for its terminal record.
+    let r = rig(None, 0).await;
+    assert!(r.money.unread(&ctx(1), ReasonCode::Unpriced), "open: first");
+    assert!(
+        !r.money.unread(&ctx(1), ReasonCode::Unpriced),
+        "open: again"
+    );
+
+    // Already ledgered (a cancel bill wrote its terminal record; the seam still holds the unit).
+    let r = rig(None, 0).await;
+    r.money.cancelled(&ctx(1), &bill(ReasonCode::ClientGone, 5));
+    assert!(
+        r.money.unread(&ctx(1), ReasonCode::Unpriced),
+        "ledgered: first"
+    );
+    assert!(
+        !r.money.unread(&ctx(1), ReasonCode::Unpriced),
+        "ledgered: again"
+    );
+
+    // Marked while open, then ledgered: a later statement is still the second one.
+    let r = rig(None, 0).await;
+    assert!(r.money.unread(&ctx(1), ReasonCode::Unpriced));
+    r.money.cancelled(&ctx(1), &bill(ReasonCode::ClientGone, 5));
+    assert!(
+        !r.money.unread(&ctx(1), ReasonCode::Unpriced),
+        "marked, then ledgered"
+    );
+
+    // Absent: settled and removed, and a unit the seam never opened.
+    let r = rig(None, 0).await;
+    r.money.settle_end(UnitKey::new(1), 200);
+    for key in [1, 77] {
+        for at in 0..3 {
+            assert!(
+                !r.money.unread(&ctx(key), ReasonCode::Unpriced),
+                "absent {key}, statement {at}: nothing to mark, no row"
+            );
+        }
+    }
+}
+
+/// The `plane-usage-unread` rows a port's money wrote (their resources).
+#[derive(Default)]
+struct UnreadRows(std::sync::Mutex<Vec<String>>);
+impl crate::plane_driver::AuditSink for UnreadRows {
+    fn record(&self, action: &str, resource: &str, _: &'static str, _: &str) {
+        if action == "plane-usage-unread" {
+            self.0.lock().unwrap().push(resource.to_owned());
+        }
+    }
+}
+
+/// The same through the port's money over the real seam: one `plane-usage-unread` row per unit
+/// the seam holds, however often the session states it; none for a unit it does not hold.
+#[tokio::test]
+async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
+    use crate::plane_driver::port_money::PortMoney;
+    use crate::plane_driver::usage::{SessionUsage, UsageInvalid};
+    for (case, expect) in [
+        ("open", &["unit:1 lane:m reason:unpriced refused:scale"][..]),
+        (
+            "ledgered",
+            &["unit:1 lane:m reason:unpriced refused:scale"][..],
+        ),
+        ("absent", &[][..]),
+    ] {
+        let Rig { money, gov, .. } = rig(None, 0).await;
+        match case {
+            "ledgered" => money.cancelled(&ctx(1), &bill(ReasonCode::ClientGone, 5)),
+            "absent" => money.settle_end(UnitKey::new(1), 200),
+            _ => {}
+        }
+        let rows = Arc::new(UnreadRows::default());
+        let port = PortMoney::new(
+            Arc::new(money),
+            Arc::from(vec!["input".to_string()]),
+            Arc::clone(&rows) as _,
+        );
+        for _ in 0..3 {
+            port.refused(
+                &ctx(1),
+                UsageInvalid::Scale,
+                &SessionUsage::default(),
+                Some("k"),
+            );
+        }
+        assert_eq!(*rows.0.lock().unwrap(), expect, "{case}");
+        drop(gov);
+    }
+}
+
 /// M10 B2b's live-cut tests, ported onto the switch's cold path (designer 1A-switch RULING 20:29;
 /// was declared from `money.rs` under the dark seam).
 #[path = "session_publish_cut_tests.rs"]
