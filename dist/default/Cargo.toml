@@ -374,6 +374,22 @@ auth-oauth = "oauth"
 # no auth module (`root::auth_bindings::operator_words`; BUSBAR-1.6.0.md l.108-113).
 [package.metadata.busbar.operator-auth]
 row = "auth-admin-tokens"
+# The header 1.5.5 read the operator credential from, retired by 1.6.0 (UD-17, owner: "Bearer only + clear
+# refusal"): never a carrier of it; a request presenting only it is refused 401 naming `Authorization: Bearer`
+# (`root::units_admin::admin_mount::retired_header`). An old client may still send its secret there, so the
+# root states it a client credential field beside the `client-credentials` fields below. Frozen 1.5.5 wire text.
+# Required: a build whose packaging states none does not start.
+retired_header = "x-admin-token"
+
+# THE CLIENT CREDENTIAL FIELDS (G04; designer 2A-sec-A B1): the request head fields, beyond core's own
+# `authorization`, `proxy-authorization` and `cookie`, a client of this distribution presents a credential in.
+# Packaging data, read by src/linked_gen.rs into `STATED_CLIENT_CREDENTIALS` and stated once by the root before
+# any configuration is read, in EVERY build made from this manifest whatever planes it links: no plane is lent
+# one, no keep list keeps one, no `records.labels` names one (`--validate`, boot and apply alike). Planes and
+# auth instances only add to it (their declared carriers). Lowercase field names, space-separated. Required:
+# a build whose packaging states none does not start (never an empty set).
+[package.metadata.busbar.client-credentials]
+fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
 
 # THE OUTBOUND CARRIERS (dial decision v2, sections 2.2 to 2.5): `[package.metadata.busbar.carriers]`, one
 # key per carrier (core's own words `http`, `framed-messages`, `framed-duplex`, `rtc`), each naming the linked row whose MIN-3 image
