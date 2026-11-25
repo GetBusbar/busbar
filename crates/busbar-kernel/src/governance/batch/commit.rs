@@ -928,6 +928,12 @@ impl MoneyWriter {
         self.riders.push_back(rider);
     }
 
+    /// TEST ONLY: `ride` as a release build runs it (see the IX-D 5b test).
+    #[cfg(test)]
+    pub(crate) fn ride_release_path(&mut self, rider: Rider) {
+        self.ride(rider);
+    }
+
     /// ONE TICK: take `tails` (finished units' money, by value, each with its caller's handle),
     /// then commit everything held as consecutive batches until all applied or one is not decided
     /// applied. The batch in flight from an earlier tick is driven first, identical.
