@@ -210,3 +210,38 @@ async fn a_money_latch_refusal_episode_ends_with_one_line_at_the_first_admitted_
         "the episode's end is logged once: {ended:?}"
     );
 }
+
+/// THE HAND-OVER: the final batch seals, then its first pass joins the core flusher (which ends
+/// only once the money flusher stopped at its first boundary after the seal) before it commits;
+/// the final pass commits what the drain left, once, and no periodic flusher ticks after it.
+#[test]
+fn the_final_batch_takes_over_only_after_the_money_flusher_stopped() {
+    on_own_thread(hand_over);
+}
+
+async fn hand_over(stop: tokio::sync::watch::Sender<bool>) {
+    use busbar_kernel::governance::batch::final_flush::Ended;
+    let (faults, node) = money_node(9313).await;
+    let interval = crate::root::durability::money_tails::interval();
+    let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
+    tokio::time::sleep(interval).await;
+    stop.send(true).expect("the flusher's watch is live");
+    node.tails.hand(tail());
+    let until = tokio::time::Instant::now() + stall_limit() * 10;
+    let (ended, failed) = Arc::clone(&node)
+        .final_batch(flusher, || async { Ok(()) }, until, interval)
+        .await;
+    assert_eq!(ended, Ended::Retired { passes: 1 }, "one applied pass");
+    assert_eq!(failed, None, "the core flusher ended cleanly");
+    assert!(!node.final_flush.admits_flush(), "sealed");
+    assert!(!node.tails.holds(), "the drain's last tail is committed");
+    assert_eq!(faults.applied(), 1, "applied once");
+    // Nothing periodic commits after the final batch.
+    node.tails.hand(tail());
+    tokio::time::sleep(interval * 5).await;
+    assert!(
+        node.tails.holds(),
+        "no money flusher ticks after the final batch took over"
+    );
+    assert_eq!(faults.applied(), 1, "nothing more applied");
+}
