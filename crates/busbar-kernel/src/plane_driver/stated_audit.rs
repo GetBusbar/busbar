@@ -25,9 +25,13 @@
 //!
 //! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
 //! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
-//! rows, and every row core states itself, are written as before. No stated row is dropped: before a pending
-//! admission is granted (its books hold no unit) a row the limiter lets through is written through the
-//! audit-only path, as an unbilled request's is.
+//! rows are not limited, nor is any row core writes about an admitted session. No row is dropped, stated or
+//! core's own: before a pending admission is granted (its books hold no unit) a row the limiter lets through,
+//! and every row core writes about the session ([`Books::audit`] on [`Stated`]: a media refusal, a walk that
+//! failed after the answer, a media session's end), is written through the audit-only path, as an unbilled
+//! request's is: one path (`write`) for both. A rejected row core writes before the grant (a media refusal)
+//! costs the caller nothing, as a stated one does, so it passes the same limiter (`StatedAudits::stated`);
+//! its lifecycle rows (opened, closed, walk failed: applied) pass through it unlimited.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -214,12 +218,12 @@ impl Drop for StatedAudits {
     }
 }
 
-/// A stated row the limiter let through, never dropped: to `books` when they write a row now; else (a pending
-/// admission not yet admitted: no unit, no money) through the audit-only path, to `sink` under `principal`,
-/// as an unbilled request's row is written.
+/// A session's row, never dropped (a stated row the limiter let through, or one core writes): to `books` when
+/// they write a row now; else (a pending admission not yet admitted: no unit, no money) through the audit-only
+/// path, to `sink` under `principal`, as an unbilled request's row is written.
 fn write(books: &dyn Books, sink: &dyn AuditSink, row: &AuditRow, principal: Option<&str>) {
     if books.holds_audit() {
-        books.stated(row);
+        books.audit(row);
     } else if write_audit(sink, row, principal).is_err() {
         tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
     }
@@ -241,8 +245,16 @@ impl Books for Stated<'_> {
         self.books.ended(ending, usage);
     }
 
+    /// A row core writes about the session, never dropped: on an admitted session's books, not limited; before
+    /// the grant (no unit, the caller has paid nothing) through the instance's limiter, which bounds a rejected
+    /// row as it bounds a stated one and writes every other row as stated (`write`).
     fn audit(&self, row: &AuditRow) {
-        self.books.audit(row);
+        if self.books.holds_audit() {
+            self.books.audit(row);
+        } else {
+            self.limiter
+                .stated(self.books, self.sink, row, self.principal);
+        }
     }
 
     fn holds_audit(&self) -> bool {

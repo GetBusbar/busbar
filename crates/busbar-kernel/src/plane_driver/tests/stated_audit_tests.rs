@@ -883,3 +883,155 @@ fn the_nodes_stop_writes_every_open_count_before_its_last_audit_flush() {
         "a count the stop wrote is not written again at the close"
     );
 }
+
+/// The node's clock for [`a_core_written_refusal_before_admission_is_written_once`]: one fixed second.
+fn clock_core() -> u64 {
+    T0
+}
+
+/// RED (CORE-PENDING-AUDIT-DROP): every security-relevant refusal is audited, including the rows core writes
+/// itself. A refusal core writes about a session on the books every driven session is wrapped in (`Stated`,
+/// `drive_session`), here a route's media rule refusing the request (`media_session_refused`, written by
+/// `port_session::Task::begin_booked` and `port_serve::media_refused` before the walk is resolved), on a pending
+/// admission not yet admitted (its books hold no unit) is written exactly once, through the audit-only path,
+/// under the session's principal: never dropped.
+#[test]
+fn a_core_written_refusal_before_admission_is_written_once() {
+    use crate::media::unit::{refused_resource, MEDIA_SESSION_REFUSED};
+    use crate::plane_driver::port_money::AuditRow;
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_core);
+    let pending = never_admitted();
+    assert!(
+        pending.admitted().is_none(),
+        "the pending admission is not yet admitted"
+    );
+    let books = Stated {
+        books: &pending,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: Some("payer"),
+    };
+    let resource = refused_resource(1, "media_rule");
+    books.audit(&AuditRow {
+        verdict: AUDIT_REJECTED,
+        action: MEDIA_SESSION_REFUSED.into(),
+        resource: resource.clone().into(),
+    });
+    assert_eq!(
+        rows.take(),
+        vec![row(
+            MEDIA_SESSION_REFUSED,
+            &resource,
+            OUTCOME_REJECTED,
+            "payer"
+        )],
+        "the refusal core wrote before the grant is written once, not dropped"
+    );
+}
+
+static CLOCK_CORE_FLOOD: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_core_flood() -> u64 {
+    CLOCK_CORE_FLOOD.load(Ordering::Relaxed)
+}
+
+/// RED (CORE-PENDING-AUDIT-LIMIT, designer 2A-sec): a refusal core writes before admission costs the caller
+/// nothing, so it is bounded like every other refusal. On a pending admission not yet admitted, 1,000 identical
+/// core-written rejected rows of one principal (`media_session_refused`) pass the instance's own limiter: one row
+/// is written, the 999 others are counted and the count is written once the window has passed. The session's
+/// lifecycle rows (opened, closed, walk failed: applied) stay unlimited.
+#[test]
+fn many_core_written_refusals_before_admission_write_one_row_and_count_the_rest() {
+    use crate::media::unit::{
+        refused_resource, MEDIA_SESSION_CLOSED, MEDIA_SESSION_OPENED, MEDIA_SESSION_REFUSED,
+        MEDIA_SESSION_WALK_FAILED,
+    };
+    use crate::plane_driver::port_money::AuditRow;
+    CLOCK_CORE_FLOOD.store(T0, Ordering::Relaxed);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_core_flood);
+    let pending = never_admitted();
+    assert!(
+        pending.admitted().is_none(),
+        "the pending admission is not yet admitted"
+    );
+    let books = Stated {
+        books: &pending,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: Some("payer"),
+    };
+    let resource = refused_resource(1, "media_rule");
+    let refusal = AuditRow {
+        verdict: AUDIT_REJECTED,
+        action: MEDIA_SESSION_REFUSED.into(),
+        resource: resource.clone().into(),
+    };
+    for _ in 0..1000 {
+        books.audit(&refusal);
+    }
+    assert_eq!(
+        rows.take(),
+        vec![row(
+            MEDIA_SESSION_REFUSED,
+            &resource,
+            OUTCOME_REJECTED,
+            "payer"
+        )],
+        "1,000 identical refusals core wrote before the grant write one row"
+    );
+
+    for action in [
+        MEDIA_SESSION_OPENED,
+        MEDIA_SESSION_OPENED,
+        MEDIA_SESSION_WALK_FAILED,
+        MEDIA_SESSION_WALK_FAILED,
+        MEDIA_SESSION_CLOSED,
+        MEDIA_SESSION_CLOSED,
+    ] {
+        books.audit(&AuditRow {
+            verdict: AUDIT_APPLIED,
+            action: action.into(),
+            resource: "route=1".into(),
+        });
+    }
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(MEDIA_SESSION_OPENED, "route=1", OUTCOME_APPLIED, "payer"),
+            row(MEDIA_SESSION_OPENED, "route=1", OUTCOME_APPLIED, "payer"),
+            row(
+                MEDIA_SESSION_WALK_FAILED,
+                "route=1",
+                OUTCOME_APPLIED,
+                "payer"
+            ),
+            row(
+                MEDIA_SESSION_WALK_FAILED,
+                "route=1",
+                OUTCOME_APPLIED,
+                "payer"
+            ),
+            row(MEDIA_SESSION_CLOSED, "route=1", OUTCOME_APPLIED, "payer"),
+            row(MEDIA_SESSION_CLOSED, "route=1", OUTCOME_APPLIED, "payer"),
+        ],
+        "lifecycle rows before the grant are written as stated, every one"
+    );
+
+    CLOCK_CORE_FLOOD.store(T0 + STATED_WINDOW_SECS, Ordering::Relaxed);
+    books.audit(&refusal);
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "999",
+                OUTCOME_REJECTED,
+                &limiter_principal(INSTANCE, BUDGET_VERIFIED)
+            ),
+            row(MEDIA_SESSION_REFUSED, &resource, OUTCOME_REJECTED, "payer"),
+        ],
+        "the window's 999 repeats are counted on the next row: 1 written + 999 counted = 1,000"
+    );
+}
