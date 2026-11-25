@@ -877,8 +877,12 @@ impl Lease {
     /// node cross a spent cap once more. The metric keeps its whole grant only under the SAME cap
     /// value (the window's ledger record still holds it under the same key); under a changed cap
     /// it keeps no more than it has consumed, so credit granted under a higher cap is never spent
-    /// under a lower one, and any further need is claimed against the new cap. A metric no lease
-    /// of the window judged opens at `current`, granted nothing (its first claim reads the floor).
+    /// under a lower one, and any further need is claimed against the new cap. A metric restored
+    /// from [`Lease::dropped`] (its cap removed, then restored) keeps no more than it has consumed
+    /// under any cap: while it was removed other nodes' work of it reached no ledger entry, and
+    /// the restarted lease's first claim charges that work through the fleet's floor. A metric no
+    /// lease of the window judged opens at `current`, granted nothing (its first claim reads the
+    /// floor).
     /// Whatever a lease drops stays counted against the fleet, unspent; the metrics the new lease
     /// does not judge are kept as [`Lease::dropped`] until the window rolls.
     fn reopened(
@@ -895,16 +899,26 @@ impl Lease {
             return lease;
         }
         // This lease's own metrics first: a key found here is newer than one it dropped.
-        let mut carry = self.judged();
-        carry.extend(self.dropped.iter().copied());
+        let judged = self.judged();
         let keep = |key: &str, cap: u128, current: u128| -> Option<(u128, u128)> {
-            let carried = carry.iter().find(|carried| carried.key == key)?;
-            let granted = if carried.cap == cap {
-                carried.granted
-            } else {
-                carried.granted.min(current.saturating_sub(carried.base))
-            };
-            Some((carried.base, granted))
+            if let Some(carried) = judged.iter().find(|carried| carried.key == key) {
+                let granted = if carried.cap == cap {
+                    carried.granted
+                } else {
+                    carried.granted.min(current.saturating_sub(carried.base))
+                };
+                return Some((carried.base, granted));
+            }
+            // A metric restored from the carry was uncapped for a while: other nodes' work of it
+            // then reached no ledger entry, so this node's unspent credit no longer fits the cap
+            // as granted. It keeps its base and no more grant than it has consumed, whatever the
+            // cap; any further need is claimed against the record raised to the fleet's floor
+            // (FC-r3). The credit dropped stays counted, unspent.
+            let carried = self.dropped.iter().find(|carried| carried.key == key)?;
+            Some((
+                carried.base,
+                carried.granted.min(current.saturating_sub(carried.base)),
+            ))
         };
         lease.granted.units = UnitFigures::from_elem(0, lease.extras.len());
         if let Some(cap) = caps.requests {
@@ -941,7 +955,7 @@ impl Lease {
                 lease.granted.spend = granted;
             }
         }
-        for carried in &carry {
+        for carried in judged.iter().chain(self.dropped.iter()) {
             if !lease.judges(carried.key) && !lease.dropped.iter().any(|d| d.key == carried.key) {
                 lease.dropped.push(*carried);
             }
