@@ -424,6 +424,10 @@ async fn counted(
 ) -> Counts {
     let body = shape.body().to_string();
     let sealed_before = sealed_count(fixture);
+    // Diagnosis of `store_round_trips_before_answer` (VERDICT 40744/40752: 1 where the budget is
+    // 0): every store round trip counted before the answer is named, with where it came from.
+    let _ = busbar_contract::work_count::watch_store_trips(true);
+    let sent = std::time::Instant::now();
     let before = Tally::now();
     let response = client
         .post(format!("http://{addr}/v1/chat/completions"))
@@ -436,6 +440,17 @@ async fn counted(
     let status = response.status().as_u16();
     let answer = response.bytes().await;
     let answered = Tally::now().since(before);
+    let answered_after = sent.elapsed();
+    let before_answer = busbar_contract::work_count::watch_store_trips(false);
+    if !before_answer.is_empty() || answered.store_round_trips != 0 {
+        println!(
+            "WORK-COUNT {shape:?} store trips before the answer: {} counted, answered after {answered_after:?}",
+            answered.store_round_trips
+        );
+        for trip in &before_answer {
+            println!("WORK-COUNT {shape:?} store trip before the answer: {trip}");
+        }
+    }
     let settled = tokio::time::timeout(SETTLE, async {
         while fixture.node.native_pending() != 0
             || fixture.node.terminal_pending() != 0
