@@ -1027,9 +1027,13 @@ impl BootIdentity {
                                 assignment_key: key,
                                 primary: true,
                                 released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                                claim: self.stable.get().map(|stable| {
-                                    (stable.clone(), bytes.expose(&crate::seal::lend()).clone())
-                                }),
+                                // The parsed assignment re-encodes to the stored row byte for
+                                // byte (`parse` takes exactly the 40 bytes `bytes` writes), so
+                                // the claim keeps no copy of the exposed value.
+                                claim: self
+                                    .stable
+                                    .get()
+                                    .map(|stable| (stable.clone(), assignment.bytes())),
                             }),
                         });
                     }
