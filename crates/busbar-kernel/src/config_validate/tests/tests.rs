@@ -1789,8 +1789,9 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
         "the named lane leaving a required class unpriced is refused: {errors:?}"
     );
     assert!(
-        errors[1].starts_with("tools.rate_card is present but 1 class thing has no rate entry")
-            && errors[1].ends_with("\n    c: { units: { calls: 0, bytes: 0 } }\n"),
+        errors[1].starts_with(
+            "BUSBAR-3118: tools.rate_card is present but 1 class thing has no rate entry"
+        ) && errors[1].ends_with("\n    c: { units: { calls: 0, bytes: 0 } }\n"),
         "the unnamed lane is refused with a stub: {errors:?}"
     );
     assert!(!warnings.contains("lane 'a'"), "{warnings}");
@@ -1860,7 +1861,8 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
     assert_eq!(
         errors,
         vec![
-            "pools.rate_card is present but 2 models have no rate entry (a present rate card is \
+            "BUSBAR-3118: \
+             pools.rate_card is present but 2 models have no rate entry (a present rate card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under pools.rate_card and fill in your rates:\n\n\
              \x20   b: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n\
@@ -1903,7 +1905,8 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
     assert_eq!(
         errors,
         vec![
-            "tools.rate_card is present but 1 class thing has no rate entry (a present rate card is \
+            "BUSBAR-3118: \
+             tools.rate_card is present but 1 class thing has no rate entry (a present rate card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under tools.rate_card and fill in your rates:\n\n\
              \x20   c: { units: { calls: 0, bytes: 0 } }\n"
@@ -1964,7 +1967,8 @@ fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fai
     assert_eq!(
         refused,
         vec![
-            "pools.rate_card is present but 1 model has no rate entry (a present rate card is \
+            "BUSBAR-3118: \
+             pools.rate_card is present but 1 model has no rate entry (a present rate card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under pools.rate_card and fill in your rates:\n\n\
              \x20   b: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n"
