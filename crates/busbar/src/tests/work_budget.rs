@@ -705,6 +705,69 @@ async fn a_buffered_openai_request_with_an_upstream_key_to_a_keep_alive_upstream
     .await;
 }
 
+/// FLAKE-WORKBUDGET: the process pulse's store upkeep (`Node::settle_store`: the in-doubt settle and
+/// the receipt-generation pass, which scans the owner rows and the overlay staging markers) runs on
+/// the same runtime as the request, on its own 1 s tick. When a tick's pass overlapped a request's
+/// window its scans were counted as the request's, so `store_round_trips_before_answer` read 1
+/// against its budget of 0 in only some runs (loops 40787, 40805). Here that pass runs back to back
+/// for the whole measurement, so every counted request overlaps it: the request's store items still
+/// hold their budget, because upkeep is not the request's work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_upkeep_beside_a_request_is_not_counted_as_its_work() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let shape = Fixture::BufferedOk;
+    let (url, far_end_task) = far_end(shape.reply(false)).await;
+    with_native_fixture_serving_keyed(card(), MODEL, &url, None, |fixture| async move {
+        let stop = Arc::new(AtomicBool::new(false));
+        let passes = Arc::new(AtomicU64::new(0));
+        let upkeep = {
+            let (node, stop, passes) = (
+                Arc::clone(&fixture.node),
+                Arc::clone(&stop),
+                Arc::clone(&passes),
+            );
+            tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    node.settle_store().await;
+                    passes.fetch_add(1, Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let measured = measure(&fixture, shape, WARM, None).await;
+        stop.store(true, Ordering::Relaxed);
+        upkeep.await.expect("the upkeep loop joins");
+        let passes = passes.load(Ordering::Relaxed);
+        println!("WORK-COUNT section=upkeep settle_passes={passes}");
+        assert!(
+            passes > RUNS as u64,
+            "the store upkeep ran {passes} passes beside {RUNS} counted requests; it must overlap each"
+        );
+        let budget = budget("buffered");
+        let mut over = Vec::new();
+        for name in ["store_round_trips", "store_round_trips_before_answer"] {
+            let at = ITEMS
+                .iter()
+                .position(|item| *item == name)
+                .expect("a counted item");
+            let max = budget[at]
+                .unwrap_or_else(|| panic!("perf/work-budget.toml: [buffered] has no `{name}`"));
+            let got = item(measured, name);
+            println!("WORK-COUNT section=upkeep {name}={got}");
+            if got > max {
+                over.push(format!("{name} = {got} (budget {max})"));
+            }
+        }
+        assert!(
+            over.is_empty(),
+            "[upkeep] {shape:?}: the store upkeep beside the request was counted as its work: \
+             {over:?}"
+        );
+    })
+    .await;
+    far_end_task.abort();
+}
+
 /// How the upstream api key is rotated mid-test, as an operator does: its `{ file: }` secret is
 /// rewritten, and the product re-reads it on its own poll (every 30 seconds, no reload).
 struct Rotation<'a> {
