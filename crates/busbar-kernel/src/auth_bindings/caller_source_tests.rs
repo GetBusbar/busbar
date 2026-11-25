@@ -742,3 +742,13 @@ fn tc2_a_framing_hop_by_hop_proxy_or_forwarding_field_is_never_a_caller_carrier(
         assert_eq!(declaring(field), None, "{field} stays declarable");
     }
 }
+
+/// AC4 (designer 2A-sec-B 16:20): B1 never stops silently: a passthrough set whose fallback names a set that does not
+/// resolve is refused here (3184), whatever other door also refuses it.
+#[test]
+fn ac4_a_caller_set_falling_back_to_no_set_is_refused_3184() {
+    let resolved = resolve_sets(
+        "  byok: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: nowhere}}\n",
+    );
+    assert!(refused_with(&resolved, "BUSBAR-3184"), "{resolved:?}");
+}
