@@ -332,6 +332,8 @@ where
         super::security_policy::scoped(guard.authority, || body(&Txn { app: &snapshot }))
     })?;
     let handle = Arc::clone(handle);
+    // The one exit that drops an unpublished candidate restores what its build named (g2).
+    let unpublished = Arc::clone(&generation);
 
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("txn.apply_spawn");
@@ -344,6 +346,12 @@ where
                 apply(&handle, outcome, mode, context.as_ref(), guard.authority),
             )
             .await;
+            // Designer 2A-sec 22:34 g2: every path from the build to publication ends here, so a
+            // candidate that was not published (a failed persist, rate commit, conflict or swap
+            // refusal; a step after the build that failed; an answer without a commit) is dropped
+            // here, and what its build named in the at-rest key marker is restored by
+            // compare-and-set, under the config guard, before the next transaction may begin.
+            unpublished.restore_unpublished().await;
             #[cfg(any(test, feature = "test-support"))]
             crate::test_hooks::diag_stall::mark("txn.release");
             drop(guard);

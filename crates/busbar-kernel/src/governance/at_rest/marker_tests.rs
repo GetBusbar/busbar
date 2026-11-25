@@ -266,3 +266,131 @@ async fn a_completed_pass_drops_only_keys_it_opens() {
     );
     assert_eq!(marker.marked().await.unwrap(), [new]);
 }
+
+/// Designer 2A-sec 22:02 P1: the marker names the new key, and the previous one, BEFORE the keys
+/// are installed for sealing; the re-seal pass and the completed keep follow as before.
+#[tokio::test]
+async fn the_new_key_and_its_previous_are_named_before_they_seal() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    marker
+        .name_before_sealing(&config_kids(Some(&keys(OLD, None))))
+        .await
+        .unwrap();
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [old.clone()],
+        "a first key is named before anything is sealed under it"
+    );
+    marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, Some(OLD)))))
+        .await
+        .unwrap();
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [old.clone(), new.clone()],
+        "a rotation names the new key beside the previous one before it seals"
+    );
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the completed pass that follows drops the previous key and says so"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
+}
+
+/// Designer 2A-sec 22:02 P1: a marker write that fails is an error to the apply or boot that
+/// asked for it (its refusal), and nothing is named.
+#[tokio::test]
+async fn a_marker_write_that_fails_before_sealing_is_an_error() {
+    let marker = marker().await;
+    fault::REFUSE_WRITES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answer = marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, None))))
+        .await;
+    fault::REFUSE_WRITES.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        answer.is_err(),
+        "a marker write that fails refuses what asked for it"
+    );
+    assert!(marker.marked().await.unwrap().is_empty());
+}
+
+/// Designer 2A-sec 22:17 c1: a build that named its keys and then failed before they were
+/// installed for sealing restores what the marker named before, so the unchanged running config
+/// is still admitted; a marker another write moved since is left as it is.
+#[tokio::test]
+async fn a_failed_build_restores_what_it_named() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    let first = marker
+        .name_before_sealing(&config_kids(Some(&keys(OLD, None))))
+        .await
+        .unwrap()
+        .expect("a first key is written");
+    let named = marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, Some(OLD)))))
+        .await
+        .unwrap()
+        .expect("the new key is written");
+    assert_eq!(marker.marked().await.unwrap(), [old.clone(), new.clone()]);
+    assert!(
+        marker.unname(named).await.unwrap(),
+        "the failed build restores the marker"
+    );
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [old.clone()],
+        "the marker names what it named before the failed build"
+    );
+    marker
+        .admit(Some(&keys(OLD, None)), PRINCIPAL)
+        .await
+        .expect("the unchanged running config is admitted");
+    let again = marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, Some(OLD)))))
+        .await
+        .unwrap()
+        .expect("the new key is written again");
+    assert!(marker.keep(&new, Some(old.as_str()), true).await.unwrap());
+    assert!(
+        !marker.unname(again).await.unwrap(),
+        "a marker a later write moved is not restored"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
+    assert!(
+        marker.unname(first).await.is_ok_and(|restored| !restored),
+        "an old naming never restores over a moved marker"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [kid_of(&NEW)]);
+}
+
+/// Designer 2A-sec 22:17 (b): no marker write when the current key is already named. After a
+/// completed rotation the marker names the new key alone; a later key-changing apply (or a boot)
+/// whose config still names the old key as previous does not name it again, so the pass that
+/// follows drops nothing and 'rotation complete' is not logged again.
+#[tokio::test]
+async fn naming_writes_nothing_when_the_current_key_is_already_named() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    let rotation = config_kids(Some(&keys(NEW, Some(OLD))));
+    marker.name_before_sealing(&rotation).await.unwrap();
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the first completed pass drops the previous key"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new.clone()]);
+    let named = marker.name_before_sealing(&rotation).await.unwrap();
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [new.clone()],
+        "no marker write when the current key is already named"
+    );
+    assert!(
+        named.is_none(),
+        "nothing was written, so nothing to restore"
+    );
+    assert!(
+        !marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the pass that follows drops nothing: 'rotation complete' is not logged again"
+    );
+}
