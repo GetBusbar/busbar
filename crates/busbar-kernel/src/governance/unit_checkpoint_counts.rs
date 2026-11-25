@@ -1,143 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Transfer a terminal unit into exact raw recovery custody, without an ordinary second bill.
+//! A unit's counts accrued to its budget targets: the ordinary accrual and the host
+//! measurement's terminal (its cells and its metering row).
 
-use super::recovery::{RecoveryEvent, RecoveryState};
 use super::unit_checkpoint::UnitCheckpoint;
 use super::*;
 
-fn initial(child: super::recovery::RecoveryChild) -> RecoveryEvent {
-    RecoveryEvent {
-        operation_id: child.operation_id,
-        revision: 0,
-        previous_event: None,
-        kind: child.kind,
-        body_fingerprint: child.body_fingerprint,
-        state: RecoveryState::Intent,
-        first_sent_at_ms: child.first_sent_at_ms,
-        payload: child.payload,
-    }
-}
-
 impl GovState {
-    pub(crate) fn unit_terminal_events(
-        &self,
-        snapshot: &UnitCheckpoint,
-    ) -> RecordStoreResult<Vec<RecoveryEvent>> {
-        // The unit's terminal is one transfer: every child it makes, usage and metering alike,
-        // is first sent at this one reading.
-        let sent_at_ms = crate::store::now_ms();
-        let mut cell = BudgetCell::default();
-        // No counts, no row (#42): accrue_raw creates a lane row only from a non-zero count.
-        cell.accrue_cohort(&snapshot.lane, snapshot.budget_era(), &snapshot.units)
-            .map_err(crate::governance::store_error)?;
-        let plain = ExactUsageDelta::of(&cell, false);
-        let dated = ExactUsageDelta::of(&cell, true);
-        let mut events = crate::off_path::governance::runtime::unit_checkpoint_counts_events(
-            snapshot
-                .targets
-                .iter()
-                .map(|target| -> RecordStoreResult<Option<RecoveryEvent>> {
-                    let Some(child) = Self::usage_recovery_child(
-                        &target.bucket,
-                        target.window,
-                        plain.clone(),
-                        dated.clone(),
-                        sent_at_ms,
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    Ok(Some(initial(child)))
-                }),
-        )?;
-        let (plane, subject) = busbar_kernel_ledger::cost::split_plane_lane(&snapshot.lane);
-        let (member, provider) = if snapshot.measurement.is_some() {
-            // Keep the dedicated encoded measurement lane. It is not a member or
-            // plane lane and must not merge with either in the metering rows.
-            (snapshot.lane.as_str(), "")
-        } else {
-            // The same columns the live accrual files (`metering_columns`): a plane lane a
-            // provider served keeps the whole lane and that provider.
-            super::state::metering_columns(
-                snapshot.lane.as_str(),
-                plane,
-                subject,
-                snapshot.provider.as_deref(),
-            )
-        };
-        // As the live accrual meters it: the metered request's count, and every class the unit
-        // ledgered, each under its class, on every plane (no class is filed apart).
-        let mut counts = if snapshot.measurement.is_none()
-            && snapshot.metered
-            && (!plane.is_empty() || snapshot.provider.is_some())
-        {
-            MeterCounts::request()
-        } else {
-            MeterCounts::default()
-        };
-        counts.usage_units =
-            crate::off_path::governance::runtime::unit_checkpoint_counts_usage_units(
-                &snapshot.units,
-                |_, count| !count.is_zero(),
-            );
-        let key: MeterIdentity = (
-            snapshot.principal.clone(),
-            metering_bucket(snapshot.arrived),
-            member.into(),
-            provider.into(),
-            snapshot.era_at,
-            snapshot.group.clone(),
-            snapshot
-                .era()
-                .entry_id
-                .map(|id| id.metering_version())
-                .unwrap_or_default(),
-        )
-            .into();
-        while !counts.is_zero() {
-            let (delta, remaining) = metering_flush::metering_chunk(&key, &counts);
-            events.push(initial(Self::metering_recovery_child(
-                crate::door::op_id().0,
-                sent_at_ms,
-                &delta,
-            )?));
-            counts = remaining;
-        }
-        Ok(events)
-    }
-
-    /// The durable checkpoint owns the new counts; move hot counts and both flush watermarks
-    /// together so an ordinary flush cannot write the same unit under a second operation id.
-    /// Every runtime caller gives an `after_publish` (`apply_unit_checkpoint_live_then`).
-    #[cfg(test)]
-    pub(super) fn apply_unit_checkpoint_live(
-        &self,
-        snapshot: &UnitCheckpoint,
-    ) -> Result<(), CountError> {
-        self.apply_unit_checkpoint_live_then(snapshot, || {})
-    }
-
-    /// The durable apply of `apply_unit_checkpoint_live`, then `after_publish` once its counts
-    /// are published, under every target's shard guard: the admission's last unit gives its hold on capped windows back there
-    /// (design d). Not run when the accrual is refused.
-    pub(super) fn apply_unit_checkpoint_live_then(
-        &self,
-        snapshot: &UnitCheckpoint,
-        after_publish: impl FnOnce(),
-    ) -> Result<(), CountError> {
-        self.accrue_lanes_targets(
-            &snapshot.targets,
-            &[(snapshot.lane.as_str(), &snapshot.units)],
-            snapshot.budget_era(),
-            snapshot.arrived,
-            true,
-            || Ok(()),
-            after_publish,
-        )
-    }
-
     /// Accrues the targets like [`Self::accrue_lanes_targets`] for one lane, then `after_publish` once every cell is published, while
     /// every target's shard guard is still held: a settled unit of work gives back its hold there
     /// (`unit_window`'s lock rule). Not run when the accrual is refused: nothing was posted.
@@ -405,7 +275,7 @@ impl GovState {
 }
 
 /// A HOST MEASUREMENT'S METERING ROW, filed as the old path's terminal transfer filed it
-/// (`GovState::unit_terminal_events`, the `measurement` arm): the measured principal (the user's
+/// (the deleted custody transfer's `measurement` arm): the measured principal (the user's
 /// key, or the system identity of a system measurement, never a user's), the arrival's metering
 /// day, the dedicated measurement lane kept whole with no provider (it never merges with a member
 /// or plane lane), the era's start and its pricing version, the admission's group; no request

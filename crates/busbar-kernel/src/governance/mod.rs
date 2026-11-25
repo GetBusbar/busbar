@@ -62,7 +62,6 @@ pub mod unit_checkpoint;
 mod unit_checkpoint_counts;
 pub mod unit_window;
 pub mod units;
-pub use crate::off_path::governance::unit_checkpoint_store;
 
 use crate::diagnostics::{
     diag_debug, diag_warn, GOVERNANCE_KEY_RESERVED_NAMESPACE_COLLISION, LIMIT_WINDOW_UNRECOGNIZED,
@@ -859,8 +858,6 @@ pub enum LimitBlocked {
     MissingGroup(Text),
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
-    /// The terminal backlog (finished units awaiting settlement) reached its cap.
-    CustodyFull { backlog: u64, cap: u64 },
 }
 
 /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's
@@ -962,17 +959,6 @@ impl AdmitGrant {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// SETTLED (design d): the unit of work's hold on capped windows is given back. Called only
-    /// where the admission's last counts were just posted, inside the budget shard guards that
-    /// posted them (the hold table's lock rule), so no admission reads a window with the hold
-    /// gone and the counts not yet there. A grant holding nothing gives nothing back.
-    pub(crate) fn give_back_units(&self) {
-        let hold = self.unit_hold().take();
-        if let Some(hold) = hold {
-            hold.release();
-        }
-    }
-
     /// Whether the grant holds part of a capped window.
     #[cfg(test)]
     #[must_use]
@@ -1066,8 +1052,6 @@ pub struct GovState {
     pub(crate) unit_windows: Arc<unit_window::UnitWindows>,
 
     pub(crate) recovery_book: recovery::RecoveryBook,
-
-    pub(crate) unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
 
     /// The one governed admission gate (SHUTDOWN-HANG F4a).
     admissions: Arc<drain::AdmissionGate>,
@@ -1261,8 +1245,8 @@ pub mod mint_policy;
 
 pub mod group_provision;
 
-pub(crate) mod state;
 mod session_returned;
+pub(crate) mod state;
 pub use state::admitted_view::{
     AdmissionViewUnavailable, AdmittedView, SessionRemaining, UnitRemaining,
 };
@@ -2554,10 +2538,6 @@ mod unit_reserve_tests;
 #[cfg(test)]
 #[path = "tests/unit_total_tests.rs"]
 mod unit_total_tests;
-
-#[cfg(test)]
-#[path = "tests/unit_checkpoint_race_tests.rs"]
-mod unit_checkpoint_race_tests;
 
 #[cfg(test)]
 #[path = "tests/budget_shard_flush_tests.rs"]

@@ -17,7 +17,6 @@ pub enum NativeAdmissionError {
     Parent(ReasonCode),
     Declaration,
     StorageCapacity,
-    Custody(busbar_contract::records::RecordStoreError),
 }
 
 impl From<ReasonCode> for NativeAdmissionError {
