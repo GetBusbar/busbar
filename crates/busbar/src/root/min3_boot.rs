@@ -4224,6 +4224,14 @@ pub(super) async fn finish_with_store(
         )?
         .reading_keys_from(key_carriers),
     );
+    // Hosted login (FINISH-g4 B): each `browser_login` button of this candidate is bound to the
+    // auth instance this candidate opened for it, before the generation is published. Boot and
+    // every runtime candidate (reload, apply, rollback) pass here. A login with no pinned origin
+    // (BUSBAR-3177) is left unserved and warned by the bind, and the generation serves the others.
+    // An image that declares no login, invalid login facts, no opened instance or a `public_url`
+    // hosted login cannot redirect to refuses the generation: the boot exits with the text, a
+    // reload keeps the serving one.
+    let _unserved = busbar_kernel::auth::login::bind_native_logins(environment.app, auth.opened())?;
     steps.logins = Some(Arc::new(super::connect_mount::auth_logins(&auth)));
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
     let retry = RetryPolicyImpl::default();

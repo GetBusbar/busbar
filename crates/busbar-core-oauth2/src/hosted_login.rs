@@ -10,18 +10,23 @@ use axum::response::{IntoResponse, Response};
 use crate::page::Page;
 use base64::Engine as _;
 
-use busbar_contract::auth::{BeginLogin, CompleteLogin, LoginOutcome, Principal};
-use busbar_contract::auth_calls::LoginCallback;
+use busbar_contract::auth::{BeginLogin, LoginForm, LoginKind, LoginOutcome, Principal};
 use busbar_contract::json;
+use busbar_kernel::audit::auditlog::AuditRowInput;
 use busbar_kernel::auth::login::seam::{Answer, FormAnswer, LoginSeam};
 use busbar_kernel::auth::login::{
-    issue_self_key, login_method, login_methods, login_step, remember_login_form, LoginStep,
-    SelfKeyIssue,
+    begin_redirect, complete_redirect, issue_self_key, login_method, login_methods, login_step,
+    remember_login_form, LoginJudged, LoginStep, RedirectStart, SelfKeyIssue,
 };
 use busbar_kernel::auth::login_limits::key::StateKey;
+use busbar_kernel::auth::login_limits::source::SourceBucket;
 use busbar_kernel::auth::login_limits::{
-    claim_login_state, credential_attempt, ClientAddr, CredentialAttempt, CredentialVerdict,
-    StateClaim,
+    claim_login_state, credential_attempt, ClientSource, CredentialAttempt, CredentialVerdict,
+    DoorFuture, LoginGuard, SourceAdmission, StateClaim,
+};
+use busbar_kernel::diagnostics::{
+    diag_warn, LOGIN_AUTHORIZE_URL_REFUSED, LOGIN_PLUGIN_NOT_RUN, LOGIN_STATE_TOO_LARGE,
+    LOGIN_STATE_UNSEALED,
 };
 use busbar_kernel::state::{App, AppHandle};
 
@@ -38,10 +43,35 @@ const LOGIN_COOKIE_MAX_AGE: u32 = 600;
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+/// `GET /auth/token` of a generation with a bound method: sign-out, a callback, a begin, or the
+/// chooser of its bound methods.
 async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
+    hosted(handle, req, chooser).await
+}
+
+/// `GET /auth/token` of a generation with no bound method, as its router was assembled: the same
+/// sign-out, callback and begin answers (a callback is still refused and audited, a begin is 404),
+/// and the no-login `page` rendered once for the generation in place of a chooser.
+async fn no_login(handle: Arc<AppHandle>, req: Request<Body>, page: Arc<str>) -> Response {
+    hosted(handle, req, move |_: &App| {
+        html_no_store(String::from(&*page))
+    })
+    .await
+}
+
+/// One `GET /auth/token`: `landing` answers a request that is neither a sign-out, a callback nor a
+/// begin.
+async fn hosted(
+    handle: Arc<AppHandle>,
+    req: Request<Body>,
+    landing: impl FnOnce(&App) -> Response,
+) -> Response {
     let app = handle.load();
 
-    let params = parse_query(req.uri().query().unwrap_or(""));
+    // The callback query as the browser sent it: a redirect login's plugin reads its own answer
+    // (code, state, issuer, ...) from it.
+    let raw_query = req.uri().query().unwrap_or("").to_owned();
+    let params = parse_query(&raw_query);
     let cookie_raw = read_cookie(&req);
 
     let sec_fetch_site = req
@@ -49,15 +79,22 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    drop(req);
     let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    // Who begins or completes a sign-in (the redirect BEGIN and CALLBACK are limited per source,
+    // and their audit rows are gated per source): the socket peer the listener recorded, under
+    // `client_address`. Resolved only for a begin or a callback.
+    let source = (get("code").is_some() || get("method").is_some()).then(|| {
+        app.login_guard()
+            .source_of(crate::issuer::peer_of(&req), req.headers())
+    });
+    drop(req);
 
     if get("logout").is_some() {
         return signed_out();
     }
 
-    if let Some(code) = get("code") {
-        return callback(&app, &handle, cookie_raw, code, get("state")).await;
+    if get("code").is_some() {
+        return callback(&app, &handle, cookie_raw, &raw_query, get("state"), source).await;
     }
     match get("method") {
         Some(method) => {
@@ -65,9 +102,9 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
                 get("refresh").as_deref() == Some("1"),
                 sec_fetch_site.as_deref(),
             );
-            begin(&app, &method, refresh).await
+            begin(&app, &method, refresh, source).await
         }
-        None => chooser(&app),
+        None => landing(&app),
     }
 }
 
@@ -86,116 +123,279 @@ fn refresh_rotates_under(
 }
 
 fn chooser(app: &App) -> Response {
-    let base_url = app.public_url.as_deref().unwrap_or("");
-    let buttons: Vec<(String, (String, String))> = login_methods(app)
-        .filter(|m| m.has_button)
+    let methods: Vec<_> = login_methods(app).filter(|m| m.has_button).collect();
+    // Mounted only for a generation with a bound method (`LoginRoutes`, assembled after the bind):
+    // every bound method carries the public URL its bind checked, the generation's one.
+    let base_url: Option<Arc<str>> = methods.first().map(|method| Arc::clone(&method.public_url));
+    let buttons: Vec<(String, (String, String))> = methods
+        .into_iter()
         .map(|m| {
             let brand = button_presentation(&m.name, m.presentation.as_ref());
             (m.name, brand)
         })
         .collect();
-    html_no_store(render_chooser(&buttons, base_url))
+    html_no_store(render_chooser(&buttons, base_url.as_deref()))
 }
 
-async fn begin(app: &App, method: &str, refresh: bool) -> Response {
-    if login_method(app, method).filter(|m| m.has_button).is_none() {
+async fn begin(
+    app: &App,
+    method: &str,
+    refresh: bool,
+    source: Option<busbar_kernel::auth::login_limits::ClientSource>,
+) -> Response {
+    let Some(view) = login_method(app, method).filter(|m| m.has_button) else {
+        // A configured login the bind left unserved answers the code it warned (2B-features
+        // 19:02 J3), so the user's page and the operator's log name the same published fix.
+        if busbar_kernel::auth::login::login_unserved(app, method) {
+            return unserved_login();
+        }
         return error_page(
             StatusCode::NOT_FOUND,
             "Sign-in method not found",
             "That sign-in method isn't available here. Head back and choose one of the listed options.",
         );
+    };
+    // The begin's one clock read: its limiter, and the login cookie's issue time.
+    let now = busbar_kernel::store::now();
+    // Design-review condition (5): a redirect BEGIN calls the plugin under one of the node's few
+    // offload permits, so each source begins at most `per_source.max_submissions_per_minute` a
+    // minute; the next is throttled before any plugin call. A credential begin takes its own node
+    // ceiling and the per-source budget. Either is judged before the begin draws any OS
+    // randomness (2B-features 19:47 P1), so a refused begin draws none.
+    let throttled = match view.login_kind {
+        LoginKind::Redirect => {
+            source.and_then(|source| app.login_guard().begin_throttled(method, source, now))
+        }
+        LoginKind::Credential => credential_throttled(&AppDoor(app, source), method, now),
+    };
+    if let Some(retry_after_secs) = throttled {
+        return too_many_attempts(retry_after_secs);
     }
-    let redirect_uri = format!("{}/auth/token", app.public_url.as_deref().unwrap_or(""));
-    let (Some(code_verifier), Some(state), Some(nonce)) = (
-        pkce::random_b64url(pkce::VERIFIER_BYTES),
+    let redirect_uri = token_redirect_uri(&view.public_url);
+    // A native door mints its own PKCE and keeps it in its STATE: core mints the state and the
+    // nonce only.
+    let (Some(state), Some(nonce)) = (
         pkce::random_b64url(pkce::STATE_BYTES),
         pkce::random_b64url(pkce::STATE_BYTES),
     ) else {
         tracing::warn!("OS randomness unavailable for hosted sign-in");
+        record_gated(
+            app,
+            source,
+            &LoginAudit::Failed {
+                method: method.to_owned(),
+                reason: FailReason::Outage,
+            },
+        );
         return error_page(
             StatusCode::SERVICE_UNAVAILABLE,
             "Sign-in unavailable",
             "This sign-in method couldn't be started right now. Please try again in a moment.",
         );
     };
-    let code_challenge = pkce::code_challenge_s256(&code_verifier);
 
-    let begin = BeginLogin {
-        redirect_uri,
-        state: state.clone(),
-        code_challenge,
-        nonce: Some(nonce.clone()),
-        scopes: Vec::new(),
+    let begun = match view.login_kind {
+        LoginKind::Redirect => {
+            // The kernel admitted the URL's origin; a URL core still may not send a browser to
+            // (`allowed_location`) is refused, and audited, by `begin_answer`.
+            match begin_redirect(app, method, &redirect_uri, &state, &nonce).await {
+                Ok(start) => Begun::Redirect(start),
+                Err(outcome) => refused_begin(outcome),
+            }
+        }
+        LoginKind::Credential => {
+            let begin = BeginLogin {
+                redirect_uri,
+                state: state.clone(),
+                code_challenge: String::new(),
+                nonce: None,
+                scopes: Vec::new(),
+            };
+            credential_step(&AppDoor(app, source), method, begin).await
+        }
     };
-
-    let outcome = login_step(app, method, LoginStep::Begin(begin)).await;
-    if let LoginOutcome::Prompt(form) = &outcome {
-        remember_login_form(app, method, form);
-    }
-    let seal = CookieSeal::of(app);
-    begin_outcome(
+    let seal = CookieSeal::at(app, now);
+    begin_answer(
         &seal,
         method,
-        login_method(app, method)
-            .and_then(|m| m.presentation)
-            .as_ref(),
-        app.public_url.as_deref().unwrap_or(""),
-        code_verifier,
+        view.presentation.as_ref(),
+        &view.public_url,
         state,
         nonce,
         refresh,
-        outcome,
+        begun,
+        &|row| record_gated(app, source, row),
     )
 }
 
+/// A credential login's BEGIN through `door`, in the order [`begin`] takes it: first
+/// [`credential_throttled`] (`Err(retry_after_secs)`, answered 429 with no cookie), then
+/// [`credential_step`].
+#[cfg(test)]
+async fn credential_begun(
+    door: &dyn FormDoor,
+    method: &str,
+    begin: BeginLogin,
+    now: u64,
+) -> Result<Begun, u64> {
+    match credential_throttled(door, method, now) {
+        Some(retry_after_secs) => Err(retry_after_secs),
+        None => Ok(credential_step(door, method, begin).await),
+    }
+}
+
+/// A credential login's BEGIN limit through `door`: `Some(retry_after_secs)` when the node's
+/// credential begin ceiling and then the sender's per-source budget (2B-features 16:16: as the
+/// redirect begins and callbacks take theirs) refuse it; else `None`, and it is counted. Judged
+/// before the begin draws its state and nonce.
+fn credential_throttled(door: &dyn FormDoor, method: &str, now: u64) -> Option<u64> {
+    door.guard()
+        .credential_begin_throttled(method, door.source(), now)
+}
+
+/// A credential login's begin step through `door`, once [`credential_throttled`] admitted it: the
+/// plugin's form, kept as the one the method declares, or no start at all.
+async fn credential_step(door: &dyn FormDoor, method: &str, begin: BeginLogin) -> Begun {
+    match door.begin(method, begin).await {
+        LoginOutcome::Prompt(form) => {
+            door.remember(method, &form);
+            Begun::Prompt(form)
+        }
+        outcome => refused_begin(outcome),
+    }
+}
+
+/// The only address a hosted login hands an identity provider to send the browser back to:
+/// `<public_url>/auth/token` under the public URL the bind checked, never one a request names.
+fn token_redirect_uri(public_url: &str) -> String {
+    format!("{public_url}/auth/token")
+}
+
+/// How a method's sign-in began: the identity provider's authorization URL with the plugin's
+/// STATE as the kernel sealed it, core's credential form, or no start at all: an outage (with the
+/// retry the plugin stated) or a refusal (and why, as its audit row states it). A begin a node
+/// ceiling or the per-source budget refused is answered 429 before any of these (audited by the
+/// limiter).
+enum Begun {
+    Redirect(RedirectStart),
+    Prompt(LoginForm),
+    Outage { retry_after_secs: Option<u64> },
+    Refused(FailReason),
+}
+
+/// The largest `Set-Cookie` value the login cookie may take: what every browser keeps for one
+/// cookie. A larger one (a plugin STATE too big to carry) is refused, never truncated.
+const LOGIN_COOKIE_MAX_BYTES: usize = 4096;
+
+/// [`begin_answer`] with no audit row written.
+#[cfg(test)]
 fn begin_outcome(
     seal: &CookieSeal,
     method: &str,
     presentation: Option<&busbar_contract::auth_calls::LoginPresentation>,
     base_url: &str,
-    code_verifier: String,
     state: String,
     nonce: String,
     refresh: bool,
-    outcome: LoginOutcome,
+    begun: Begun,
 ) -> Response {
-    match outcome {
-        LoginOutcome::Authorize(url) => {
-            let Ok(location) = header::HeaderValue::try_from(url) else {
-                return error_page(
-                    StatusCode::BAD_GATEWAY,
-                    "Sign-in unavailable",
-                    "This sign-in method couldn't be started right now. Please try again in a moment.",
+    begin_answer(
+        seal,
+        method,
+        presentation,
+        base_url,
+        state,
+        nonce,
+        refresh,
+        begun,
+        &|_| {},
+    )
+}
+
+/// The answer of a BEGIN: the 302 to the identity provider or the credential form, each setting
+/// the login cookie, or a refusal with no cookie. `audit` writes the audit row of a refusal.
+fn begin_answer(
+    seal: &CookieSeal,
+    method: &str,
+    presentation: Option<&busbar_contract::auth_calls::LoginPresentation>,
+    base_url: &str,
+    state: String,
+    nonce: String,
+    refresh: bool,
+    begun: Begun,
+    audit: &dyn Fn(&LoginAudit),
+) -> Response {
+    let refused = |reason: FailReason| {
+        audit(&LoginAudit::Failed {
+            method: method.to_owned(),
+            reason,
+        });
+        begin_unavailable()
+    };
+    match begun {
+        Begun::Redirect(RedirectStart { url, sealed_state }) => {
+            let Some(location) = allowed_location(&url) else {
+                diag_warn!(
+                    LOGIN_AUTHORIZE_URL_REFUSED,
+                    method = %method,
+                    cause = "authorization URL refused",
+                    "sign-in refused (502): the login plugin answered an authorization URL that is \
+                     not an absolute https URL (http only on a loopback host) without user info"
                 );
+                return refused(FailReason::SecurityCheck);
             };
+            if sealed_state.is_empty() {
+                diag_warn!(
+                    LOGIN_STATE_UNSEALED,
+                    method = %method,
+                    cause = "no plugin state",
+                    "sign-in refused (502): the login plugin's state was not sealed"
+                );
+                return refused(FailReason::SecurityCheck);
+            }
             let cookie = LoginCookie {
                 method: method.to_string(),
-                code_verifier,
+                code_verifier: String::new(),
                 state,
                 nonce,
+                plugin_state: sealed_state,
                 refresh,
                 iat: seal.now,
             }
             .encode(seal);
+            let set = set_cookie(&cookie);
+            if set.len() > LOGIN_COOKIE_MAX_BYTES {
+                diag_warn!(
+                    LOGIN_STATE_TOO_LARGE,
+                    method = %method,
+                    cause = "plugin state too large",
+                    bytes = set.len(),
+                    max = LOGIN_COOKIE_MAX_BYTES,
+                    "sign-in refused (502): the login plugin's state does not fit the login cookie"
+                );
+                return refused(FailReason::SecurityCheck);
+            }
+            let Ok(set) = header::HeaderValue::try_from(set) else {
+                return refused(FailReason::SecurityCheck);
+            };
             let mut resp = Response::builder()
                 .status(StatusCode::FOUND)
                 .header(header::LOCATION, location)
                 .header(header::CACHE_CONTROL, "no-store")
+                .header(header::REFERRER_POLICY, "no-referrer")
                 .body(Body::empty())
                 .expect("302 with a pre-validated Location");
-            resp.headers_mut().append(
-                header::SET_COOKIE,
-                set_cookie(&cookie).parse().expect("cookie"),
-            );
+            resp.headers_mut().append(header::SET_COOKIE, set);
             resp
         }
 
-        LoginOutcome::Prompt(form) => {
+        Begun::Prompt(form) => {
             let cookie = LoginCookie {
                 method: method.to_string(),
                 code_verifier: String::new(),
                 state: state.clone(),
                 nonce: String::new(),
+                plugin_state: String::new(),
                 refresh,
                 iat: seal.now,
             }
@@ -209,69 +409,471 @@ fn begin_outcome(
             resp
         }
 
-        _ => error_page(
-            StatusCode::BAD_GATEWAY,
-            "Sign-in unavailable",
-            "This sign-in method couldn't be started right now. Please try again in a moment.",
-        ),
+        // As the callback answers an outage: retryable, with the stated (clamped) Retry-After.
+        Begun::Outage { retry_after_secs } => {
+            audit(&LoginAudit::Failed {
+                method: method.to_owned(),
+                reason: FailReason::Outage,
+            });
+            provider_unavailable(method, retry_after_secs)
+        }
+
+        Begun::Refused(reason) => refused(reason),
     }
+}
+
+fn begin_unavailable() -> Response {
+    error_page(
+        StatusCode::BAD_GATEWAY,
+        "Sign-in unavailable",
+        "This sign-in method couldn't be started right now. Please try again in a moment.",
+    )
+}
+
+/// `url` as a `Location` core may send a browser to: an absolute `https` URL, or `http` only on
+/// a loopback host (a loopback IP or `localhost`: hosted login's one loopback rule), with no user
+/// info, spelled in printable ASCII only (so no header can be split and no parser reads it
+/// differently from the browser). Anything else a login plugin answers is refused.
+fn allowed_location(url: &str) -> Option<header::HeaderValue> {
+    let prefixed = |prefix: &str| {
+        url.get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    };
+    let https = prefixed("https://");
+    if !(https || prefixed("http://")) {
+        return None;
+    }
+    if url.contains('\\') || !url.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return None;
+    }
+    // The one origin function the kernel pinned the login's origins with and read the plugin's URL
+    // through (2B-features 19:02 J2): `https`, or `http` on the one loopback rule's hosts, with no
+    // user info.
+    busbar_kernel::auth::login::redirect_origin(url)?;
+    header::HeaderValue::try_from(url).ok()
 }
 
 async fn callback(
     app: &App,
     handle: &Arc<AppHandle>,
     cookie_raw: Option<String>,
-    code: String,
+    callback_query: &str,
     state: Option<String>,
+    source: Option<ClientSource>,
 ) -> Response {
     let seal = CookieSeal::of(app);
-    let Some(cookie) = cookie_raw.and_then(|raw| LoginCookie::decode(&raw, &seal)) else {
-        return session_expired();
+    let SignedIn {
+        cookie,
+        principal,
+        public_url,
+    } = match redirect_callback(
+        &AppDoor(app, source),
+        &seal,
+        cookie_raw,
+        callback_query,
+        state.as_deref(),
+    )
+    .await
+    {
+        Ok(signed_in) => signed_in,
+        Err(response) => return *response,
     };
+    issue_and_render(
+        app,
+        handle,
+        &public_url,
+        &cookie.method,
+        principal,
+        cookie.refresh,
+    )
+    .await
+}
 
-    let state_ok = state
-        .as_deref()
-        .map(|s| busbar_contract::redacted::constant_time_eq(s, &cookie.state))
-        .unwrap_or(false);
-    if !state_ok {
-        return clear_and(security_check_failed());
+/// A redirect sign-in its callback completed: the spent cookie, the verified principal, and the
+/// public URL its method's bind checked (the redirect address's base and the key page's
+/// `base_url`).
+struct SignedIn {
+    cookie: LoginCookie,
+    principal: Principal,
+    public_url: Arc<str>,
+}
+
+/// What a redirect callback asks of the generation it completes under: [`AppDoor`] in service.
+trait CallbackDoor: Sync {
+    /// The public URL its bind checked, while `method` is still a configured method with a
+    /// button; `None` once it is not.
+    fn bound(&self, method: &str) -> Option<Arc<str>>;
+    /// Spend the login's state: a cookie completes at most once, fleet-wide.
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
+    /// COMPLETE of the cookie's method through its native door: the raw callback query, the
+    /// cookie's sealed plugin STATE, state and nonce, and the redirect URI.
+    fn complete<'a>(
+        &'a self,
+        cookie: &'a LoginCookie,
+        callback_query: &'a str,
+        redirect_uri: &'a str,
+    ) -> DoorFuture<'a, LoginJudged>;
+    /// `Some(retry_after_secs)` when the sender has spent its per-source budget: this callback is
+    /// refused before the claim (a store call) and any plugin call.
+    fn throttled(&self, method: &str) -> Option<u64>;
+    /// Write one audit row, through the login audit gate.
+    fn audit(&self, row: &LoginAudit);
+}
+
+/// The serving generation, and who sent the callback.
+struct AppDoor<'a>(&'a App, Option<ClientSource>);
+
+impl CallbackDoor for AppDoor<'_> {
+    fn bound(&self, method: &str) -> Option<Arc<str>> {
+        login_method(self.0, method)
+            .filter(|m| m.has_button)
+            .map(|m| m.public_url)
     }
 
-    if login_method(app, &cookie.method)
-        .filter(|m| m.has_button)
-        .is_none()
-    {
-        return clear_and(error_page(
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
+        Box::pin(claim_login_state(
+            self.0,
+            &cookie.state,
+            cookie.iat,
+            expires_at,
+        ))
+    }
+
+    fn complete<'a>(
+        &'a self,
+        cookie: &'a LoginCookie,
+        callback_query: &'a str,
+        redirect_uri: &'a str,
+    ) -> DoorFuture<'a, LoginJudged> {
+        Box::pin(async move {
+            let (judged, _) = complete_redirect(
+                self.0,
+                &cookie.method,
+                callback_query,
+                &cookie.plugin_state,
+                &cookie.state,
+                &cookie.nonce,
+                redirect_uri,
+            )
+            .await;
+            judged
+        })
+    }
+
+    fn throttled(&self, method: &str) -> Option<u64> {
+        let source = self.1?;
+        self.0
+            .login_guard()
+            .callback_throttled(method, source, busbar_kernel::store::now())
+    }
+
+    fn audit(&self, row: &LoginAudit) {
+        record_gated(self.0, self.1, row);
+    }
+}
+
+/// What a credential login's begin and form submission ask of the generation they run under:
+/// [`AppDoor`] in service.
+trait FormDoor: Sync {
+    /// The node's login limiter state: its ceilings and its audit gate.
+    fn guard(&self) -> &LoginGuard;
+    /// Who sent the request, as the listener recorded it.
+    fn source(&self) -> Option<ClientSource>;
+    /// Now, Unix seconds.
+    fn now(&self) -> u64;
+    /// BEGIN of `method`: the step its form comes from (in service, the kernel's `login_step`).
+    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome>;
+    /// Keep `form` as the one `method` declares.
+    fn remember(&self, method: &str, form: &LoginForm);
+    /// `method`'s login kind and the public URL its bind checked, while it is still a configured
+    /// method with a button; `None` once it is not.
+    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)>;
+    /// Spend the login's state (a core store call): a cookie completes at most once, fleet-wide.
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
+    /// Judge and run one submission whose per-source step `admitted` was taken before its claim:
+    /// the limiter's per-account step, then the plugin, at `now` (the submission's clock read).
+    fn attempt(
+        &self,
+        attempt: CredentialAttempt,
+        admitted: SourceAdmission,
+        now: u64,
+    ) -> DoorFuture<'_, CredentialVerdict>;
+    /// Write one audit row the login audit gate admitted.
+    fn record(&self, row: &LoginAudit);
+    /// Write one audit row, through the login audit gate.
+    fn audit(&self, row: &LoginAudit) {
+        if gate_admits(self.guard(), self.source(), row, self.now()) {
+            self.record(row);
+        }
+    }
+}
+
+impl FormDoor for AppDoor<'_> {
+    fn guard(&self) -> &LoginGuard {
+        self.0.login_guard()
+    }
+
+    fn source(&self) -> Option<ClientSource> {
+        self.1
+    }
+
+    fn now(&self) -> u64 {
+        busbar_kernel::store::now()
+    }
+
+    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome> {
+        Box::pin(login_step(self.0, method, LoginStep::Begin(begin)))
+    }
+
+    fn remember(&self, method: &str, form: &LoginForm) {
+        remember_login_form(self.0, method, form);
+    }
+
+    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)> {
+        login_method(self.0, method)
+            .filter(|m| m.has_button)
+            .map(|m| (m.login_kind, m.public_url))
+    }
+
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        CallbackDoor::claim(self, cookie)
+    }
+
+    fn attempt(
+        &self,
+        attempt: CredentialAttempt,
+        admitted: SourceAdmission,
+        now: u64,
+    ) -> DoorFuture<'_, CredentialVerdict> {
+        Box::pin(credential_attempt(self.0, attempt, admitted, now))
+    }
+
+    fn record(&self, row: &LoginAudit) {
+        record_audit(row);
+    }
+}
+
+/// A redirect login's callback, up to the verified principal. In this order: the cookie (MAC
+/// and age), the sender's per-source budget, the constant-time state check, the method still
+/// bound, the single-use claim, a sealed plugin STATE present; only then is the door's COMPLETE
+/// called. Every refusal clears the cookie, an absent or undecodable one and the spent budget
+/// included, so the browser never keeps a cookie that cannot complete; each one from the state
+/// check on writes one audit row, through the login audit gate (so a replayed cookie writes a
+/// bounded number of rows, its repeats counted in the gate's summary).
+async fn redirect_callback(
+    door: &dyn CallbackDoor,
+    seal: &CookieSeal,
+    cookie_raw: Option<String>,
+    callback_query: &str,
+    state: Option<&str>,
+) -> Result<SignedIn, Box<Response>> {
+    let Some(cookie) = cookie_raw.and_then(|raw| LoginCookie::decode(&raw, seal)) else {
+        return Err(Box::new(clear_and(session_expired())));
+    };
+    // Every callback with a valid cookie spends the sender's per-source budget, a replayed or
+    // mismatched one included: a cookie replayed for its whole life reaches the claim store at
+    // most that many times a minute.
+    if let Some(retry_after_secs) = door.throttled(&cookie.method) {
+        return Err(Box::new(clear_and(too_many_attempts(retry_after_secs))));
+    }
+    let failed = |reason: FailReason| {
+        door.audit(&LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason,
+        });
+    };
+
+    let state_ok =
+        state.is_some_and(|s| busbar_contract::redacted::constant_time_eq(s, &cookie.state));
+    if !state_ok {
+        failed(FailReason::State);
+        return Err(Box::new(clear_and(security_check_failed())));
+    }
+
+    let Some(public_url) = door.bound(&cookie.method) else {
+        failed(FailReason::Unbound);
+        return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
             "Sign-in method not found",
             "That sign-in method is no longer available. Head back and choose one of the listed \
              options.",
-        ));
-    }
-    if let Err(response) = claim_once(app, &cookie).await {
-        return *response;
-    }
-    let redirect_uri = format!("{}/auth/token", app.public_url.as_deref().unwrap_or(""));
-
-    let request = callback_request(&cookie, code, redirect_uri);
-    let outcome = login_step(app, &cookie.method, LoginStep::Complete(request)).await;
-    let principal = match callback_outcome(&cookie.method, outcome) {
-        Ok(principal) => principal,
-        Err(response) => return *response,
+        ))));
     };
+    match door.claim(&cookie).await {
+        StateClaim::Fresh => {}
+        StateClaim::Replayed => {
+            failed(FailReason::Replayed);
+            return Err(Box::new(clear_and(session_expired())));
+        }
+        StateClaim::Unavailable => {
+            failed(FailReason::Outage);
+            return Err(Box::new(clear_and(provider_unreachable(None))));
+        }
+    }
+    if cookie.plugin_state.is_empty() {
+        failed(FailReason::SecurityCheck);
+        return Err(Box::new(clear_and(security_check_failed())));
+    }
 
-    clear_and(issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await)
+    let redirect_uri = token_redirect_uri(&public_url);
+    let outcome = match door.complete(&cookie, callback_query, &redirect_uri).await {
+        LoginJudged::Plugin(outcome) => outcome,
+        // A plugin that broke its contract is a declined sign-in, as a credential one is.
+        LoginJudged::Faulted => LoginOutcome::Reject,
+        LoginJudged::NotRun => {
+            diag_warn!(
+                LOGIN_PLUGIN_NOT_RUN,
+                method = %cookie.method,
+                cause = "login plugin not run",
+                "sign-in refused (503, retryable): the login plugin could not be started"
+            );
+            failed(FailReason::Outage);
+            return Err(Box::new(clear_and(provider_unreachable(None))));
+        }
+    };
+    door.audit(&match &outcome {
+        LoginOutcome::Identify(principal) => LoginAudit::Succeeded {
+            method: cookie.method.clone(),
+            subject: principal.id.clone(),
+        },
+        LoginOutcome::SecurityCheckFailed => LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason: FailReason::SecurityCheck,
+        },
+        LoginOutcome::Outage { .. } => LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason: FailReason::Outage,
+        },
+        LoginOutcome::Reject
+        | LoginOutcome::Authorize(_)
+        | LoginOutcome::Prompt(_)
+        | LoginOutcome::Exchange(_) => LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason: FailReason::Declined,
+        },
+    });
+    let principal = callback_outcome(&cookie.method, outcome)?;
+    Ok(SignedIn {
+        cookie,
+        principal,
+        public_url,
+    })
 }
 
-fn callback_request(cookie: &LoginCookie, code: String, redirect_uri: String) -> LoginCallback {
-    LoginCallback {
-        state: cookie.state.clone(),
-        nonce: Some(cookie.nonce.clone()),
-        login: CompleteLogin {
-            code: Some(code),
-            redirect_uri: Some(redirect_uri),
-            code_verifier: Some(cookie.code_verifier.clone()),
-            ..Default::default()
+/// One audit row of a redirect sign-in: who signed in through which method, or that a sign-in
+/// failed and why. Never the code, the state, the nonce, the plugin's STATE or a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginAudit {
+    /// `auth.login_succeeded`, under the verified subject.
+    Succeeded { method: String, subject: String },
+    /// `auth.login_failed`, under `anonymous`.
+    Failed { method: String, reason: FailReason },
+}
+
+/// Why a redirect sign-in failed, as its audit row states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailReason {
+    /// The callback's state was not the cookie's.
+    State,
+    /// The cookie was already used.
+    Replayed,
+    /// The plugin STATE was missing or did not open, or the plugin's own check failed.
+    SecurityCheck,
+    /// The identity provider or the plugin declined.
+    Declined,
+    /// The identity provider, the plugin or the core store could not answer.
+    Outage,
+    /// The cookie's method is no longer bound in the serving generation (a reload removed or
+    /// replaced it).
+    Unbound,
+}
+
+impl FailReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::State => "state",
+            Self::Replayed => "replayed",
+            Self::SecurityCheck => "security_check",
+            Self::Declined => "declined",
+            Self::Outage => "outage",
+            Self::Unbound => "unbound",
+        }
+    }
+}
+
+/// How a BEGIN that started no sign-in ended: an outage (the plugin, its identity provider or
+/// core could not answer, a step that never ran or faulted included), with the retry it stated; a
+/// failed security check (an authorization URL on an undeclared origin); or a refusal.
+fn refused_begin(outcome: LoginOutcome) -> Begun {
+    match outcome {
+        LoginOutcome::Outage { retry_after_secs } => Begun::Outage { retry_after_secs },
+        LoginOutcome::SecurityCheckFailed => Begun::Refused(FailReason::SecurityCheck),
+        _ => Begun::Refused(FailReason::Declined),
+    }
+}
+
+/// Write `row` to the admin audit log when the login audit gate admits it.
+fn record_gated(app: &App, source: Option<ClientSource>, row: &LoginAudit) {
+    if gate_admits(app.login_guard(), source, row, busbar_kernel::store::now()) {
+        record_audit(row);
+    }
+}
+
+/// THE LOGIN AUDIT GATE, for a hosted-login row: the first row of its action about one subject
+/// in a minute is written (a failure row within the node's login audit budget for rejections; a
+/// success row is never budgeted); every other is counted, and the count is written as one
+/// `auth.login_throttled.suppressed` summary row once the minute has passed. The subject of a failure
+/// is the method, the reason and the sender's source; of a success, the method and the signed-in
+/// subject.
+fn gate_admits(
+    guard: &LoginGuard,
+    source: Option<ClientSource>,
+    row: &LoginAudit,
+    now: u64,
+) -> bool {
+    let (action, subject) = match row {
+        LoginAudit::Succeeded { method, subject } => {
+            ("auth.login_succeeded", format!("login:{method}:{subject}"))
+        }
+        LoginAudit::Failed { method, reason } => (
+            "auth.login_failed",
+            format!("login:{method}:{}:{}", reason.as_str(), source_key(source)),
+        ),
+    };
+    guard.admit_audit(action, &subject, now)
+}
+
+/// How a sender is named in an audit gate subject: its per-source bucket, or `unattributed`.
+fn source_key(source: Option<ClientSource>) -> String {
+    match source {
+        Some(ClientSource::Known(ip)) => SourceBucket::base(ip).label(),
+        _ => SourceBucket::Shared.label(),
+    }
+}
+
+/// Write `row` to the admin audit log.
+fn record_audit(row: &LoginAudit) {
+    busbar_kernel::audit_ring::AUDIT.record_row(audit_row(row));
+}
+
+/// The admin audit row `row` is written as: resource `login:<method>`.
+fn audit_row(row: &LoginAudit) -> AuditRowInput {
+    match row {
+        LoginAudit::Succeeded { method, subject } => AuditRowInput {
+            action: "auth.login_succeeded".into(),
+            resource: format!("login:{method}"),
+            outcome: busbar_kernel::audit_ring::OUTCOME_APPLIED.into(),
+            principal: subject.clone(),
+            ..AuditRowInput::default()
+        },
+        LoginAudit::Failed { method, reason } => AuditRowInput {
+            action: "auth.login_failed".into(),
+            resource: format!("login:{method}"),
+            outcome: busbar_kernel::audit_ring::OUTCOME_REJECTED.into(),
+            principal: "anonymous".into(),
+            message: format!("sign-in failed: {}", reason.as_str()),
+            ..AuditRowInput::default()
         },
     }
 }
@@ -303,12 +905,37 @@ fn callback_outcome(method: &str, outcome: LoginOutcome) -> Result<Principal, Bo
 async fn issue_and_render(
     app: &App,
     handle: &Arc<AppHandle>,
+    base_url: &str,
     module_name: &str,
     principal: Principal,
     refresh: bool,
 ) -> Response {
     let issue = issue_self_key(app, handle, module_name, principal, refresh).await;
-    issue_page(app.public_url.as_deref().unwrap_or(""), module_name, issue)
+    if let Some(row) = key_issued_row(module_name, refresh, &issue) {
+        busbar_kernel::audit_ring::AUDIT.record_row(row);
+    }
+    key_answer(base_url, module_name, issue)
+}
+
+/// The answer of a completed sign-in (redirect or credential), key or refusal: its page, and the
+/// login cookie cleared, since its state is spent.
+fn key_answer(base_url: &str, module_name: &str, issue: SelfKeyIssue) -> Response {
+    clear_and(issue_page(base_url, module_name, issue))
+}
+
+/// The audit row of a key a hosted sign-in issued or rotated: `self_serve.mint` / applied on
+/// `subject:<subject>`, under the subject. Never the key. None for a refusal: the kernel's
+/// self-serve mint audits those.
+fn key_issued_row(method: &str, refresh: bool, issue: &SelfKeyIssue) -> Option<AuditRowInput> {
+    let SelfKeyIssue::Issued { subject, group, .. } = issue else {
+        return None;
+    };
+    Some(busbar_kernel::auth::login::self_key_minted_row(
+        subject,
+        group,
+        refresh,
+        &format!("login:{method}"),
+    ))
 }
 
 fn issue_page(base_url: &str, module_name: &str, issue: SelfKeyIssue) -> Response {
@@ -367,56 +994,140 @@ async fn credential_submit(
     source: busbar_kernel::auth::login_limits::ClientSource,
 ) -> Response {
     let seal = CookieSeal::of(app);
-    let Some(cookie) = LoginCookie::decode(&cookie_raw, &seal) else {
-        return clear_and(session_expired());
+    let SignedIn {
+        cookie,
+        principal,
+        public_url,
+    } = match credential_signed_in(
+        &AppDoor(app, Some(source)),
+        &seal,
+        &cookie_raw,
+        form,
+        source,
+    )
+    .await
+    {
+        Ok(signed_in) => signed_in,
+        Err(response) => return *response,
     };
+    issue_and_render(
+        app,
+        handle,
+        &public_url,
+        &cookie.method,
+        principal,
+        cookie.refresh,
+    )
+    .await
+}
 
+/// A credential form submission through `door`, up to the verified principal. In this order, the
+/// redirect callback's (2B-features 17:20 C1/C2, R5-FINDINGS 11): the cookie (MAC and age), the
+/// node's credential submission ceiling and the sender's per-source step, the ceiling spent only
+/// when the source is within its own budget ([`LoginGuard::credential_submit_admitted`]); then the
+/// state and kind checks ([`credential_precheck`]), the single-use claim, and the limiter's
+/// per-account step and the plugin ([`FormDoor::attempt`]). Every refusal clears the cookie. The
+/// seal's `now` is the submission's one clock read.
+async fn credential_signed_in(
+    door: &dyn FormDoor,
+    seal: &CookieSeal,
+    cookie_raw: &str,
+    form: Vec<(String, String)>,
+    source: ClientSource,
+) -> Result<SignedIn, Box<Response>> {
+    let now = seal.now;
     let submitted_state = form
         .iter()
         .find(|(k, _)| k == FORM_STATE_FIELD)
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
+    let (cookie, public_url, admitted) = credential_precheck(
+        seal,
+        cookie_raw,
+        submitted_state,
+        |method| door.guard().credential_submit_admitted(method, source, now),
+        |method| door.kind_of(method),
+        &|row: &LoginAudit| door.audit(row),
+    )?;
+    claim_once(door, &cookie, &admitted).await?;
+
+    let verdict = door
+        .attempt(
+            CredentialAttempt {
+                method: cookie.method.clone(),
+                state: cookie.state.clone(),
+                form: form
+                    .into_iter()
+                    .filter(|(k, _)| k != FORM_STATE_FIELD)
+                    .collect(),
+                source,
+            },
+            admitted,
+            now,
+        )
+        .await;
+    let principal = verdict_response(&cookie.method, verdict)?;
+    Ok(SignedIn {
+        cookie,
+        principal,
+        public_url,
+    })
+}
+
+/// The credential form's checks before its single-use claim: the cookie (MAC and age); then
+/// `admit`, the node's ceiling and the sender's per-source step (`Err(retry_after_secs)`: 429,
+/// audited by the limiter), before any cheaper check writes a row, as the redirect callback takes
+/// its limiter; then the submitted state against the cookie's (constant time), the cookie's
+/// method still bound with a button (`kind_of` answers its login kind and the public URL its bind
+/// checked, which a passing submission is answered under), and that method a credential login.
+/// Every refusal clears the cookie; each one past the limiter writes one audit row through `audit`
+/// (the login audit gate in service). A cookie that does not decode names no method and writes
+/// none, as on the redirect callback.
+fn credential_precheck<T>(
+    seal: &CookieSeal,
+    cookie_raw: &str,
+    submitted_state: &str,
+    admit: impl FnOnce(&str) -> Result<T, u64>,
+    kind_of: impl Fn(&str) -> Option<(LoginKind, Arc<str>)>,
+    audit: &dyn Fn(&LoginAudit),
+) -> Result<(LoginCookie, Arc<str>, T), Box<Response>> {
+    let Some(cookie) = LoginCookie::decode(cookie_raw, seal) else {
+        return Err(Box::new(clear_and(session_expired())));
+    };
+    let admitted = match admit(&cookie.method) {
+        Ok(admitted) => admitted,
+        Err(retry_after_secs) => {
+            return Err(Box::new(clear_and(too_many_attempts(retry_after_secs))))
+        }
+    };
+    let failed = |reason: FailReason| {
+        audit(&LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason,
+        });
+    };
     if !busbar_contract::redacted::constant_time_eq(submitted_state, &cookie.state) {
-        return clear_and(security_check_failed());
+        failed(FailReason::State);
+        return Err(Box::new(clear_and(security_check_failed())));
     }
-    let Some(m) = login_method(app, &cookie.method).filter(|m| m.has_button) else {
-        return clear_and(error_page(
+    let Some((kind, public_url)) = kind_of(&cookie.method) else {
+        failed(FailReason::Unbound);
+        return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
             "Sign-in method not found",
             "That sign-in method is no longer available. Head back and choose one of the listed \
              options.",
-        ));
+        ))));
     };
-
-    if m.login_kind != busbar_contract::auth::LoginKind::Credential {
-        return clear_and(error_page(
+    if kind != LoginKind::Credential {
+        failed(FailReason::SecurityCheck);
+        return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
             "Sign-in unavailable",
             "This sign-in method can't be completed here. Please head back and start again.",
-        ));
+        ))));
     }
-    if let Err(response) = claim_once(app, &cookie).await {
-        return *response;
-    }
-
-    let verdict = credential_attempt(
-        app,
-        CredentialAttempt {
-            method: cookie.method.clone(),
-            state: cookie.state.clone(),
-            form: form
-                .into_iter()
-                .filter(|(k, _)| k != FORM_STATE_FIELD)
-                .collect(),
-            source,
-        },
-    )
-    .await;
-    let principal = match verdict_response(&cookie.method, verdict) {
-        Ok(principal) => principal,
-        Err(response) => return *response,
-    };
-    clear_and(issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await)
+    Ok((cookie, public_url, admitted))
 }
 
 /// Render what the limiter and the plugin came to.
@@ -468,13 +1179,32 @@ fn session_expired() -> Response {
     )
 }
 
-/// Spend the login's state: a cookie completes at most once, fleet-wide.
-async fn claim_once(app: &App, cookie: &LoginCookie) -> Result<(), Box<Response>> {
-    let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
-    match claim_login_state(app, &cookie.state, cookie.iat, expires_at).await {
+/// Spend the login's state: a cookie completes at most once, fleet-wide. A replay or an outage of
+/// the claim store writes one audit row through `door`'s login audit gate. A replay keeps the
+/// sender's per-source reservation `admitted` (it counts as the source's failure); an outage
+/// returns it (no failure of the sender's).
+async fn claim_once(
+    door: &dyn FormDoor,
+    cookie: &LoginCookie,
+    admitted: &SourceAdmission,
+) -> Result<(), Box<Response>> {
+    let failed = |reason: FailReason| {
+        door.audit(&LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason,
+        });
+    };
+    match door.claim(cookie).await {
         StateClaim::Fresh => Ok(()),
-        StateClaim::Replayed => Err(clear_and(session_expired())),
-        StateClaim::Unavailable => Err(clear_and(provider_unreachable(None))),
+        StateClaim::Replayed => {
+            failed(FailReason::Replayed);
+            Err(clear_and(session_expired()))
+        }
+        StateClaim::Unavailable => {
+            door.guard().refund_admission(admitted);
+            failed(FailReason::Outage);
+            Err(clear_and(provider_unreachable(None)))
+        }
     }
     .map_err(Box::new)
 }
@@ -502,9 +1232,17 @@ fn credential_outcome(method: &str, outcome: LoginOutcome) -> Result<Principal, 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct LoginCookie {
     method: String,
+    /// Always empty: a native door mints its own PKCE and keeps it in its STATE. Kept so cookies
+    /// written before keep decoding.
     code_verifier: String,
     state: String,
     nonce: String,
+    /// A redirect login's plugin STATE, sealed by the kernel under the method and `state` (never
+    /// the plaintext); empty for a credential login. Inside the cookie's MAC like every field.
+    /// `#[serde(default)]` keeps older cookies decoding (their callback then fails the security
+    /// check: no STATE to hand back).
+    #[serde(default)]
+    plugin_state: String,
     /// `true` when this login was started as a ROTATE ("Refresh key") — the completing handler mints
     /// with `refresh=true` so the prior token is revoked and a new one issued. `#[serde(default)]`
     /// keeps older cookies decoding.
@@ -524,9 +1262,14 @@ struct CookieSeal {
 
 impl CookieSeal {
     fn of(app: &App) -> Self {
+        Self::at(app, busbar_kernel::store::now())
+    }
+
+    /// The seal at `now`, the clock read its request already took.
+    fn at(app: &App, now: u64) -> Self {
         Self {
             key: busbar_kernel::auth::login_limits::state_key(app),
-            now: busbar_kernel::store::now(),
+            now,
         }
     }
 }
@@ -536,7 +1279,7 @@ const LOGIN_COOKIE_SKEW_SECS: u64 = 60;
 
 impl LoginCookie {
     /// `base64url(JSON) "." base64url(HMAC(state key, base64url(JSON)))`: the method, the state,
-    /// `refresh` and the issue time are all authenticated.
+    /// the nonce, the sealed plugin STATE, `refresh` and the issue time are all authenticated.
     fn encode(&self, seal: &CookieSeal) -> String {
         sealed(
             &B64.encode(json::to_vec(self).expect("serialize login cookie")),
@@ -631,8 +1374,15 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every hosted-login page: never cached, and never named in a `Referer` (the callback URL that
+/// renders the key carries the code and the state).
+const NO_STORE_NO_REFERRER: [(header::HeaderName, &str); 2] = [
+    (header::CACHE_CONTROL, "no-store"),
+    (header::REFERRER_POLICY, "no-referrer"),
+];
+
 fn html_no_store(body: String) -> Response {
-    ([(header::CACHE_CONTROL, "no-store")], Page(body)).into_response()
+    (NO_STORE_NO_REFERRER, Page(body)).into_response()
 }
 
 fn security_check_failed() -> Response {
@@ -732,7 +1482,7 @@ fn error_page(status: StatusCode, heading: &str, message: &str) -> Response {
         heading = esc(heading),
         message = esc(message),
     ));
-    let mut resp = (status, [(header::CACHE_CONTROL, "no-store")], Page(body)).into_response();
+    let mut resp = (status, NO_STORE_NO_REFERRER, Page(body)).into_response();
     // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`; a declined sign-in page keeps
     // its HTML and states core's generic challenge.
     if status == StatusCode::UNAUTHORIZED {
@@ -742,6 +1492,20 @@ fn error_page(status: StatusCode, heading: &str, message: &str) -> Response {
         );
     }
     resp
+}
+
+/// The begin of a login this generation left unserved (BUSBAR-3177: its provider's settings name
+/// no authorization endpoint): 404, naming the published code the bind warned under.
+fn unserved_login() -> Response {
+    error_page(
+        StatusCode::NOT_FOUND,
+        "Sign-in method unavailable",
+        &busbar_kernel::diagnostics::coded(
+            &busbar_kernel::diagnostics::CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN,
+            "this sign-in method is not served on this server; head back and choose one of the \
+             listed options, or ask the operator",
+        ),
+    )
 }
 
 fn signed_out() -> Response {
@@ -755,35 +1519,43 @@ fn signed_out() -> Response {
     clear_and(html_no_store(body))
 }
 
-fn render_chooser(buttons: &[(String, (String, String))], base_url: &str) -> String {
-    let mut body = String::new();
-    if buttons.is_empty() {
-        body.push_str(
-            "<p class=\"sub\">No browser login is configured. Ask your Busbar admin, or use the \
-             headless <span class=\"mono\">POST /auth/token</span> exchange.</p>",
-        );
-    } else {
-        body.push_str("<div class=\"providers\">");
-        for (name, (label, icon)) in buttons {
-            let label = esc(label);
-            body.push_str(&format!(
-                "<a class=\"provider\" href=\"/auth/token?method={href}\" aria-label=\"Continue with {label}\">{icon}<span class=\"plabel\">Continue with {label}</span>{chev}</a>",
-                href = esc(name),
-                label = label,
-                icon = icon,
-                chev = CHEVRON,
-            ));
-        }
-        body.push_str("</div>");
+/// The chooser of a generation with bound methods: one button per method.
+fn render_chooser(buttons: &[(String, (String, String))], base_url: Option<&str>) -> String {
+    let mut body = String::from("<div class=\"providers\">");
+    for (name, (label, icon)) in buttons {
+        let label = esc(label);
+        body.push_str(&format!(
+            "<a class=\"provider\" href=\"/auth/token?method={href}\" aria-label=\"Continue with {label}\">{icon}<span class=\"plabel\">Continue with {label}</span>{chev}</a>",
+            href = esc(name),
+            label = label,
+            icon = icon,
+            chev = CHEVRON,
+        ));
     }
-    let footer = if base_url.is_empty() {
-        String::new()
-    } else {
-        format!(
+    body.push_str("</div>");
+    landing_page(&body, base_url)
+}
+
+/// The page of a generation with no bound method, rendered once when its router is assembled
+/// (`busbar_kernel::auth::login::seam::LoginSeam::no_login_page`): the no-login notice, and the
+/// configured `public_url` when there is one, as 1.5.5's page named it.
+fn render_no_login(base_url: Option<&str>) -> String {
+    landing_page(
+        "<p class=\"sub\">No browser login is configured. Ask your Busbar admin, or use the \
+         headless <span class=\"mono\">POST /auth/token</span> exchange.</p>",
+        base_url,
+    )
+}
+
+/// The sign-in landing page around `body` (the buttons or the no-login notice).
+fn landing_page(body: &str, base_url: Option<&str>) -> String {
+    let footer = match base_url {
+        None => String::new(),
+        Some(base_url) => format!(
             "<p class=\"foot\">Your key is issued to <b>you</b>, tracked against your own budget, and \
              managed by your Busbar admin. Signing in at <span class=\"mono\">{}</span>.</p>",
             esc(base_url)
-        )
+        ),
     };
     page(
         &format!(
@@ -930,24 +1702,34 @@ fn seam_browser(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<Response> 
     Box::pin(browser(handle, req))
 }
 
+fn seam_no_login(handle: Arc<AppHandle>, req: Request<Body>, page: Arc<str>) -> Answer<Response> {
+    Box::pin(no_login(handle, req, page))
+}
+
 fn seam_credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<FormAnswer> {
     Box::pin(async move {
         let Some(cookie) = read_cookie(&req) else {
             return Err(Box::new(req));
         };
         let app = handle.load();
-        let source = app.login_guard().source_of(
-            req.extensions().get::<ClientAddr>().map(|a| a.0.ip()),
-            req.headers(),
-        );
+        // The socket peer the listener recorded (a native listener keeps it with the request).
+        let source = app
+            .login_guard()
+            .source_of(crate::issuer::peer_of(&req), req.headers());
 
         let bytes = match credential_form_body(req.into_body()).await {
             Ok(bytes) => bytes,
-            Err(status) => return Ok(status.into_response()),
+            Err(status) => return Ok(form_body_refused(status)),
         };
         let form = parse_query(&String::from_utf8_lossy(&bytes));
         Ok(credential_submit(&app, &handle, cookie, form, source).await)
     })
+}
+
+/// The answer to a credential form whose body could not be read (`status`: 400, or 413 over the
+/// cap).
+fn form_body_refused(status: StatusCode) -> Response {
+    clear_and(status.into_response())
 }
 
 async fn credential_form_body(body: Body) -> Result<bytes::Bytes, StatusCode> {
@@ -965,6 +1747,8 @@ async fn credential_form_body(body: Body) -> Result<bytes::Bytes, StatusCode> {
 
 pub(crate) const SEAM: LoginSeam = LoginSeam {
     browser: seam_browser,
+    no_login: seam_no_login,
+    no_login_page: render_no_login,
     credential_form: seam_credential_form,
 };
 

@@ -272,3 +272,17 @@ crate-type = ["cdylib"]
 name = "ref_export_dest_image"
 path = "tests/fixtures/ref_export_dest_image.rs"
 crate-type = ["cdylib"]
+
+# The reference login images (tests/fixtures/ref_login.rs) as two dropped-in cdylibs: an M_LOGIN + FB_LOGIN_REDIRECT
+# image (BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB) and an M_LOGIN + FB_LOGIN_CREDENTIAL image
+# (BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB), built by `scripts/test-libs.sh` for the engine's hosted-login end-to-end
+# tests. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_login_redirect_image"
+path = "tests/fixtures/ref_login_redirect_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_login_credential_image"
+path = "tests/fixtures/ref_login_credential_image.rs"
+crate-type = ["cdylib"]

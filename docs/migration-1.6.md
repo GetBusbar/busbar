@@ -874,12 +874,28 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   it. `POST /api/v1/admin/keys/{id}/rotate` rotates the bearer credential of a minted virtual key.
 - **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
   authorized administrator or through `POST /auth/token` for an eligible IdP identity.
-- **Native auth providers require `browser_login` to be absent.** When preparing the 1.6
-  configuration, carry any `client_id` or `client_secret` required by the provider into its
-  `settings`, then remove `browser_login`, including empty blocks. The kernel refuses boot or
-  reload with the block, even for a plugin that declares `M_LOGIN`. For inbound identity and
-  self-serve exchange, use a plugin that verifies IdP bearer tokens and include its provider
-  name in `auth.chain`. [Token exchange](token-exchange.md)
+- **Hosted sign-in runs through native auth plugins that declare login.** When preparing the
+  1.6 configuration, carry any `client_id` or `client_secret` required by the provider into its
+  `settings` (the upgrade does this). Keep `browser_login` for a provider whose plugin declares
+  login (GitHub and OIDC redirect, LDAP credential form): it serves hosted sign-in at
+  `/auth/token`. Hosted sign-in needs top-level `public_url` set to an `https` URL (`http` only
+  for a loopback host); boot and reload are refused otherwise, and for a provider whose plugin
+  declares no login while it has `browser_login`. For inbound identity and self-serve exchange,
+  use a plugin that verifies IdP bearer tokens and include its provider name in `auth.chain`.
+  [Token exchange](token-exchange.md)
+- **LDAP subjects change form, and LDAP users get a new key.** The LDAP plugin's subject is now
+  `ldap-v2:<b64url(host/base_dn)>:<attr>:<id>`, where `<attr>` is the directory attribute that
+  holds the stable id and `<id>` its value. `subject_attribute` defaults to `auto`: the first
+  present of `entryUUID`, `objectGUID` and `nsUniqueId`, read in the same directory operation that
+  already resolves the user, so a 1.5.5 Active Directory configuration signs in with no new
+  setting. An attribute you set explicitly is never skipped. There is no legacy alias for
+  `ldap:<dn>`: a 1.6 sign-in does not match a 1.5.5 subject. 1.5.5 self-serve keys stay valid
+  until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
+  across the change, use the cold [principal transition](operations/principal-transition.md) with
+  a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
+  built from `busbar-auth-ldap` commit `9c55b021b4` (the commit this release's
+  `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
+  produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
   configuration that sets it is refused with a named error.
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket
@@ -895,6 +911,17 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   to re-enable a revoked key answers `409` with `BUSBAR-4044`. Deleting the key lets the user
   mint a new one on the next exchange.
 - **The hosted sign-in page at `/auth/token` is no longer byte-identical to 1.5.5.** Its copy button's fallback now removes the temporary element that held your key on every path, including when the browser refuses the copy; status, headers and the sign-in form are unchanged, and the page length grows by 96 bytes.
+- **A carried self-serve key is bound to the provider that minted it, when the upgrade can tell.**
+  A 1.6.0 self-serve key names the identity provider it was issued through; a 1.5.5 key named
+  none. When the 1.5.5 configuration names exactly one identity provider able to mint self keys
+  (one in `auth.chain` other than `keys`, or one with a `browser_login` block), the upgrade
+  writes that provider's name on every carried self-serve key. When it names more than one, the
+  carried keys name no provider, and the first token exchange for a key's subject adopts the key
+  for the provider that verified the caller: the admin audit log records `self_serve.adopt` /
+  `applied` on `subject:<subject>#provider:<provider>`, and the node logs `BUSBAR-4072` at WARN
+  naming the subject and the provider, never the key. Every other provider is then refused for
+  that subject (`BUSBAR-4043`). If a provider adopted a key that was not its user's, delete the
+  key; the subject's next sign-in issues a new one.
 - **Admin authentication failures are rate limited.** Repeated failures from a source can
   trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is

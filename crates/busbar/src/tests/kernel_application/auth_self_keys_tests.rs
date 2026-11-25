@@ -115,8 +115,40 @@ fn on_disk(directory: &std::path::Path, mut document: serde_json::Value) -> serd
     document
 }
 
+/// Every line logged at any level on the thread whose default subscriber it is.
+#[derive(Clone, Default)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogCapture {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
 #[tokio::test]
 async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
+    // FINISH-g4 round 4 (12): the kernel mint path writes the key to no log. Every line this
+    // current-thread test logs, at any level, through both mints on the actual Store, is captured.
+    let logs = LogCapture::default();
+    let _logging = tracing::subscriber::set_default(logs.subscriber());
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -310,6 +342,18 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         })
         .count();
     assert_eq!(self_rows, 1, "exactly one key binding");
+    tracing::info!("the self-serve mints are done");
+    let logged = logs.text();
+    assert!(
+        logged.contains("the self-serve mints are done"),
+        "the log capture works: {logged}"
+    );
+    for minted in [&secret, &second_secret] {
+        assert!(
+            !logged.contains(minted.expose(&busbar_kernel::seal::lend()).as_str()),
+            "a minted key was logged"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1152,4 +1196,251 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             }
         }
     }
+}
+
+/// One `POST /auth/token` over `router` presenting the fixture token `credential`: its status and
+/// JSON body.
+async fn exchange_once(
+    router: axum::Router,
+    credential: &str,
+) -> (axum::http::StatusCode, json::Value) {
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tower::ServiceExt::oneshot(
+            router,
+            super::auth_admit_tests::charged(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/auth/token")
+                    .header("authorization", format!("Bearer {credential}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            ),
+        ),
+    )
+    .await
+    .expect("the actual exchange is bounded")
+    .unwrap();
+    let status = response.status();
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        axum::body::to_bytes(response.into_body(), 64 * 1024),
+    )
+    .await
+    .expect("the actual exchange body is bounded")
+    .unwrap();
+    (status, json::parse_value(&body).unwrap())
+}
+
+/// Every `self_serve.mint` row of the admin audit log, once the pending rows are published.
+async fn self_mint_rows() -> Vec<busbar_kernel::audit_ring::AuditEntry> {
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
+    busbar_kernel::audit::auditlog::AUDIT_LOG
+        .list_filtered(
+            0,
+            busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+            Some("self_serve.mint"),
+            None,
+        )
+        .into_iter()
+        .collect()
+}
+
+/// A headless token-exchange self mint is audited as the hosted login's is: exactly one
+/// `self_serve.mint` / applied row on `subject:<sub>`, under the subject, naming the token-exchange
+/// path and never carrying the key. A refused headless mint still writes its rejected row, and no
+/// applied one.
+#[tokio::test]
+async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_rejected() {
+    if !isolated_native_case("headless-mint-audit".to_string()).await {
+        return;
+    }
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch("auth-self-mint-audit");
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let operator_secret = directory.join("operator-token");
+    std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
+    let signing = directory.join("signing-key");
+    std::fs::write(&signing, hex::encode([9u8; 32]))
+        .expect("write the actual configured signing key");
+    let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
+        "providers": {},
+        "identity-providers": {
+            "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
+        },
+        "auth": {
+            "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
+            "key_ttl": "1h",
+            "role_bindings": { "corp": { "eng": { "group": "team" } } }
+        },
+        "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    })), &crate::root::boot::axis_test_grammar())
+    .expect("the product deployment parses");
+    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let fresh = crate::root::test_plugins::provision_fresh_application_store(
+        &config,
+        &plugin_config,
+        &directory,
+    )
+    .await
+    .expect("the actual Store is provisioned");
+    let serving = fresh.serving();
+    let crate::root::min3_boot::fixture::Admitted {
+        core: anchor,
+        rules,
+    } = fresh
+        .initialize_unmarked(&config, &plugin_config)
+        .await
+        .expect("the actual Store bootstraps its config authority");
+    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
+        .expect("the actual Store supports conditional config records");
+    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        crate::root::test_plugins::plaintext_listeners(config),
+        plugin_config,
+        Some(overlay),
+        Default::default(),
+        Default::default(),
+        (Some(directory.join(CONFIG_FILE)), None),
+        None,
+        &rules,
+        Some(anchor),
+        true,
+    )
+    .await
+    .expect("the actual product builds the session deployment");
+    limits.stage_boot();
+    let _book = crate::root::boot::book(&app, &module)
+        .await
+        .expect("the actual Store binds rate-card history and usage recovery before activation");
+    limits.keep().await.expect("the product limits commit");
+    if let Some(rotate) = rotate {
+        rotate.await;
+    }
+    let (app, _native) = super::auth_admit_tests::with_native_data_warming(
+        app,
+        &busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the product deployment resolves"),
+        serving,
+        &["corp"],
+        // The fixture verifier holds no fetched key set, so no instance is warmed.
+        &[],
+    )
+    .await;
+    let gov = app
+        .governance
+        .as_ref()
+        .expect("the actual Store supplies governance")
+        .clone();
+    let (router, _handle) =
+        busbar_kernel::router::build_router_with_limits(app, 64 * 1024, 1, false);
+    let subject = format!("subject:{SUBJECT_PRINCIPAL}");
+
+    // (1) A successful headless exchange: one applied row on the subject, without the key.
+    let first = crate::distribution::fixture_verifier::structured_token_with_claims(
+        "subject",
+        &["eng"],
+        "api://auth-self-groups",
+        serde_json::json!({ "jti": "headless-mint-audit-1" }),
+    );
+    let (status, body) = exchange_once(router.clone(), &first).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let api_key = body["api_key"]
+        .as_str()
+        .expect("the exchange issues a key")
+        .to_string();
+    let key_id = body["key_id"]
+        .as_str()
+        .expect("the exchange names the key")
+        .to_string();
+    let rows = self_mint_rows().await;
+    let applied: Vec<_> = rows
+        .iter()
+        .filter(|row| row.outcome == busbar_kernel::audit_ring::OUTCOME_APPLIED)
+        .collect();
+    assert_eq!(
+        applied.len(),
+        1,
+        "a successful headless mint writes exactly one applied row: {rows:?}"
+    );
+    let row = applied[0];
+    assert_eq!(row.resource, subject, "{row:?}");
+    assert_eq!(row.principal, SUBJECT_PRINCIPAL, "{row:?}");
+    assert!(
+        row.message.contains("issued") && row.message.contains("/auth/token"),
+        "the row names the token-exchange path: {row:?}"
+    );
+    assert!(
+        !row.message.contains("login:"),
+        "a headless mint is not a hosted login: {row:?}"
+    );
+    assert!(
+        !format!("{row:?}").contains(&api_key),
+        "the row never carries the key: {row:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.outcome != busbar_kernel::audit_ring::OUTCOME_REJECTED),
+        "an issued key writes no rejected row: {rows:?}"
+    );
+
+    // (2) An admin disables the key: the next headless exchange is refused, and audited rejected.
+    gov.update_key_outcome_async(&key_id, Some(false), None)
+        .await
+        .expect("the disable commits")
+        .expect("the key exists");
+    let second = crate::distribution::fixture_verifier::structured_token_with_claims(
+        "subject",
+        &["eng"],
+        "api://auth-self-groups",
+        serde_json::json!({ "jti": "headless-mint-audit-2" }),
+    );
+    let (status, body) = exchange_once(router, &second).await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
+    assert!(body.get("api_key").is_none(), "a refusal issues no key");
+    let rows = self_mint_rows().await;
+    let rejected = format!("key:{key_id}#disabled");
+    assert_eq!(
+        rows.iter()
+            .filter(
+                |row| row.outcome == busbar_kernel::audit_ring::OUTCOME_REJECTED
+                    && row.resource == rejected
+            )
+            .count(),
+        1,
+        "the refused headless mint writes its rejected row: {rows:?}"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.outcome == busbar_kernel::audit_ring::OUTCOME_APPLIED)
+            .count(),
+        1,
+        "a refusal writes no applied row: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !format!("{row:?}").contains(&api_key)),
+        "no row carries the key: {rows:?}"
+    );
 }
