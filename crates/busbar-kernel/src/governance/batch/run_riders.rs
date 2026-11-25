@@ -171,6 +171,10 @@ pub fn after_commit_on_each(book: &mut RunBook, lanes: &[&RunWorkLane]) {
     }
 }
 
+/// The most receipted runs one lane step settles (designer 1A-switch 17:17, wiring CHANGE 1:
+/// capped per tick); the rest are settled by the next step, which the lane arms at once.
+pub const SETTLES_PER_STEP: usize = 64;
+
 /// THE RUN WORK LANE (IX-J REVIEW 15:53 CHANGE 5): the run work rows' store calls, off the money
 /// tick. [`after_commit`] queues (in memory) what each committed tick decided; [`Self::run`]
 /// does the store work of everything queued so far, one step at a time, in tick order; the node
@@ -209,6 +213,12 @@ impl RunWorkLane {
         &self.work
     }
 
+    /// Whether a step has work queued (a committed binding's row or a receipt to settle).
+    pub fn has_queued(&self) -> bool {
+        let queued = self.queued();
+        !queued.bound.is_empty() || !queued.receipted.is_empty()
+    }
+
     fn queued(&self) -> std::sync::MutexGuard<'_, Queued> {
         self.queued
             .lock()
@@ -235,7 +245,24 @@ impl RunWorkLane {
                 RunId::new(instance, *run).is_ok_and(|id| bound.contains(&id))
             })
             .await;
-        let receipted = std::mem::take(&mut self.queued().receipted);
+        // At most SETTLES_PER_STEP receipts per step (1A 17:17 wiring CHANGE 1): the rest stay
+        // queued and the lane is woken again, so one step's store calls are bounded.
+        let receipted: Vec<RunId> = {
+            let mut queued = self.queued();
+            let taken: Vec<RunId> = queued
+                .receipted
+                .iter()
+                .take(SETTLES_PER_STEP)
+                .cloned()
+                .collect();
+            for run in &taken {
+                queued.receipted.remove(run);
+            }
+            taken
+        };
+        if self.has_queued() {
+            self.wake.notify_one();
+        }
         for run in receipted {
             let instance: Arc<str> = Arc::from(run.instance());
             if let Err(code) = self.work.settle_run(&instance, *run.reference()).await {
