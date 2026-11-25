@@ -196,7 +196,7 @@ The thousands digit is the area.
 | [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Sign-in throttled (credential form or redirect start) | 1.6.0 |
 | [BUSBAR-4034](/docs/1.6/errors/BUSBAR-4034/) | Credential sign-in failures passed the global alarm threshold | 1.6.0 |
 | [BUSBAR-4035](/docs/1.6/errors/BUSBAR-4035/) | Login attempt limiter cannot reach the core store (sign-ins refused) | 1.6.0 |
-| [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: per-source login limits skipped | 1.6.0 |
+| [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: one shared per-source login budget | 1.6.0 |
 | [BUSBAR-4037](/docs/1.6/errors/BUSBAR-4037/) | A login attempt limiter is disabled | 1.6.0 |
 | [BUSBAR-4038](/docs/1.6/errors/BUSBAR-4038/) | Admin door: a source's refused-credential budget is spent | 1.6.0 |
 | [BUSBAR-4039](/docs/1.6/errors/BUSBAR-4039/) | Credential sign-in refused: no signing key to key the login limiter | 1.6.0 |

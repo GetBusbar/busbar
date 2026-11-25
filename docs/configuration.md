@@ -2248,8 +2248,9 @@ provider. An out-of-range value is refused (BUSBAR-3133).
   sAMAccountName and a UPN with a different prefix) are two budgets; `CORP\alice` and `EMEA\alice`
   share one (only stricter).
 - **Per source.** An IPv4 address, or an IPv6 /64 with /48 (100) and /32 (500) aggregates. See
-  `client_address.trusted_proxies`. Unknown sources skip this limiter for credential submissions
-  only; their redirect starts share one per-source budget. While the node's source table (65,536
+  `client_address.trusted_proxies`. Unknown sources share one per-source budget for their
+  redirect starts, callbacks and credential form submissions (a submission there reserves no
+  failure). While the node's source table (65,536
   buckets) is full of live sources, a new source shares that one budget too.
 - **Answer.** 429 "Too many sign-in attempts" with `Retry-After` = the method's window in whole
   minutes (60..=900), identical whichever limiter tripped and whether the account exists. A wrong

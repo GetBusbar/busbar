@@ -77,8 +77,8 @@ fn any_covers(nets: &[IpNet], ip: IpAddr) -> bool {
 pub enum ClientSource {
     /// This address (canonical: an IPv4-mapped IPv6 address is its IPv4 address).
     Known(IpAddr),
-    /// busbar cannot tell: a credential submission skips the per-source limits (the account and
-    /// global limits still apply); a sign-in begin is judged in the one shared bucket.
+    /// busbar cannot tell: its sign-in begins, callbacks and credential submissions are judged in
+    /// the one shared bucket (the account and global limits still apply).
     Unknown(UnknownSource),
 }
 
