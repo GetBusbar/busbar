@@ -87,6 +87,17 @@ fn nested_or_same(a: &[Box<str>], b: &[Box<str>]) -> bool {
         .all(|(a, b)| a == b || &**a == "*" || &**b == "*")
 }
 
+/// Designer 2A-move E6: whether a declared endpoint path overlaps `pointer`, a position core writes its own value
+/// at (a plane's D_PUBLIC_URL_PATH), by the rule two declared paths are held to ([`nested_or_same`]). Admission
+/// refuses such a describe, so a core-written value is never at an endpoint position and the settle check needs
+/// no exception for it. A `pointer` that is not an RFC 6901 member pointer overlaps nothing here (its own decoder
+/// refuses it).
+#[must_use]
+pub fn overlaps_endpoint_path(paths: &[EndpointPath], pointer: &str) -> bool {
+    pointer_tokens(pointer)
+        .is_some_and(|core| paths.iter().any(|p| nested_or_same(&p.tokens, &core)))
+}
+
 /// The endpoint-path grammar (designer 2A-move E1): at most `ENDPOINT_PATH_BYTES_MAX` bytes as written and
 /// `ENDPOINT_PATH_TOKENS_MAX` tokens, the first token literal, `*` in at most one token. The walk over a bag is
 /// then bounded by the bag itself, never multiplied by the declaration.
