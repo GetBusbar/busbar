@@ -3602,6 +3602,17 @@ async fn settlement_after_head(
 /// is open; the request's admission place is back (`places` is the count before it arrived); and
 /// a later pulse retires and seals nothing more.
 async fn settled_once(rig: &Rig, installer: &Installer, places: usize) {
+    settled_once_answered(rig, installer, places, Some(200)).await;
+}
+
+/// [`settled_once`], its one line's answered status `status` when the unit was answered (`None`:
+/// an answer never measured, whose status is not judged here).
+async fn settled_once_answered(
+    rig: &Rig,
+    installer: &Installer,
+    places: usize,
+    status: Option<u16>,
+) {
     use busbar_contract::caps::{Outcome, ReasonCode, StepName};
     let records = || {
         installer
@@ -3629,12 +3640,13 @@ async fn settled_once(rig: &Rig, installer: &Installer, places: usize) {
         records()
     );
     let sealed = records();
+    let cut = Outcome::Failed(StepName::Route, ReasonCode::DestinationUnreachable);
     assert_eq!(
-        sealed,
-        vec![(
-            Outcome::Failed(StepName::Route, ReasonCode::DestinationUnreachable),
-            200
-        )],
+        sealed
+            .iter()
+            .map(|(end, sealed_status)| (end.clone(), status.map(|_| *sealed_status)))
+            .collect::<Vec<_>>(),
+        vec![(cut, status)],
         "exactly one line, sealing the cut: its session never ran"
     );
     assert_eq!(
@@ -3869,6 +3881,47 @@ async fn a_failed_registration_settles_once_and_retires() {
         "a registration of a unit never admitted fails before its money: {failed:?}"
     );
     settled_once_after_its_carrier(&rig, &installer, &handle, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// SETTLE-ON-DROP-2 (designer 1A-reds, 16:03): a request's preparation panics after its unit's
+/// settlement was made, before the connection's slot was handed the unit's node handle (the
+/// supervisor's panic arm sets none). No carrier receipt can ever come from the supervisor, which
+/// sends one only for a slot holding a node handle; nothing of the answer was ever fed to a
+/// writer. The dropped settlement still frees the unit's admission place and its book entry: its
+/// one line seals the cut and the unit retires, with no stand-in for any receipt.
+#[tokio::test]
+async fn a_preparation_that_panics_after_its_settlement_frees_its_place_and_entry() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-preparation").await;
+    let places = rig.budget.places_in_use();
+    let settlement = settlement_after_head(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    // The preparation, driven to its panic: its settlement goes with it, its node handle never
+    // given to the connection.
+    let preparing = tokio::spawn(async move {
+        let _settlement = settlement;
+        panic!("the preparation panicked after its settlement was made");
+    });
+    assert!(
+        preparing
+            .await
+            .expect_err("the preparation panicked")
+            .is_panic(),
+        "the preparation ended by its panic"
+    );
+    settled_once_answered(&rig, &installer, places, None).await;
     println!("{TERMINAL_WITNESS}");
 }
 
