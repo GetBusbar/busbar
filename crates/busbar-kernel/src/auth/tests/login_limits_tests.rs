@@ -1858,3 +1858,22 @@ fn a_credential_ceiling_refusal_is_audited_and_warned_though_the_shared_budget_i
         "each credential ceiling warns once, on its first refusal of the minute: {warns:?}"
     );
 }
+
+/// 2B-features 17:20 C5: a credential submission's `Debug` never prints a submitted value (the
+/// password, the username) or the login's state; it names the method, the posted field names and
+/// the source.
+#[test]
+fn a_credential_attempt_debug_prints_no_submitted_value_and_no_state() {
+    let mut a = attempt("alice-in-debug", "203.0.113.9");
+    a.state = "state-in-debug".into();
+    let printed = format!("{a:?}");
+    for secret in ["WRONG", "alice-in-debug", "state-in-debug"] {
+        assert!(
+            !printed.contains(secret),
+            "Debug prints {secret:?}: {printed}"
+        );
+    }
+    for shown in ["corp-ad", "username", "password", "203.0.113.9"] {
+        assert!(printed.contains(shown), "Debug names {shown:?}: {printed}");
+    }
+}
