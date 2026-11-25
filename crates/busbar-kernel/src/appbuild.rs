@@ -2163,14 +2163,15 @@ async fn build_app_native(
         read.check_plugins(&plugins_cfg)?;
     }
     config::security_policy::check_candidate(prior, &cfg, &plugins_cfg)?;
-    // The operator credential is bound at process start: a rebuild that changes it is refused here,
-    // before any of its instances open (only a restart changes it, and boot audits it).
-    if let Some(running) = prior {
-        config::operator_file::operator_credential_unchanged(
+    // A rebuild that changes the operator credential is applied (owner's rule Q4-RELOAD-CRED): the
+    // candidate's admin chain is installed over its own definitions, and the change is audited
+    // once, as the build's last step, so a build refused later writes no row.
+    let operator_change = prior.and_then(|running| {
+        config::operator_file::operator_credential_change(
             &cfg.identity_providers,
             &running.identity_providers,
-        )?;
-    }
+        )
+    });
     // The operator file-policy reference (§3.6.1): a disk read sets it on the candidate; every
     // other build carries the running generation's unchanged.
     let operator_file_defs = cfg
@@ -3107,6 +3108,15 @@ async fn build_app_native(
         {
             held.carry_named(marker, named);
         }
+    }
+    // The reload's one operator row (Q4-RELOAD-CRED): the definition and what changed, never its
+    // settings. Written only once every fallible step of the build succeeded.
+    if let Some((name, what)) = &operator_change {
+        crate::audit::auditlog::record_operator(
+            crate::audit::auditlog::OperatorAudit::Reloaded,
+            name,
+            what,
+        );
     }
     Ok((
         app,

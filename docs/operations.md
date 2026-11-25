@@ -401,12 +401,16 @@ digest of a token the operator generates, and refuses to open on a malformed dig
 an empty token. The host only sees the digest, so it cannot measure the token's length: generate the
 token from at least 32 random bytes and keep it in an operator secret store.
 
-**The operator credential is bound at process start.** A configuration reload or apply whose
-operator credential differs from the running one, removes it, or adds one where the process started
-with none, is refused as a whole: the running configuration keeps serving, the refusal says a
-restart is required, and an `auth.operator.refused` audit row records it (without the credential).
-To change the operator credential, edit `config.yaml` and restart; boot audits the credential it
-accepts (`auth.operator.accepted`).
+**The operator credential follows `config.yaml`.** Edit its `identity-providers` definition in
+`config.yaml` and reload (`POST /api/v1/admin/config/reload`, or a plugin reload or rollback, which
+also read the file): a reload that changes the digest, removes the definition, or adds one where the
+process started with none is applied, so the next admin request is judged by the new definition (the
+old token is refused `401`, the new one admitted), and it writes exactly one
+`auth.operator.accepted` audit row whose resource is `operator:reloaded/<definition>#changed`
+(`#added`, `#removed`), never the credential or its digest. A reload that leaves the definition
+unchanged writes no such row. An apply, a validate, `PUT /config/settings` or a `document_patch`
+cannot change it: the operator credential is held to `config.yaml` and such a body is refused
+(`auth.operator.refused`). Boot audits the credential it accepts (`auth.operator.accepted`).
 
 Where the rest lives:
 
