@@ -266,33 +266,27 @@ fn format_two_store(
 
 /// SW-BRICK (designer 1A-switch 15:39 BLOCKER 1, pre-check 15:57 OPEN 1): a format-2 store that
 /// still holds pre-switch custody is refused BUSBAR-9029 BEFORE the 2 -> 3 step, and nothing is
-/// written: the manifest still reads format 2 with no step under way, no step cursor exists, and
-/// the old process's epoch is not fenced. The build that wrote the store can still open it and
-/// settle (BUSBAR-9029's own remedy); a store stamped 3 first would be refused by both builds.
+/// written: no commit is even attempted through the store (the whole store, not only the manifest),
+/// the manifest still reads format 2 with no step under way, no step cursor exists, and the old
+/// process's epoch is not fenced. The build that wrote the store can still open it and settle
+/// (BUSBAR-9029's own remedy); a store stamped 3 first would be refused by both builds.
 #[test]
 fn a_format_two_store_with_leftover_custody_is_refused_and_still_reads_format_two() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
     let (old, ns, key, format_two) = format_two_store(&rt, &backend, PRE_RELEASE_FLEET_RECORD);
 
-    let refused = match rt.block_on(crate::root::boot::admit_format(backend, false)) {
-        Ok(_) => panic!("a format-2 store holding pre-switch custody was admitted"),
-        Err(refused) => refused,
-    };
+    let refused = refused_and_untouched(
+        &rt,
+        std::sync::Arc::new(Watched::over(backend)),
+        &old,
+        ns,
+        &key,
+        format_two,
+    );
     for part in ["BUSBAR-9029", "busbar.fleetcap1"] {
         assert!(refused.contains(part), "{part:?} missing from {refused}");
     }
-    assert_eq!(
-        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
-        Some(format_two),
-        "the manifest still reads format 2, no step under way"
-    );
-    assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
-    // No opening ran: the dataset epoch did not advance, so the old process still commits.
-    let mut late = Candidate::default();
-    late.put
-        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
-    assert_eq!(old.commit(late).unwrap(), Committed::Applied);
 }
 
 /// SW-BRICK: the scan before the step refuses custody only. A format-2 store with no pre-switch
@@ -527,4 +521,185 @@ fn a_stopped_older_node_does_not_hold_the_format_step_back() {
     );
     let published = now.read(ns, &key).unwrap().unwrap().to_vec();
     assert_eq!(published[8..12], 3u32.to_le_bytes());
+}
+
+/// `persistence/partition.rs` `namespace`, mirrored: the derived namespace of a partitioned
+/// custody family (kernel-private there). If the two ever differ, the planted record lands where
+/// no scan looks and the refusal tests below fail loudly; they never pass silently.
+fn partition(owner: &[u8; 16], parts: &[&[u8]]) -> NamespaceId {
+    let mut hash = busbar_contract::digest::Sha256Stream::new();
+    hash.update(b"busbar.persistence.partition/1\0");
+    hash.update(owner);
+    hash.update((parts.len() as u64).to_be_bytes());
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    let digest = hash.finish();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[0] |= 0x80;
+    NamespaceId(bytes)
+}
+
+/// `admit_format` over `watched` refuses, attempting no commit, and the format-2 store is as it
+/// was: its manifest, no step cursor, and the old epoch still commits. Returns the refusal.
+fn refused_and_untouched(
+    rt: &tokio::runtime::Runtime,
+    watched: std::sync::Arc<Watched>,
+    old: &Store,
+    ns: NamespaceId,
+    key: &[u8],
+    format_two: Vec<u8>,
+) -> String {
+    let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        watched.clone();
+    let refused = match rt.block_on(crate::root::boot::admit_format(admitting, false)) {
+        Ok(_) => panic!("the format step ran on a store it must refuse"),
+        Err(refused) => refused,
+    };
+    assert!(
+        refused.contains("nothing was written"),
+        "the refusal says nothing was written: {refused}"
+    );
+    assert_eq!(
+        watched.commits(),
+        0,
+        "nothing was written: no commit was even attempted ({refused})"
+    );
+    assert_eq!(
+        old.read(ns, key).unwrap().map(|m| m.to_vec()),
+        Some(format_two),
+        "the manifest still reads format 2, no step under way"
+    );
+    assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
+    let mut late = Candidate::default();
+    late.put
+        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+    assert_eq!(old.commit(late).unwrap(), Committed::Applied);
+    refused
+}
+
+/// SW-BRICK CHANGE (designer 1A-switch): one admit_format fixture per custody kind. A unit
+/// checkpoint (`busbar.unitcp.v1`, in its registered node's partition: ANY row is pending).
+#[test]
+fn a_format_two_store_with_a_unit_checkpoint_is_refused_and_nothing_is_written() {
+    const UNIT_CHECKPOINTS: &[u8; 16] = b"busbar.unitcp.v1";
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let node = 0x0123_4567_89ab_cdefu64;
+    // The node as a 1.5.5-shaped registration (`host:` -> its 8-byte id), then its checkpoint.
+    let registered = busbar_kernel::persistence::scoped::migration_address(
+        true,
+        busbar_kernel::persistence::boot_identity::INSTANCE,
+        busbar_kernel::persistence::boot_identity::NODE_SCHEMA,
+        b"host:older-host",
+    )
+    .unwrap();
+    plant(
+        &old,
+        vec![
+            (
+                NamespaceId(registered.namespace),
+                registered.key,
+                node.to_be_bytes().to_vec(),
+            ),
+            (
+                partition(UNIT_CHECKPOINTS, &[&node.to_be_bytes()]),
+                [&UNIT_CHECKPOINTS[..], &node.to_be_bytes(), b"unit-1"].concat(),
+                b"a running unit's checkpoint".to_vec(),
+            ),
+        ],
+    );
+    let refused = refused_and_untouched(
+        &rt,
+        std::sync::Arc::new(Watched::over(backend)),
+        &old,
+        ns,
+        &key,
+        format_two,
+    );
+    for part in ["BUSBAR-9029", "busbar.unitcp.v1"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+}
+
+/// SW-BRICK CHANGE: a recovery head WITHOUT a ledger receipt (`busbar.recover1`, partitioned by
+/// the operation's first byte): an undecided operation, pending custody.
+#[test]
+fn a_format_two_store_with_a_recovery_head_without_a_receipt_is_refused_and_nothing_is_written() {
+    const RECOVERY_HEADS: &[u8; 16] = b"busbar.recover1\0";
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let operation = [0x5Au8; 16];
+    plant(
+        &old,
+        vec![(
+            partition(RECOVERY_HEADS, &[&[operation[0]]]),
+            [&RECOVERY_HEADS[..], &operation[..]].concat(),
+            b"an undecided operation's head".to_vec(),
+        )],
+    );
+    let refused = refused_and_untouched(
+        &rt,
+        std::sync::Arc::new(Watched::over(backend)),
+        &old,
+        ns,
+        &key,
+        format_two,
+    );
+    for part in ["BUSBAR-9029", "busbar.recover1"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+}
+
+/// SW-BRICK CHANGE: a custody scan that cannot complete refuses ("cannot be proven free"), never
+/// reads as "none found", and writes nothing.
+#[test]
+fn a_format_two_store_whose_custody_scan_fails_is_refused_and_nothing_is_written() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let mut watched = Watched::over(backend);
+    watched.failing_scans = Some(FLEET_CAPS_NS);
+    let refused = refused_and_untouched(
+        &rt,
+        std::sync::Arc::new(watched),
+        &old,
+        ns,
+        &key,
+        format_two,
+    );
+    assert!(
+        refused.contains("custody scan could not complete"),
+        "a failed scan is a refusal, never a pass: {refused}"
+    );
+}
+
+/// SW-BRICK CHANGE: the format record read before the step checks the clock authority, as every
+/// other raw read does: an answer under a foreign clock authority is not this store's answer, so
+/// the step is refused before anything is written, never classified from it.
+#[test]
+fn a_format_record_read_under_a_foreign_clock_authority_refuses_the_step() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let watched = Watched::over(backend);
+    watched
+        .foreign_first_read
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = refused_and_untouched(
+        &rt,
+        std::sync::Arc::new(watched),
+        &old,
+        ns,
+        &key,
+        format_two,
+    );
+    assert!(
+        refused.contains("clock authority"),
+        "the refusal names the foreign clock authority: {refused}"
+    );
 }
