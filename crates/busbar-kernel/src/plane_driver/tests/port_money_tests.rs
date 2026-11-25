@@ -366,3 +366,158 @@ fn a_unit_counts_only_the_classes_its_route_charges() {
         "a counted unit hands the budget nothing"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): the money reads row 11's USAGE_UNREAD. A session
+// whose plane stated it marks its unit unread at its end, once (one `plane-usage-unread` row naming
+// core's word for the reason), BEFORE the unit is finished or its cancel is ledgered, so an open
+// unit's terminal record carries the mark. The mark is not a usage figure: the unit bills exactly
+// what the plane stated (LEDGER-PLANE-DECIDES), and nothing when it stated nothing.
+// ---------------------------------------------------------------------------------------------
+
+/// A seam that also logs each unread statement, telling the unit once (as the real seam does).
+#[derive(Default)]
+struct Marks(Seam);
+
+impl MoneySeam for Marks {
+    fn checkpoint(&self, ctx: &UnitCtx, units: &[UnitCount]) -> Checkpoint {
+        self.0.checkpoint(ctx, units)
+    }
+
+    fn cancelled(&self, ctx: &UnitCtx, bill: &CancelBill) {
+        self.0.cancelled(ctx, bill);
+    }
+
+    fn finished(&self, ctx: &UnitCtx) {
+        self.0.finished(ctx);
+    }
+
+    fn abandoned(&self, ctx: &UnitCtx, ended: Ended) {
+        self.0.abandoned(ctx, ended);
+    }
+
+    fn unread(&self, _: &UnitCtx, _: ReasonCode) -> bool {
+        let mut log = self.0.log.lock().unwrap();
+        let first = !log.iter().any(|step| step == "unread");
+        log.push("unread".into());
+        first
+    }
+}
+
+fn unread_rows(audits: &Audits) -> Vec<(String, String, &'static str, String)> {
+    audits
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|row| row.0 == "plane-usage-unread")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_plane_stated_unread_marks_the_unit_once_and_bills_only_what_it_stated() {
+    use busbar_plugin_abi::plane::UR_TRUNCATED;
+    let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
+    held.state_unread(UR_TRUNCATED);
+    let seam = Arc::new(Marks::default());
+    let audits = Arc::new(Audits::default());
+    PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _).ended(
+        &ctx(),
+        Ending::End,
+        &held,
+        Some("k"),
+    );
+    assert_eq!(
+        *seam.0.log.lock().unwrap(),
+        ["checkpoint", "unread", "finished"],
+        "billed as stated, marked before it is finished"
+    );
+    assert_eq!(
+        *seam.0.counts.lock().unwrap(),
+        vec![vec![(1, UNITS_REPORTED, 5)]],
+        "the stated 5, nothing invented"
+    );
+    assert_eq!(
+        unread_rows(&audits),
+        [(
+            "plane-usage-unread".to_string(),
+            "unit:9 lane: reason:unpriced unread:truncated".to_string(),
+            busbar_contract::vocab::OUTCOME_DEGRADED,
+            "k".to_string(),
+        )]
+    );
+}
+
+#[test]
+fn a_plane_stated_unread_with_no_usage_is_marked_and_bills_nothing() {
+    use busbar_plugin_abi::plane::UR_UNREADABLE;
+    for ending in [Ending::End, Ending::Failed] {
+        let mut held = SessionUsage::default();
+        held.state_unread(UR_UNREADABLE);
+        let seam = Arc::new(Marks::default());
+        let audits = Arc::new(Audits::default());
+        PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _).ended(
+            &ctx(),
+            ending,
+            &held,
+            None,
+        );
+        assert_eq!(
+            *seam.0.log.lock().unwrap(),
+            ["unread", "finished"],
+            "{ending:?}: no count asked, marked"
+        );
+        let rows = unread_rows(&audits);
+        assert_eq!(rows.len(), 1, "{ending:?}: {rows:?}");
+        assert_eq!(rows[0].1, "unit:9 lane: reason:unpriced unread:unreadable");
+    }
+}
+
+#[test]
+fn a_cancelled_session_the_plane_stated_unread_is_marked_before_its_cancel_is_ledgered() {
+    use busbar_plugin_abi::plane::UR_TRUNCATED;
+    let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
+    held.state_unread(UR_TRUNCATED);
+    let seam = Arc::new(Marks::default());
+    let audits = Arc::new(Audits::default());
+    PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _).ended(
+        &ctx(),
+        Ending::Cancel {
+            cause: ReasonCode::ClientGone,
+            far_end_answered: true,
+            streamed: true,
+        },
+        &held,
+        None,
+    );
+    assert_eq!(*seam.0.log.lock().unwrap(), ["unread", "cancelled"]);
+    let bills = seam.0.bills.lock().unwrap();
+    assert_eq!(
+        bills[0].billed.len(),
+        1,
+        "the stated usage bills as the cancel table says"
+    );
+    assert_eq!(unread_rows(&audits).len(), 1);
+}
+
+/// A session refused a report after the plane stated USAGE_UNREAD: the refusal's row is the unit's
+/// one row and names the plane's word too; its `Failed` end writes no second row.
+#[test]
+fn a_refused_report_after_a_stated_unread_is_still_one_row_naming_both() {
+    use crate::plane_driver::usage::UsageInvalid;
+    use busbar_plugin_abi::plane::UR_TRUNCATED;
+    let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
+    held.state_unread(UR_TRUNCATED);
+    let seam = Arc::new(Marks::default());
+    let audits = Arc::new(Audits::default());
+    let m = PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _);
+    m.refused(&ctx(), UsageInvalid::Scale, &held, None);
+    m.ended(&ctx(), Ending::Failed, &held, None);
+    let rows = unread_rows(&audits);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        rows[0].1,
+        "unit:9 lane: reason:unpriced refused:scale unread:truncated"
+    );
+}

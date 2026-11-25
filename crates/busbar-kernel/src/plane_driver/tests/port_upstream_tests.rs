@@ -1606,6 +1606,54 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
     );
 }
 
+/// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): row 11's USAGE_UNREAD reaches the money. The
+/// reason a piece answer states is kept on the session's usage (the one set every end hands its
+/// books), under core's word, beside the usage read before it, which stands as stated: a mark,
+/// never a usage figure.
+#[test]
+fn a_stated_usage_unread_rides_the_session_usage_its_end_hands_the_money() {
+    let plane = Plane {
+        classes: &["text_tokens_out"],
+        ..forwarding()
+    };
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![It::Respond(200)],
+            vec![It::Body(b"half"), It::Usage("text_tokens_out", 7)],
+            vec![
+                It::Body(b"failed"),
+                It::Unread(busbar_plugin_abi::plane::UR_TRUNCATED),
+            ],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![(
+        200,
+        vec![Ok(Chunk::Body(b"h".to_vec())), Err(SendFailed)],
+    )]);
+    let effects = Streaming(Arc::clone(&tap));
+    let mut task = begin(&plane);
+    run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &effects,
+    )
+    .expect("served");
+    assert_eq!(
+        task.usage().unread(),
+        Some(crate::plane_driver::usage::StatedUnread::Truncated),
+        "the plane's USAGE_UNREAD is the session's, for its end to mark"
+    );
+    assert_eq!(task.usage().last().len(), 1, "the usage read before stands");
+    assert_eq!(task.usage().last()[0].amount, 7);
+}
+
 #[test]
 fn the_far_end_s_trailing_fields_are_fed_as_pair_records() {
     let plane = forwarding();
