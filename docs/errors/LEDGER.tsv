@@ -387,3 +387,5 @@ BUSBAR-4073	auth-caller-key-refused	1.6.0
 BUSBAR-4074	auth-caller-key-absent	1.6.0
 BUSBAR-1049	node-identity-unreadable	1.6.0
 BUSBAR-1056	node-identity-forked	1.6.0
+BUSBAR-1058	node-id-invalid	1.6.0
+BUSBAR-1059	node-id-mismatch	1.6.0

@@ -150,8 +150,9 @@ When a flag overrides a lower layer the operator also set (a different `BUSBAR_C
 `--log <filter>` for one run (see [`log`](configuration.md#log)). A few variables are read for
 specific purposes: `BUSBAR_DATA_DIR` (the node's own data directory: the plugin registry's data
 when plugins are enabled, and the file `node-identity` that keeps the node's stable identity across
-restarts; without it the node takes a new identity at every boot, and a copied directory is a
-second node refused at boot as BUSBAR-1056), `BUSBAR_RESTORE_WITNESS` (this node's
+restarts, minted or the configured [`node.id`](configuration.md#node); without it the node takes
+a new identity at every boot unless `node.id` names it, and a copied directory is a second node
+refused at boot as BUSBAR-1056), `BUSBAR_RESTORE_WITNESS` (this node's
 [restore witness](#restore-detection) file),
 `BUSBAR_RECORD_BOOTSTRAP_RECEIPT` (see
 [cold record bootstrap](operations/cold-record-bootstrap.md)), and `BUSBAR_INCREMENTAL_SCAN` (opts the
