@@ -319,6 +319,65 @@ fn a_url_setting_counts_by_its_host_and_its_stated_or_default_port() {
     );
 }
 
+/// Boundary ruling (designer 2A-sec-A, 16:07, item 1): a URL states its scheme's default port only for the four
+/// web schemes, http 80, https 443, ws 80, wss 443 (RFC 3986 / 6455, IANA), and the list is closed there. Any other
+/// scheme with no port states no port: it is refused with the remedy, "state the port".
+#[test]
+fn only_the_four_web_schemes_state_a_default_port() {
+    for (scheme, port) in [("http", 80), ("https", 443), ("ws", 80), ("wss", 443)] {
+        let declared = [tcp(
+            egress::OPERATOR_INFRASTRUCTURE,
+            &format!("db.internal:{port}"),
+        )];
+        let config = format!(r#"{{"url":"{scheme}://db.internal/x"}}"#);
+        assert!(
+            judge(&config, &declared).is_ok(),
+            "{scheme}:// with no port states {port}"
+        );
+        let upper = format!(
+            r#"{{"url":"{}://db.internal/x"}}"#,
+            scheme.to_ascii_uppercase()
+        );
+        assert!(judge(&upper, &declared).is_ok(), "{upper}");
+    }
+    for (scheme, port) in [
+        ("postgres", 5432),
+        ("postgresql", 5432),
+        ("mysql", 3306),
+        ("mariadb", 3306),
+        ("redis", 6379),
+        ("rediss", 6379),
+        ("valkey", 6379),
+        ("valkeys", 6379),
+        ("mongodb", 27017),
+        ("amqp", 5672),
+        ("amqps", 5671),
+        ("nats", 4222),
+        ("ldap", 389),
+        ("ldaps", 636),
+    ] {
+        let declared = [tcp(
+            egress::OPERATOR_INFRASTRUCTURE,
+            &format!("db.internal:{port}"),
+        )];
+        let config = format!(r#"{{"url":"{scheme}://db.internal/x"}}"#);
+        let judged = judge(&config, &declared);
+        assert!(
+            judged.is_err(),
+            "{scheme}:// with no port states no port, not {port}"
+        );
+        let text = refusal_text(judged, "db.internal");
+        assert!(text.contains("without a port"), "{scheme}: {text}");
+        assert!(
+            text.contains("state the port"),
+            "{scheme}: the remedy: {text}"
+        );
+        // With its port stated, the same URL names the endpoint.
+        let stated = format!(r#"{{"url":"{scheme}://db.internal:{port}/x"}}"#);
+        assert!(judge(&stated, &declared).is_ok(), "{stated}");
+    }
+}
+
 #[test]
 fn dns_names_match_case_insensitively_and_ip_literals_exactly() {
     assert!(judge(
