@@ -912,3 +912,53 @@ fn the_node_ceiling_principal_is_its_exempt_subject() {
         ExemptSubject::Node.subject()
     );
 }
+
+/// 2B-features G2: A FULL GATE EVICTS EXPIRED LATCHES EVEN WHEN THE SUBJECT-LESS LATCH EXISTS. A
+/// gate filled in one minute, whose action's subject-less latch was taken then, meets a new subject
+/// two minutes later with every latch expired: the expired latches go and the new subject latches
+/// under its own key, instead of being held under the subject-less latch until a sweep.
+#[test]
+fn a_full_gate_evicts_expired_latches_though_the_subject_less_latch_exists() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for i in 0..MAX_TRACKED {
+        let _ = g.admit(
+            "auth.login_succeeded",
+            &format!("p:{i:08x}"),
+            60,
+            AuditBudget::Subject,
+            now,
+        );
+    }
+    let held = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(
+        held.bucketed,
+        "full of live latches: held under the action's latch"
+    );
+    assert!(
+        g.holds("auth.login_throttled", ""),
+        "the subject-less latch exists"
+    );
+    let later = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.10",
+        60,
+        AuditBudget::Shared,
+        now + 120,
+    );
+    assert!(
+        later.record && !later.bucketed,
+        "every latch expired: the new subject latches under its own key"
+    );
+    assert!(
+        g.latched < MAX_TRACKED,
+        "the expired latches were evicted: {} held",
+        g.latched
+    );
+}
