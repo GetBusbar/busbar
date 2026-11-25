@@ -2556,3 +2556,123 @@ fn the_shared_sha256_hex_check_accepts_only_64_lowercase_hex_chars() {
     assert!(!super::hash(&empty_sha256.replace('e', "g")));
     assert!(!super::hash(""));
 }
+
+/// THE SWITCH (SW-PT, money doctor ruling on SW-ADMIN OPEN-2): after the flip a principal's spend
+/// lives in the frozen shared base PLUS every node's usage rows PLUS every correction row, read as
+/// one total by THE ONE READER (`batch::bucket_totals`). The transition carries that total to the
+/// destination as its frozen base (it never copies a node row under another principal), so the
+/// destination reads the same total; the source keeps its rows exactly as it keeps its shared row
+/// (the CLI promises an unchanged source preimage). Commits blind puts of node/correction rows.
+async fn submit_node_rows(
+    store: &CoreStore,
+    mutations: Vec<busbar_contract::persistence::Mutation>,
+) {
+    let id = store.next_id().expect("an attempt id");
+    let candidate = PreparedCandidate::new(busbar_contract::persistence::Candidate {
+        id,
+        codec: busbar_contract::persistence::CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations,
+        time: None,
+        result: busbar_contract::Secret::new(vec![0]),
+    })
+    .expect("a valid candidate");
+    let submission = store.submit(candidate).await.expect("submitted");
+    match submission.result {
+        crate::persistence::commit::SubmitResult::Decided(decision) => {
+            assert!(
+                matches!(decision.as_ref(), NativeDecision::Applied(_)),
+                "applied"
+            );
+        }
+        _ => panic!("the candidate was not decided"),
+    }
+}
+
+/// Node 1 commits 3 requests, node 2 commits 4, and a correction (node 3) takes 2 away, all on
+/// `bucket` at `window`.
+async fn two_nodes_and_a_correction(store: &CoreStore, bucket: &str, window: u64) {
+    use crate::off_path::governance::correction_rows::NODE_CORRECTION;
+    use crate::off_path::governance::persistence::node_cells::{
+        family_index_put, family_put, Counter, UsageCell, NODE_USAGE,
+    };
+    let requests = UsageCell {
+        bucket: bucket.to_owned(),
+        window,
+        lane: String::new(),
+        counter: Counter::Requests,
+        era: String::new(),
+    };
+    submit_node_rows(
+        store,
+        vec![
+            family_put(NODE_USAGE, &requests, 1, 3).unwrap(),
+            family_put(NODE_USAGE, &requests, 2, 4).unwrap(),
+            family_index_put(NODE_USAGE, window).unwrap(),
+            family_put(NODE_CORRECTION, &requests, 3, -2).unwrap(),
+            family_index_put(NODE_CORRECTION, window).unwrap(),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cold_principal_transition_carries_the_one_reader_total_of_base_nodes_and_corrections() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    two_nodes_and_a_correction(&f.store, OLD, window).await;
+    let source_before = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_before.plain.requests,
+        raw().requests + 3 + 4 - 2,
+        "precondition: the one reader reads base + two nodes + the correction"
+    );
+    assert!(source_before.deficits.is_empty());
+    let plan = f.plan().await;
+    f.apply(&plan).await;
+    let destination = crate::governance::batch::bucket_totals(&f.store, NEW, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        destination.plain.requests, source_before.plain.requests,
+        "the destination reads the source's whole total, never its frozen shared row alone"
+    );
+    assert_eq!(
+        destination.plain, source_before.plain,
+        "plain row, lane for lane"
+    );
+    assert_eq!(
+        destination.dated, source_before.dated,
+        "dated row, era for era"
+    );
+    assert!(destination.deficits.is_empty());
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        source_before.plain,
+        "the carried total is the destination's frozen base, not a copy of node rows"
+    );
+    let source_after = crate::governance::batch::bucket_totals(&f.store, OLD, window)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_after, source_before,
+        "the source reads what the CLI promises: its preimage, unchanged"
+    );
+    verify(&plan, f.store.clone(), &f.overlay, NOW)
+        .await
+        .expect("the completed receipt verifies against the one reader");
+}
+
+#[tokio::test]
+async fn cold_principal_transition_refuses_a_destination_occupied_only_by_node_rows() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    two_nodes_and_a_correction(&f.store, NEW, window).await;
+    let error = prepare(f.spec(), f.store.clone(), f.groups.clone(), None)
+        .await
+        .err()
+        .expect("a destination holding node rows is occupied; merging is forbidden");
+    assert!(error.contains("occupied"), "{error}");
+}
