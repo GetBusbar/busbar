@@ -255,11 +255,18 @@ async fn the_cold_ordinary_receipt_is_the_batch_commit_not_the_transfer() {
 
 /// M10 net at end (designer rule; B2E `AdmitGrant::end_charge_in_tail`): the admission's fee is
 /// reported by its last unit's end, inside that end, so on the cold path it nets into the unit's
-/// ONE end tail: +1 on a 2xx, 0 once refunded. Nothing is built at admission, and nothing more when
-/// every other holder of the grant (the slot's request, the money owner) goes: no Alone tail.
+/// ONE end tail: +1 of each fee unit it charged on a 2xx, 0 once refunded. Nothing is built at
+/// admission, and nothing more when every other holder of the grant (the slot's request, the money
+/// owner) goes: no Alone tail.
+///
+/// The rig's allocation states no charges and mounts no route, so its admission charges EVERY fee
+/// unit (reviewer 1 05:34 (1); 75b52e72ec narrows only a mounted route): one `per_request` and one
+/// `per_session` on the plane's fee lane (designer 1A 04:59 / 05:19 a1), both netted into the one
+/// end tail, and both given back on the undelivered end (05:34 r1).
 #[tokio::test]
 async fn the_cold_terminal_nets_the_admission_fee_into_its_one_end_tail() {
     use crate::governance::batch::{fee_count, Segment};
+    use busbar_kernel_ledger::cost::{PER_REQUEST, PER_SESSION, PLANE_LANE_SEP};
     for (unit, status, fee) in [(330u64, 200u32, 1i128), (331, 502, 0)] {
         let capture = seam::capture();
         let rig = classed_rig(unit).await;
@@ -295,9 +302,28 @@ async fn the_cold_terminal_nets_the_admission_fee_into_its_one_end_tail() {
         for (bucket, window) in &charged {
             assert_eq!(
                 fee_count(&tail, bucket, *window),
-                fee,
-                "{status}: the fee on {bucket}@{window}, netted at the end"
+                2 * fee,
+                "{status}: the two fee units on {bucket}@{window}, netted at the end"
             );
+            for fee_unit in [PER_REQUEST, PER_SESSION] {
+                let leg: i128 = tail
+                    .cells()
+                    .filter(|(key, _)| key.bucket == *bucket && key.window == *window)
+                    .filter_map(|(key, n)| match &key.segment {
+                        Segment::Unit { lane, unit, .. }
+                            if unit.as_str() == fee_unit && lane.ends_with(PLANE_LANE_SEP) =>
+                        {
+                            Some(*n)
+                        }
+                        _ => None,
+                    })
+                    .sum();
+                assert_eq!(
+                    leg,
+                    fee * busbar_contract::count::Count::ONE.micros(),
+                    "{status}: {fee_unit} on {bucket}@{window}, netted at the end"
+                );
+            }
         }
     }
 }

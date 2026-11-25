@@ -984,6 +984,10 @@ async fn unit_spend_ceiling_cuts_independently_and_preserves_incurred_usage() {
 #[tokio::test]
 async fn unit_spend_ceiling_includes_request_fee() {
     let r = rig(None, 1).await;
+    // The ceiling counts the fee the unit's admission CHARGED (designer 1A 04:59 / 05:19 a1: the
+    // spend ceiling reads the route's admission fee, from the charge's fee units): the unit is
+    // admitted, so its request fee is charged. A unit opened with no admission was charged none.
+    admit(&r);
     r.money.limit_unit_spend(UnitKey::new(1), 10_050).unwrap();
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(49)),
