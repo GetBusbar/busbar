@@ -356,6 +356,54 @@ fn native_physical_reset_is_token_scoped_and_connection_scoped() {
     assert!(two.binding().check_live().is_ok());
 }
 
+/// UNIT-COMPLETED-SEAL: once a stream's answer has ended (its END is handed to the transport), its
+/// connection's end no longer cuts the request: its caller has the whole answer and its unit
+/// finishes. A stream whose answer has not ended is still cut by it; an explicit cancel (a
+/// deadline, a revocation, a drain, a reset) and the owner's own retirement still cut an ended one.
+#[test]
+fn native_physical_connection_end_does_not_cut_a_stream_whose_answer_ended() {
+    let f = fixture();
+    let ended = f.listener.connect(accepted());
+    let still = f.listener.connect(accepted());
+    let (answered, answered_owner) = arrive(&f, &ended, 1);
+    let (open, open_owner) = arrive(&f, &still, 1);
+    answered_owner.answer_ended();
+    assert!(
+        ended.connection_ended(&answered_owner),
+        "an ended answer is left running"
+    );
+    assert!(answered.binding().check_live().is_ok());
+    assert!(
+        !still.connection_ended(&open_owner),
+        "an answer still open is cut"
+    );
+    assert_eq!(open.binding().check_live(), Err(ArrivalRefusal::Cancelled));
+    assert!(
+        ended.cancel(&answered_owner),
+        "an explicit cancel still cuts it"
+    );
+    assert_eq!(
+        answered.binding().check_live(),
+        Err(ArrivalRefusal::Cancelled)
+    );
+}
+
+/// UNIT-COMPLETED-SEAL: the owner's retirement cancels a stream whose answer ended, as any other.
+#[test]
+fn native_physical_owner_retirement_cancels_a_stream_whose_answer_ended() {
+    let f = fixture();
+    let ended = f.listener.connect(accepted());
+    let (answered, answered_owner) = arrive(&f, &ended, 1);
+    answered_owner.answer_ended();
+    assert!(ended.connection_ended(&answered_owner));
+    drop(answered_owner);
+    assert_eq!(
+        answered.binding().check_live(),
+        Err(ArrivalRefusal::Cancelled),
+        "the owner's retirement still cancels it"
+    );
+}
+
 #[test]
 fn native_physical_old_owner_cannot_retire_reused_stream() {
     let f = fixture();
