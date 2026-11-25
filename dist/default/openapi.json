@@ -11932,6 +11932,13 @@
         },
         "noun": "recovery_resolve"
       },
+      "self_serve.adopt": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "self_serve"
+      },
       "self_serve.mint": {
         "data_schema": {
           "additionalProperties": true,

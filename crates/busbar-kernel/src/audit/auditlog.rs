@@ -513,6 +513,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "provision_refused",
     "recovery_list",
     "recovery_resolve",
+    "self_serve.adopt",
     "self_serve.mint",
     "shutdown.drain_incomplete",
     "store.connected",

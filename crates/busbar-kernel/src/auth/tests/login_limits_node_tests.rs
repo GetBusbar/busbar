@@ -119,13 +119,17 @@ fn key_table_is_bounded_and_never_evicts_a_throttled_key_first() {
     for _ in 0..20 {
         t.reserve(ip("\x310.0.0.1"), &policy, false, T0).unwrap();
     }
+    let mut refused = 0;
     for i in 0..(MAX_TRACKED as u32 + 10) {
         let a = std::net::Ipv4Addr::from(0x0b00_0000 + i);
-        let ticket = t
-            .reserve(IpAddr::V4(a), &policy, false, T0 + 1)
-            .unwrap_or_else(|e| panic!("{a}: {e:?}"));
-        t.refund(&ticket);
+        match t.reserve(IpAddr::V4(a), &policy, false, T0 + 1) {
+            Ok(ticket) => t.refund(&ticket),
+            // Past a table full of live sources, newcomers share one bucket (and its budget).
+            Err(SourceRefusal::Submissions(SourceBucket::Shared)) => refused += 1,
+            Err(e) => panic!("{a}: {e:?}"),
+        }
     }
+    assert!(refused > 0, "the newcomers past the bound share one budget");
     assert!(t.tracked() <= MAX_TRACKED);
     assert!(
         t.reserve(ip("\x310.0.0.1"), &policy, false, T0 + 2)
@@ -205,25 +209,105 @@ fn admin_door_counts_per_source_and_reports_the_real_retry_after() {
 fn audit_is_first_in_window_within_a_budget_and_summarises_what_it_suppressed() {
     let mut g = AuditGate::default();
     let now = T0 - T0 % 60;
-    assert!(g.admit("auth.login_throttled", "fp1", 900, now).record);
     assert!(
-        !g.admit("auth.login_throttled", "fp1", 900, now + 1).record,
+        g.admit("auth.login_throttled", "fp1", 900, AuditBudget::Shared, now)
+            .record
+    );
+    assert!(
+        !g.admit(
+            "auth.login_throttled",
+            "fp1",
+            900,
+            AuditBudget::Shared,
+            now + 1
+        )
+        .record,
         "latched for the window"
     );
     for i in 0..59 {
         assert!(
-            g.admit("auth.login_throttled", &format!("k{i}"), 900, now + 2)
-                .record
+            g.admit(
+                "auth.login_throttled",
+                &format!("k{i}"),
+                900,
+                AuditBudget::Shared,
+                now + 2
+            )
+            .record
         );
     }
-    let over = g.admit("auth.login_throttled", "fresh", 900, now + 3);
+    let over = g.admit(
+        "auth.login_throttled",
+        "fresh",
+        900,
+        AuditBudget::Shared,
+        now + 3,
+    );
     assert!(!over.record, "the per-node budget is spent");
-    let next = g.admit("auth.login_failed", "fresh", 900, now + 61);
+    let next = g.admit(
+        "auth.login_failed",
+        "fresh",
+        900,
+        AuditBudget::Shared,
+        now + 61,
+    );
     assert!(next.record);
     assert_eq!(
         next.summary,
         Some(2),
         "nothing goes silent: the suppressed count is written"
+    );
+}
+
+/// The login audit budget is the rejections': sixty distinct rejection and throttle records in a
+/// minute spend it, and a success record in that minute is still written.
+#[test]
+fn a_success_record_is_never_budgeted_against_rejections() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for i in 0..30 {
+        assert!(
+            g.admit(
+                "auth.login_throttled",
+                &format!("t{i}"),
+                60,
+                AuditBudget::Shared,
+                now
+            )
+            .record
+        );
+        assert!(
+            g.admit(
+                "auth.login_failed",
+                &format!("f{i}"),
+                60,
+                AuditBudget::Shared,
+                now
+            )
+            .record
+        );
+    }
+    assert!(
+        !g.admit(
+            "auth.login_failed",
+            "one-more",
+            60,
+            AuditBudget::Shared,
+            now
+        )
+        .record,
+        "the rejections' budget is spent"
+    );
+    assert!(
+        g.admit(
+            "auth.login_succeeded",
+            "login:idp:alice",
+            60,
+            AuditBudget::Subject,
+            now + 1
+        )
+        .record,
+        "a success is written whatever the rejections spent"
     );
 }
 
@@ -278,8 +362,20 @@ fn retry_after_is_the_method_window_in_whole_minutes_whichever_limiter_tripped()
 fn an_owed_summary_is_taken_without_another_record() {
     let mut g = AuditGate::default();
     let now = T0 - T0 % 60;
-    assert!(g.admit("auth.login_throttled", "fp1", 900, now).record);
-    assert!(!g.admit("auth.login_throttled", "fp1", 900, now + 1).record);
+    assert!(
+        g.admit("auth.login_throttled", "fp1", 900, AuditBudget::Shared, now)
+            .record
+    );
+    assert!(
+        !g.admit(
+            "auth.login_throttled",
+            "fp1",
+            900,
+            AuditBudget::Shared,
+            now + 1
+        )
+        .record
+    );
     assert_eq!(
         g.take_owed(now + 59).summary,
         None,
@@ -300,7 +396,7 @@ fn a_keys_owed_count_is_taken_once_its_window_has_passed() {
     let mut g = AuditGate::default();
     let now = T0 - T0 % 60;
     for at in [now, now + 1, now + 2] {
-        g.admit("exchange:idp#unbound", "alice", 60, at);
+        g.admit("exchange:idp#unbound", "alice", 60, AuditBudget::Shared, at);
     }
     assert!(
         g.take_owed(now + 59).keys.is_empty(),
@@ -327,16 +423,28 @@ fn a_full_gate_counts_new_subjects_in_one_bucket_never_unlimited() {
     let start = T0 - T0 % 60;
     for n in 0..MAX_TRACKED as u64 {
         assert!(
-            g.admit("seed", &format!("s{n}"), window, start + n * 60)
-                .record
+            g.admit(
+                "seed",
+                &format!("s{n}"),
+                window,
+                AuditBudget::Shared,
+                start + n * 60
+            )
+            .record
         );
     }
     assert_eq!(g.latched, MAX_TRACKED);
     let now = start + MAX_TRACKED as u64 * 60;
     let written = (0..50)
         .filter(|n| {
-            g.admit("flood", &format!("new-{n}"), window, now + 1)
-                .record
+            g.admit(
+                "flood",
+                &format!("new-{n}"),
+                window,
+                AuditBudget::Shared,
+                now + 1,
+            )
+            .record
         })
         .count();
     assert_eq!(written, 1, "one record for fifty new subjects");
@@ -363,8 +471,14 @@ fn an_attacked_keys_row_is_not_delayed_by_a_flood_of_other_subjects() {
     let window = 900;
     let start = T0 - T0 % window + window;
     assert!(
-        g.admit("auth.login_throttled", "fp:b", window, start - 60)
-            .record,
+        g.admit(
+            "auth.login_throttled",
+            "fp:b",
+            window,
+            AuditBudget::Shared,
+            start - 60
+        )
+        .record,
         "the key's row in the window before"
     );
     for n in 0..60 {
@@ -373,17 +487,30 @@ fn an_attacked_keys_row_is_not_delayed_by_a_flood_of_other_subjects() {
                 "auth.login_throttled",
                 &format!("fp:flood-{n}"),
                 window,
+                AuditBudget::Shared,
                 start
             )
             .record
         );
     }
     assert!(
-        !g.admit("auth.login_throttled", "fp:b", window, start)
-            .record,
+        !g.admit(
+            "auth.login_throttled",
+            "fp:b",
+            window,
+            AuditBudget::Shared,
+            start
+        )
+        .record,
         "the budget is spent: counted, no row"
     );
-    let next = g.admit("auth.login_throttled", "fp:b", window, start + 60);
+    let next = g.admit(
+        "auth.login_throttled",
+        "fp:b",
+        window,
+        AuditBudget::Shared,
+        start + 60,
+    );
     assert!(next.record, "the budget returned: the key's row is written");
     assert_eq!(next.carried, 1, "carrying the refusal the budget held back");
 }
@@ -402,6 +529,7 @@ fn long_subjects_hold_bounded_bytes() {
             "auth.login_failed",
             &format!("{long}{n}"),
             window,
+            AuditBudget::Shared,
             start + n * 60,
         );
     }
@@ -462,5 +590,375 @@ fn the_audit_gates_sit_under_one_lock() {
         named.len(),
         1,
         "one lock holds every audit gate of the node: {named:?}"
+    );
+}
+
+// ---- FINISH-g4-plugin-login point 7: the source table is bounded hard --------------------------
+
+/// The source table never holds more than `MAX_TRACKED` buckets, even when every new source is an
+/// IPv6 address that would add three (its /64, /48 and /32).
+#[test]
+fn the_source_table_never_exceeds_its_bound() {
+    let policy = LoginLimitsPolicy::default();
+    let mut t = SourceTable::default();
+    for i in 0..(MAX_TRACKED as u32 + 10) {
+        // Every source in its own /32, so each brings three new buckets.
+        let v6 = std::net::Ipv6Addr::from((u128::from(0x2001_0000u32 + i) << 96) | 1);
+        let _ = t.reserve(IpAddr::V6(v6), &policy, false, T0);
+        assert!(
+            t.tracked() <= MAX_TRACKED,
+            "source {i}: {} buckets tracked",
+            t.tracked()
+        );
+    }
+}
+
+/// Eviction never yields an unlimited source: a source that spent its begin budget stays spent
+/// while the table fills with live sources, and once the table is full a NEW source is judged in
+/// the one shared bucket (so a flood of fresh addresses shares one budget) instead of evicting a
+/// live one.
+#[test]
+fn a_full_source_table_never_evicts_a_live_source_and_judges_newcomers_together() {
+    let policy = LoginLimitsPolicy::default();
+    let budget = policy.source.submissions_per_minute;
+    let mut t = SourceTable::default();
+    let spent = ip("198.51.100.77");
+    for _ in 0..budget {
+        assert!(
+            !t.begin(Some(spent), &policy, false, T0),
+            "inside the budget"
+        );
+    }
+    assert!(t.begin(Some(spent), &policy, false, T0), "spent");
+    let fresh = |i: u32| Some(IpAddr::V4(std::net::Ipv4Addr::from(0x0b00_0000 + i)));
+    for i in 0..(MAX_TRACKED as u32) {
+        t.begin(fresh(i), &policy, false, T0 + 1);
+    }
+    assert!(t.tracked() <= MAX_TRACKED);
+    assert!(
+        t.begin(Some(spent), &policy, false, T0 + 2),
+        "the spent source was not evicted into a fresh budget"
+    );
+    let newcomers = (0..(budget * 4))
+        .filter(|&i| !t.begin(fresh(MAX_TRACKED as u32 + i), &policy, false, T0 + 2))
+        .count();
+    assert!(
+        newcomers <= budget as usize,
+        "{newcomers} newcomers admitted past a full table: they share one budget"
+    );
+}
+
+/// FIX ROUND 6 A: with the shared budget spent, an exempt (node-wide) row is still written, an
+/// account throttle row is latched per account and spends no shared count, and a record over its
+/// budget is still the first of its window (it latches and is counted, so its warn is never hidden and never repeated).
+#[test]
+fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for i in 0..60 {
+        assert!(
+            g.admit(
+                "auth.login_failed",
+                &format!("s{i}"),
+                60,
+                AuditBudget::Shared,
+                now
+            )
+            .record
+        );
+    }
+    let over = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(!over.record, "the shared budget is spent");
+    assert!(
+        over.first,
+        "but it is the first of its window: its warn follows"
+    );
+    let again = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert_eq!(
+        (again.record, again.first),
+        (false, false),
+        "latched: counted, no second warn"
+    );
+
+    let node = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt(ExemptSubject::Node),
+        now,
+    );
+    assert_eq!(
+        (node.record, node.first),
+        (true, true),
+        "a node ceiling's row is outside every budget"
+    );
+    // 2B-features 19:02 R2: an account lockout's row spends no count shared with other accounts:
+    // its latch is per account, so the thirty-first (or any later) account's row is written too.
+    for i in 0..31u32 {
+        assert!(
+            g.admit(
+                "auth.login_throttled",
+                &format!("fp:{i:08}"),
+                900,
+                AuditBudget::Subject,
+                now
+            )
+            .record,
+            "account row {i} is written: no other account's row hides it"
+        );
+    }
+    let repeat = g.admit(
+        "auth.login_throttled",
+        "fp:00000000",
+        900,
+        AuditBudget::Subject,
+        now,
+    );
+    assert_eq!(
+        (repeat.record, repeat.first),
+        (false, false),
+        "one row per account per window: its latch"
+    );
+    let next = g.admit(
+        "auth.login_failed",
+        "s-next",
+        60,
+        AuditBudget::Shared,
+        now + 60,
+    );
+    assert!(next.record, "a new minute renews the budget");
+    assert_eq!(
+        next.summary,
+        Some(3),
+        "every record held back is summarised"
+    );
+}
+
+/// 2B-features 19:02 R1: THE LATCH TABLE IS BOUNDED. 70,000 distinct failing subjects in one
+/// window (more than [`MAX_TRACKED`]) leave the gate's latch table at or under [`MAX_TRACKED`],
+/// and a node row (exempt) of that window is still written, once.
+#[test]
+fn seventy_thousand_failing_subjects_in_one_window_keep_the_latch_table_bounded() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 900;
+    for i in 0..70_000u32 {
+        let _ = g.admit(
+            "auth.login_failed",
+            &format!("fp:{i:08x}"),
+            900,
+            AuditBudget::Shared,
+            now,
+        );
+    }
+    assert!(
+        g.latched <= MAX_TRACKED,
+        "the latch table holds {} latches, over {MAX_TRACKED}",
+        g.latched
+    );
+    let tracked: usize = g.latches.values().map(|s| s.len()).sum();
+    assert!(
+        tracked <= MAX_TRACKED,
+        "the latch maps hold {tracked} latches, over {MAX_TRACKED}"
+    );
+    let node = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt(ExemptSubject::Node),
+        now + 1,
+    );
+    assert!(node.record && node.first, "the node row is written");
+    let again = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt(ExemptSubject::Node),
+        now + 2,
+    );
+    assert!(!again.record, "and once a minute");
+}
+
+/// 2B-features 19:02 R1 and R2 on dev's gate (20:15 P1): a gate full of live latches holds a new
+/// rejection under its action's subject-less latch, but holds back neither a node-wide row (its
+/// subjects are a fixed set: it latches) nor an account row (it spends no shared count: written
+/// unlatched, and warned).
+#[test]
+fn a_full_gate_holds_back_no_node_row_and_no_account_row() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 900;
+    for i in 0..MAX_TRACKED {
+        assert!(
+            g.admit(
+                "auth.login_succeeded",
+                &format!("p:{i:08x}"),
+                900,
+                AuditBudget::Subject,
+                now
+            )
+            .record
+        );
+    }
+    assert_eq!(g.latched, MAX_TRACKED, "the gate is full of live latches");
+    let first = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(
+        first.record && first.bucketed,
+        "a rejection is held under the action's latch"
+    );
+    let held = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.10",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(!held.record && held.bucketed, "and counted there");
+    let node = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt(ExemptSubject::Node),
+        now,
+    );
+    assert_eq!(
+        (node.record, node.first, node.bucketed),
+        (true, true, false),
+        "the node row latches of its own though the gate is full"
+    );
+    let latched = g.latched;
+    let account = g.admit(
+        "auth.login_throttled",
+        "fp:real",
+        900,
+        AuditBudget::Subject,
+        now,
+    );
+    assert_eq!(
+        (account.record, account.first, account.bucketed),
+        (true, true, false),
+        "the account row is written and warned"
+    );
+    assert_eq!(g.latched, latched, "unlatched: the table does not grow");
+}
+
+/// 2A-sec 21:44 g1: AN EXEMPT CALLER WITH A CALLER-DERIVED SUBJECT IS REFUSED. The exemption
+/// (always latch, outside every budget) holds only because its subjects are a fixed set; a gate
+/// full of live latches judges an exempt record about any other subject as a shared rejection:
+/// held under its action's subject-less latch, so made-up subjects never grow the latch table.
+#[test]
+fn an_exempt_record_with_a_made_up_subject_is_bucketed_and_grows_no_latch() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 900;
+    for i in 0..MAX_TRACKED {
+        let _ = g.admit(
+            "auth.login_succeeded",
+            &format!("p:{i:08x}"),
+            900,
+            AuditBudget::Subject,
+            now,
+        );
+    }
+    let first = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(first.bucketed, "the action's subject-less latch is taken");
+    let latched = g.latched;
+    for i in 0..100u32 {
+        let made_up = g.admit(
+            "auth.login_throttled",
+            &format!("source:198.51.100.{i}"),
+            60,
+            AuditBudget::Exempt(ExemptSubject::Node),
+            now,
+        );
+        assert!(
+            made_up.bucketed && !made_up.record,
+            "exempt record {i} about a made-up subject was not judged as a shared rejection"
+        );
+    }
+    assert_eq!(
+        g.latched, latched,
+        "exempt records about made-up subjects grew the latch table"
+    );
+}
+
+/// 2A-sec 21:44 g1: the node begin ceiling's row names `source_principal("node")` and is latched
+/// under its exempt subject: the two are one text, so the exemption holds for that row.
+#[test]
+fn the_node_ceiling_principal_is_its_exempt_subject() {
+    assert_eq!(
+        crate::cold::auth::login::source_principal("node"),
+        ExemptSubject::Node.subject()
+    );
+}
+
+/// 2B-features G2: A FULL GATE EVICTS EXPIRED LATCHES EVEN WHEN THE SUBJECT-LESS LATCH EXISTS. A
+/// gate filled in one minute, whose action's subject-less latch was taken then, meets a new subject
+/// two minutes later with every latch expired: the expired latches go and the new subject latches
+/// under its own key, instead of being held under the subject-less latch until a sweep.
+#[test]
+fn a_full_gate_evicts_expired_latches_though_the_subject_less_latch_exists() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for i in 0..MAX_TRACKED {
+        let _ = g.admit(
+            "auth.login_succeeded",
+            &format!("p:{i:08x}"),
+            60,
+            AuditBudget::Subject,
+            now,
+        );
+    }
+    let held = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(
+        held.bucketed,
+        "full of live latches: held under the action's latch"
+    );
+    assert!(
+        g.holds("auth.login_throttled", ""),
+        "the subject-less latch exists"
+    );
+    let later = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.10",
+        60,
+        AuditBudget::Shared,
+        now + 120,
+    );
+    assert!(
+        later.record && !later.bucketed,
+        "every latch expired: the new subject latches under its own key"
+    );
+    assert!(
+        g.latched < MAX_TRACKED,
+        "the expired latches were evicted: {} held",
+        g.latched
     );
 }

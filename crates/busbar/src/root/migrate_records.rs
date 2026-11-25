@@ -696,6 +696,14 @@ fn run_blocking_renamed(
             epoch,
         )
     };
+    // The one identity provider the configuration could mint a self-serve key through is stamped on
+    // every verified self-serve binding; with none or several, the bindings name no provider and
+    // the token exchange's adoption of one is audited (BUSBAR-4072). The upgrade keeps
+    // `identity-providers`, `auth.chain` and every `browser_login` block, so the converted
+    // config.yaml of a resumed records step names the same providers as the 1.5.5 one.
+    let config_text = std::fs::read_to_string(config)
+        .map_err(|e| format!("CONFIG: cannot read {}: {e}", config.display()))?;
+    let self_provider = records::self_keys::sole_self_key_provider(&config_text);
     // A 1.5.5 key's grant is carried under the scope kind the admitted plane that owned the 1.5.5
     // names declares (`legacy_map` above); with none, a 1.5.5 key row refuses CONFIG.
     let inputs = records::Inputs {
@@ -704,6 +712,7 @@ fn run_blocking_renamed(
             .seed
             .is_some()
             .then_some(&self_id as records::SelfId<'_>),
+        self_provider: self_provider.as_deref(),
         stamped,
         grant_kind: legacy_map.as_ref().map(|map| map.kind.as_str()),
     };
