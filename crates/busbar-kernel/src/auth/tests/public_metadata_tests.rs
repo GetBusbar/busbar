@@ -137,6 +137,7 @@ fn public_metadata_route_cannot_reach_a_data_route() {
         scope_stated: true,
         money: Money::None,
         charges: crate::auth::route_record::Charges::Every,
+        charged_fee_units: crate::auth::route_record::FeeUnits::EVERY,
         caller_state: CallerState::Shared,
     };
     let all = reference_plane::METHODS;
