@@ -626,6 +626,10 @@ fn supervise(
         // clock each ([`aim`]).
         let mut request_clock = std::pin::pin!(None::<Sleep>);
         let mut request_due = None;
+        // UNIT-COMPLETED-SEAL: once the caller's connection ended, the bound on what its answered
+        // requests have left to do ([`busbar_kernel::inbound::native::PhysicalConnection::connection_ended`]):
+        // the drain grace from that end. It rides the request clock, so passing it cuts them.
+        let mut answered_due: Option<std::time::Instant> = None;
         let mut session_clock = std::pin::pin!(None::<Sleep>);
         let mut session_due = None;
         if *stopped.borrow() {
@@ -716,6 +720,7 @@ fn supervise(
                     .iter()
                     .filter_map(super::InputSlot::next_deadline)
                     .chain((heads == 0 && adopted.is_none()).then_some(first_head_due))
+                    .chain(answered_due)
                     .min()
                     .map(tokio::time::Instant::from_std),
             );
@@ -963,7 +968,14 @@ fn supervise(
                         input_open = false;
                         lanes.close_inputs();
                         for slot in &ingress.slots {
-                            ingress.connection.cancel(&slot.owner);
+                            // UNIT-COMPLETED-SEAL: a request whose answer ended (its END went to
+                            // the caller) is not cut by a close at its last byte: its unit finishes
+                            // and seals what it served. What it has left (its plane's end, its
+                            // settlement) is bounded by the drain grace from now (the request
+                            // clock below), then cut as any request at its deadline is.
+                            if ingress.connection.connection_ended(&slot.owner) && answered_due.is_none() {
+                                answered_due = Some(std::time::Instant::now() + native.limits.drain_grace);
+                            }
                             // A committed upgrade whose connection ended before its hand-over is let
                             // go: its plane session is told the caller is gone.
                             super::handover::forget(&slot.owner);
