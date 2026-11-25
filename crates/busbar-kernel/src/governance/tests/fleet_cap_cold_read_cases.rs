@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! M10 COLD PATH, THE COLD READ AND THE LEASE, END TO END: two nodes on one real store, fleet
+//! caps on, the merge driven by the REAL per-tick cold read (`GovState::cold_read_tick`: the
+//! facade read, the roll, the difference, the shift and the fleet hook in `merge_others`). Node A
+//! is a booted node (hydrated as journal node 1); node B spends on its own fleet grant and its
+//! batch's committed own rows (journal node 2) are what A's cold read reads.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::*;
+use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+use crate::cost::CostBasis;
+use crate::governance::batch::{ColdReadPolicy, ColdReads};
+use crate::governance::VirtualKey;
+use crate::off_path::governance::persistence::node_cells::{node_cell_puts, Counter, UsageCell};
+use crate::persistence::commit::SubmitResult;
+use crate::persistence::facade::CoreStore;
+use busbar_contract::persistence::{
+    Candidate, Decision, Mutation, PreparedCandidate, CANDIDATE_VERSION,
+};
+use busbar_contract::Secret;
+
+/// A cap far above anything a test spends: only the lease's grant limits admission.
+const CAP: u64 = 100;
+const NOW: u64 = 1_700_000_000;
+const GROUP: &str = "fleet2-cold";
+/// Node A's journal node (its own rows are never "others" to it), and node B's.
+const A_NODE: u64 = 1;
+const B_NODE: u64 = 2;
+
+/// Group `fleet2-cold` capping `CAP` requests a day.
+fn rates() -> CostBasis {
+    let groups = BTreeMap::from([(
+        String::from(GROUP),
+        GroupCfg {
+            parent: None,
+            enabled: true,
+            limits: vec![LimitCfg {
+                selected: None,
+                of: None,
+                metric: LimitMetric::Requests,
+                amount: CAP,
+                per: Some(LimitWindow::Day),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+                on_exhaustion: None,
+            }],
+            ..Default::default()
+        },
+    )]);
+    CostBasis::resolve_parts(None, 0, &groups)
+}
+
+fn key(id: &str) -> VirtualKey {
+    VirtualKey {
+        id: String::from(id),
+        generation_hash: String::from("h:") + id,
+        name: String::from(id),
+        enabled: true,
+        group: Some(String::from(GROUP)),
+        revision: 1,
+        ..Default::default()
+    }
+}
+
+async fn node(store: &Arc<CoreStore>) -> GovState {
+    let node = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .expect("native Store constructs");
+    node.enable_fleet_caps();
+    node
+}
+
+fn bucket() -> String {
+    crate::cost::group_bucket_id(GROUP, "day", None)
+}
+
+fn window() -> u64 {
+    budget_window("day", NOW)
+}
+
+/// One admission on the cold path: the lease opened in memory (no store call), admission spending
+/// only credit the node holds.
+fn admit_held(node: &GovState, cm: &CostBasis, key: &VirtualKey) -> bool {
+    node.open_fleet_leases(cm, key, NOW);
+    node.try_admit(cm, key, "", NOW).is_ok()
+}
+
+/// Admissions until the first refusal, bounded by `most`.
+fn admit_until_refused(node: &GovState, cm: &CostBasis, key: &VirtualKey, most: u64) -> u64 {
+    let mut admitted = 0;
+    while admitted < most && admit_held(node, cm, key) {
+        admitted += 1;
+    }
+    admitted
+}
+
+/// The tick's grant renewal on `node`.
+async fn tick(node: &GovState, cm: &CostBasis) {
+    let _ = node.renew_fleet_grants(cm, 0, NOW).await;
+}
+
+/// The requests credit this node's lease holds.
+fn held(node: &GovState) -> u64 {
+    node.fleet
+        .leases()
+        .get(&bucket())
+        .map_or(0, |lease| lease.granted.requests)
+}
+
+/// The requests the node's cell holds (its own and the others' it merged).
+fn cell_requests(node: &GovState) -> u64 {
+    node.budget
+        .read(&bucket())
+        .get(bucket().as_str())
+        .map_or(0, |cell| cell.requests)
+}
+
+/// One cold-read tick on A that reads the bucket whatever it last read (near its cap).
+async fn cold_read(a: &GovState, reads: &mut ColdReads) {
+    let tick = a
+        .cold_read_tick(reads, ColdReadPolicy::default(), |_, _| true, NOW)
+        .await;
+    assert!(tick.failed.is_empty(), "the cold read merged: {tick:?}");
+}
+
+/// Submit one candidate of blind puts; it must apply.
+async fn submit(store: &CoreStore, mutations: Vec<Mutation>) {
+    let id = store.next_id().expect("an attempt id");
+    let candidate = PreparedCandidate::new(Candidate {
+        id,
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations,
+        time: None,
+        result: Secret::new(vec![0]),
+    })
+    .expect("a valid candidate");
+    let submission = store.submit(candidate).await.expect("submitted");
+    match submission.result {
+        SubmitResult::Decided(decision) => {
+            assert!(matches!(decision.as_ref(), Decision::Applied(_)), "applied");
+        }
+        _ => panic!("the candidate was not decided"),
+    }
+}
+
+/// A node's committed own rows, as its money batch adopts them after Applied.
+struct Rows {
+    node: u64,
+    own: BTreeMap<UsageCell, i128>,
+}
+
+impl Rows {
+    fn of(node: u64) -> Self {
+        Self {
+            node,
+            own: BTreeMap::new(),
+        }
+    }
+
+    /// Commit `requests` more admitted requests (the request count and the fee base).
+    async fn commit(&mut self, store: &CoreStore, requests: i128) {
+        let row = |counter| UsageCell {
+            bucket: bucket(),
+            window: window(),
+            lane: String::new(),
+            counter,
+            era: String::new(),
+        };
+        let deltas = [
+            (row(Counter::Requests), requests),
+            (row(Counter::BillableRequests), requests),
+        ];
+        let write = node_cell_puts(
+            self.node,
+            deltas.iter().map(|(cell, delta)| (cell, *delta)),
+            &self.own,
+        )
+        .expect("own-row puts");
+        submit(store, write.mutations).await;
+        self.own.extend(write.totals);
+    }
+}
+
+/// B spends `n` requests on its own fleet grant (a renewal before each), and its batch commits
+/// them as B's own rows.
+async fn b_spends(b: &GovState, rows: &mut Rows, store: &CoreStore, cm: &CostBasis, n: u64) {
+    let k = key("vk_fleet2_cold_b");
+    b.open_fleet_leases(cm, &k, NOW);
+    for at in 1..=n {
+        tick(b, cm).await;
+        assert!(admit_held(b, cm, &k), "B admits its request {at}");
+    }
+    rows.commit(store, i128::from(n)).await;
+}
+
+/// CHANGE 3 (the hook proven through the real cold read, not a copy of it): A holds a grant; B
+/// spends and commits; A's REAL cold-read tick merges B's committed requests into A's cell. A can
+/// still spend exactly the credit it holds, then refuses.
+#[tokio::test]
+async fn a_cold_read_tick_with_fleet_caps_on_moves_only_the_others_out_of_this_nodes_grant() {
+    let store = crate::real_store::core().await;
+    let cm = rates();
+    let (a, b) = (node(&store).await, node(&store).await);
+    let mut reads = a
+        .hydrate_node_budgets(&cm, A_NODE, NOW)
+        .await
+        .expect("A boots");
+    let k = key("vk_fleet2_cold_a");
+
+    a.open_fleet_leases(&cm, &k, NOW);
+    tick(&a, &cm).await;
+    assert!(admit_held(&a, &cm, &k), "A spends its first credit");
+    tick(&a, &cm).await;
+    let granted = held(&a);
+    assert!(granted >= 2, "A holds unspent credit (held {granted})");
+    let unspent = granted - 1;
+
+    const B_SPENT: u64 = 3;
+    let mut b_rows = Rows::of(B_NODE);
+    b_spends(&b, &mut b_rows, &store, &cm, B_SPENT).await;
+
+    cold_read(&a, &mut reads).await;
+    assert_eq!(
+        cell_requests(&a),
+        1 + B_SPENT,
+        "the cold read merged B's committed requests into A's cell"
+    );
+    assert_eq!(
+        admit_until_refused(&a, &cm, &k, granted + 1),
+        unspent,
+        "A spends exactly its unspent credit: B's merged spend is not A's"
+    );
+}
+
+/// BLOCKER 2: A's cell is removed under A's live lease (a group reclaim with the same caps
+/// restored in the window) after a cold read already moved B's spend into the lease's base. The
+/// next cold read finds no cell and installs the bucket-window's whole committed total, A's own
+/// committed rows included. Only the OTHERS' change may move the lease's base: A's own spend stays
+/// its consumption. RED at money/SWITCH-3 75664e9379: the hook is called with no cell before it,
+/// the whole total (A's own spend too) moves into base, A's consumption reads zero and A admits its
+/// whole grant again.
+#[tokio::test]
+async fn a_cell_reinstalled_under_a_live_lease_keeps_this_nodes_own_consumption() {
+    let store = crate::real_store::core().await;
+    let cm = rates();
+    let (a, b) = (node(&store).await, node(&store).await);
+    let mut reads = a
+        .hydrate_node_budgets(&cm, A_NODE, NOW)
+        .await
+        .expect("A boots");
+    let k = key("vk_fleet2_reinstalled_a");
+
+    // A: renewals around two admissions; its batch commits both as A's own rows.
+    a.open_fleet_leases(&cm, &k, NOW);
+    tick(&a, &cm).await;
+    for at in 1..=2 {
+        assert!(admit_held(&a, &cm, &k), "A admits its request {at}");
+        tick(&a, &cm).await;
+    }
+    const A_SPENT: u64 = 2;
+    let mut a_rows = Rows::of(A_NODE);
+    a_rows.commit(&store, i128::from(A_SPENT)).await;
+    let granted = held(&a);
+    assert!(granted > A_SPENT, "A holds unspent credit (held {granted})");
+    let unspent = granted - A_SPENT;
+
+    // B spends 3; A's cold read merges them (base moves by B's 3).
+    let mut b_rows = Rows::of(B_NODE);
+    b_spends(&b, &mut b_rows, &store, &cm, 3).await;
+    cold_read(&a, &mut reads).await;
+    assert_eq!(cell_requests(&a), A_SPENT + 3);
+
+    // The cell goes; B spends 1 more; A's next cold read installs the whole total afresh.
+    a.budget.write(&bucket()).remove(bucket().as_str());
+    b_spends(&b, &mut b_rows, &store, &cm, 1).await;
+    cold_read(&a, &mut reads).await;
+    assert_eq!(
+        cell_requests(&a),
+        A_SPENT + 4,
+        "the reinstalled cell holds A's own committed rows and B's"
+    );
+
+    assert_eq!(
+        admit_until_refused(&a, &cm, &k, granted + 1),
+        unspent,
+        "A's own committed spend is still its consumption: it spends only its unspent credit"
+    );
+}
