@@ -148,6 +148,10 @@ impl Drop for PendingAdmission {
     }
 }
 
+#[cfg(test)]
+#[path = "../tests/admission_one_tail_tests.rs"]
+mod admission_one_tail_tests;
+
 impl PlaneMoney {
     pub fn admission_rollback(
         self: &Arc<Self>,

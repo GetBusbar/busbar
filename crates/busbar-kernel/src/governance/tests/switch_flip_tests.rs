@@ -742,3 +742,129 @@ async fn one_way_with_no_flag_the_old_flushes_write_nothing_and_a_dirty_cell_is_
     assert!(!gov.has_unsettled_persistence());
     assert!(!gov.spend_custody().spend_unsaved());
 }
+
+/// The key's cell's request count and its acknowledged baseline, and whether it is dirty.
+fn requests_of(gov: &GovState, id: &str) -> (u64, u64, bool) {
+    let map = gov.budget.read(id);
+    let cell = map.get(id).expect("the key's cell");
+    (cell.requests, cell.flushed_requests, cell.dirty)
+}
+
+/// DESIGNER 1A-SWITCH CHANGE 2 (the pin of its ANSWER to MUST-CHECK (b)): the release pass may
+/// acknowledge a cell while an admission charged on it is live (state.rs `release_tailed_budgets`
+/// has no live check, by ruling): the committed watermark then covers a charge still in flight,
+/// in no tail. Nothing is lost: the tail carries the charge BY VALUE, so the admission's end still
+/// hands it whole, once (request +1, fee +1), and the live admission keeps the cell meanwhile.
+#[tokio::test]
+async fn the_release_pass_acknowledging_a_cell_under_a_live_admission_loses_nothing() {
+    use crate::governance::batch::Segment;
+    let gov = gov().await;
+    let cold = seam::capture();
+    let (key, _cost, grant) = admitted_key(&gov).await;
+    let id = key.id.clone();
+    assert!(cold.take().is_empty(), "an admission builds no tail");
+    seam::mark_committed(seam::generation().saturating_add(1));
+    gov.release_tailed_budgets();
+    assert_eq!(
+        requests_of(&gov, &id),
+        (1, 1, false),
+        "the release pass acknowledged the in-flight charge (the watermark covers it)"
+    );
+    drop(grant);
+    let charged = cold.take();
+    assert_eq!(
+        charged.len(),
+        1,
+        "the admission's end: one tail: {charged:?}"
+    );
+    let sum = |fee: bool| -> i128 {
+        charged
+            .iter()
+            .filter_map(|built| built.tail.as_ref().ok())
+            .flat_map(|tail| tail.cells())
+            .filter(|(cell, _)| cell.bucket == id)
+            .filter(|(cell, _)| match &cell.segment {
+                Segment::Requests => !fee,
+                Segment::Fee { .. } => fee,
+                Segment::Unit { .. } => false,
+            })
+            .map(|(_, delta)| *delta)
+            .sum()
+    };
+    assert_eq!(sum(false), 1, "the request still billed, once: {charged:?}");
+    assert_eq!(sum(true), 1, "the fee still billed, once: {charged:?}");
+}
+
+/// DESIGNER 1A-SWITCH ANSWER to MUST-CHECK (i), pinned: after the release pass acknowledged a
+/// cell, a correction does NOT see an admission's charge still in flight as this node's unsaved
+/// counts. That is right: a charge in no tail is not billed yet and must not be refundable; the
+/// correction under-reads and `leans_on_memory` keeps a debit Store-covered. A plane admission's
+/// charge is the one an in-memory correction could see (one `per_request` on the plane's fee
+/// lane; `unsaved` reads unit lanes only): `unsaved` (off_path correction_cells.rs) bounds what it
+/// counts per (lane, era, unit) by the cell's own debt `cur - flushed - own corrections`, which the
+/// acknowledgement made 0 here, so it counts nothing of the charge. The charge itself is not
+/// lost: the admission's end still hands it whole.
+#[tokio::test]
+async fn after_the_release_pass_a_correction_does_not_see_an_in_flight_plane_charge_as_unsaved() {
+    use crate::governance::batch::Segment;
+    use busbar_kernel_ledger::cost::PER_REQUEST;
+    let gov = gov().await;
+    let cold = seam::capture();
+    let (key, cost, first) = admitted_key(&gov).await;
+    drop(first);
+    let id = key.id.clone();
+    let grant = gov
+        .try_admit(&cost, &key, "media\u{1f}", 1_700_000_000)
+        .expect("admitted on the plane");
+    let lane = grant
+        .charge()
+        .fee_lane()
+        .expect("a plane admission charges its fee lane")
+        .to_owned();
+    let _ = cold.take();
+    seam::mark_committed(seam::generation().saturating_add(1));
+    gov.release_tailed_budgets();
+    let (charged, debt) = {
+        let map = gov.budget.read(&id);
+        let cell = map.get(id.as_str()).expect("the key's cell");
+        assert!(!cell.dirty, "the release pass acknowledged the cell");
+        let micros = |counts: &BTreeMap<String, Count>| -> i128 {
+            counts.get(PER_REQUEST).map_or(0, |count| count.micros())
+        };
+        cell.lanes.iter().filter(|row| *row.lane == *lane).fold(
+            (0i128, 0i128),
+            |(cur, debt), row| {
+                (
+                    cur + micros(&row.cur),
+                    debt + micros(&row.cur) - micros(&row.flushed),
+                )
+            },
+        )
+    };
+    assert_eq!(
+        charged,
+        Count::ONE.micros(),
+        "the in-flight plane charge sits in memory on its fee lane"
+    );
+    assert_eq!(
+        debt, 0,
+        "unsaved's bound (cur - flushed) holds none of the in-flight charge: a correction does not see it"
+    );
+    drop(grant);
+    let ended = cold.take();
+    let carried: i128 = ended
+        .iter()
+        .filter_map(|built| built.tail.as_ref().ok())
+        .flat_map(|tail| tail.cells())
+        .filter(|(cell, _)| {
+            cell.bucket == id
+                && matches!(&cell.segment, Segment::Unit { lane: at, unit, .. } if *at == lane && unit == PER_REQUEST)
+        })
+        .map(|(_, delta)| *delta)
+        .sum();
+    assert_eq!(
+        carried,
+        Count::ONE.micros(),
+        "the charge is not lost: its end hands it whole, once: {ended:?}"
+    );
+}
