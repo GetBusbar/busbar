@@ -429,7 +429,7 @@ A loaded plane's own admin routes (for example the llm plane's pools and models 
 
 ### The API revision: `GET /info` `api_revision`
 
-`version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The current 1.6.0 build serves revision **24** (revision 24 removed the two retained-operation recovery routes before release); revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
+`version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The current 1.6.0 build serves revision **25** (the two retained-operation recovery routes were removed before release, inside that unreleased revision); revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
 
 What a client does with it:
 
@@ -540,7 +540,7 @@ The 1.6.0 kernel verbs (each is served, `store_restore` only to refuse it; every
 
 ### Ledger views (no retained-operation recovery)
 
-1.6.0 Removed (admin API revision 24): `POST /api/v1/admin/ledger/recovery/list` and
+1.6.0 Removed (admin API revision 25, before release): `POST /api/v1/admin/ledger/recovery/list` and
 `POST /api/v1/admin/ledger/recovery/resolve`. Money is written as one batch per node per flush
 interval (and a correction as its own candidate with its receipt), so no ledger operation is ever
 left "landed or not": there is nothing to list or resolve. Both paths answer the ordinary unknown
