@@ -10,7 +10,7 @@
 //! The label judge reads nothing an image declares, so `--validate` (which opens no image), boot and apply,
 //! which all run the one typed parse, answer a configuration alike (B2).
 
-use busbar_contract::conn::codes::{keeps_response_field_of, KEEP_NAMED};
+use busbar_contract::conn::codes::{keeps_response_field_of, KEEP_ALL_EXCEPT_DENIED, KEEP_NAMED};
 use busbar_kernel::plane_driver::port::{is_client_credential, HttpHead, HttpIn};
 
 /// The manifest this build was made from: the distribution's packaging.
@@ -137,6 +137,16 @@ fn with_no_plane_image_admitted_every_stated_field_is_withheld_everywhere() {
                 std::iter::empty()
             ),
             "`{field}`: no keep list keeps it"
+        );
+        assert!(
+            !keeps_response_field_of(
+                KEEP_ALL_EXCEPT_DENIED,
+                &denied,
+                &denied,
+                field,
+                std::iter::empty()
+            ),
+            "`{field}`: KEEP_ALL_EXCEPT_DENIED never keeps it (busbar#481)"
         );
     }
 }
