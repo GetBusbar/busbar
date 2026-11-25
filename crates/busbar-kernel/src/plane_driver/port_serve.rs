@@ -522,14 +522,8 @@ async fn run_session_once<K: Calls + ?Sized, M: Members, S: UpSend>(
     {
         return run_hook_session(calls, req, body, drive, hooks).await;
     }
-    let (mut task, first) = Task::begin_booked(
-        calls,
-        req,
-        body,
-        drive.effects,
-        drive.books,
-        drive.resolver.walk_refusals(),
-    )?;
+    let (mut task, first) =
+        Task::begin_booked(calls, req, body, drive.effects, drive.books, drive.resolver)?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -607,15 +601,9 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             error
         }
     };
-    let (mut task, first) = Task::begin_booked(
-        calls,
-        req,
-        body,
-        &buffered,
-        drive.books,
-        drive.resolver.walk_refusals(),
-    )
-    .map_err(at("begin"))?;
+    let (mut task, first) =
+        Task::begin_booked(calls, req, body, &buffered, drive.books, drive.resolver)
+            .map_err(at("begin"))?;
     let outcome = async {
         // A route that binds no hook has nothing between its walk and its money to show the
         // request to: its screen holds every write, and asks nothing of the plane's answers that
@@ -776,14 +764,8 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     // Holds the EMITs of answers that state no write: an answer's own STORE, DELETE and COMMIT keep
     // its EMITs with it until the allowed stage applied them (`Buffered::release_for`).
     let buffered = Buffered::new(drive.effects);
-    let (mut task, first) = Task::begin_booked(
-        calls,
-        req,
-        body,
-        &buffered,
-        drive.books,
-        drive.resolver.walk_refusals(),
-    )?;
+    let (mut task, first) =
+        Task::begin_booked(calls, req, body, &buffered, drive.books, drive.resolver)?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -1124,6 +1106,18 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     }
                 }
             }
+        } else if let Some(code) = drive.resolver.work_refused() {
+            // 2A-sec ruling XD-REC259 c2, n1: the FORWARD core dropped at a WORK_OPEN it refused, beside it
+            // (`Resolver::works`) or deferred (`Task::piece`), ends as an exhausted walk: no member dialled, the
+            // work's refusal, P_EXHAUSTED.
+            let end = WalkEnd {
+                refusal: Some(code),
+                ..WalkEnd::default()
+            };
+            ran.exhausted = true;
+            exhausted(task, req, drive.seams(), &mut ran, end, false).await?;
+            // Core's own refusal, rendered: not content an output gate screens.
+            ran.output.handed(&ran.client);
         }
         // MEDIA-ANSWER-FIRST R5: a walk after the client response was complete that served no member ends the
         // session in-session: its bridges closed, its plane told why once, the unit settled by the walk's outcome.
