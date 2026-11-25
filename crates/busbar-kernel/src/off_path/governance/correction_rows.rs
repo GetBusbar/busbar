@@ -302,7 +302,7 @@ pub(crate) async fn read_ledger_cells(
         if cells.len() != buckets.len() {
             return Err(corrupt());
         }
-        let generations = [corrections_seen.predicate(), base_seen.predicate()];
+        let generations = [corrections_seen.clone(), base_seen.clone()];
         if !guards_hold_by_bucket(store, &generations, &cells).await? {
             continue;
         }
@@ -319,11 +319,11 @@ pub(crate) async fn read_ledger_cells(
 /// exact guard set and order, so [`read_ledger_cell`] reads exactly as it always has.
 async fn guards_hold_by_bucket(
     store: &CoreStore,
-    generations: &[Predicate],
+    generations: &[Expect],
     cells: &[LedgerCell],
 ) -> RecordStoreResult<bool> {
     let bound = store.limits().scan_items.max(1);
-    let mut guards = generations.to_vec();
+    let mut guards = predicates(generations);
     for cell in cells {
         let own = predicates(cell.expects.get(2..).ok_or_else(corrupt)?);
         if guards.len() > generations.len() && guards.len() + own.len() > bound {
