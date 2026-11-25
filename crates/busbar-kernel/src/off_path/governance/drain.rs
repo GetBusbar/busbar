@@ -27,23 +27,6 @@ impl GovState {
         // THE SWITCH (E4): with the cold path on, a dirty cell, a rolled window or a pending
         // metering count is not unsaved spend: its counts left in a money tail when they were
         // applied, and the node's final batch answers for them (root `shutdown::incomplete`).
-        for index in 0..crate::governance::GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            for (bucket, cell) in map.iter() {
-                if cell.flushing != 0 {
-                    out.unpersisted.push(item(
-                        "budget_cell",
-                        format_args!(
-                            "bucket={bucket} window={} dirty={} flushing={} rolled={}",
-                            cell.window_start,
-                            cell.dirty,
-                            cell.flushing,
-                            cell.rolled.len() + cell.rolled_eras.len()
-                        ),
-                    ));
-                }
-            }
-        }
         // THE SWITCH (E4, one-way): no budget or metering flush exists; a pending metering count
         // left in a money tail when accrued.
         if self.has_unsettled_ticket_operations()

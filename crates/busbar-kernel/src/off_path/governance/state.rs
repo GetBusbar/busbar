@@ -239,7 +239,6 @@ where
         let before = shard.len();
         shard.retain(|bucket, cell| {
             if cell.dirty
-                || cell.flushing != 0
                 || !cell.live.idle()
                 || !cell.group_owners.contains(group)
                 || leased(bucket, cell.window_start)
@@ -286,16 +285,12 @@ pub(crate) fn state_sweep_budget_shard(
     let max_window = 31 * crate::governance::SECS_PER_DAY;
     map.retain(|id, c| {
         if c.window_start != 0 {
-            return !c.live.idle()
-                || c.dirty
-                || c.flushing != 0
-                || c.window_start.saturating_add(max_window) > now;
+            return !c.live.idle() || c.dirty || c.window_start.saturating_add(max_window) > now;
         }
 
         cost.bucket_enforces_a_cap(id)
             || !c.live.idle()
             || c.dirty
-            || c.flushing != 0
             || c.last_touch.saturating_add(max_window) > now
     });
 
@@ -324,12 +319,6 @@ impl crate::governance::GovState {
         // tail when they were applied, and the node's final batch answers whether they committed
         // (root `shutdown::incomplete`). Judged here they would fail every graceful stop, since
         // nothing writes the shared cells any more.
-        for index in 0..crate::governance::GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| cell.flushing != 0) {
-                return true;
-            }
-        }
         // No correction custody after D4: a correction is one deduped candidate (C1).
         self.has_unsettled_ticket_operations()
     }

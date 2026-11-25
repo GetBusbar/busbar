@@ -258,6 +258,16 @@ impl Books for Stated<'_> {
         }
     }
 
+    /// [`Self::audit`] for a row the chain takes at once: on an admitted session's books, written now;
+    /// before the grant, as [`Self::audit`] writes it (the audit-only path writes it now).
+    fn audit_now(&self, row: &AuditRow) {
+        if self.books.holds_audit() {
+            self.books.audit_now(row);
+        } else {
+            self.audit(row);
+        }
+    }
+
     fn holds_audit(&self) -> bool {
         self.books.holds_audit()
     }
