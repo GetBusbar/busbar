@@ -901,6 +901,149 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
     );
 }
 
+/// A store whose rows change under every read: before each of the first `churns` commits another
+/// node accrues one widget on the target row, so that commit's guard fails. Counts the plans
+/// (one key read each) and the commits sent.
+struct Churning {
+    inner: NodeRows,
+    churns: AtomicUsize,
+    plans: AtomicUsize,
+    commits: AtomicUsize,
+}
+
+impl Churning {
+    fn new(inner: NodeRows, churns: usize) -> Self {
+        Self {
+            inner,
+            churns: AtomicUsize::new(churns),
+            plans: AtomicUsize::new(0),
+            commits: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl CorrectionCells for Churning {
+    type Guard = Seen;
+    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+        self.inner.receipt(op).await
+    }
+    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
+        self.plans.fetch_add(1, Ordering::SeqCst);
+        self.inner.key_live(key_id).await
+    }
+    async fn metering(
+        &self,
+        day: u64,
+        key_id: &str,
+    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
+        self.inner.metering(day, key_id).await
+    }
+    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
+        self.inner.usage(at).await
+    }
+    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
+        self.commits.fetch_add(1, Ordering::SeqCst);
+        let churn = self
+            .churns
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if churn {
+            book(&self.inner.book).put("c", &at(KEY, 0), LANE, WIDGETS, units(1));
+        }
+        self.inner.commit(candidate).await
+    }
+}
+
+#[tokio::test]
+async fn rows_that_change_on_every_re_read_end_at_plan_attempts_with_the_retryable_conflict() {
+    // Port of money/FL's ledger_correction_cases
+    // a_capacity_refusal_on_rows_that_change_on_every_re_read_answers_the_retryable_conflict:
+    // the cold correction's rebuild bound (correction_candidate.rs `conflicts >= PLAN_ATTEMPTS`).
+    let changes = delta(&[(WIDGETS, units(-6))]);
+
+    // Every commit conflicts: exactly PLAN_ATTEMPTS plans and commits, then EXHAUSTED.
+    let fx = fixture("a", units(10), units(10));
+    let churning = Churning::new(
+        NodeRows {
+            book: fx.book.clone(),
+            node: "b",
+        },
+        usize::MAX,
+    );
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        correct(&churning, OpId::from_parts(9, 6), &changes, fx.now),
+    )
+    .await
+    .expect("a view that keeps changing must end at its bound, not loop");
+    match outcome {
+        Err(error) => {
+            assert!(
+                error.to_string().contains("usage correction unresolved"),
+                "the retryable conflict, got {error}"
+            );
+            assert_eq!(
+                error.0, EXHAUSTED,
+                "the bound's answer: its rows kept changing"
+            );
+        }
+        Ok(answer) => panic!(
+            "a view nobody could confirm must not be answered with a final answer: {answer:?}"
+        ),
+    }
+    assert_eq!(
+        churning.commits.load(Ordering::SeqCst),
+        PLAN_ATTEMPTS,
+        "one commit per plan, no attempt past the bound"
+    );
+    assert_eq!(
+        churning.plans.load(Ordering::SeqCst),
+        PLAN_ATTEMPTS,
+        "no plan past the bound"
+    );
+    {
+        let b = book(&fx.book);
+        assert_eq!(b.applied, 0, "nothing applied");
+        assert!(
+            b.receipts.is_empty(),
+            "no receipt: a retry with the same op is safe"
+        );
+        assert_eq!(b.node_count("b", &at(KEY, 0), LANE, WIDGETS), 0);
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, WIDGETS),
+            units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS).unwrap(),
+            "only the churn landed"
+        );
+    }
+
+    // One conflict fewer than the bound: the last attempt allowed commits from a fresh read.
+    let fx = fixture("a", units(10), units(10));
+    let churning = Churning::new(
+        NodeRows {
+            book: fx.book.clone(),
+            node: "b",
+        },
+        PLAN_ATTEMPTS - 1,
+    );
+    let outcome = correct(&churning, OpId::from_parts(9, 7), &changes, fx.now).await;
+    assert!(
+        matches!(&outcome, Ok(Ok(CorrectionOutcome::Applied(deltas))) if deltas.iter().any(|d| d.address == at(KEY, 0) && d.unit == WIDGETS && d.micros == units(-6))),
+        "{outcome:?}"
+    );
+    assert_eq!(churning.commits.load(Ordering::SeqCst), PLAN_ATTEMPTS);
+    assert_eq!(churning.plans.load(Ordering::SeqCst), PLAN_ATTEMPTS);
+    let b = book(&fx.book);
+    assert_eq!(b.applied, 1, "applied once");
+    assert_eq!(b.node_count("b", &at(KEY, 0), LANE, WIDGETS), units(-6));
+    assert_eq!(
+        b.count(&at(KEY, 0), LANE, WIDGETS),
+        units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS - 1).unwrap() - units(6),
+        "the debit against the last fresh read"
+    );
+}
+
 #[tokio::test]
 async fn the_same_op_id_with_another_intent_is_refused_and_writes_nothing() {
     let fx = fixture(SHARED, units(10), units(10));
