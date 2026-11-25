@@ -933,6 +933,22 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
         &dyn Effects,
     ),
 ) -> Result<(Attempted, WalkEnd), SessionError> {
+    // 2A-sec ruling XD-REC259 c2: a session whose WORK_OPEN core refused dials nothing (core decides, never the
+    // plane's decline): no member is picked, and the walk ends unsent on the work's refusal code.
+    if let Some(code) = resolver.work_refused() {
+        let end = WalkEnd {
+            wait: None,
+            unsent: None,
+            refusal: Some(code),
+            connect: None,
+            carrier: None,
+        };
+        let refused = Attempted::Exhausted {
+            attempts: 0,
+            local_quota: false,
+        };
+        return Ok((refused, end));
+    }
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
