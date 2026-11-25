@@ -8,12 +8,10 @@
 
 use super::*;
 use busbar_contract::persistence::{
-    BackendInfo, Call, ClockObservation, DatasetId, Decision, Failure, Mutation, Page,
-    PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
+    BackendInfo, Call, ClockObservation, DatasetId, Decision, Mutation, Page, PersistenceBackend,
+    PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::records::VirtualKey;
-use busbar_contract::test_units::UNIT_INPUT;
-use busbar_kernel::cost::CostBasis;
 use busbar_kernel::persistence::{
     boot_identity::BootIdentity,
     facade::{CoreStore, Limits},
@@ -21,12 +19,10 @@ use busbar_kernel::persistence::{
     startup::{Progress, Startup},
 };
 use busbar_kernel_wal::{Entry, RecordClass};
-use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use tokio::sync::{Notify, Semaphore};
 
 const WAIT: Duration = Duration::from_secs(5);
-const INPUT_USED: u64 = 17;
 /// A budget no step of these tests comes near: every phase ends on its own work.
 const ROOMY: Duration = Duration::from_secs(30);
 
@@ -147,8 +143,6 @@ pub(super) struct FlushBackend {
     inner: Arc<dyn PersistenceBackend>,
     ephemeral: bool,
     cut: Mutex<Option<Arc<FlushGate>>>,
-    pub(super) budget: Mutex<Option<Arc<FlushGate>>>,
-    pub(super) metering: Mutex<Option<Arc<FlushGate>>>,
     pub(super) journal: Mutex<Option<Arc<FlushGate>>>,
     /// A unit checkpoint selection or delete (`busbar.unitcp.v1` rows).
     pub(super) unitcp: Mutex<Option<Arc<FlushGate>>>,
@@ -156,8 +150,6 @@ pub(super) struct FlushBackend {
     pub(super) recovery: Mutex<Option<Arc<FlushGate>>>,
     /// Every other commit (the lease release, retirement, identity rows).
     pub(super) other: Mutex<Option<Arc<FlushGate>>>,
-    pub(super) fail_accounting: AtomicBool,
-    pub(super) panic_budget: AtomicBool,
 }
 impl PersistenceBackend for FlushBackend {
     fn info(&self) -> BackendInfo {
@@ -187,8 +179,6 @@ impl PersistenceBackend for FlushBackend {
                 matches!(mutation, Mutation::Put {address,..} if address.key.starts_with(prefix))
             })
             };
-            let budget = is(b"U");
-            let metering = is(b"M");
             let journal = is(b"busbar.journal4\0");
             let unitcp = candidate.candidate().mutations.iter().any(|mutation| {
                 matches!(mutation, Mutation::Put { address, .. } | Mutation::Delete(address)
@@ -201,10 +191,6 @@ impl PersistenceBackend for FlushBackend {
             });
             let gate = if cut {
                 self.cut.lock().unwrap().take()
-            } else if budget {
-                self.budget.lock().unwrap().take()
-            } else if metering {
-                self.metering.lock().unwrap().take()
             } else if unitcp {
                 self.unitcp.lock().unwrap().take()
             } else if recovery {
@@ -217,12 +203,6 @@ impl PersistenceBackend for FlushBackend {
             if let Some(gate) = gate {
                 gate.wait().await;
             }
-            if budget && self.panic_budget.swap(false, Ordering::AcqRel) {
-                panic!("planted panic while the native budget attempt is owned");
-            }
-            if (budget || metering) && self.fail_accounting.load(Ordering::Acquire) {
-                return Err(Failure::Unknown);
-            }
             self.inner.commit(candidate, key).await
         })
     }
@@ -234,8 +214,6 @@ pub(super) struct Observed {
     pub(super) core: Arc<CoreStore>,
     pub(super) journal: Arc<RuntimeJournal>,
     pub(super) gov: Arc<GovState>,
-    pub(super) key: VirtualKey,
-    pub(super) day: u64,
     pub(super) budget: BufferBudget,
     /// This fixture's own node: the process node is shared by every test of the binary.
     pub(super) node: Arc<crate::root::plane_node::Node>,
@@ -244,17 +222,6 @@ impl Observed {
     /// The drain of this fixture's node, as `run` builds the process drain.
     pub(super) fn drain(&self, clock: Arc<DrainClock>) -> ShutdownDrain {
         ShutdownDrain::on_node(clock, Arc::clone(&self.node))
-    }
-    pub(super) async fn requests(&self) -> u64 {
-        self.core
-            .ledger()
-            .get_usage(&self.key.id, 0)
-            .await
-            .unwrap()
-            .requests
-    }
-    pub(super) async fn metered(&self) -> Vec<busbar_contract::records::MeteringRow> {
-        self.core.ledger().list_metering(self.day).await.unwrap()
     }
     /// The writer was not retired: the native authority still admits a write.
     pub(super) async fn still_admitted(&self) {
@@ -290,14 +257,10 @@ impl Fixture {
             inner: crate::root::real_store::native_backend().await,
             ephemeral,
             cut: Mutex::new(None),
-            budget: Mutex::new(None),
-            metering: Mutex::new(None),
             journal: Mutex::new(None),
             unitcp: Mutex::new(None),
             recovery: Mutex::new(None),
             other: Mutex::new(None),
-            fail_accounting: AtomicBool::new(false),
-            panic_budget: AtomicBool::new(false),
         });
         let mut startup = Startup::new(
             backend.clone(),
@@ -337,48 +300,23 @@ impl Fixture {
             .await
             .unwrap();
         book.node_lease = taken.lease.map(Arc::new);
-        let key = VirtualKey {
-            id: format!("vk_shutdown_{}", busbar_kernel::door::op_id().counter()),
-            enabled: true,
-            ..Default::default()
-        };
-        core.identity().put_key(&key).await.unwrap();
         let gov = Arc::new(
             GovState::new_with_core(core.clone(), None, None)
                 .await
                 .unwrap(),
         );
-        let day = busbar_kernel::governance::metering_bucket(busbar_kernel::store::now());
         Self {
             seen: Observed {
                 backend,
                 core,
                 journal: book.runtime_journal.clone(),
                 gov,
-                key,
-                day,
                 budget,
                 node: Arc::new(crate::root::plane_node::Node::new()),
             },
             startup,
             book,
         }
-    }
-    pub(super) fn accrue(&self) {
-        let seen = &self.seen;
-        let cost = CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
-        let now = busbar_kernel::store::now();
-        let units = [(UNIT_INPUT.to_owned(), INPUT_USED)].into_iter().collect();
-        drop(seen.gov.try_admit(&cost, &seen.key, "", now).unwrap());
-        seen.gov
-            .record_usage(&cost, &seen.key, "", "shutdown-model", &units, now);
-        seen.gov.record_lane_metering(
-            &seen.key.id,
-            "shutdown-model",
-            Some("shutdown-provider"),
-            &units,
-            now,
-        );
     }
     pub(super) fn stage(&self, count: usize) {
         let entries: Vec<_> = (0..count)
@@ -426,21 +364,6 @@ impl Fixture {
         };
         (post, seen)
     }
-}
-
-/// The money driver [M] as `run` starts it: the flusher in drain mode on the drain's own clock.
-pub(super) fn money_driver(
-    gov: &Arc<GovState>,
-    clock: &Arc<DrainClock>,
-    shutdown_tx: &tokio::sync::broadcast::Sender<()>,
-) -> JoinHandle<()> {
-    tokio::spawn(busbar_kernel::governance::run_budget_flusher(
-        gov.clone(),
-        shutdown_tx.subscribe(),
-        None,
-        Some(Arc::clone(clock)),
-        None,
-    ))
 }
 
 /// `finish` has not returned while `gate` holds its write: still pending 50 ms later.
@@ -556,101 +479,20 @@ async fn the_drain_hands_the_store_every_accepted_original_at_capacity() {
     assert_eq!(seen.journal.pending_records(), 0);
 }
 
+/// [2] THE MONEY DRIVER'S JOIN (THE SWITCH: the driver writes no money; it settles ticket
+/// operations and hands fleet leases back, and money rides the final batch). A driver that
+/// panics is reported: the writer is not retired, never 1, and the journal still drains.
 #[tokio::test(flavor = "current_thread")]
-async fn the_money_driver_lets_the_runtime_progress_and_waits_for_each_store_write() {
+async fn a_panicking_money_driver_prevents_retirement_and_the_journal_still_drains() {
     let fixture = Fixture::new(16).await;
-    fixture.accrue();
-    let budget = Arc::new(FlushGate::default());
-    let metering = Arc::new(FlushGate::default());
-    *fixture.seen.backend.budget.lock().unwrap() = Some(budget.clone());
-    *fixture.seen.backend.metering.lock().unwrap() = Some(metering.clone());
-    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let clock = DrainClock::new(ROOMY);
-    let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
-    let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = seen.drain(clock);
-    coordinate_test(&drain, &shutdown_tx);
-    let mut finishing = std::pin::pin!(finish(post, &drain));
-    until_entered(finishing.as_mut(), &budget).await;
-    still_running(finishing.as_mut()).await;
-    assert_eq!(seen.requests().await, 0);
-    assert!(seen.metered().await.is_empty());
-    budget.release();
-    until_entered(finishing.as_mut(), &metering).await;
-    still_running(finishing.as_mut()).await;
-    assert_eq!(seen.requests().await, 1);
-    assert!(seen.metered().await.is_empty());
-    metering.release();
-    let code = tokio::time::timeout(WAIT, finishing)
-        .await
-        .expect("actual accounting drivers drain");
-    assert_eq!(code, 0, "the writer retires once every write landed");
-    assert!(!seen.gov.has_unsettled_persistence());
-    assert_eq!(
-        seen.core
-            .ledger()
-            .get_usage(&seen.key.id, 0)
-            .await
-            .unwrap()
-            .total_where(|_, class| class == UNIT_INPUT),
-        i128::from(INPUT_USED) * 1_000_000
-    );
-    assert_eq!(
-        seen.metered()
-            .await
-            .iter()
-            .map(|row| row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0))
-            .sum::<i128>(),
-        i128::from(INPUT_USED) * 1_000_000
-    );
-}
-
-/// Uncertain budget and metering writes are reported, never retired over: the exit says spend
-/// is unsaved (70), the writer stays admitted for exact reconciliation, and nothing is dropped.
-#[tokio::test(flavor = "current_thread")]
-async fn the_drain_reports_uncertain_budget_and_metering_writes_and_does_not_retire() {
-    let fixture = Fixture::new(16).await;
-    fixture.accrue();
-    fixture
-        .seen
-        .backend
-        .fail_accounting
-        .store(true, Ordering::Release);
-    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    // A short budget: the settle wait is cut at C2 because the writes never land.
-    let clock = DrainClock::new(Duration::from_secs(2));
-    let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
-    let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = seen.drain(clock);
-    coordinate_test(&drain, &shutdown_tx);
-    let code = tokio::time::timeout(WAIT, finish(post, &drain))
-        .await
-        .expect("the drain ends by its own cuts, before the deadline");
-    assert_eq!(
-        code, 70,
-        "no clean-drain proof exists after uncertain native writes: spend unsaved"
-    );
-    assert!(seen.gov.has_unsettled_persistence());
-    assert_eq!(seen.requests().await, 0);
-    assert!(seen.metered().await.is_empty());
-    seen.still_admitted().await;
-}
-
-/// A money driver that panics mid-write is replaced by the fallback; metering and the journal
-/// still drain, nothing is aborted, and the writer is not retired.
-#[tokio::test(flavor = "current_thread")]
-async fn a_panicking_money_driver_is_reported_and_metering_and_journal_still_drain() {
-    let fixture = Fixture::new(16).await;
-    fixture.accrue();
     fixture.stage(1);
-    fixture
-        .seen
-        .backend
-        .panic_budget
-        .store(true, Ordering::Release);
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let clock = DrainClock::new(Duration::from_secs(4));
-    let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
+    let mut stopping = shutdown_tx.subscribe();
+    let flusher: JoinHandle<()> = tokio::spawn(async move {
+        let _ = stopping.recv().await;
+        panic!("planted panic in the money driver");
+    });
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
     let drain = seen.drain(clock);
     coordinate_test(&drain, &shutdown_tx);
@@ -661,15 +503,6 @@ async fn a_panicking_money_driver_is_reported_and_metering_and_journal_still_dra
         code == 70 || code == 75,
         "a failed driver cannot yield retirement proof; never 1: {code}"
     );
-    assert_eq!(
-        seen.metered()
-            .await
-            .iter()
-            .map(|row| row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0))
-            .sum::<i128>(),
-        i128::from(INPUT_USED) * 1_000_000,
-        "the fallback's final metering flush ran"
-    );
     assert_eq!(seen.journal.pending_records(), 0);
     assert_eq!(
         seen.journal.read_records(seen.budget).await.unwrap().len(),
@@ -678,15 +511,20 @@ async fn a_panicking_money_driver_is_reported_and_metering_and_journal_still_dra
     seen.still_admitted().await;
 }
 
-async fn the_money_driver_finishes_before_journal_retirement(signal_first: bool) {
+/// [2] before [5]: the drain joins the money driver before it closes journal staging, whether
+/// the drain began with a signal or with the line server's input ending (its code 0).
+async fn the_money_driver_is_joined_before_journal_retirement(signal_first: bool) {
     let fixture = Fixture::new(16).await;
-    fixture.accrue();
     let gate = Arc::new(FlushGate::default());
-    *fixture.seen.backend.budget.lock().unwrap() = Some(gate.clone());
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let clock = DrainClock::new(ROOMY);
-    let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
-    // A signal before the drain owner runs, or the line server's input ending (its code 0).
+    let mut stopping = shutdown_tx.subscribe();
+    let held = Arc::clone(&gate);
+    // The driver's last pass, held until released: it runs from the first broadcast.
+    let flusher: JoinHandle<()> = tokio::spawn(async move {
+        let _ = stopping.recv().await;
+        held.wait().await;
+    });
     let lines = (!signal_first).then_some(0);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, lines);
     if signal_first {
@@ -700,18 +538,15 @@ async fn the_money_driver_finishes_before_journal_retirement(signal_first: bool)
         until_entered(finishing.as_mut(), &gate).await;
     }
     still_running(finishing.as_mut()).await;
-    assert_eq!(seen.requests().await, 0);
     assert!(
         seen.journal.refuses_money().is_none(),
-        "staging stays open while accounting is active"
+        "staging stays open while the money driver runs"
     );
     gate.release();
     let code = tokio::time::timeout(WAIT, finishing)
         .await
-        .expect("periodic owner joined and final queues drained");
+        .expect("the money driver joined and the final queues drained");
     assert_eq!(code, 0, "the drained writer retires");
-    assert_eq!(seen.requests().await, 1);
-    assert!(!seen.metered().await.is_empty());
     assert!(
         seen.journal.refuses_money().is_some(),
         "the final drain closes staging"
@@ -719,12 +554,12 @@ async fn the_money_driver_finishes_before_journal_retirement(signal_first: bool)
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn shutdown_joins_inflight_background_accounting_before_retiring_journal() {
-    the_money_driver_finishes_before_journal_retirement(true).await;
+async fn a_signal_joins_the_money_driver_before_retiring_journal() {
+    the_money_driver_is_joined_before_journal_retirement(true).await;
 }
 #[tokio::test(flavor = "current_thread")]
-async fn line_eof_stops_and_joins_background_accounting_before_retiring_journal() {
-    the_money_driver_finishes_before_journal_retirement(false).await;
+async fn line_eof_joins_the_money_driver_before_retiring_journal() {
+    the_money_driver_is_joined_before_journal_retirement(false).await;
 }
 
 /// Real shutdown coordinator for native settlement tests, without a process-global refresher.
