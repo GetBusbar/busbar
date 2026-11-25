@@ -31,9 +31,11 @@ pub(crate) const KNOWN: &str = "ci/known-failures.txt";
 pub(crate) const PERF: &str = "ci/perf-cap-tests.txt";
 /// Where the failing ids of this pipeline are written (a CI artifact the lander reads).
 pub(crate) const FAILING: &str = "ci-reports/failing-ids.txt";
-/// The engine's first exact list (872184a6, "exact list from run 38189 (123)"): the shrink-only
-/// rule judges every commit after it. A history without it starts where the list was created.
-pub(crate) const BASE: &str = "872184a6a8bee2c609f5d8c4137e14dbc2bfb10b";
+/// The history floor: the shrink-only rule judges every commit after it. It was the engine's first
+/// exact list (872184a6, "exact list from run 38189 (123)"); it is now e642ef54, the commit that
+/// dropped the row cd912b1f re-added, so that settled add no longer reds every verdict. A history
+/// without it starts where the list was created.
+pub(crate) const BASE: &str = "e642ef540d689067c32ec71f8f0445e4168e3150";
 const USAGE: &str = "usage: busbar-ci-checks verdict <junit-dir> <job>...";
 
 /// Per job, the partitions that left a report: index -> the count its name states.
