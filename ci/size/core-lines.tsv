@@ -37,7 +37,7 @@
 # pt1/round-n9: total 416954 -> 416950, the exact count at the round tip, no headroom; -4 = CAPACITY-SHED-b 7c353f7a33 (kernel limits/process_admission.rs; 1A-switch APPROVED 04:15); RATECARD a70bd9981b tests only (0).
 # pt1/round-n11: total 416950 -> 417054, the exact count at the round tip, no headroom; +104 = PROVIDER-MISMATCH-CORE (kind INTERFACE, plane revision 3 W_PROVIDER; 2A + 1A APPROVED 04:35): fix 6032e45e23 +86 (1B RULING 03:31 inside the term), re-hand (m) 54e45f4fb2 +19 and p1 9d522e3927 -1 = +18 by count (1B said +12 at 04:35; the +6 difference named here, approved fix commits only, 19:42 standing term).
 # money switch fix-forward (40767 rows; 1A-switch APPROVED f52ea82fd4 + FLEET-FIRST-LEASE addendum + 04:48 blockers): total 417054 -> 417532, the exact count (cl.sh = count2.sh rule) at the fix tip on dev 424beb2990, no headroom; +478 = fleet first-lease share, warm-up and idle return (1A ruling 04:17; in-doubt returns stay off the lease), chunked scrape guards, and fixes of the switch's own reds (one-tail grouping, correction group owners, fleet lease fee + merge figures, admission place after the tail hand, batched scrape reader, signer sender, credential seals); approved fixes, 19:42 standing term.
-# money PER-SESSION-FEE (1A ruling 04:59: the admission fee = the sum of the charged fee units, once at apply): total 417532 -> 417553, the exact count (cl.sh = count2.sh rule) at the tip, no headroom; +21 = RateCard admission fee set once in set_fees (rate.rs/view.rs/off_path rate.rs) read by request_fee_on; approved fix, 19:42 standing term.
+# money PER-SESSION-FEE (1A ruling 04:59 + CHANGE (a): the admission fee = the sum of the fee units the ROUTE charges, resolved once at apply): total 417532 -> 417628, the exact count (cl.sh = count2.sh rule) at the tip, no headroom; +96 = FeeUnits and the RateCard admission fee of every set of fee units, set once in set_fees (rate.rs, off_path rate.rs), read by request_fee_on(plane, units); the route's units from its record (RouteRecord::fee_units) carried by the allocation to the downgrade read and to try_admit_route, one fee count per charged unit, refunded leg by leg; approved fix, 19:42 standing term.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -64,4 +64,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	417553
+total	417628
