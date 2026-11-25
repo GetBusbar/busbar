@@ -496,3 +496,92 @@ fn each_stream_admits_exactly_the_credentials_its_read_admits() {
         }
     }
 }
+
+/// Designer 2A 15:10 B3 / row 3: the admin listener's own transport takes the longest cursor the
+/// audit read mints. A cursor at `HEADER_CURSOR_MAX` (11.5 KiB: the `KEY_MAX` key in its `k2` wrapper)
+/// in `X-Busbar-Cursor`, with the credential beside it, must reach the read over HTTP/1.1 and over
+/// HTTP/2 (hyper's header list is 16 KiB by default, each field counted as name + value + 32). The
+/// value is not a cursor this node minted, so the read's own answer is the proof the listener passed
+/// it: a 400 `malformed_cursor` from the read, never a transport refusal (431, a reset, no answer).
+const CURSOR_AT_CAP: usize = 11 * 1024 + 512;
+
+fn cursor_at_cap() -> String {
+    // Every byte is URL-safe base64 text, as a minted cursor's is.
+    let mut value = String::from("k2.");
+    while value.len() < CURSOR_AT_CAP {
+        value.push('A');
+    }
+    value
+}
+
+fn assert_the_read_answered_malformed_cursor(over: &str, status: u16, body: &str) {
+    assert_eq!(
+        status, 400,
+        "{over}: a cursor at the cap reaches the read (its own 400), not a transport refusal: {body}"
+    );
+    assert!(
+        body.contains("malformed_cursor"),
+        "{over}: the read's own refusal code: {body}"
+    );
+}
+
+#[test]
+fn a_cursor_at_the_cap_in_the_header_passes_the_admin_listener_over_http1() {
+    let node = Deployment::new("cursor-h1").boot();
+    let cursor = cursor_at_cap();
+    let reply = send(
+        node.admin,
+        "GET",
+        &format!("{AUDIT}?limit=1"),
+        &[
+            ("Authorization", &bearer(ADMIN_TOKEN)),
+            ("X-Busbar-Cursor", &cursor),
+        ],
+        b"",
+    );
+    assert_the_read_answered_malformed_cursor("HTTP/1.1", reply.status, &reply.text());
+}
+
+#[test]
+fn a_cursor_at_the_cap_in_the_header_passes_the_admin_listener_over_http2() {
+    let node = Deployment::new("cursor-h2").boot();
+    let cursor = cursor_at_cap();
+    let port = node.admin;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let (status, body) = runtime.block_on(async move {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect to the admin listener");
+        let (sender, connection) = h2::client::handshake(tcp)
+            .await
+            .expect("an HTTP/2 handshake with the admin listener (prior knowledge)");
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("http://127.0.0.1:{port}{AUDIT}?limit=1"))
+            .header("authorization", bearer(ADMIN_TOKEN))
+            .header("x-busbar-cursor", cursor)
+            .body(())
+            .expect("a request");
+        let mut sender = sender.ready().await.expect("the connection is ready");
+        let (response, _) = sender
+            .send_request(request, true)
+            .expect("the cursor field fits the listener's advertised header list");
+        let response = response.await.expect("an answer on the stream");
+        let status = response.status().as_u16();
+        let mut body = response.into_body();
+        let mut text = Vec::new();
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.expect("the body");
+            let _ = body.flow_control().release_capacity(chunk.len());
+            text.extend_from_slice(&chunk);
+        }
+        (status, String::from_utf8_lossy(&text).into_owned())
+    });
+    assert_the_read_answered_malformed_cursor("HTTP/2", status, &body);
+}
