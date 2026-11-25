@@ -1147,16 +1147,24 @@ pub(super) fn datagram_leg(exchange: &UpExchange) -> bool {
 
 /// Dials the datagram leg `exchange` ([`Resolver::dial`]: its PAIR* the opening, the dialled bridge held under its
 /// id) and hands the plane the outcome, `piece(FROM_CORE, exchange, P_RENDEZVOUS | P_RV_FAILED)`: the plane's
-/// answer to it, unresolved.
+/// answer to it, unresolved. `cut` is the walk's one cut ([`client_cut`], read once by the walk; `None` where
+/// there is no walk cut): the dial is raced against it.
 pub(super) async fn dial_leg<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     exchange: &UpExchange,
+    cut: Option<&tokio_util::sync::CancellationToken>,
     resolver: &Resolver<'_>,
     effects: &dyn Effects,
 ) -> Result<super::port_session::Answer, SessionError> {
-    let piece = resolver
-        .dial(&mut task.held, exchange.id, &exchange.headers)
-        .await;
+    // ADMITTED-UNIT c4 (reviewer 1, 07:18): the carrier's dial (bounded only by its own timeout) is
+    // awaited against the walk's cut, as the open's wait is, so a unit cut while its leg is dialled
+    // holds neither money nor place until the carrier gives up: the dial is dropped (nothing is held
+    // under the exchange) and the session ends at the cut, settled once by its owner.
+    let piece = tokio::select! {
+        biased;
+        () = cut_fired(cut) => return Err(SessionError::Cut),
+        piece = resolver.dial(&mut task.held, exchange.id, &exchange.headers) => piece,
+    };
     task.piece(
         busbar_plugin_abi::plane::FROM_CORE,
         piece.exchange,
@@ -1257,7 +1265,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             // sent to the far end. The plane is handed its outcome and the first exchange its answer opens (the
             // call that carries the local offer) is the attempt's send; none = nothing goes to the far end.
             let (exchange, mut fed) = if datagram_leg(&exchange) {
-                let answer = dial_leg(task, &exchange, resolver, effects).await?;
+                let answer = dial_leg(task, &exchange, cut.as_ref(), resolver, effects).await?;
                 let mut fed = Fed::default();
                 answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                 let next = fed.follow.pop_front();
@@ -1326,7 +1334,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // A further datagram leg (UP_NEW on CARRIER_DATAGRAM) is dialled, never sent: the plane is handed
                 // its outcome on its own exchange.
                 if datagram_leg(&next) {
-                    let answer = dial_leg(task, &next, resolver, effects).await?;
+                    let answer = dial_leg(task, &next, cut.as_ref(), resolver, effects).await?;
                     answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                     continue;
                 }
