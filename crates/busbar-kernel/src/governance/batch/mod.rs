@@ -15,14 +15,13 @@
 //! metering rows are today's pending metering identity and counts. The writer adds the node.
 //!
 //! B2: the tail of a finished unit is built at the seam from what the appliers applied ([`seam`],
-//! [`build`]) and rides in the core outbox item beside its line, or alone ([`item`]).
+//! [`build`]) and is handed to the node money writer on its own, never inside an audit line.
 
 pub mod build;
 pub mod compact;
 pub mod final_flush;
 pub mod fold;
 pub mod hydrate;
-pub mod item;
 pub mod run_riders;
 pub mod run_tail;
 pub mod seam;
@@ -34,7 +33,6 @@ pub use hydrate::{
     bucket_totals, metering_totals, metering_totals_and_deficits, BucketDeficits, BucketTotals,
     ColdReadPolicy, ColdReads, ColdTick, DeficitAt, Deficits, HydrateRefusal,
 };
-pub use item::{decode_range, range_tails, OutboxItem, TailBytes};
 pub use seam::{Built, TailEvent};
 pub use tail::{
     CellKey, MeterDelta, MoneyTail, Segment, TailError, MAX_METER_UNITS, MAX_TAIL_BYTES,
@@ -48,10 +46,6 @@ mod equivalence_tests;
 #[cfg(test)]
 #[path = "tests/seam_tests.rs"]
 mod seam_tests;
-
-#[cfg(test)]
-#[path = "tests/item_tests.rs"]
-mod item_tests;
 
 /// The money assertions ported from the custody suites D1-D5 delete (M10 DEL).
 #[cfg(test)]
