@@ -275,6 +275,13 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    // The watermark only says the tails committed; the served cells stay dirty (this node's raw
+    // usage custody) until the housekeeping tick's release pass lets go of every cell changed
+    // before it (`GovState::release_tailed_budgets`, `run_budget_flusher`), on its own interval.
+    // The boot hydrate below refuses a cell still in custody, so the test runs that one release
+    // pass itself, as a running node's tick does (`ledger_ownership_cases::node_tick`), instead
+    // of racing the housekeeping tick.
+    gov.release_tailed_budgets();
     let group_bucket = &cost
         .group_named(GROUP)
         .expect("the actual day group")
