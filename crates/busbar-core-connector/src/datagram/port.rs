@@ -269,7 +269,7 @@ impl State {
     }
 
     /// Apply the effects of the call just made; at the piece bound, close the session with its reason.
-    fn settle(&mut self, audit: &dyn DatagramAudit, now: Instant, mono_ns: u64) {
+    fn settle(&mut self, audit: &DatagramAudit, now: Instant, mono_ns: u64) {
         let mut fx = std::mem::take(&mut self.fx);
         let mut exhausted = false;
         for effect in fx.drain(..) {
@@ -317,7 +317,7 @@ impl State {
 /// What the session task and the leg share.
 pub(crate) struct Shared {
     state: Mutex<State>,
-    audit: Arc<dyn DatagramAudit>,
+    audit: Arc<DatagramAudit>,
     /// Woken after every call into the session: a waiter re-reads the state.
     changed: tokio::sync::Notify,
     /// The task, woken when a call off it queued datagrams, moved the deadline or ended the session.
@@ -331,7 +331,7 @@ impl Shared {
         route: u32,
         engine: Box<dyn Engine>,
         fx: Vec<Effect>,
-        audit: Arc<dyn DatagramAudit>,
+        audit: Arc<DatagramAudit>,
         now: Instant,
         mono_ns: u64,
     ) -> Arc<Shared> {

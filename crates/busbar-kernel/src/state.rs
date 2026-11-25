@@ -1465,6 +1465,11 @@ impl AppHandle {
         if let Some(staged) = &next.staged_trust {
             staged.commit();
         }
+        // FC-r5: this node's fleet cap leases follow the published cap lists, as part of the
+        // publication, before the App is stored (synchronous: no caller can drop it).
+        if let Some(governance) = &next.governance {
+            governance.apply_fleet_cap_lists(&next.cost);
+        }
         #[cfg(test)]
         if PANIC_BEFORE_STORE.with(|armed| armed.replace(false)) {
             panic!("injected: a publication panics between the generation cell and the App store");

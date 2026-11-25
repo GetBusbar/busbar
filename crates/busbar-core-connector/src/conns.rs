@@ -1197,6 +1197,7 @@ impl Connector {
                 declared_target,
                 tls,
                 tls_policy,
+                clear_audited: Arc::default(),
             }),
         );
         Ok(())
