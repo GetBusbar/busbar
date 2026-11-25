@@ -2692,3 +2692,92 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
         );
     }
 }
+
+// ---- FIX ROUND 6 (R5-FINDINGS 11; 2B-features 17:20 C1, C2): a credential submission takes the
+// node ceiling's check, then the sender's per-source step, before the ceiling is spent, before the
+// state and kind checks and before the single-use claim, as the redirect callback does
+
+/// 2B-features 17:20 C1, the per-source limiter ON (the default): one source posting one valid
+/// credential cookie again and again (601 times in a minute, as a replay would) reaches the claim
+/// store at most its own per-source budget and never spends the node's submission ceiling, so an
+/// honest submission from another source is still admitted to the claim and the attempt.
+#[tokio::test]
+async fn one_source_replaying_a_credential_cookie_never_locks_the_node_out_of_credential_sign_in() {
+    const FLOOD: usize = 601;
+    let policy = busbar_kernel::auth::login_limits::LoginLimitsPolicy::default();
+    assert!(
+        policy.source.enabled,
+        "the per-source limiter is on by default"
+    );
+    let budget = policy.source.submissions_per_minute as usize;
+    let guard = LoginGuard::with_sink(drop_gate_rows);
+    guard.configure(policy);
+    let door = FakeFormDoor::over(guard);
+    let cookie = credential_cookie();
+    for _ in 0..FLOOD {
+        let _ =
+            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
+    }
+    assert!(
+        door.claims() <= budget,
+        "one source reaches the claim store at most its per-source budget a minute: {} claims",
+        door.claims()
+    );
+    let (claims, attempts) = (door.claims(), door.attempts());
+    let honest = ClientSource::Known("198.51.100.20".parse().unwrap());
+    let refused = credential_signed_in(&door, &seal(), &cookie, credential_form(), honest)
+        .await
+        .err()
+        .expect("the fake declines every credential");
+    assert_ne!(
+        refused.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "an honest submission from another source is not throttled"
+    );
+    assert_eq!(
+        (door.claims(), door.attempts()),
+        (claims + 1, attempts + 1),
+        "the honest submission reaches the claim and the attempt"
+    );
+}
+
+/// 2B-features 17:20 C2, one order for every door: a submission past the node ceiling is refused
+/// 429 before its state is checked (as a callback past its ceiling is), so a flood of foreign
+/// states past the ceiling is answered as throttled, not as a failed state check. The per-source
+/// limiter is OFF (ceiling 40).
+#[tokio::test]
+async fn a_credential_submission_past_the_node_ceiling_is_refused_before_its_state_check() {
+    const FLOOD: usize = 100;
+    let policy = per_source_off();
+    let ceiling = policy.begin_ceiling_per_minute() as usize;
+    let guard = LoginGuard::with_sink(drop_gate_rows);
+    guard.configure(policy);
+    let door = FakeFormDoor::over(guard);
+    let cookie = credential_cookie();
+    let foreign: Vec<(String, String)> = credential_form()
+        .into_iter()
+        .map(|(k, v)| {
+            if k == "__state" {
+                (k, "foreign".to_owned())
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    let mut throttled = 0;
+    for _ in 0..FLOOD {
+        let refused = credential_signed_in(&door, &seal(), &cookie, foreign.clone(), form_source())
+            .await
+            .err()
+            .expect("a foreign state never signs in");
+        if refused.status() == StatusCode::TOO_MANY_REQUESTS {
+            throttled += 1;
+        }
+    }
+    assert_eq!(
+        throttled,
+        FLOOD - ceiling,
+        "every submission past the ceiling is throttled before its state check"
+    );
+    assert_eq!(door.claims(), 0, "a foreign state never reaches the claim");
+}
