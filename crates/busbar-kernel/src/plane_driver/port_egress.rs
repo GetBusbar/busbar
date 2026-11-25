@@ -755,7 +755,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         }
         let far = s.far(wants)?;
         // The provider the request names (W_PROVIDER) and no member of its walk served by it: refused before any
-        // member is picked or dialled, audited once (2A-sec RULING S-LLM-PROVIDER-MISMATCH). A request's own walk
+        // member is picked or dialled, audited once (2A-sec W_PROVIDER ruling). A request's own walk
         // was already refused at its resolution, before the money (`provider_unserved`); this is the walk with no
         // request admission. The walk's own grants confine every later pick to that provider's members
         // (`UnitRoute::provider`).
@@ -976,7 +976,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         // The last member wanted the caller's own connection, which the caller does not hold.
         self.connect_required()
             .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
-            // The last member was a Caller source refused for the caller's own key (BYOK-MODEL rule 7): 401, its
+            // The last member was a Caller source refused for the caller's own key (CALLER-KEY rule 7): 401, its
             // cause as the far end stated it: the key on the carrier refused, or no key on it.
             .or_else(|| {
                 self.caller_carrier().map(|_| {
@@ -1614,7 +1614,7 @@ impl PortEgress {
 
     /// The far end one session walks: the unit's route under the wants the plane forwarded with (and, for a
     /// selected request, its member-set receipt). The walk builds it at its first pick. `head`: the request's
-    /// admitted head, which only a walk of a Caller-source member set captures anything of (BYOK-MODEL rule 5).
+    /// admitted head, which only a walk of a Caller-source member set captures anything of (CALLER-KEY rule 5).
     pub(crate) fn far_end(
         &self,
         facts: &SessionFacts,
@@ -1647,7 +1647,7 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
-        // BYOK-MODEL rule 5 (designer 2A-sec P1): what the walk holds of the head is a fact of its ROUTE, fixed at
+        // CALLER-KEY rule 5 (designer 2A-sec P1): what the walk holds of the head is a fact of its ROUTE, fixed at
         // assembly: only a walk of a Caller-source member set captures the carrier lines its members read, copied
         // once into wiped bytes (`AdmittedHead`), shared by its attempts and wiped with the route. A walk of any
         // other set, and every walk on a seat with no Caller-source member (rule 9), captures nothing. by1 (designer

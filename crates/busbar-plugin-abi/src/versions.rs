@@ -50,8 +50,8 @@ pub const SECRET_REVISION: u32 = 1;
 pub const AUTH_REVISION: u32 = 1;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
-/// Plane revision 2: UP_ORIGIN_PATH (a 2A-sec ruling), the first routine ADDED item. Plane revision 3:
-/// the want W_PROVIDER (a 2A-sec ruling, 25 Nov).
+/// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
+/// the want W_PROVIDER (2A-sec ruling, 25 Nov).
 pub const PLANE_REVISION: u32 = 3;
 pub const TRANSPORT_REVISION: u32 = 1;
 

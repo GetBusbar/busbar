@@ -102,7 +102,7 @@ struct ServeEffects<'a> {
     /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
     /// issued for a member of the route's walk kind admitted it.
     issued_member: Option<Box<str>>,
-    /// The request's admitted head as it arrived, borrowed for the walk (BYOK-MODEL rule 5): nothing is captured
+    /// The request's admitted head as it arrived, borrowed for the walk (CALLER-KEY rule 5): nothing is captured
     /// of it here; only a walk of a Caller-source member set copies its carrier lines out, once, into wiped bytes
     /// (`PortEgress::far_end_bound`). A line or a recovery poll has none.
     http: Option<&'a HttpIn>,
@@ -1999,7 +1999,7 @@ impl HttpIn {
         });
     }
 
-    /// BYOK-MODEL rule 5 (designer 2A-sec P1): what a walk of a Caller-source member set holds of this head: for
+    /// CALLER-KEY rule 5 (designer 2A-sec P1): what a walk of a Caller-source member set holds of this head: for
     /// each of its route's carriers `fields` (lowercase), the line the gate's grammar reads, copied once, here,
     /// into wiped bytes ([`crate::auth_bindings::caller_source::AdmittedHead`]); nothing else is copied. Core's
     /// own read for the one resolution point; never lent to a plane (each declared caller carrier is withheld

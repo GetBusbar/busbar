@@ -528,7 +528,7 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
     let mut kinds = STATED_KINDS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // BYOK-MODEL B6: core's caller-credential grant kind is never a plane's, whatever reached here (the root
+    // CALLER-KEY B6: core's caller-credential grant kind is never a plane's, whatever reached here (the root
     // refuses a describe stating it before this; this is the last line, not the only one).
     for kind in
         names.filter(|kind| *kind != crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND)
@@ -539,7 +539,7 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
     }
 }
 
-/// Every word a loaded plane image's describe can make a scope kind of (BYOK-MODEL B6, designer 2A-sec-B AB1): each
+/// Every word a loaded plane image's describe can make a scope kind of (CALLER-KEY B6, designer 2A-sec-B AB1): each
 /// admission's walk kind, each route's resource kinds (a selecting route's kinds become scope kinds of the plane's
 /// root term) and the kinds it checks grants under, whether or not its describe builds whole: what
 /// [`declare_described_kinds`] may declare, read off the same items. The root refuses a describe stating core's

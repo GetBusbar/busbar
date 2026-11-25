@@ -74,7 +74,7 @@ pub struct Wants {
     pub needs: Needs,
     /// W_PROVIDER (plane revision 3): the configured provider the request names. A member-selection constraint:
     /// the walk takes only the members that provider serves, and refuses the request before any dial when none
-    /// of its member set is (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    /// of its member set is (2A-sec W_PROVIDER ruling).
     pub provider: Option<Box<str>>,
 }
 
@@ -368,7 +368,7 @@ pub trait Members: Send {
     }
     /// Asked once the request's walk is selected ([`Self::select_request`]), before its money: whether the
     /// provider the request names (W_PROVIDER) serves no member of that walk. `true` = the request is refused
-    /// there as a name no route serves, audited once, nothing billed (2A-sec RULING S-LLM-PROVIDER-MISMATCH,
+    /// there as a name no route serves, audited once, nothing billed (2A-sec W_PROVIDER ruling,
     /// 1A RULING (m)). Default: `false` (a walk with no candidates to show is confined by its own grants).
     fn provider_unserved(&mut self, _wants: &Wants) -> bool {
         false
@@ -449,7 +449,7 @@ pub trait Members: Send {
         None
     }
     /// Once `next` answered `None`: the carrier of the last attempt, a Caller-source member whose carrier held no
-    /// key (BYOK-MODEL rule 7), which the exhausted 401 names. `None` = it was not (the default).
+    /// key (CALLER-KEY rule 7), which the exhausted 401 names. `None` = it was not (the default).
     fn caller_carrier(&self) -> Option<Box<str>> {
         None
     }
@@ -737,7 +737,7 @@ fn take<K: Calls + ?Sized>(
         // An upgrade session: what the answer asks of its message exchange is kept for the relay.
         fed.asked.take(&mut answer);
     } else if answer.wake_at.is_some() {
-        // REALTIME-CUT: kept for the held session after the walk, as `port_serve::absorb` keeps a request
+        // HELD-CUT: kept for the held session after the walk, as `port_serve::absorb` keeps a request
         // answer's: dropped here, a call's checkpoint wake never comes and its running usage is never judged.
         fed.wake_at = answer.wake_at;
     }
@@ -930,14 +930,28 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
     books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
-    feed_on(task, reply, Fed::default(), resolver, books, effects).await
+    // A probe is its own walk: it reads its client side's cut once, here, as the walk does.
+    let cut = client_cut(effects);
+    feed_on(
+        task,
+        reply,
+        Fed::default(),
+        cut.as_ref(),
+        resolver,
+        books,
+        effects,
+    )
+    .await
 }
 
 /// [`feed`] for the reply to exchange `fed.on`: its answers are added to what `fed` already holds.
+/// `cut` is the walk's own read of the client side's core-decided end ([`client_cut`]): decided once
+/// per request and passed down, never read again here.
 async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
     mut reply: UpOpen<R>,
     mut fed: Fed,
+    cut: Option<&tokio_util::sync::CancellationToken>,
     resolver: Option<&Resolver<'_>>,
     books: &dyn Books,
     effects: &dyn Effects,
@@ -977,7 +991,6 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
     // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
     // when it next speaks; the unit then settles once, billed what its plane stated before it.
-    let cut = client_cut(effects);
     loop {
         let next = tokio::select! {
             biased;
@@ -994,7 +1007,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 fed.gone = true;
                 return Ok(fed);
             }
-            () = cut_fired(cut.as_ref()) => {
+            () = cut_fired(cut) => {
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -1074,8 +1087,8 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     }
 }
 
-/// The client side's core-decided end ([`ClientSink::cut`]), where it has one: read once per walk
-/// or reply, as the session's client side states it.
+/// The client side's core-decided end ([`ClientSink::cut`]), where it has one: read once per request,
+/// by the walk (or the probe) that owns it, and passed down to every wait on a far end.
 fn client_cut(effects: &dyn Effects) -> Option<tokio_util::sync::CancellationToken> {
     effects
         .client()
@@ -1134,16 +1147,24 @@ pub(super) fn datagram_leg(exchange: &UpExchange) -> bool {
 
 /// Dials the datagram leg `exchange` ([`Resolver::dial`]: its PAIR* the opening, the dialled bridge held under its
 /// id) and hands the plane the outcome, `piece(FROM_CORE, exchange, P_RENDEZVOUS | P_RV_FAILED)`: the plane's
-/// answer to it, unresolved.
+/// answer to it, unresolved. `cut` is the walk's one cut ([`client_cut`], read once by the walk; `None` where
+/// there is no walk cut): the dial is raced against it.
 pub(super) async fn dial_leg<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     exchange: &UpExchange,
+    cut: Option<&tokio_util::sync::CancellationToken>,
     resolver: &Resolver<'_>,
     effects: &dyn Effects,
 ) -> Result<super::port_session::Answer, SessionError> {
-    let piece = resolver
-        .dial(&mut task.held, exchange.id, &exchange.headers)
-        .await;
+    // ADMITTED-UNIT c4 (reviewer 1, 07:18): the carrier's dial (bounded only by its own timeout) is
+    // awaited against the walk's cut, as the open's wait is, so a unit cut while its leg is dialled
+    // holds neither money nor place until the carrier gives up: the dial is dropped (nothing is held
+    // under the exchange) and the session ends at the cut, settled once by its owner.
+    let piece = tokio::select! {
+        biased;
+        () = cut_fired(cut) => return Err(SessionError::Cut),
+        piece = resolver.dial(&mut task.held, exchange.id, &exchange.headers) => piece,
+    };
     task.piece(
         busbar_plugin_abi::plane::FROM_CORE,
         piece.exchange,
@@ -1246,7 +1267,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let (exchange, mut fed) = if datagram_leg(&exchange) {
                 // GEMLEAK: a datagram leg is dialled through the media rendezvous: the far end is reached.
                 resolver.reached();
-                let answer = dial_leg(task, &exchange, resolver, effects).await?;
+                let answer = dial_leg(task, &exchange, cut.as_ref(), resolver, effects).await?;
                 let mut fed = Fed::default();
                 answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                 let next = fed.follow.pop_front();
@@ -1293,7 +1314,16 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             if message_session {
                 members.answered_session(&member);
             }
-            let mut fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
+            let mut fed = feed_on(
+                task,
+                reply,
+                fed,
+                cut.as_ref(),
+                Some(resolver),
+                books,
+                effects,
+            )
+            .await?;
             // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
             // each goes out once the one in hand has ended, and its reply is fed on its own id.
             while let Some(next) = fed.follow.pop_front() {
@@ -1308,7 +1338,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // A further datagram leg (UP_NEW on CARRIER_DATAGRAM) is dialled, never sent: the plane is handed
                 // its outcome on its own exchange.
                 if datagram_leg(&next) {
-                    let answer = dial_leg(task, &next, resolver, effects).await?;
+                    let answer = dial_leg(task, &next, cut.as_ref(), resolver, effects).await?;
                     answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                     continue;
                 }
@@ -1353,7 +1383,16 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     fed.broken = true;
                     break;
                 };
-                fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
+                fed = feed_on(
+                    task,
+                    reply,
+                    fed,
+                    cut.as_ref(),
+                    Some(resolver),
+                    books,
+                    effects,
+                )
+                .await?;
             }
             fed
         };

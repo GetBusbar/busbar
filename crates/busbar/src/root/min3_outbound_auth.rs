@@ -110,7 +110,7 @@ pub(crate) fn prepare(
     for (key, row) in selected {
         // A connection source requires the separately adopted grant and verified-field producers, including
         // for an otherwise unauthenticated row. Candidate construction must not bypass that hold. A Caller
-        // source (BYOK-MODEL) is admitted bound only to an instance that HOLDS NO CREDENTIAL (B2): one core opened
+        // source (CALLER-KEY) is admitted bound only to an instance that HOLDS NO CREDENTIAL (B2): one core opened
         // for a Caller-source attempt (`bindings.by_caller`), configured with none (`CredentialFrom::None`); the
         // binding itself refuses a style that could cache or hold the credential (`NativeBinding::new`).
         let holds_no_credential = match &row.selection {

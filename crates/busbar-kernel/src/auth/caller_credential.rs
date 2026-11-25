@@ -5,7 +5,7 @@ use super::{HeaderMap, HeaderName};
 
 /// What the auth gate holds of one request's credentials (request extension): the header names the
 /// configured gate reads a credential from (stripped before the plane is served). The credential it consumed is
-/// never kept for an upstream (BYOK-MODEL rule 2): a Caller source reads its own carrier at the one resolution
+/// never kept for an upstream (CALLER-KEY rule 2): a Caller source reads its own carrier at the one resolution
 /// point. Inserted by the gate on every request it judged;
 /// absent on a route that bypassed it (a `RouteAuth::None` route consumed nothing, so a plane there
 /// reads its own headers whole).

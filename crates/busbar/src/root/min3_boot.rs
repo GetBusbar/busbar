@@ -493,13 +493,13 @@ pub(crate) fn recovery_ready(work: &StoreWork, ready: bool) {
 /// generation when it is published (`min3_candidate::Workers::start`) and every later publication
 /// (`Workers::activate`, the publication callback), so a reload's new StoreWork becomes the
 /// published one as it is published, while the draining generation's StoreWork stays on the tick
-/// until it is gone (`TailBook::attach_runs`); never on the recovery scheduler's cadence. No
+/// until it is gone (`TailBook::publish_runs`); never on the recovery scheduler's cadence. No
 /// governance: nothing.
 pub(crate) fn attach_run_work(booted: &Booted, app: &busbar_kernel::state::App) {
     if let Some(gov) = app.governance.as_ref() {
         super::plane_node::node()
             .tails
-            .attach_runs(Arc::clone(&booted.work), Arc::clone(gov));
+            .publish_runs(Arc::clone(&booted.work), Arc::clone(gov));
         booted.runs_attached.store(true, Ordering::Release);
     }
 }

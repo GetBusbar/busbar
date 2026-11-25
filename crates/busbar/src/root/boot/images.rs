@@ -455,7 +455,7 @@ impl FileImages {
             .collect()
     }
 
-    /// BYOK-MODEL rule 2: the D_CARRIER items of the admitted auth image a `module:` word names, as its adapter
+    /// CALLER-KEY rule 2: the D_CARRIER items of the admitted auth image a `module:` word names, as its adapter
     /// decodes them (`Described::auth_stated`), off this same admission.
     fn auth_carriers(&self) -> busbar_kernel::config::grammar::AuthCarriers {
         let files = self.clone();
