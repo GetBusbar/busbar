@@ -93,6 +93,11 @@ fn limit(metric: LimitMetric, amount: u64, of: Option<&'static str>) -> LimitCfg
 
 /// Group `fleet` with `limits`, resolved as the rates are.
 fn rates(limits: Vec<LimitCfg>) -> CostBasis {
+    rates_with_fee(limits, 0)
+}
+
+/// [`rates`] charging `fee` cents a request.
+fn rates_with_fee(limits: Vec<LimitCfg>, fee: i64) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         String::from("fleet"),
@@ -103,7 +108,7 @@ fn rates(limits: Vec<LimitCfg>) -> CostBasis {
             ..Default::default()
         },
     );
-    CostBasis::resolve_parts(None, 0, &groups)
+    CostBasis::resolve_parts(None, fee, &groups)
 }
 
 fn key(id: &str) -> VirtualKey {
@@ -659,6 +664,53 @@ async fn a_count_cap_added_mid_window_on_a_node_holding_a_grant_counts_the_fleet
     assert!(
         admitted >= 1,
         "what is left under the cap is still admitted"
+    );
+}
+
+/// FC-r2: a money BUDGET capped for the first time mid-window counts the spend the window already
+/// holds, as a count cap added mid-window counts its unit. One cent a unit of work: node A spends
+/// three cents under a requests cap alone (the fleet record is written then, its spend at zero, as
+/// spend was not capped), and flushes. Then the bucket gains a five-cent budget, and node B, which
+/// holds nothing, works. The fleet has two cents left; a ledger that raised only the count figure
+/// to the floor would read the record's zero spend and grant B the whole five.
+#[tokio::test]
+async fn a_budget_added_mid_window_counts_the_spend_the_window_already_holds() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_budget_appears");
+    const BEFORE_CENTS: u64 = 3;
+    const BUDGET_CENTS: u64 = BEFORE_CENTS + 2;
+    let unbudgeted = rates_with_fee(vec![limit(LimitMetric::Requests, 1_000_000, None)], 1);
+    for n in 1..=BEFORE_CENTS {
+        assert!(
+            work_on(&a, &unbudgeted, &k).await,
+            "unit of work {n} on node A is admitted with no budget"
+        );
+    }
+    a.flush_budgets().await;
+
+    let budgeted = rates_with_fee(
+        vec![
+            limit(LimitMetric::Requests, 1_000_000, None),
+            limit(LimitMetric::Budget, BUDGET_CENTS, None),
+        ],
+        1,
+    );
+    let mut admitted = 0;
+    for _ in 0..3 * BUDGET_CENTS {
+        if work_on(&b, &budgeted, &k).await {
+            admitted += 1;
+        }
+    }
+    assert!(
+        admitted <= BUDGET_CENTS - BEFORE_CENTS,
+        "the window spent {BEFORE_CENTS} cents before the budget of {BUDGET_CENTS} appeared, yet \
+         node B admitted {admitted} more one-cent units of work"
+    );
+    assert!(
+        admitted >= 1,
+        "what is left under the budget is still admitted"
     );
 }
 
