@@ -930,3 +930,64 @@ fn every_1_5_5_empty_chain_spelling_upgrades_alike_and_the_grant_follows_a_passt
         }
     }
 }
+
+/// U1, U2, U4 (designer 2A-sec 15:58): an `auth:` block with no `chain:` key (the admin-token-only 1.5.5 config)
+/// is the same open relay, upgraded by the ONE predicate: with a passthrough member its binding carries the grant,
+/// without one it does not; either way exactly ONE BUSBAR-8014 line, which names the passthrough forwarding and
+/// the grant only when it wrote the grant.
+#[test]
+fn an_admin_token_only_1_5_5_config_gets_the_grant_only_with_a_passthrough_member() {
+    for (passthrough, pools) in [
+        (
+            true,
+            "pools:\n  fast: { upstream_credentials: passthrough, members: [] }\n",
+        ),
+        (false, "pools:\n  fast: { members: [] }\n"),
+    ] {
+        let (after, report) =
+            passes(&format!("auth:\n  admin_auth: [corp]\n{pools}"), &facts()).unwrap();
+        assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
+        let grant = after
+            .at("auth")
+            .at("role_bindings")
+            .at("anonymous")
+            .at("*")
+            .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL);
+        let lines: Vec<&String> = report
+            .iter()
+            .filter(|line| line.starts_with("BUSBAR-8014"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{report:?}");
+        if passthrough {
+            assert_eq!(grant, &value("['*']"), "{after:?}");
+            assert!(lines[0].contains("allow_caller_credential"), "{}", lines[0]);
+        } else {
+            assert!(
+                grant.is_null(),
+                "no passthrough member, no grant: {after:?}"
+            );
+            assert!(
+                !lines[0].contains("allow_caller_credential"),
+                "{}",
+                lines[0]
+            );
+        }
+    }
+}
+
+/// U3 (designer 2A-sec 15:58): the all-pools default `passthrough` overridden by every real pool is no passthrough
+/// member, whatever other mapping the `pools:` block holds: only a 1.5.5 pool (a mapping stating `members`, not a
+/// section knob) is read, so no grant is written.
+#[test]
+fn a_passthrough_default_every_pool_overrides_is_no_passthrough_member() {
+    let read = |pools: &str| -> Value { yaml::from_str(pools).unwrap() };
+    assert!(!has_passthrough_member(&read(
+        "pools:\n  upstream_credentials: passthrough\n  fast: { upstream_credentials: own, members: [] }\n  stray: { weight: 1 }\n"
+    )));
+    assert!(
+        has_passthrough_member(&read(
+            "pools:\n  upstream_credentials: passthrough\n  fast: { members: [] }\n"
+        )),
+        "control: a pool inheriting the default"
+    );
+}
