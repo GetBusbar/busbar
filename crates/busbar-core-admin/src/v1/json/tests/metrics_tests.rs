@@ -17,6 +17,8 @@ async fn real_encoded_frame_alias_retains_payload_credit_after_response_drop() {
         Representation::Text(Format::PlainText),
     ] {
         let process = ProcessAdmission::with_limits(1, 1024 * 1024, 1024);
+        // The one Data place is held, so the Operator reserve above it is the only free place.
+        let _data = process.try_enter(AdmissionClass::Data).unwrap();
         let request = process.try_enter(AdmissionClass::Operator).unwrap();
         let mut scratch = busbar_kernel::limits::output::CaptureScope::new(&request).unwrap();
         if representation == Representation::Json {
