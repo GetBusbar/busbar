@@ -3182,6 +3182,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 // member texts, so they are held to a bound and escaped.
                 // The count lives on the instance's intents (`IntentHost::walk_refusals`, a field of what the kernel built
                 // for it at config apply); a session run with none names no window and logs each.
+                // Every refusal is counted where an operator reads it, the held ones included (MCb).
+                metrics::counter!(crate::snapshot::PLANE_FORWARD_WALK_REFUSED_TOTAL).increment(1);
                 let due = match self.walk_refusals {
                     Some(refusals) => refusals.refused(crate::store::now_ms()),
                     None => Some(0),

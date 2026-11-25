@@ -643,6 +643,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Plane JUDGE lookups refused because a plane instance was past its lookup rate",
     ),
     row(
+        PLANE_FORWARD_WALK_REFUSED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Plane FORWARDs refused because they named another walk than the one their unit was admitted on",
+    ),
+    row(
         LINE_BREAK_REFUSED_TOTAL,
         Counter,
         &[],
