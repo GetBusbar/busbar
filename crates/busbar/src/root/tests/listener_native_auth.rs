@@ -3872,10 +3872,8 @@ async fn a_failed_registration_settles_once_and_retires() {
         tokio_util::sync::CancellationToken::new(),
     )
     .await;
-    let handle = settlement
-        .native_node_handle()
-        .expect("the settlement names its unit's entry");
-    let failed = settlement.registration_failed().await;
+    // Ended, the registration end hands the unit's node handle out for the connection's slot.
+    let (failed, handle) = settlement.registration_failed().await;
     assert!(
         matches!(failed, Err(InputError::Invalid)),
         "a registration of a unit never admitted fails before its money: {failed:?}"
