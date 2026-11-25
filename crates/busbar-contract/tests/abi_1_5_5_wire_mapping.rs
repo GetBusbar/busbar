@@ -48,7 +48,7 @@ const BUDGET_BUCKET_PROBE: &str = r#"{"bucket_id":"b","budget_group":"g","pool":
 
 /// The 1.6.0 budget-bucket keys, each at its position in the serialized bucket object.
 fn budget_bucket_keys() -> Vec<(&'static str, i64)> {
-    use busbar_contract::json::JsonValueTrait as _;
+    use busbar_contract::json::JsonContainerTrait as _;
     let bucket: BudgetBucketState =
         busbar_contract::json::parse_str(BUDGET_BUCKET_PROBE).expect("the probe reads as a bucket");
     let text = busbar_contract::json::to_string(&bucket).expect("a bucket serializes");

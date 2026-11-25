@@ -247,8 +247,18 @@ fn the_heads_stated_at_open_round_trip_beside_the_ceiling() {
         Some(CUSTODY_ACCEPTED)
     );
     // The settled grammar ends at the head run for an exporter, and refuses it for any other kind.
-    assert!(crate::codec::settled::for_purpose(Records::new(w.as_bytes()), false, true).is_ok());
-    assert!(crate::codec::settled::for_purpose(Records::new(w.as_bytes()), false, false).is_err());
+    assert!(crate::codec::settled::for_purpose(
+        Records::new(w.as_bytes()),
+        false,
+        busbar_plugin_abi::types::KindCode::Export
+    )
+    .is_ok());
+    assert!(crate::codec::settled::for_purpose(
+        Records::new(w.as_bytes()),
+        false,
+        busbar_plugin_abi::types::KindCode::Auth
+    )
+    .is_err());
 }
 
 #[test]
