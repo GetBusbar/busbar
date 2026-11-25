@@ -890,6 +890,31 @@ fn segments(cell: &BudgetCell, flushed: bool) -> RecordStoreResult<BTreeMap<Segm
     Ok(out)
 }
 
+/// c12 (change c2): the per-segment change of a cell's counts from `before` to `after` (`None`,
+/// or a cell older than `window`: nothing), as the fleet hook is shown a merge of the others.
+/// `None`: a count cannot be read.
+pub(crate) fn segment_change(
+    before: Option<&BudgetCell>,
+    after: Option<&BudgetCell>,
+    window: u64,
+) -> Option<BTreeMap<Segment, i128>> {
+    let read = |cell: Option<&BudgetCell>| match cell.filter(|cell| cell.window_start >= window) {
+        Some(cell) => segments(cell, false).ok(),
+        None => Some(BTreeMap::new()),
+    };
+    difference(&read(before)?, &read(after)?).ok()
+}
+
+/// c12 (change c2): a cell of `window` counting, per segment, how far `net` reads below zero, and
+/// nothing else. `None`: it cannot be built.
+pub(crate) fn below_zero(window: u64, net: &BTreeMap<Segment, i128>) -> Option<BudgetCell> {
+    let mut cell = BudgetCell::fresh(window);
+    for (segment, count) in net.iter().filter(|(_, count)| **count < 0) {
+        shift(&mut cell, segment, count.checked_neg()?).ok()?;
+    }
+    Some(cell)
+}
+
 /// `to - from`, non-zero entries only.
 fn difference(
     from: &BTreeMap<Segment, i128>,
