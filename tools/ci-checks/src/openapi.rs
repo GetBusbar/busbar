@@ -121,20 +121,9 @@ pub(crate) fn arguments(leg: Leg, rest: &[String]) -> Result<(), String> {
     })
 }
 
-/// The git facts the baseline is chosen from; `Git` in a run, a table in the tests.
-pub(crate) trait Tags {
-    /// Whether the clone is shallow (its reachable tags would be a guess).
-    fn shallow(&self) -> Result<bool, String>;
-    /// Brings every tag of `origin` into the clone.
-    fn fetch(&self) -> Result<(), String>;
-    /// The tags reachable from HEAD, those at HEAD itself excluded.
-    fn reachable(&self) -> Result<Vec<String>, String>;
-    /// The bytes of `path` at `tag`.
-    fn show(&self, tag: &str, path: &str) -> Result<Vec<u8>, String>;
-}
-
-/// The checkout's own git.
-struct Git<'a> {
+/// The checkout's own git: the facts the baseline is chosen from (the tests run it over scratch
+/// repositories).
+pub(crate) struct Git<'a> {
     root: &'a Path,
 }
 
@@ -155,19 +144,20 @@ impl Git<'_> {
         }
         Ok(output.stdout)
     }
-}
 
-impl Tags for Git<'_> {
+    /// Whether the clone is shallow (its reachable tags would be a guess).
     fn shallow(&self) -> Result<bool, String> {
         let out = self.git(&["rev-parse", "--is-shallow-repository"])?;
         Ok(String::from_utf8_lossy(&out).trim() == "true")
     }
 
+    /// Brings every tag of `origin` into the clone.
     fn fetch(&self) -> Result<(), String> {
         self.git(&["fetch", "--quiet", "--force", "--tags", "origin"])
             .map(drop)
     }
 
+    /// The tags reachable from HEAD, those at HEAD itself excluded.
     fn reachable(&self) -> Result<Vec<String>, String> {
         let out = self.git(&[
             "tag",
@@ -186,6 +176,7 @@ impl Tags for Git<'_> {
             .collect())
     }
 
+    /// The bytes of `path` at `tag`.
     fn show(&self, tag: &str, path: &str) -> Result<Vec<u8>, String> {
         self.git(&["show", &format!("refs/tags/{tag}:{path}")])
     }
@@ -211,7 +202,7 @@ pub(crate) enum Baseline {
 }
 
 /// The baseline for `head`: refuses a shallow clone, fetches the tags, picks the tag.
-pub(crate) fn baseline(repo: &dyn Tags, head: &json::Value) -> Result<Baseline, String> {
+pub(crate) fn baseline(repo: &Git<'_>, head: &json::Value) -> Result<Baseline, String> {
     let major = document_major(head)?;
     if repo.shallow()? {
         return Err(
@@ -240,7 +231,7 @@ pub(crate) fn baseline(repo: &dyn Tags, head: &json::Value) -> Result<Baseline, 
 
 /// One leg over `head`: its findings against the baseline, each naming the baseline; none when
 /// there is no baseline yet (said on stderr).
-pub(crate) fn run(leg: Leg, repo: &dyn Tags, head: &json::Value) -> Outcome {
+pub(crate) fn run(leg: Leg, repo: &Git<'_>, head: &json::Value) -> Outcome {
     match baseline(repo, head)? {
         Baseline::Absent(why) => {
             eprintln!("{}: {why}", leg.name());
