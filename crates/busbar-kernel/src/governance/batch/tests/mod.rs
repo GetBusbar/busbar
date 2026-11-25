@@ -40,3 +40,6 @@ mod differential_tick_bill_tests;
 
 #[path = "ported_exactly_once.rs"]
 mod ported_exactly_once;
+
+#[path = "ported_dated_day.rs"]
+mod ported_dated_day;
