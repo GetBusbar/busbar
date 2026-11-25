@@ -194,3 +194,53 @@ async fn a_request_on_a_cold_lease_is_refused_until_the_first_claim_lands() {
         "once the tick's claim landed the lease admits"
     );
 }
+
+/// R10-LEASE2, 1A's BLOCKER 2 (ruling (ii) for a lease that ever admitted): two live nodes share
+/// a room of 6; node A admits 2 and then idles. Its idle return (after R ticks) gives back what it
+/// holds above one more admission, and the SAME tick must not claim it again: a lease that admitted
+/// nothing since the last tick asks only for what its next admission needs, never "as much again as
+/// used". So B admits the rest of the room but A's one, and A ends holding exactly its use plus one.
+/// RED before the fix: A's renewal, planned after its return in the same tick, re-claims the room it
+/// just gave back (it holds 4 again) and B never admits its third request.
+#[tokio::test]
+async fn an_idle_return_is_not_reclaimed_by_the_same_tick_for_a_lease_that_admitted() {
+    const ROOM: u64 = 6;
+    const A_USED: u64 = 2;
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
+    let cm = rates(LimitMetric::Requests, ROOM, 0);
+    let (ka, kb) = (key("vk_fleet_share2_a"), key("vk_fleet_share2_b"));
+
+    tick(&a, &cm).await;
+    tick(&b, &cm).await;
+    let share = held(&a);
+    assert_eq!(share, 3, "A's first lease holds its share ceil(6 / 2)");
+    assert_eq!(
+        admit_until_refused(&a, &cm, &ka, A_USED),
+        A_USED,
+        "A admits on its share"
+    );
+    let mut admitted = admit_until_refused(&b, &cm, &kb, ROOM);
+    let rounds = crate::governance::batch::ColdReadPolicy::default().refresh_ticks * 2 + 4;
+    for _ in 0..rounds {
+        tick(&a, &cm).await;
+        tick(&b, &cm).await;
+        assert!(
+            held(&a) <= share + 1,
+            "A never holds more than its share plus one admission"
+        );
+        admitted += admit_until_refused(&b, &cm, &kb, ROOM);
+    }
+    assert_eq!(
+        held(&a),
+        A_USED + 1,
+        "after its idle return A holds its use plus one admission, and the tick did not re-claim"
+    );
+    assert_eq!(
+        admitted,
+        ROOM - A_USED - 1,
+        "B admits the rest of the room but A's one"
+    );
+}
