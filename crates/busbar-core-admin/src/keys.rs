@@ -40,7 +40,7 @@ use busbar_kernel::governance::{NewKeySpec, VirtualKey};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct CreateKeyReq {
+pub struct CreateKeyReq {
     name: String,
     /// The `groups:` bucket this key binds to (at most one). A key with NO group is authed +
     /// unlimited (access only). If the named group EXISTS, the key binds to it. If it does NOT
@@ -1818,7 +1818,7 @@ async fn create_key_owned(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct UpdateKeyReq {
+pub struct UpdateKeyReq {
     #[serde(default)]
     enabled: Option<bool>,
     /// Rebind or UNBIND the key's group. Absent = unchanged; `null` = unbind. The double `Option`

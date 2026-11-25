@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Schema projection of the canonical credential and durable adjustment outcomes.
-use super::RESPONSES_KEY;
+use crate::RESPONSES_KEY;
 use serde_json::{json, Map, Value};
 
 fn reference(name: &str) -> Value {
@@ -59,7 +59,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
         let mut exact = legacy;
         exact["properties"]["delta"] = json!({"type":"object","minProperties":1,"additionalProperties":{
             "anyOf":[{"type":"string"},{"type":"number"}],
-            "x-busbar-exact-number":super::contract_metadata::number_profile()["count"],
+            "x-busbar-exact-number":crate::contract_metadata::number_profile()["count"],
             "description":"Signed exact Count decimal. New clients send decimal strings. Legacy numeric tokens are accepted losslessly; value must fit signed i128 scale 6. Decimal exponent syntax follows Count::parse; no binary64 rounding."
         }});
         exact["properties"]["delta"]["additionalProperties"]["x-busbar-exact-number"]
@@ -75,7 +75,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
         "AdjustmentResponse".into(),
         json!({"anyOf":[reference("AdjustView"),reference("AdjustmentActionView")]}),
     );
-    let prefix = crate::v1::contract::ADMIN_PREFIX;
+    let prefix = busbar_core_admin::v1::contract::ADMIN_PREFIX;
     if let Some(adjust) = paths
         .get_mut(&format!("{prefix}/adjust"))
         .and_then(|methods| methods.get_mut("post"))

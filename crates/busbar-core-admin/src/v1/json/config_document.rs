@@ -501,43 +501,6 @@ fn pointer(key: &str) -> String {
     format!("/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
-#[cfg(feature = "openapi-schema")]
-pub(super) fn request_schema() -> serde_json::Value {
-    json!({
-        "title": "ConfigDocumentModification",
-        "type": "object", "required": ["document_patch"], "additionalProperties": false,
-        "properties": {
-            "document_patch": {
-                "type": "object", "additionalProperties": false,
-                "properties": {
-                    "set": {"type": "object", "additionalProperties": true},
-                    "remove": {"type": "array", "items": {"type": "string"}}
-                },
-                "description": "Lowest-priority Store overlay over config.yaml, parsed with boot's schema. RFC6901 paths; strict sequence indices replace existing entries, terminal - appends. Within one request, indices name the input snapshot; sets precede descending removals. Each subsequent request addresses the current authored document. Null is a value, removal is explicit. Omitted values including secrets survive. Overlapping paths and edits shadowed by existing typed overlays are refused. Restart-only fields are reported. Patch history is bounded to 4096 total operations and 1 MiB; pointer depth is at most 128. Limit violations reject the transaction."
-            },
-            "providers_patch": {"type": "object", "additionalProperties": false,
-                "properties": {"set": {"type": "object", "additionalProperties": true}, "remove": {"type": "array", "items": {"type": "string"}}},
-                "description": "Edits providers.yaml through its boot grammar in the same Store transaction. Paths start with catalog entry names. Deployment overrides that shadow an edit are refused."},
-            "reset_providers_paths": {"type": "array", "items": {"type": "string"}, "description": "Forget only these exact prior catalog edits before merging providers_patch."},
-            "reset_document_paths": {"type": "array", "items": {"type": "string"}, "description": "Forget only these exact prior document edits before merging the new edit; typed overlays are never removed."}
-        }
-    })
-}
-
-#[cfg(feature = "openapi-schema")]
-pub(super) fn response_schema() -> serde_json::Value {
-    json!({
-        "type": "object", "required": ["applied", "persisted", "config_version", "configuration"],
-        "properties": {
-            "applied": {"type": "boolean"}, "persisted": {"type": "boolean"},
-            "config_version": {"type": "integer", "format": "uint64", "minimum": 0},
-            "configuration": {"type": "object", "description": "Sanitized installed configuration, bound to config_version/ETag. Configured values are not an acknowledgement of physical listener, Store, or asynchronous plugin activation."},
-            "reload_to_apply": {"type": "array", "items": {"type": "string"}},
-            "note": {"type": "string"}
-        }
-    })
-}
-
 fn shadowed_path(doc: &OverlayDoc, patch: &DocumentPatch) -> Result<Option<String>, AdminError> {
     let mut paths = Vec::new();
     if let Some(root) = &doc.root {
@@ -941,20 +904,11 @@ mod tests {
         assert!(restart_paths(&["/providers/example/timeout".to_owned()]).is_empty());
     }
 
-    #[cfg(feature = "openapi-schema")]
+    /// The body-parsing half: the request bodies the published schema accepts parse, and the ones it
+    /// refuses do not. The schema half is tools/openapi-gen's test of the same name (the generator
+    /// is a build-time tool, so this crate names it nowhere).
     #[test]
     fn document_mode_schema_and_generic_route_are_published() {
-        let schema = super::super::openapi_doc();
-        let path = &schema["paths"]["/api/v1/admin/config/settings"];
-        let body = &path["put"]["requestBody"]["content"]
-            [busbar_contract::protocol::APPLICATION_JSON]["schema"];
-        assert!(body.to_string().contains("document_patch"));
-        assert!(body.to_string().contains("reset_document_paths"));
-        assert!(request_schema()["properties"].get("persist").is_none());
-        assert_eq!(body["oneOf"][0]["type"], "object");
-        assert_eq!(body["oneOf"][0]["additionalProperties"], false);
-        assert!(body["oneOf"][0].get("allOf").is_none());
-        let validator = jsonschema::validator_for(body).unwrap();
         let parses = |value: &serde_json::Value| {
             if value.get("document_patch").is_some() {
                 serde_json::from_value::<DocumentRequest>(value.clone()).is_ok()
@@ -971,7 +925,6 @@ mod tests {
             json!({"listen": null}),
             json!({"document_patch": {"set": {"/limits/request_body_max_bytes": 4096}}}),
         ] {
-            assert!(validator.is_valid(&good), "{good}");
             assert!(parses(&good), "{good}");
         }
         for bad in [
@@ -982,20 +935,8 @@ mod tests {
             json!({"document_patch": {}, "persist": false}),
             json!({"admin_require_mtls": "true"}),
         ] {
-            assert!(!validator.is_valid(&bad), "{bad}");
             assert!(!parses(&bad), "{bad}");
         }
-        // The rate card and fee are the plane block's (ROOT-TERM-CUT): the wire schema names
-        // neither (a stored overlay's are still read, and `put_config_settings` refuses a request
-        // naming one).
-        for retired in [json!({"per_request_fee": 42}), json!({"rate_card": {}})] {
-            assert!(!validator.is_valid(&retired), "{retired}");
-        }
-        assert!(
-            schema["components"]["schemas"]["ConfigSettingsView"]["properties"]
-                .get("configuration")
-                .is_some()
-        );
     }
 }
 

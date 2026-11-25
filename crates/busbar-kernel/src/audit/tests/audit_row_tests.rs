@@ -560,6 +560,13 @@ const DYNAMIC: &[Dynamic] = &[
         why: "AUDIT.record_by itself: each caller is an emitter site",
     },
     Dynamic {
+        file: "busbar-kernel/src/audit/cursor.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &["admin.audit_cursor_refused"],
+        why: "ring_sink, the refusal sink refuse_into hands REFUSED_ACTION (a test passes its own sink)",
+    },
+    Dynamic {
         file: "busbar-kernel/src/audit/auditlog.rs",
         expr: "action",
         feeds: &[],

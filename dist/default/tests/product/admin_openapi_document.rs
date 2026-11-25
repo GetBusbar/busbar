@@ -170,7 +170,7 @@ fn every_instance_route_declares_each_required_path_argument() {
 #[cfg(feature = "openapi-schema")]
 fn generated_document() -> String {
     crate::dist_root_install::install();
-    format!("{:#}\n", busbar_core_admin::test_support::openapi_doc())
+    format!("{:#}\n", busbar_openapi_gen::openapi_doc())
 }
 
 /// Flattens a JSON tree to `JSON-pointer -> leaf text`, keys visited in sorted order, so two trees

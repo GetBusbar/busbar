@@ -87,14 +87,97 @@ impl TlsRoots {
 ///
 /// A secret-store reference is refused: the trust store is built before any secret plugin can be
 /// reached (a secret store's own CA would have to come from that store), and a CA is public material.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// The same source names a client identity's private key, so inline text is held as a wiping
+/// [`Secret`](busbar_contract::Secret) (wiped when it and every clone drop; compared in constant
+/// time). `Debug` and `Serialize` are written by hand and redact KEY MATERIAL only: inline text that
+/// holds a PEM private key (a certificate pasted with its key, a key misplaced among the anchors)
+/// shows and serializes as [`REDACTED_INLINE`]; a CA or a certificate chain is public material and
+/// is shown and written as it was read. A client identity's key is redacted where it sits,
+/// [`TlsClientIdentityCfg::key`], whatever its inline text holds.
+#[derive(Clone, PartialEq, Eq)]
 pub enum TlsSource {
     /// `{ file: <path> }`: read at boot (and digested by the hourly sweep).
     File(String),
     /// `{ env: <NAME> }`: read at boot.
     Env(String),
-    /// Inline PEM text.
-    Inline(String),
+    /// Inline PEM text, in wiping storage.
+    Inline(busbar_contract::Secret<String>),
+}
+
+/// The text a redacted inline source shows and serializes in place of its PEM. Written back as a
+/// source, it is refused at boot naming the cause: the private key must be supplied again.
+pub const REDACTED_INLINE: &str = "<redacted>";
+
+/// The mark of a PEM private key (`-----BEGIN [RSA |EC |ENCRYPTED |OPENSSH ]PRIVATE KEY-----`): the
+/// same mark the trust store refuses in an anchor.
+const PRIVATE_KEY_MARK: &str = "PRIVATE KEY-----";
+
+impl TlsSource {
+    /// The inline text when it is public material, `None` when it holds a private key (or the
+    /// source is not inline): the one judgement `Debug` and `Serialize` share.
+    fn public_inline(&self) -> Option<&str> {
+        match self {
+            Self::Inline(pem) => {
+                let text = pem.expose(&crate::seal::lend()).as_str();
+                (!text.contains(PRIVATE_KEY_MARK)).then_some(text)
+            }
+            Self::File(_) | Self::Env(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for TlsSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self, self.public_inline()) {
+            (Self::File(p), _) => f.debug_tuple("File").field(p).finish(),
+            (Self::Env(n), _) => f.debug_tuple("Env").field(n).finish(),
+            (Self::Inline(_), Some(text)) => f.debug_tuple("Inline").field(&text).finish(),
+            (Self::Inline(_), None) => write!(f, "Inline({REDACTED_INLINE})"),
+        }
+    }
+}
+
+/// The derived shape, the source as it was read, except inline key material, which writes
+/// [`REDACTED_INLINE`]. A client identity's key is written through `redacted_key`.
+impl Serialize for TlsSource {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match (self, self.public_inline()) {
+            (Self::File(p), _) => s.serialize_newtype_variant("TlsSource", 0, "File", p),
+            (Self::Env(n), _) => s.serialize_newtype_variant("TlsSource", 1, "Env", n),
+            (Self::Inline(_), Some(text)) => {
+                s.serialize_newtype_variant("TlsSource", 2, "Inline", text)
+            }
+            (Self::Inline(_), None) => {
+                s.serialize_newtype_variant("TlsSource", 2, "Inline", REDACTED_INLINE)
+            }
+        }
+    }
+}
+
+/// A private key source, shown and serialized: a file or an environment variable as written (a path
+/// or a name, no key material), an inline key as [`REDACTED_INLINE`] whatever its text holds.
+struct KeySource<'a>(&'a TlsSource);
+
+impl std::fmt::Debug for KeySource<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            TlsSource::Inline(_) => write!(f, "Inline({REDACTED_INLINE})"),
+            written => std::fmt::Debug::fmt(written, f),
+        }
+    }
+}
+
+/// Serializing is not how a change is detected: the restart comparison (`config::restart`) compares
+/// sources with [`PartialEq`], which reads the inline text itself (in constant time), so a rotated
+/// inline key reads as changed although it serializes the same.
+fn redacted_key<S: serde::Serializer>(key: &TlsSource, s: S) -> Result<S::Ok, S::Error> {
+    match key {
+        TlsSource::Inline(_) => {
+            s.serialize_newtype_variant("TlsSource", 2, "Inline", REDACTED_INLINE)
+        }
+        written => written.serialize(s),
+    }
 }
 
 impl TlsSource {
@@ -107,6 +190,16 @@ impl TlsSource {
             Self::Inline(_) => "inline".to_owned(),
         }
     }
+
+    /// Whether this is an inline source written as [`REDACTED_INLINE`]: a serialized configuration
+    /// written back, its private key no longer in it.
+    #[must_use]
+    pub fn is_redacted_placeholder(&self) -> bool {
+        match self {
+            Self::Inline(pem) => pem.expose(&crate::seal::lend()).trim() == REDACTED_INLINE,
+            Self::File(_) | Self::Env(_) => false,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for TlsSource {
@@ -115,7 +208,8 @@ impl<'de> Deserialize<'de> for TlsSource {
         use serde::de::Error as _;
         let value = busbar_contract::yaml::untyped(d)?;
         match value {
-            Value::Text(pem) => Ok(Self::Inline(pem)),
+            // The parsed text MOVES into the wiping holder (the same allocation, never a copy).
+            Value::Text(pem) => Ok(Self::Inline(busbar_contract::Secret::new(pem))),
             Value::Map(map) => {
                 // A key other than `file` or `env` (a secret-store reference's `module`,
                 // `settings`) is named, however many entries the map holds.
@@ -248,14 +342,25 @@ fn plaintext_refused<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::
 }
 
 /// A client identity: the certificate chain (leaf first) and its private key, each a PEM source.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+/// `Debug` is written by hand: the key shows as a path or a variable name, never inline text.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsClientIdentityCfg {
     /// The certificate chain, PEM, leaf first.
     pub cert: TlsSource,
     /// The private key, PEM (PKCS#8, PKCS#1 or SEC1). Read by core at boot and never handed to a
-    /// plugin.
+    /// plugin. Serialized as a path or a variable name as written; inline, as [`REDACTED_INLINE`].
+    #[serde(serialize_with = "redacted_key")]
     pub key: TlsSource,
+}
+
+impl std::fmt::Debug for TlsClientIdentityCfg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsClientIdentityCfg")
+            .field("cert", &self.cert)
+            .field("key", &KeySource(&self.key))
+            .finish()
+    }
 }
 
 fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {

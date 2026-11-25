@@ -23,6 +23,7 @@
       }
     },
     "http_json-v03": {
+      "error": {"document": "none", "words": "/error/message", "content_type": "application/json"},
       "whole": {
         "path": "/a2a/agents/{upstream}/v1/message:send",
         "body": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}, "configuration": {"blocking": false}},
@@ -31,6 +32,7 @@
       }
     },
     "http_json-v10": {
+      "error": {"document": "AIP-193", "google_rpc": {"503 UNAVAILABLE": {"status": "UNAVAILABLE"}}},
       "whole": {
         "path": "/a2a/agents/{upstream}/message:send",
         "headers": {"A2A-Version": "1.0"},
@@ -41,6 +43,7 @@
     },
     "grpc-v10": {
       "transport": "grpc",
+      "error": {"kind": "/details/0/reason", "words": "/message", "grpc_status": {"503 UNAVAILABLE": 14, "404 TASK_NOT_FOUND": 5}},
       "whole": {
         "path": "/lf.a2a.v1.A2AService/SendMessage",
         "headers": {"a2a-version": "1.0"},
