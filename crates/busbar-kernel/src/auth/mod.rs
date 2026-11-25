@@ -1787,15 +1787,22 @@ pub(crate) fn open_auth_cooldown() -> Option<u64> {
 
 /// Row 2a's `Retry-After` (designer 2A-sec-A ruling 16:09, one computation with the admin door's): the data
 /// plane's 503 while an auth provider is open states its remaining `cooldown`.
+/// At least 1 s (a cooldown that just passed), never above the configured ceiling, whole seconds. None while no
+/// provider is open: a stopped one does not recover by itself, so no wait is stated (K2).
 pub(crate) fn data_auth_wait(cooldown: Option<u64>) -> Option<u32> {
-    let _ = cooldown;
-    None
+    cooldown.map(|left| u32::try_from(open_wait_secs(left)).unwrap_or(u32::MAX))
+}
+
+/// The one bound on a stated wait for an open provider: at least 1 s, at most the plugin cooldown ceiling (a
+/// backward wall-clock step cannot inflate it).
+fn open_wait_secs(cooldown: u64) -> u64 {
+    cooldown.clamp(1, busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS)
 }
 
 /// The `Retry-After` seconds of a no-verdict 503 for an open provider's remaining `cooldown`: at least 1 (a
-/// cooldown that just passed, or none open, retries in a second).
+/// cooldown that just passed, or none open, retries in a second), never above the ceiling.
 fn retry_after_of_cooldown(cooldown: Option<u64>) -> u64 {
-    cooldown.unwrap_or(0).max(1)
+    open_wait_secs(cooldown.unwrap_or(0))
 }
 
 /// The `Retry-After` of the admin door's no-verdict 503: the remaining cooldown of an open auth provider, else
