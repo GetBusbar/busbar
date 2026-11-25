@@ -121,8 +121,6 @@ impl Then {
 
 struct Plane {
     gov: Arc<GovState>,
-    /// This instance's refused-FORWARD count and report window (MC3).
-    refusals: crate::plane_driver::port_session::WalkRefusals,
     /// The window (settled, reserved) as each `upstream` call found it, in call order.
     upstreams: Mutex<Vec<(Count, Count)>>,
 }
@@ -167,10 +165,6 @@ fn refused() -> PortError {
 
 impl Calls for Plane {
     type Session = Live;
-
-    fn walk_refusals(&self) -> &crate::plane_driver::port_session::WalkRefusals {
-        &self.refusals
-    }
 
     /// Every route takes up to two media sessions (RV_ACCEPT), no remote leg: only the answer-first sessions state one.
     fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
@@ -420,9 +414,14 @@ impl UpSend for Far {
     }
 }
 
-struct Store;
+/// The instance's intents: it holds the instance's refused-FORWARD count and window (MC3), as `KernelIntents` does.
+struct Store<'a>(&'a crate::plane_driver::port_session::WalkRefusals);
 
-impl IntentHost for Store {
+impl IntentHost for Store<'_> {
+    fn walk_refusals(&self) -> Option<&crate::plane_driver::port_session::WalkRefusals> {
+        Some(self.0)
+    }
+
     fn lookup<'a>(
         &'a self,
         _: Scope,
@@ -535,6 +534,8 @@ struct Rig {
     key: Arc<VirtualKey>,
     routes: Arc<RequestRoutes>,
     plane: Plane,
+    /// This instance's refused-FORWARD count and report window (MC3), lent to its intents.
+    refusals: crate::plane_driver::port_session::WalkRefusals,
 }
 
 async fn rig(id: &str, cap: u64) -> Rig {
@@ -562,8 +563,8 @@ async fn rig(id: &str, cap: u64) -> Rig {
         plane: Plane {
             gov: Arc::clone(&gov),
             upstreams: Mutex::new(Vec::new()),
-            refusals: crate::plane_driver::port_session::WalkRefusals::new(),
         },
+        refusals: crate::plane_driver::port_session::WalkRefusals::new(),
         gov,
         money,
         cost: budget(cap),
@@ -694,7 +695,7 @@ async fn serve(
     body: &[u8],
     far: &mut Far,
 ) -> Result<Ran, SessionError> {
-    let store = Store;
+    let store = Store(&rig.refusals);
     let resolver = Resolver::new(&store, Some([1; 32]));
     let refusals = CoreRefusals::new();
     let effects = Admitting(&request.pending);
@@ -1197,7 +1198,7 @@ async fn a_refused_forward_walk_is_counted_per_instance_and_logged_once_a_window
     let (_, _, first) = answer_first(&rig, 855, b"forward p").await;
     let (_, _, second) = answer_first(&rig, 856, b"forward p").await;
     assert_eq!(
-        rig.plane.refusals.count(),
+        rig.refusals.count(),
         2,
         "both refusals are counted on the instance"
     );
