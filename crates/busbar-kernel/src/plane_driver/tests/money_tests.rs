@@ -910,9 +910,13 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
             .collect(),
         unread: None,
     };
+    // ONE TAIL PER ORDINARY UNIT (designer ruling, M10 net at end, finding 1): the cancel bills in
+    // memory and its tail is held until the unit's settlement carries it, so each unit is settled
+    // (the client went: 499) before its committed metering is read.
     let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 0)]));
+    r.money.settle_end(UnitKey::new(1), 499);
     assert!(
         metering_rows(&r).await.is_empty(),
         "a zero bill meters nothing"
@@ -920,6 +924,7 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
     let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 30)]));
+    r.money.settle_end(UnitKey::new(1), 499);
     let rows = metering_rows(&r).await;
     assert_eq!((rows.len(), metered(&rows[0], "input")), (1, 30_000_000));
 }
