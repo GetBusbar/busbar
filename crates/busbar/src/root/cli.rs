@@ -590,13 +590,24 @@ async fn validate_read(
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
             .map_err(ValidateRefusal::Load)?;
     }
-    let (resolved, said) = config::resolve_saying(&loaded.deploy, &loaded.defs);
+    let (resolved, mut said) = config::resolve_saying(&loaded.deploy, &loaded.defs);
     drop(resolving);
     let mut cfg = resolved.map_err(ValidateRefusal::Resolve)?;
 
     if let Some(doc) = loaded.overlay_doc.take() {
         config::overlay::merge_into(&mut cfg, doc);
     }
+    // A hosted login boot leaves unserved for want of a pinned origin (BUSBAR-3177): the line boot's
+    // bind warns, judged by each image's describe (its login kind) without opening an instance.
+    let described = |module: &str| {
+        let identity = images.images.identity_of(module)?;
+        let described = images.images.described(&identity)?;
+        Some((described.methods, described.facts))
+    };
+    said.extend(busbar_kernel::auth::login::unserved_at_validate(
+        cfg.auth.as_ref(),
+        &described,
+    ));
 
     let destination_guard = |c: &config::RootCfg| {
         // The composition root's offline rules boot's build runs (public_url among them), so
@@ -758,11 +769,6 @@ pub(crate) async fn validate_config_command() -> i32 {
             "[warn] {}: {advisory}",
             diagnostics::CONFIG_RATE_CARD_MISSING.banner()
         );
-    }
-    // A hosted login boot leaves unserved for want of a pinned origin (BUSBAR-3177): the line
-    // boot's bind warns, so `--validate` shows what boot will not serve.
-    for line in busbar_kernel::auth::login::unserved_at_validate(cfg.auth.as_ref()) {
-        eprintln!("[warn] {line}");
     }
     // Members and member groups are the planes' own: counted over every plane's resolved provider
     // catalog (a direct walk per member, a named walk per member group).
