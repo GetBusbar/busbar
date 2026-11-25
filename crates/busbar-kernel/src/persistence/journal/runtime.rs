@@ -309,8 +309,6 @@ pub struct RuntimeJournal {
     refusing_ms: std::sync::atomic::AtomicU64,
     driving: tokio::sync::Mutex<()>,
     progress: tokio::sync::watch::Sender<Progress>,
-    /// Confirmations that fell back to the publication driver (SHUTDOWN-HANG F1, counted).
-    lane_fallbacks: std::sync::atomic::AtomicU64,
     /// Groups the store refused with no effect (`Refused` or `Overloaded` on a first send: a
     /// capacity refusal, or a candidate above the store's accepted size). A store accepting less
     /// than it declares stalls the journal on such a group; it is counted and alarmed (AF2 F1).
@@ -323,9 +321,6 @@ pub struct RuntimeJournal {
     cut_taken: AtomicBool,
     /// Lookups of a live original that fell below the replay base; a pin invariant violation.
     locate_truncated: std::sync::atomic::AtomicU64,
-    /// Test probe: acquisitions of the publication driver, the journal lane (SHUTDOWN-HANG 8.3).
-    #[cfg(test)]
-    lane_holds: std::sync::atomic::AtomicU64,
 }
 /// The store already accepted these originals. Index failure invalidates that view alone.
 fn update_indices<'a>(
@@ -457,14 +452,11 @@ impl RuntimeJournal {
             refusing_ms: std::sync::atomic::AtomicU64::new(0),
             driving: tokio::sync::Mutex::new(()),
             progress: tokio::sync::watch::Sender::new(Progress::default()),
-            lane_fallbacks: std::sync::atomic::AtomicU64::new(0),
             refused_groups: std::sync::atomic::AtomicU64::new(0),
             refusal_logged: AtomicBool::new(false),
             pins: ephemeral.then(|| Arc::new(Pins::default())),
             cut_taken: AtomicBool::new(false),
             locate_truncated: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            lane_holds: std::sync::atomic::AtomicU64::new(0),
         }))
     }
 
@@ -1185,8 +1177,6 @@ impl RuntimeJournal {
                 return Ok(());
             }
         }
-        self.lane_fallbacks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _driver = self.lane().await;
         // Under the driver nothing moves H; a pinned group whose reply was lost may still have
         // applied, so its `next` stays a known own head.
@@ -1336,13 +1326,6 @@ impl RuntimeJournal {
         }
     }
 
-    /// Test probe: confirmations that fell back to the publication driver.
-    #[cfg(test)]
-    pub(crate) fn lane_fallbacks(&self) -> u64 {
-        self.lane_fallbacks
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     fn live_head(&self) -> std::result::Result<Arc<VerifiedHead>, RuntimeError> {
         let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         if let Some(error) = state.failed {
@@ -1362,19 +1345,9 @@ impl RuntimeJournal {
     }
 
     /// The publication driver: the journal lane. Every append, every selection CAS and every
-    /// confirmation that falls back to the driver holds it once (counted in tests, 8.3).
+    /// confirmation that falls back to the driver holds it once (8.3).
     async fn lane(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        let driver = self.driving.lock().await;
-        #[cfg(test)]
-        self.lane_holds
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        driver
-    }
-
-    /// Test probe: how many times the journal lane was held (SHUTDOWN-HANG 8.3).
-    #[cfg(test)]
-    pub(crate) fn lane_holds(&self) -> u64 {
-        self.lane_holds.load(std::sync::atomic::Ordering::Relaxed)
+        self.driving.lock().await
     }
 
     /// Group commit: each pass appends every run already pending (bounded by the

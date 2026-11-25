@@ -31,14 +31,6 @@ enum It {
             busbar_ports::codec::fallback_wire::EstimateValue,
         )],
     ),
-    /// [`It::Prepared`] stated for attempt `n`: a retry's preparation names its own attempt.
-    PreparedAt(
-        u32,
-        &'static [(
-            &'static str,
-            busbar_ports::codec::fallback_wire::EstimateValue,
-        )],
-    ),
     /// UP_NEW: opens upstream exchange `n` on the session's current target.
     UpNew(u32),
     UpMethod,
@@ -49,8 +41,6 @@ enum It {
     UpCarrier(u32),
     AttemptUsage,
     SelectedResource,
-    /// [`It::SelectedResource`] stated for attempt `n`.
-    SelectedResourceAt(u32),
     ResourceEcho,
     Respond(u16),
     Header(&'static str, &'static [u8]),
@@ -75,12 +65,8 @@ enum It {
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
     for it in items {
         sink(match it {
-            It::Prepared(entries) | It::PreparedAt(_, entries) => {
+            It::Prepared(entries) => {
                 use busbar_ports::codec::fallback_wire as wire;
-                let attempt = match it {
-                    It::PreparedAt(attempt, _) => *attempt,
-                    _ => 1,
-                };
                 let mut records = busbar_plugin_abi::records::Reply::new();
                 let entries: Vec<_> = entries
                     .iter()
@@ -92,7 +78,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 wire::write_prepared_estimates(
                     &mut records,
                     wire::SelectedResource {
-                        attempt,
+                        attempt: 1,
                         exchange: 0,
                         resource: "configured",
                     },
@@ -129,12 +115,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                     source: busbar_ports::codec::fallback_wire::UsageSource::Reported,
                 })
             }
-            It::SelectedResource | It::SelectedResourceAt(_) => {
+            It::SelectedResource => {
                 PlaneOut::SelectedResource(busbar_ports::codec::fallback_wire::SelectedResource {
-                    attempt: match it {
-                        It::SelectedResourceAt(attempt) => *attempt,
-                        _ => 1,
-                    },
+                    attempt: 1,
                     exchange: 0,
                     resource: "configured",
                 })
