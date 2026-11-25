@@ -1293,7 +1293,7 @@ crate::kind! {
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
         /// F_NAMED_UNIT (FACT_TEXT): the name of the unit of work the request asks the far end to run, in the
         /// protocol's own vocabulary (a callable's name, an operation's name); core reads no word of it. The
-        /// number was F_TOOL's; only the name changed.
+        /// number 0x207 is unchanged; only its name changed.
             F_MEMBER: u32 = 0x200;
             F_TASK_ID: u32 = 0x206;
             F_NAMED_UNIT: u32 = 0x207;
