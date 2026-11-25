@@ -1017,3 +1017,103 @@ fn a_format_two_dev_store_with_a_live_dev_lease_is_refused_at_boot_and_nothing_i
     );
     dev_store_refused_and_untouched(&rt, backend, &old, &planted);
 }
+
+/// B6 follow-up (money doctor; FX-FLEET deleted hydrate's copy, so the book's scan is the boot's
+/// only BUSBAR-9029 scan): a store at THIS build's format, its manifest in this build's own
+/// namespace (so admission admits it: not PRE-RELEASE), that still carries pre-release custody (a
+/// recovery head without a ledger receipt) is refused by the boot book with BUSBAR-9029 BEFORE the
+/// book writes anything: no commit is attempted through the store from the book's start to its
+/// refusal (no node taken, no deployment id kept, no generation advanced, no journal), and the
+/// custody row reads as it was written. Red at bf4ed858a4, where the scan ran after take_node,
+/// keep_deployment_id and advance_generation.
+#[test]
+fn a_current_store_with_pre_release_custody_is_refused_by_the_boot_book_before_any_write() {
+    const RECOVERY_HEADS: &[u8; 16] = b"busbar.recover1\0";
+    crate::dist_root_install::install();
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let old = Store::new(
+        rt.block_on(crate::root::real_store::core_over(backend.clone())),
+        rt.handle().clone(),
+    );
+    let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+    let current = old
+        .read(NamespaceId(manifest.namespace), &manifest.key)
+        .unwrap()
+        .expect("this build's manifest, in its own namespace")
+        .to_vec();
+    assert_eq!(
+        current[8..12],
+        busbar_migrate::records::RECORD_FORMAT.to_le_bytes(),
+        "a current-format store"
+    );
+    let operation = [0x5Au8; 16];
+    let head = (
+        partition(RECOVERY_HEADS, &[&[operation[0]]]),
+        [&RECOVERY_HEADS[..], &operation[..]].concat(),
+        b"an undecided operation's head".to_vec(),
+    );
+    plant(&old, vec![head.clone()]);
+
+    let watched = std::sync::Arc::new(Watched::over(backend));
+    let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        watched.clone();
+    let (before, refused, admitted) = rt.block_on(async {
+        let startup = crate::root::boot::admit_format(admitting, true)
+            .await
+            .expect("a current-format store in this build's namespace is admitted");
+        let core = startup.store().expect("ordinary admission");
+        let admitted = core.clone();
+        crate::root::test_plugins::bind_operator();
+        let deploy = busbar_kernel::config::deploy_from_deserializer(
+            serde_json::json!({
+                "providers": {},
+                "store": { "module": crate::root::test_plugins::linked_store_module() },
+                "auth": crate::root::test_plugins::operator_auth(),
+                "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            }),
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .expect("the deployment parses");
+        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the deployment resolves");
+        let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
+            as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
+        let (app, _rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+            crate::root::test_plugins::plaintext_listeners(config),
+            Default::default(),
+            None,
+            Default::default(),
+            Default::default(),
+            (None, None),
+            None,
+            &rules,
+            Some(core),
+            false,
+        )
+        .await
+        .expect("the application builds over the admitted store");
+        limits.stage_boot();
+        let before = watched.commits();
+        let refused = match crate::root::boot::book(&app, "test-store").await {
+            Ok(_) => panic!("the boot book opened over a store holding pre-release custody"),
+            Err(failure) => failure.reason().to_owned(),
+        };
+        (before, refused, admitted)
+    });
+    // Read through the admitted store: admission may have fenced the planting process.
+    let now = Store::new(admitted, rt.handle().clone());
+    for part in ["BUSBAR-9029", "busbar.recover1"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        watched.commits(),
+        before,
+        "the book refused before writing anything: no commit attempted ({refused})"
+    );
+    assert_eq!(
+        now.read(head.0, &head.1).unwrap().map(|v| v.to_vec()),
+        Some(head.2),
+        "the custody row reads as it was written"
+    );
+}
