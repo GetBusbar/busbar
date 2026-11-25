@@ -953,6 +953,41 @@ pub fn openapi_doc() -> serde_json::Value {
         }
     }
 
+    // H1: writes whose `Idempotency-Key` the router's preconditions layer (busbar-core-admin
+    // src/v1/json/generation.rs `preconditions` -> `idempotent`) retains and replays, declared
+    // where a client sends it. Self-idempotent verbs and `/config/settings` declare their own.
+    const LAYER_IDEMPOTENT: &[(&str, &str)] = &[("/hooks/{name}", "put")];
+    for (path, method) in LAYER_IDEMPOTENT {
+        if let Some(op) = paths
+            .get_mut(&ap(path))
+            .and_then(|p| p.get_mut(*method))
+            .and_then(|op| op.as_object_mut())
+        {
+            let param = json!({
+                "name": "Idempotency-Key", "in": "header", "required": false,
+                "schema": {"type": "string", "minLength": 1, "maxLength": 128,
+                           "pattern": "^[A-Za-z0-9._:-]+$"},
+                "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, \
+                                underscore, colon or hyphen; a malformed value is 400 \
+                                `invalid_request`, never ignored. The authenticated principal and \
+                                key bind the exact method, path, query and body bytes in the \
+                                Store before the write runs. An identical retry answers the \
+                                original outcome with `idempotent-replayed` and changes nothing, \
+                                even when its If-Match is stale by then; other bytes are 409 \
+                                `idempotency_mismatch`; a request still running is 409 \
+                                `idempotency_in_flight` with Retry-After. No Store: 503, nothing \
+                                done. A failed response does not prove no effect: retry with the \
+                                same key and bytes, never a new key."
+            });
+            match op.get_mut("parameters").and_then(|p| p.as_array_mut()) {
+                Some(params) => params.push(param),
+                None => {
+                    op.insert("parameters".to_string(), json!([param]));
+                }
+            }
+        }
+    }
+
     use crate::schema as sview;
     let mut gen = schemars::generate::SchemaSettings::draft2020_12()
         .with(|s| {
