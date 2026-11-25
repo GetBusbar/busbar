@@ -484,7 +484,7 @@ pub fn usage_tap_fault(protocol: &str, reason: &'static str) {
 
 pub const ADMISSION_DENIED_TOTAL: &str = "busbar_admission_denied_total";
 
-/// BYOK-MODEL rule 8: Caller-source attempts refused before dialling because the caller presented no key on the
+/// CALLER-KEY rule 8: Caller-source attempts refused before dialling because the caller presented no key on the
 /// carrier (counted always; audited rate-limited).
 pub const CALLER_CREDENTIAL_REFUSED_TOTAL: &str = "busbar_caller_credential_refused_total";
 
