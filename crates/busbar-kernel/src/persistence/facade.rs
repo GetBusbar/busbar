@@ -249,6 +249,51 @@ impl CoreStore {
         })
     }
 
+    /// A READ-ONLY attachment, for a check that must run before admission writes anything (THE
+    /// SWITCH, SW-BRICK: the pre-release custody scan of a store still at an older record format,
+    /// `custody_leftover::leftover_custody_before_admission`). It holds no writer authority and
+    /// never accepts: it leases no slot, and every attempt identity and every submission answers
+    /// [`AccessError::Closed`], so nothing reached through it can write.
+    pub(crate) fn read_only(
+        backend: Arc<dyn PersistenceBackend>,
+        limits: Limits,
+    ) -> Result<Self, AccessError> {
+        if limits.scan_items == 0 || limits.scan_bytes == 0 {
+            return Err(AccessError::InvalidLimits);
+        }
+        let info = backend.info();
+        if info.dataset.0 == [0; 16]
+            || info.clock_authority == [0; 16]
+            || info.atomic_domain == [0; 16]
+        {
+            return Err(AccessError::Authority);
+        }
+        Ok(Self {
+            backend,
+            info,
+            limits,
+            claim_maintenance: Mutex::default(),
+            first_start: std::sync::OnceLock::new(),
+            record_ops: super::record_ops::RecordOps::default(),
+            restored_at: std::sync::atomic::AtomicU64::new(0),
+            exhausted_ms: AtomicU64::new(0),
+            work_domain: Arc::new(()),
+            pending: Mutex::new(Pending {
+                authority: WriterAuthority {
+                    writer_epoch: 0,
+                    writer: [0; 16],
+                    execution_epoch: 0,
+                },
+                accepting: false,
+                attempts: HashMap::new(),
+                logical: HashMap::new(),
+                free: Vec::new(),
+                next_seq: 1,
+                settle_cursor: 0,
+            }),
+        })
+    }
+
     /// Take the dataset's restore band (boot, after the restore check).
     pub(crate) fn note_restore(&self, band: super::restore::RestoreBand) {
         if band.epoch != 0 {

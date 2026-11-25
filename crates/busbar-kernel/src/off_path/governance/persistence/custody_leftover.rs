@@ -41,12 +41,18 @@ use std::sync::Arc;
 use busbar_contract::{
     diagnostic::Coded,
     kinds::StoreError,
-    persistence::{Address, Failure, NamespaceId, Page, Read, ReadResult, Scan},
+    persistence::{
+        Address, Failure, NamespaceId, Page, PersistenceBackend, Read, ReadResult, Scan,
+    },
 };
 use futures::{stream, StreamExt};
 
 use super::ledger::LOGICAL_RECEIPTS;
-use crate::persistence::{boot_identity::BootIdentity, facade::CoreStore, keys, partition};
+use crate::persistence::{
+    boot_identity::BootIdentity,
+    facade::{CoreStore, Limits},
+    keys, partition,
+};
 
 /// `unit_checkpoint_store.rs` `FAMILY`.
 const UNIT_CHECKPOINTS: NamespaceId = NamespaceId(*b"busbar.unitcp.v1");
@@ -111,6 +117,24 @@ pub async fn leftover_custody(
         return Ok(Some(found));
     }
     recovery_heads(store).await
+}
+
+/// [`leftover_custody`] over a store NOT YET ADMITTED (THE SWITCH, SW-BRICK): the record-format
+/// admission runs it on a store still at an older format BEFORE the step that would advance it, so
+/// a refusal leaves the store exactly as it was and the build that wrote it can still open it and
+/// settle (BUSBAR-9029's remedy). The scan runs over a read-only attachment
+/// (`CoreStore::read_only`): it holds no writer authority and cannot write. `limits` are the
+/// admission's read budgets.
+///
+/// # Errors
+/// As [`leftover_custody`]; also an attachment the backend's identity refuses.
+pub async fn leftover_custody_before_admission(
+    backend: Arc<dyn PersistenceBackend>,
+    limits: Limits,
+) -> Result<Option<CustodyLeftover>, StoreError> {
+    let store = CoreStore::read_only(backend, limits)
+        .map_err(|error| StoreError::Rejected(format!("custody scan attachment: {error:?}")))?;
+    leftover_custody(&Arc::new(store)).await
 }
 
 /// The fleet cap records a pre-release build wrote (`busbar.fleetcap1`): their count figure has no

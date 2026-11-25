@@ -109,18 +109,25 @@ pub(crate) async fn admit_format_with(
         startup::{Progress, Startup},
     };
     let stored = backend.clone();
+    // Core's READ budgets. M16: the store's declared commit bound does not lower them (a record
+    // readable before stays readable); commit groups are sized under it where they are built
+    // (`journal::runtime::within_commit_bound`, `RuntimeJournal::commit_limits`).
+    let limits = Limits {
+        pending_operations: 4096,
+        conflict_retries: 16,
+        scan_items: 4096,
+        // Include framing above the existing 16-MiB issuer logical cell.
+        scan_bytes: 32 * 1024 * 1024,
+    };
+    // THE SWITCH (SW-BRICK; designer 1A-switch 15:39 BLOCKER 1): a store at an older record
+    // format is scanned for pre-release custody BEFORE any step opens. A step advances the
+    // manifest, and the build that wrote the store refuses it after that (`Format::Newer`), so a
+    // store refused BUSBAR-9029 only later (OpenJournal) could be settled by no build. Refused
+    // here, nothing was written: the store stays at its format and its own build can settle it.
+    refuse_older_format_custody(&stored, limits, steps).await?;
     let mut startup = Startup::new(
         backend,
-        // Core's READ budgets. M16: the store's declared commit bound does not lower them (a
-        // record readable before stays readable); commit groups are sized under it where they are
-        // built (`journal::runtime::within_commit_bound`, `RuntimeJournal::commit_limits`).
-        Limits {
-            pending_operations: 4096,
-            conflict_retries: 16,
-            scan_items: 4096,
-            // Include framing above the existing 16-MiB issuer logical cell.
-            scan_bytes: 32 * 1024 * 1024,
-        },
+        limits,
         // The configured adapter may initialize only a proven wholly empty
         // dataset. An existing legacy or incomplete dataset is never relabelled.
         initialize_empty,
@@ -180,6 +187,68 @@ pub(crate) async fn admit_format_with(
             }
         }
     }
+}
+
+/// THE SWITCH (SW-BRICK): the pre-release custody scan (BUSBAR-9029, `refuse_leftover_custody`)
+/// of a store whose records `steps` would convert, run on the store as it is, before any step
+/// opens. Only a manifest reading an older format, or a step under way that does not yet end at
+/// this build's format, is scanned: a current store is scanned at OpenJournal as before, an empty
+/// one holds nothing, and any other manifest is the admission's own refusal. The scan reads
+/// through a read-only attachment and writes nothing; a scan that cannot complete refuses too.
+///
+/// # Errors
+/// The manifest could not be read, or the store holds (or could not be proven free of)
+/// pre-release custody: refused, nothing written.
+async fn refuse_older_format_custody(
+    backend: &busbar_contract::persistence::axis::OpenedBackend,
+    limits: busbar_kernel::persistence::facade::Limits,
+    steps: &'static [busbar_migrate::records::RecordStep],
+) -> Result<(), String> {
+    use busbar_kernel::persistence::startup::{classify, Format, RECORD_FORMAT};
+    let read = backend
+        .read(Arc::new(busbar_contract::persistence::Read {
+            dataset: backend.info().dataset,
+            addresses: vec![busbar_kernel::persistence::import_target::target::manifest_address()],
+            time: None,
+        }))
+        .await
+        .map_err(|error| {
+            format!(
+                "Store format admission refused: the format record could not be read \
+                 ({error:?}); nothing was written"
+            )
+        })?;
+    let busbar_contract::persistence::ReadResult::Values { values, .. } = read else {
+        return Err(
+            "Store format admission refused: the format record read answered no values; \
+             nothing was written"
+                .into(),
+        );
+    };
+    let Some(manifest) = values.into_iter().next().flatten() else {
+        return Ok(());
+    };
+    // The admission's own rule (`Startup::supports`): the chain converts `from` all the way.
+    let converts = |from: u32| {
+        from < RECORD_FORMAT
+            && (from..RECORD_FORMAT).all(|f| steps.iter().any(|step| step.from == f))
+    };
+    let older = match classify(manifest.expose(&busbar_kernel::seal::lend()), converts) {
+        Format::Older(_) => true,
+        Format::Migrating { to, .. } => to < RECORD_FORMAT,
+        Format::Current | Format::Newer | Format::Unsupported | Format::Corrupt => false,
+    };
+    if !older {
+        return Ok(());
+    }
+    super::boot_app::refuse_leftover_custody(
+        busbar_kernel::governance::persistence::custody_leftover::leftover_custody_before_admission(
+            Arc::clone(backend),
+            limits,
+        )
+        .await,
+    )
+    .map_err(|refusal| format!("{refusal}; nothing was written"))
 }
 
 /// The wait line (FIRST-START-TAKEOVER §2.2; #319 r4 §8 for a record-format conversion): on the

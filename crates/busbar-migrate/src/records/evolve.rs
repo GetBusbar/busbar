@@ -53,8 +53,11 @@ pub type Convert = fn(NamespaceId, &[u8], &[u8]) -> Result<SecureVec, Refusal>;
 /// Format 2 admits budget segments with an accrual day. Existing records and frozen replay
 /// bodies already have valid format-2 representations, so the step advances only the manifest.
 /// Format 3 (THE MONEY SWITCH) changes no existing row: the frozen shared cells stay as the base
-/// readers add node rows to, and a store holding pre-release custody is refused before any step
-/// (BUSBAR-9029). Its step advances only the manifest, so an old build can no longer open it.
+/// readers add node rows to. Its step advances only the manifest, so an old build can no longer
+/// open the store after it. A store that still holds pre-release custody is therefore refused
+/// (BUSBAR-9029) by the composition root's admission BEFORE the chain opens any step (root
+/// `boot::admit_format_with`, SW-BRICK), with nothing written: it stays at format 2 and the build
+/// that wrote it can still open it and settle. The chain itself never reads custody.
 pub const RECORD_STEPS: &[RecordStep] = &[
     RecordStep {
         from: 1,
