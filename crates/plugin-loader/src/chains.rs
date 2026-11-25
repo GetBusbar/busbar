@@ -1196,34 +1196,22 @@ impl Registry {
             .resolve_refs(id, slot, bound, refs)
             .await
             .map_err(|e| bind_error(s.name, e))?;
-        let (urls, ups) = (
-            kind_paths(
-                KindCode::Plane,
-                busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
-            ),
-            kind_paths(
-                KindCode::Plane,
-                busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
-            ),
+        let ups = kind_paths(
+            KindCode::Plane,
+            busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
         );
         let dest_paths = kind_paths(
             KindCode::Export,
             busbar_plugin_abi::export::tag::D_DEST_PATH,
         );
-        let scope_paths = kind_paths(
-            KindCode::Export,
-            busbar_plugin_abi::export::tag::D_SCOPES_PATH,
-        );
-        let write_urls = s.public_url.is_some() && !urls.is_empty();
-        let write_auth = s.route_auth.is_some()
-            && !kind_paths(
-                KindCode::Plane,
-                busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
-            )
-            .is_empty();
+        // The core-written positions come from the one list settle restores (`instance::CORE_WRITTEN`).
+        let writes_core = entry
+            .described
+            .core_written(s.public_url, s.route_auth)
+            .iter()
+            .any(|(.., core)| core.is_some());
         let marked = !marks.is_empty();
-        let rewrite =
-            write_urls || write_auth || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let rewrite = writes_core || !ups.is_empty() || marked;
         let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
