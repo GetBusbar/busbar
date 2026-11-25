@@ -35,6 +35,8 @@ const REFUSED_KIDS_CAP: usize = 64;
 
 static LEGACY_WARNED: AtomicBool = AtomicBool::new(false);
 static REFUSED_KIDS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The credential ids whose planted plain row was reported (SA-16), at most the cap.
+static REFUSED_PLAIN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 struct CredentialKek {
     kid: String,
@@ -132,6 +134,8 @@ pub struct AtRestKeys {
     key: CredentialKek,
     previous: Option<CredentialKek>,
     caller: std::sync::Arc<caller::CallerKeys>,
+    /// Set once this keyed node's boot re-seal pass completed (SA-16): a `v1:plain:` row is refused.
+    plain_refused: AtomicBool,
 }
 
 impl std::fmt::Debug for AtRestKeys {
@@ -150,6 +154,7 @@ impl AtRestKeys {
             key: CredentialKek::derive(key),
             previous: previous.map(CredentialKek::derive),
             caller: std::sync::Arc::new(caller::CallerKeys::new(key, previous)),
+            plain_refused: AtomicBool::new(false),
         }
     }
 
@@ -173,6 +178,19 @@ impl AtRestKeys {
 
     pub fn seal(&self, meta: &CredentialMeta, plain: &[u8]) -> Result<String, String> {
         self.key.seal(meta, plain)
+    }
+
+    /// From now on these keys refuse a `v1:plain:` row (SECRETS-AUDIT SA-16): `open` answers no
+    /// credential and `stale` offers nothing to re-seal. Called once a keyed node's boot re-seal
+    /// pass completed, when every legacy row it could re-seal is sealed: a plain row read after it
+    /// was written by someone else, and using it would let a store writer plant a credential.
+    pub fn refuse_plain(&self) {
+        self.plain_refused.store(true, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn refuses_plain(&self) -> bool {
+        self.plain_refused.load(Ordering::Relaxed)
     }
 
     /// Retains actual domain keys. Root must refuse retirement until its writer
@@ -217,6 +235,10 @@ pub fn open(
     envelope: &str,
 ) -> Option<SecureString> {
     if let Some(plain) = envelope.strip_prefix(PLAIN) {
+        if keys.is_some_and(AtRestKeys::refuses_plain) {
+            plain_refused(meta);
+            return None;
+        }
         if !LEGACY_WARNED.swap(true, Ordering::Relaxed) {
             crate::diagnostics::diag_warn!(
                 crate::diagnostics::CREDENTIAL_AT_REST_LEGACY_PLAIN,
@@ -239,6 +261,10 @@ pub fn open(
 #[must_use]
 pub fn stale(keys: &AtRestKeys, meta: &CredentialMeta, envelope: &str) -> Option<SecureString> {
     if let Some(plain) = envelope.strip_prefix(PLAIN) {
+        if keys.refuses_plain() {
+            plain_refused(meta);
+            return None;
+        }
         return Some(SecureString::from(plain));
     }
     let rest = envelope.strip_prefix(AEAD)?;
@@ -288,6 +314,31 @@ fn refused(keys: Option<&AtRestKeys>, meta: &CredentialMeta, kid: &str) {
         &resource,
         crate::audit_ring::OUTCOME_REJECTED,
         "busbar",
+    );
+}
+
+/// A `v1:plain:` row refused by keys that refuse plain (SA-16): counted every time, reported once
+/// per credential id (at most [`REFUSED_KIDS_CAP`] ids per process). The value is never used.
+#[cold]
+fn plain_refused(meta: &CredentialMeta) {
+    metrics::counter!(crate::snapshot::CREDENTIAL_AT_REST_PLAIN_REFUSED_TOTAL).increment(1);
+    let id = &meta.id[..meta
+        .id
+        .char_indices()
+        .nth(64)
+        .map_or(meta.id.len(), |(i, _)| i)];
+    if !crate::cold::governance::runtime::at_rest_refused_kid(&REFUSED_PLAIN, REFUSED_KIDS_CAP, id)
+    {
+        return;
+    }
+    crate::diagnostics::diag_warn!(
+        crate::diagnostics::CREDENTIAL_AT_REST_PLAIN_REFUSED,
+        kind = %meta.kind,
+        credential = %id,
+        "a recoverable credential is stored in the clear on a node whose boot re-sealed every \
+         legacy row under the key derived from auth.signing_key; it was not there when that pass \
+         ran, so it is refused and does not authenticate. Treat it as written by someone with write \
+         access to the store: find who wrote it, revoke the credential and re-mint it"
     );
 }
 

@@ -476,6 +476,11 @@ pub const PLUGIN_LABEL_REFUSED_TOTAL: &str = "busbar_plugin_label_refused_total"
 /// I_ISSUE_FOR_RESOURCE outcomes, by outcome and reason (`plane_driver::port_intents::record_issue`).
 pub const CREDENTIAL_ISSUES_TOTAL: &str = "busbar_credential_issues_total";
 
+/// SECRETS-AUDIT SA-16, BUSBAR-8039: `v1:plain:` credential rows a keyed node refused after its boot
+/// re-seal pass completed (`governance::at_rest`).
+pub const CREDENTIAL_AT_REST_PLAIN_REFUSED_TOTAL: &str =
+    "busbar_credential_at_rest_plain_refused_total";
+
 pub const TELEMETRY_OVERFLOW_REPLAYS_TOTAL: &str = "busbar_telemetry_overflow_replays_total";
 
 pub const KEY_SPEND_CENTS: &str = "busbar_key_spend_cents";

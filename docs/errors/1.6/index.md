@@ -389,6 +389,7 @@ The thousands digit is the area.
 | [BUSBAR-8035](/docs/1.6/errors/BUSBAR-8035/) | A run's stated usage was refused and nothing was billed by it | 1.6.0 |
 | [BUSBAR-8036](/docs/1.6/errors/BUSBAR-8036/) | One unit's money tail was refused and its money was not billed | 1.6.0 |
 | [BUSBAR-8037](/docs/1.6/errors/BUSBAR-8037/) | A ledger segment total read below zero and was read as zero | 1.6.0 |
+| [BUSBAR-8039](/docs/1.6/errors/BUSBAR-8039/) | A recoverable credential stored in the clear was refused (the node's boot re-sealed every legacy row) | 1.6.0 |
 | [BUSBAR-8040](/docs/1.6/errors/BUSBAR-8040/) | auth.signing_key cannot be removed or replaced while state is sealed under it (refused) | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
 | [BUSBAR-8102](/docs/1.6/errors/BUSBAR-8102/) | The admin request carries no valid admin credential | 1.6.0 |
