@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
 use busbar_kernel::governance::batch::final_flush::Pass;
-use busbar_kernel::governance::batch::run_riders::{self, GovSpend};
+use busbar_kernel::governance::batch::run_riders::{self, GovSpend, RunWorkLane};
 use busbar_kernel::governance::batch::run_tail::RunBook;
 use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
 use busbar_kernel::governance::batch::MoneyTail;
@@ -166,11 +166,65 @@ struct Bound {
 /// THE RUN WORK of the published serving generation (IX-J): its durable WORK rows (IX-C
 /// `StoreWork`, one per generation) and the node's governance (the admission view a committed run
 /// final raises, with no tail). Attached by the generation ([`TailBook::attach_runs`]); until then
-/// the run book is neither expired, resolved, ridden nor settled.
+/// the run book is neither expired, resolved, ridden nor settled. Its work rows are written by its
+/// own [`RunWorkLane`], beside the money writer (IX-J REVIEW 15:53 CHANGE 5): the tick only queues.
 #[derive(Clone)]
 struct RunWork {
-    work: Arc<StoreWork>,
+    lane: Arc<RunWorkLane>,
     gov: Arc<GovState>,
+    served: Arc<LaneServed>,
+}
+
+/// The lane's one serving task (spawned at the first tick that queues on it, inside the runtime)
+/// and its retirement when a later generation attaches its own work.
+#[derive(Default)]
+struct LaneServed {
+    started: AtomicBool,
+    retired: AtomicBool,
+    kick: tokio::sync::Notify,
+}
+
+impl RunWork {
+    fn work(&self) -> &Arc<StoreWork> {
+        self.lane.work()
+    }
+
+    /// After [`run_riders::after_commit`] queued this tick's decisions: wake the lane (spawned once).
+    /// A retired lane (a later generation attached while this tick ran) gets one last step of its
+    /// own, so nothing it was handed waits for a server that left.
+    fn wake(&self) {
+        if !self.served.started.swap(true, Ordering::AcqRel) {
+            let lane = Arc::clone(&self.lane);
+            let served = Arc::clone(&self.served);
+            tokio::spawn(async move {
+                loop {
+                    served.kick.notified().await;
+                    let _ = lane.run().await;
+                    if served.retired.load(Ordering::Acquire) {
+                        // One last step after the retirement is seen: every tick that queued
+                        // before it and found the lane serving is taken here; a tick that finds
+                        // it retired runs a step of its own (below).
+                        let _ = lane.run().await;
+                        break;
+                    }
+                }
+            });
+        }
+        if self.served.retired.load(Ordering::Acquire) {
+            let lane = Arc::clone(&self.lane);
+            tokio::spawn(async move {
+                let _ = lane.run().await;
+            });
+        } else {
+            self.served.kick.notify_one();
+        }
+    }
+
+    /// Retired by a later generation's attach: its server finishes what it holds and leaves.
+    fn retire(&self) {
+        self.served.retired.store(true, Ordering::Release);
+        self.served.kick.notify_one();
+    }
 }
 
 /// One node's money tails on their way to its own money writer.
@@ -265,8 +319,24 @@ impl TailBook {
     /// THE RUN WORK the money tick drives (IX-J): the published serving generation's durable WORK
     /// and the node's governance. A later generation attaches its own (the previous one's rows are
     /// scoped by instance and its runs close at their ceilings like any run).
+    /// The same StoreWork attached again (a publication that is an in-place edit) keeps its lane.
     pub(crate) fn attach_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
-        *self.runs.lock().unwrap_or_else(PoisonError::into_inner) = Some(RunWork { work, gov });
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(current) = runs
+            .as_mut()
+            .filter(|current| Arc::ptr_eq(current.work(), &work))
+        {
+            current.gov = gov;
+            return;
+        }
+        let next = RunWork {
+            lane: Arc::new(RunWorkLane::new(work)),
+            gov,
+            served: Arc::default(),
+        };
+        if let Some(previous) = runs.replace(next) {
+            previous.retire();
+        }
     }
 
     /// The attached run work, cloned out (no lock is held across a tick's awaits).
@@ -429,7 +499,7 @@ impl TailBook {
         let run_work = self.run_work();
         if let Some(run_work) = &run_work {
             let node = writer.node();
-            run_riders::expire(runs, &run_work.work, node);
+            run_riders::expire(runs, run_work.work(), node);
             match run_work.gov.core_store() {
                 Ok(store) => {
                     if let Err(error) = runs.resolve(store, node).await {
@@ -472,12 +542,13 @@ impl TailBook {
         let held = writer.pending().saturating_add(self.waiting());
         bound.latch.publish_outbox(held);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
-        // After the money commit: the waiting run work rows whose binding committed are written
-        // (their creates wake), and every receipted run is settled. Outside `ticking`: work rows are
-        // not money. OPEN (IX-J REVIEW 15:53 CHANGE 5): not bounded per tick yet.
+        // After the money commit: what it decided for the run work is QUEUED (in memory, no store
+        // call): the lane beside the writer writes the waiting rows whose binding committed (their
+        // creates wake) and settles every receipted run (IX-J REVIEW 15:53 CHANGE 5). Outside
+        // `ticking`: work rows are not money.
         if let Some(run_work) = &run_work {
-            let flush = run_riders::after_commit(runs, &run_work.work).await;
-            tracing::trace!(?flush, "run work rows after the money commit");
+            run_riders::after_commit(runs, &run_work.lane).await;
+            run_work.wake();
         }
         let pass = outcome.pass();
         if matches!(pass, Pass::Applied) {
