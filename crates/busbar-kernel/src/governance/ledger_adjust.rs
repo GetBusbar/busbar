@@ -382,11 +382,11 @@ impl GovState {
                 "usage correction outcome unresolved".into(),
             ));
         }
-        let (up, down) = self
-            .core_store()?
-            .ledger()
-            .get_usage_pair(ADJUST_UP_BUCKET, ADJUST_DOWN_BUCKET, day)
-            .await?;
+        // THE SWITCH (SW-ADMIN NEEDS-1): the frozen shared audit rows plus every node's
+        // adjustment rows (a cold correction writes its audit rows as NODE_ADJUSTMENT).
+        let (up, down) =
+            crate::off_path::governance::correction_cells::adjustment_pair(self.core_store()?, day)
+                .await?;
         ledger_off_path::ledger_adjust_net_adjustments(up, down, parse_era_tag)
     }
 }
