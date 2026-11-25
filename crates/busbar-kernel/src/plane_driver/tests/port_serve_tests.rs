@@ -82,6 +82,8 @@ enum It {
     Unread,
     /// RENDEZVOUS on client exchange 1 with these flags (RV_ACCEPT: the caller's offer).
     Rendezvous(u32),
+    /// ATTEMPT with this verdict (class FC_SERVER, no Retry-After, no reason).
+    Attempt(u32),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -132,6 +134,12 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 exchange: 1,
                 flags: *flags,
                 description: "caller-offer",
+            },
+            It::Attempt(verdict) => PlaneOut::Attempt {
+                verdict: *verdict,
+                class: busbar_plugin_abi::plane::FC_SERVER,
+                retry_after_s: 0,
+                reason: "",
             },
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,

@@ -4974,6 +4974,88 @@ mod tests {
         assert_eq!(needs(17), Err(bad(g::FACT_TEXT)));
     }
 
+    /// INTERFACE-MOVE row 25, MC1/MC4 (designer 2A-move 16:06): the adapter proves the accept's walk whole, once,
+    /// and the kernel takes it as proved. W_STICKY and W_AFFINITY beside one accept state two sticky keys: a fault,
+    /// never resolved to W_STICKY. A sticky key past 256 bytes beside the accept is a fault here (the kernel no
+    /// longer judges it a second time), never a walk resolved without it. One of either, within the bound, is read.
+    #[test]
+    fn an_accepts_sticky_key_is_one_key_within_its_bound() {
+        fn accepting(wants: &[(u32, &str)]) -> Result<Vec<String>, FaultReason> {
+            let mut r = Reply::new();
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+            for (key, value) in wants {
+                r.put_fact_text(*key, value).unwrap();
+            }
+            run(Call::Request, &r)
+        }
+        for both in [
+            [(p::W_STICKY, "s"), (p::W_AFFINITY, "a")],
+            [(p::W_AFFINITY, "a"), (p::W_STICKY, "s")],
+        ] {
+            assert_eq!(accepting(&both), Err(bad(g::FACT_TEXT)), "{both:?}");
+        }
+        let long = "s".repeat(257);
+        for key in [p::W_STICKY, p::W_AFFINITY] {
+            assert_eq!(
+                accepting(&[(p::W_MEMBER, "m"), (key, &long)]),
+                Err(bad(g::FACT_TEXT)),
+                "{key:#x}"
+            );
+            let bounded = "s".repeat(256);
+            assert!(accepting(&[(p::W_MEMBER, "m"), (key, &bounded)]).is_ok());
+        }
+    }
+
+    /// INTERFACE-MOVE row 25, MC5: an accept's walk never stands beside an ATTEMPT. The accept's wants are read in a
+    /// `request` or `piece(FROM_CORE)` answer only, and an ATTEMPT stands only in an `upstream` or
+    /// `piece(FROM_UPSTREAM)` answer: the pair cannot arrive, so the kernel skips nothing. In a
+    /// `piece(FROM_UPSTREAM)` answer the one want is the raised W_NEEDS of a failure, never an accept's walk.
+    #[test]
+    fn an_accepts_walk_never_stands_beside_an_attempt() {
+        for call in [Call::Request, Call::Piece(p::FROM_CORE)] {
+            for verdict in [p::ATT_OK, p::ATT_RETRY, p::ATT_HARD] {
+                let mut r = Reply::new();
+                r.put_pod_tail(
+                    t::RENDEZVOUS,
+                    &p::RendezvousRec {
+                        exchange: 1,
+                        flags: p::RV_ACCEPT,
+                    },
+                    b"offer",
+                )
+                .unwrap();
+                r.put_fact_text(p::W_MEMBER, "m").unwrap();
+                attempt(&mut r, verdict);
+                assert_eq!(run(call, &r), Err(bad(t::ATTEMPT)), "{call:?} {verdict}");
+            }
+        }
+        let mut upstream = Reply::new();
+        upstream
+            .put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+        upstream.put_fact_text(p::W_MEMBER, "m").unwrap();
+        attempt(&mut upstream, p::ATT_RETRY);
+        assert_eq!(
+            run(Call::Piece(p::FROM_UPSTREAM), &upstream),
+            Err(bad(g::FACT_TEXT))
+        );
+    }
+
     #[test]
     fn work_and_judge_answer_in_request_and_piece_only() {
         let mut r = Reply::new();
