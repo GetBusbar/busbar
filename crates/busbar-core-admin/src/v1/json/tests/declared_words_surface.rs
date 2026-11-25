@@ -10,6 +10,13 @@
 //! `openapi.json` (the document `api_revision.rs` pins and the drift tests hold the served one to). The hook attach
 //! targets `pools` / `pools.<pool>` and the `POST /adjust` body key are runtime surfaces, proven on the real binary
 //! by `dist/default`'s tests, not here.
+//!
+//! A member is served on a component when the component declares it: by name under `properties`, or by a
+//! `patternProperties` pattern that matches the name (JSON Schema's own reading). A plane grant is the second:
+//! `allowed_<root term>` comes from whichever plane is loaded, so the document declares the grant members by
+//! the pattern (ADMIN-SPEC-TRUTH, GENERIC-MEMBERS grants 1a1433d2b2) and the llm plane's `allowed_pools`, its
+//! 1.5.5 field, is one such member; the runtime binding of `pools` to that plane is proven by `dist/default`.
+//! `additionalProperties` never counts: it declares no name.
 
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
@@ -48,6 +55,25 @@ const FIELDS: &[(&str, &str)] = &[
     ("LimitView", "member_set"),
 ];
 
+/// Whether `schema` declares the member `field`: a property of that name, or a `patternProperties` pattern
+/// (an ECMA-262 regular expression, matched as JSON Schema matches it) that matches the name.
+fn declares(schema: &Value, field: &str) -> bool {
+    if schema["properties"][field].is_object() {
+        return true;
+    }
+    schema["patternProperties"]
+        .as_object()
+        .is_some_and(|patterns| {
+            patterns.iter().any(|(pattern, member)| {
+                member.is_object()
+                    && jsonschema::is_valid(
+                        &serde_json::json!({"type": "string", "pattern": pattern}),
+                        &serde_json::json!(field),
+                    )
+            })
+        })
+}
+
 fn committed() -> Value {
     let bytes = std::fs::read(COMMITTED_OPENAPI).expect("read the committed openapi.json");
     busbar_contract::json::parse_value(&bytes).expect("the committed document parses")
@@ -67,7 +93,7 @@ fn declared_words_surface() {
 
     let schemas = &doc["components"]["schemas"];
     for (component, field) in FIELDS {
-        if !schemas[*component]["properties"][*field].is_object() {
+        if !declares(&schemas[*component], field) {
             missing.push(format!("{component}.{field}"));
         }
     }
