@@ -1,0 +1,24 @@
+# 1.5.5: a durable node on the Valkey store plugin, its URL written with no port (the driver dialled
+# the scheme's default, 6379), with a userinfo and an IPv6 literal.
+config_version: 1
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  fast:
+    members:
+      - model: claude
+store:
+  module: valkey
+  settings:
+    url: redis://busbar:corpus-store-password@[fd00::9]:6379/0

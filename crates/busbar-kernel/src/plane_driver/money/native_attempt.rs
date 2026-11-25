@@ -326,7 +326,7 @@ fn stage_attempt(
     money: &super::UnitMoney,
     snapshot: UnitCheckpoint,
     revision: u64,
-    estimates: Option<&[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)]>,
+    estimates: Option<&[(Box<str>, busbar_ports::codec::fallback_wire::EstimateValue)]>,
 ) -> Result<Arc<UnitCheckpoint>, NativeAttemptError> {
     gov.stage_selected_checkpoint_with(snapshot, Some(revision), || {
         if let Some(entries) = estimates {
@@ -346,9 +346,9 @@ fn resize_attempt_hold(
     gov: &crate::governance::GovState,
     grant: Option<&crate::governance::AdmitGrant>,
     money: &super::UnitMoney,
-    entries: &[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)],
+    entries: &[(Box<str>, busbar_ports::codec::fallback_wire::EstimateValue)],
 ) -> Result<(), NativeAttemptError> {
-    use busbar_plugin_abi::fallback_usage::EstimateValue;
+    use busbar_ports::codec::fallback_wire::EstimateValue;
     let grant = grant.ok_or(NativeAttemptError::Unavailable)?;
     // At most `MAX_CLASSES` entries; eight inline.
     let mut estimates = smallvec::SmallVec::<[(&str, busbar_contract::Count); 8]>::new();
@@ -374,7 +374,7 @@ impl NativeRequestMoney {
     #[cfg(test)]
     pub(crate) fn stage_stale_attempt_for_test(
         &self,
-        entries: &[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)],
+        entries: &[(Box<str>, busbar_ports::codec::fallback_wire::EstimateValue)],
     ) -> Result<(), NativeAttemptError> {
         let all = self.money.shard(self.request.unit());
         let open = all.get(&self.request.unit()).unwrap();
@@ -395,7 +395,7 @@ impl NativeRequestMoney {
     #[cfg(test)]
     pub(crate) fn resize_for_attempt(
         &self,
-        entries: &[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)],
+        entries: &[(Box<str>, busbar_ports::codec::fallback_wire::EstimateValue)],
     ) -> Result<(), NativeAttemptError> {
         let all = self.money.shard(self.request.unit());
         let open = all

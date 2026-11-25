@@ -4,6 +4,7 @@
 use super::*;
 use busbar_kernel::config::min3::UpstreamCfg;
 use busbar_kernel::upstreams::UpstreamDef;
+use busbar_plugin_abi::plane as p;
 
 fn definitions() -> ConfiguredUpstreams {
     ConfiguredUpstreams::from_definitions(
@@ -84,7 +85,7 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
                 p::tag::D_USAGE_CLASS,
                 &p::UsageClassRec {
                     unit,
-                    _r: 0,
+                    flags: 0,
                     expected_units: f64::NAN,
                 },
                 b"custom.physical",
@@ -100,7 +101,10 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
             .unwrap();
         if attempt {
             frame
-                .put(p::tag::D_ATTEMPT_CLASS, b"custom.physical")
+                .put(
+                    busbar_ports::codec::fallback_wire::words::tag::D_ATTEMPT_CLASS,
+                    b"custom.physical",
+                )
                 .unwrap();
         }
         busbar_plugin_loader::instance::Described {
@@ -115,23 +119,38 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
                 .collect(),
             schema: None,
             metrics: Vec::new(),
+            endpoint_paths: Box::default(),
         }
     };
     // CN1 (designer ruling DELETE): the loader refuses either fact at load, naming it, so no image
     // the policy captures can state attempt usage.
-    assert!(
-        supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, true))
-            .unwrap_err()
-            .contains("describe.attempt_usage")
-    );
-    assert!(
-        supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_PREPARED_ESTIMATES, false))
-            .unwrap_err()
-            .contains("describe.prepared_estimates")
-    );
+    assert!(supports_attempt_usage(&described(
+        p::UNIT_COUNT,
+        busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
+        true
+    ))
+    .unwrap_err()
+    .contains("describe.attempt_usage"));
+    assert!(supports_attempt_usage(&described(
+        p::UNIT_COUNT,
+        busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES,
+        false
+    ))
+    .unwrap_err()
+    .contains("describe.prepared_estimates"));
     assert!(!supports_attempt_usage(&described(p::UNIT_COUNT, 0, false)).unwrap());
-    assert!(supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, false)).is_err());
+    assert!(supports_attempt_usage(&described(
+        p::UNIT_COUNT,
+        busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
+        false
+    ))
+    .is_err());
     // Unit 2 was UNIT_TOKENS: retired, the describe is refused.
-    assert!(supports_attempt_usage(&described(2, p::FB_ATTEMPT_USAGE, true)).is_err());
+    assert!(supports_attempt_usage(&described(
+        2,
+        busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
+        true
+    ))
+    .is_err());
     assert!(supports_attempt_usage(&described(2, 0, false)).is_err());
 }

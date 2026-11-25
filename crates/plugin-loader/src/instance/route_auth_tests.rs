@@ -22,6 +22,7 @@ fn plane(path: Option<&str>) -> Described {
             .collect(),
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 

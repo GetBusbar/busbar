@@ -971,6 +971,13 @@ impl PortDriver {
         Ok(mounted.effective & mounted.effective.wrapping_neg())
     }
 
+    /// D_HELD_PUSH: the plane's sessions state PUSH_TARGET and the held PUSH (root assembles held push for the
+    /// instance only then: `KernelIntents::with_held_push`, `push::worker::refresh`).
+    #[must_use]
+    pub fn held_push(&self) -> bool {
+        self.port.held_push()
+    }
+
     /// D_TICK_S: the period core calls [`tick`](Self::tick) at, if the plane declares one.
     #[must_use]
     pub fn tick_s(&self) -> Option<u64> {
@@ -2546,6 +2553,9 @@ async fn drive_session(
         None => Resolver::new(intents, None),
     }
     .with_route(route)
+    // A recovery poll (core-built, RQ_RECOVERY) has no caller: a RUN_USAGE it states is checked by
+    // instance alone, against the work reference core polled (INTERFACE-MOVE J1, ruling (d)).
+    .with_recovery((req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0).then_some(req.work))
     .with_credential(effects.data.as_deref(), port)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.

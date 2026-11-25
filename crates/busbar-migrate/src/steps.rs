@@ -158,6 +158,9 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.report,
         &mut work.secrets,
     )?;
+    // Last of core's passes, over every instance block in its 1.6.0 place: a portless non-web URL at a
+    // declared `fetch` endpoint position gets the port its module dialled (BND-OPERATOR-HOSTS (b)).
+    crate::operator_url_ports::state_ports(root, &work.facts.moves.fetch_paths, work.report);
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;

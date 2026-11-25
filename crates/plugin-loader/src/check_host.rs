@@ -90,10 +90,11 @@ mod tests {
     /// (the safe layer reads the refusal as its failure, never as a tag) and the attempt is remembered.
     #[test]
     fn a_check_cannot_mac_over_parts_and_the_attempt_is_remembered() {
-        use busbar_plugin_abi::host::{CryptoErr, Hash, HostExt};
+        use busbar_plugin_abi::host::{CryptoErr, Digest, Hash, HostExt};
         let (mac, attempted) = run(|host| {
-            host.hmac_parts(Hash::Sha256, &[0x0b; 20], &[b"id", b"body"])
-                .map(|digest| digest.as_slice().to_vec())
+            let mut digest = Digest::empty();
+            host.hmac_parts_into(Hash::Sha256, &[0x0b; 20], &[b"id", b"body"], &mut digest)
+                .map(|()| digest.as_slice().to_vec())
         });
         assert_eq!(mac, Err(CryptoErr::Rng));
         assert!(attempted);

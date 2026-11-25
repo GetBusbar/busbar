@@ -7,7 +7,8 @@
 //! one `Call` into the typed trait call the plugin author implements), the kind's table as an array of
 //! entries, and the host-side packer of every method (`pack::<method>`), from the one signature.
 
-/// Declares one kind: its trait, its module (views, pods, tags, consts, KIND, ABI, MINOR, FP, ALL, ENTRIES,
+/// Declares one kind: its trait, its module (views, pods, tags, consts, KIND, ABI, MINOR, REVISION, FP,
+/// ADDITIONS_FP, tag::ADDED, ALL, ENTRIES,
 /// METHODS, `slot`, `pack`, the table and the image's adapters) (IF §7.6).
 ///
 /// ```text
@@ -21,6 +22,10 @@
 ///         tags   { $( $(#[doc = $td:literal])* $TAG:ident = $tv:literal ; )* }
 ///         consts { $( $(#[doc = $cd:literal])* $C:ident : $ct:ty = $cv:expr ; )* }
 ///         $( retired { $( $rt:literal ),* $(,)? } )?
+///         $( added {   // row 24 A: needs a `retired { .. }` before it, which may be empty; since in 2..=REVISION (Z8)
+///             tags   { $( $(#[doc = $atd:literal])* $ATAG:ident = $atv:literal, since = $ats:literal, absent = (not_stated | strict) ; )* }
+///             consts { $( $(#[doc = $acd:literal])* $AC:ident : $act:ty = $acv:expr, since = $acs:literal ; )* }
+///         } )?
 ///         $(
 ///             sync fn $m ( &self, h: &Host $(, $a : $at)* , out: &mut Out<'_> ) -> Result<(), Fail> ($def | ;)
 ///         |   sync open fn $m ( &self, h: &Host $(, $a : $at)* , out: &mut Out<'_> ) -> Result<Session, Fail> ($def | ;)
@@ -61,6 +66,203 @@
 /// `slot` and `pack` items carry the method's own lower-case name. A kind block may end with
 /// `extras { items }`, hand-written module items (typed helpers, the host proxies, unit tests) that sit in the
 /// module and are not in `FP`.
+///
+/// **Pods and views take doc attributes only** (designer 2A-move Z3): `kind!` writes the one `#[repr(C)]`
+/// itself, and any other attribute (on a struct or a field) is not hashed, so it could change a layout with
+/// equal fingerprints; it does not compile. A doc comment does (the control: each refused block below is this
+/// block with ONE attribute added):
+///
+/// ```
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// An attribute on a pod:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             #[allow(dead_code)]
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// On a pod's field:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 #[allow(dead_code)]
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// On a view:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             #[allow(dead_code)]
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// On a view's field:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 #[allow(dead_code)]
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+///
+/// **ADDED starts at revision 2** (designer 2A-move Z8): revision 1 is the base, every item of it is BASE (in
+/// `FP`), so an ADDED item's `since` is in `2..=REVISION`; `since = 1` would let an addition land without a
+/// revision bump and be sent to revision-1 images. It does not compile. The control, a tag and a constant at
+/// revision 2 (`@at_revision` states a test declaration's own revision; every kind of this crate is at 1):
+///
+/// ```
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags { LATER = 0x0300, since = 2, absent = not_stated; }
+///             consts {}
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// ```
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags {}
+///             consts { LATER: u32 = 1, since = 2; }
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// The same tag at `since = 1`:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags { LATER = 0x0300, since = 1, absent = not_stated; }
+///             consts {}
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// The same constant at `since = 1`:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     @at_revision 2
+///     pub trait B: kind = 2, abi = 2 {
+///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+///         retired {}
+///         added {
+///             tags {}
+///             consts { LATER: u32 = 1, since = 1; }
+///         }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! kind {
     // ---- the kind number names the module and the KindCode ----
@@ -72,8 +274,9 @@ macro_rules! kind {
     (@number 6 $($rest:tt)*) => { $crate::kind! { @module plane Plane $($rest)* } };
     (@number 7 $($rest:tt)*) => { $crate::kind! { @module transport Transport $($rest)* } };
 
-    (@module $m:ident $K:ident [$(#[$doc:meta])*] $Trait:ident $kind:tt $abi:tt [$($session:ident)?]
-        [$($views:tt)*] [$($pods:tt)*] [$($tags:tt)*] [$($consts:tt)*] [$($retired:tt)*] [$($methods:tt)*]
+    (@module $m:ident $K:ident [$($rev:literal)?] [$(#[$doc:meta])*] $Trait:ident $kind:tt $abi:tt [$($session:ident)?]
+        [$($views:tt)*] [$($pods:tt)*] [$($tags:tt)*] [$($consts:tt)*] [$($retired:tt)*] [$($atags:tt)*] [$($aconsts:tt)*]
+        [$($methods:tt)*]
     ) => {
         pub mod $m {
             $crate::kind! { @views $($views)* }
@@ -82,8 +285,52 @@ macro_rules! kind {
             /// 0x0180..=0x01FF and 0x4000..=0x4FFF. 0x5000 and up is never used (interface revision D.2).
             pub mod tag {
                 $crate::kind! { @tags $($tags)* }
+                $crate::kind! { @added_tags $($atags)* }
             }
             $crate::kind! { @consts $($consts)* }
+            $crate::kind! { @added_consts $($aconsts)* }
+
+            /// This kind's interface revision (row 24): an image stamps it as `kind_revision`; the loader
+            /// admits an image at or below it whose `FP` is equal, and sends it only the ADDED items whose
+            /// `since` is at or below the image's revision.
+            pub const REVISION: u32 = $crate::kind!(@revision [$($rev)?]);
+            /// The additions hash (row 24 A): the ADDED tags and constants with their `since`, folded as
+            /// `FP` is (names, numbers, types, order; never a comment). `FP` does not cover them, so an
+            /// addition moves this value and the pin beside the fingerprint, never the fingerprint.
+            pub const ADDITIONS_FP: u64 = $crate::fp::fp_parts(&[
+                tag::FP_ADDED_TAGS.as_bytes(),
+                FP_ADDED_CONSTS.as_bytes(),
+            ]);
+            const _: () = assert!(
+                !$crate::call::shares(tag::LIST, tag::ADDED_LIST),
+                "an ADDED tag repeats a BASE tag"
+            );
+            const _: () = assert!(
+                !$crate::call::shares(tag::ADDED_LIST, RETIRED_TAGS),
+                "an ADDED tag is on the kind's retired list"
+            );
+            const _: () = assert!(
+                tag::ADDED.len() <= $crate::versions::MAX_ADDED,
+                "a kind has at most 64 ADDED tags"
+            );
+            const _: () = {
+                let mut i = 0;
+                while i < tag::ADDED.len() {
+                    assert!(
+                        tag::ADDED[i].since >= 2 && tag::ADDED[i].since <= REVISION,
+                        "an ADDED tag's since is not in 2..=REVISION (revision 1 is the base)"
+                    );
+                    i += 1;
+                }
+                let mut i = 0;
+                while i < ADDED_CONST_SINCE.len() {
+                    assert!(
+                        ADDED_CONST_SINCE[i] >= 2 && ADDED_CONST_SINCE[i] <= REVISION,
+                        "an ADDED constant's since is not in 2..=REVISION (revision 1 is the base)"
+                    );
+                    i += 1;
+                }
+            };
 
             /// Tags this kind once used and never will again: a declared tag on this list does not compile,
             /// and one seen in the field is a fault for ever (interface revision D.2).
@@ -118,12 +365,17 @@ macro_rules! kind {
         pub use $m::$Trait;
     };
 
+    // ---- a kind's REVISION: the engine's (`versions::revision_of`), or a test declaration's own (`@at_revision`) ----
+    (@revision []) => { $crate::versions::revision_of(KIND) };
+    (@revision [$rev:literal]) => { $rev };
+
     (@session [] $Trait:ident $T:ident) => { () };
     (@session [session] $Trait:ident $T:ident) => { <$T as $Trait>::Session };
 
-    // ---- views: the kind's own borrowed structs, read from and written into a call field by field ----
+    // ---- views: the kind's own borrowed structs, read from and written into a call field by field. A view
+    // and its fields take doc attributes only (designer 2A-move Z3): any other attribute does not match ----
     (@views $(
-        $(#[$vd:meta])* pub struct $V:ident < $lt:lifetime > { $( $(#[$vfd:meta])* pub $vf:ident : $vt:ty ),* $(,)? }
+        $(#[doc = $vd:literal])* pub struct $V:ident < $lt:lifetime > { $( $(#[doc = $vfd:literal])* pub $vf:ident : $vt:ty ),* $(,)? }
     )*) => {
         /// The kind's views, declared where `Str`, `Bytes`, `Slice` and `Pair` are in scope, so a view
         /// block names its field types as it always did.
@@ -131,9 +383,9 @@ macro_rules! kind {
         pub mod __views {
             pub use $crate::types::{Bytes, Pair, Slice, Str};
             $(
-                $(#[$vd])*
+                $(#[doc = $vd])*
                 #[derive(Clone, Copy)]
-                pub struct $V<$lt> { $( $(#[$vfd])* pub $vf: $vt ),* }
+                pub struct $V<$lt> { $( $(#[doc = $vfd])* pub $vf: $vt ),* }
                 impl<$lt> $V<$lt> {
                     /// Reads the view from a call, field by field (the shim adapter's half).
                     #[doc(hidden)]
@@ -147,20 +399,33 @@ macro_rules! kind {
                     pub fn write(&self, w: &mut $crate::call::Packer<$lt>) {
                         $( <$vt as $crate::call::Put<$lt>>::put(self.$vf, w); )*
                     }
+                    /// Each field's type size and alignment, in order (Z3b): a field type may be an alias
+                    /// from outside the block, whose text is equal while its wire (`Get` / `Put`) is not. A
+                    /// view's own field offsets are not wire (no `repr(C)`; it crosses field by field).
+                    #[doc(hidden)]
+                    pub const LAYOUT: &'static [u64] = &[
+                        $(
+                            ::core::mem::size_of::<$vt>() as u64,
+                            ::core::mem::align_of::<$vt>() as u64,
+                        )*
+                    ];
                 }
             )*
         }
         $( pub use self::__views::$V; )*
         /// The views' wire text: names, field names, field types, in order.
         const FP_VIEWS: &str = stringify!($( struct $V { $( $vf: $vt ),* } )*);
+        /// The views' field layouts, one list per view, in order (folded into `FP` after the text).
+        const FP_VIEW_LAYOUT: &[&[u64]] = &[$( <$V<'static>>::LAYOUT ),*];
     };
 
-    // ---- pods ----
+    // ---- pods: `#[repr(C)]` records. A pod and its fields take doc attributes only (designer 2A-move Z3):
+    // the macro's own `repr(C)` and derives are the whole layout, and any other attribute does not match ----
     (@pods $(
-        $(#[$pd:meta])* pub struct $P:ident { $( $(#[$fd:meta])* pub $pf:ident : $pt:ty ),* $(,)? }
+        $(#[doc = $pd:literal])* pub struct $P:ident { $( $(#[doc = $fd:literal])* pub $pf:ident : $pt:ty ),* $(,)? }
     )*) => {
         $(
-            $(#[$pd])*
+            $(#[doc = $pd])*
             #[repr(C)]
             #[derive(
                 Clone,
@@ -170,11 +435,23 @@ macro_rules! kind {
                 $crate::plugin::__rt::zerocopy::Immutable,
                 $crate::plugin::__rt::zerocopy::KnownLayout,
             )]
-            pub struct $P { $( $(#[$fd])* pub $pf: $pt ),* }
+            pub struct $P { $( $(#[doc = $fd])* pub $pf: $pt ),* }
             impl $crate::records::Pod for $P {}
         )*
         /// The records' wire text: names, field names, field types, in order.
         const FP_PODS: &str = stringify!($( struct $P { $( $pf: $pt ),* } )*);
+        /// The records' layouts (Z3b), in order: per pod its size and alignment, then per field its offset
+        /// (`offset_of!`), its type's size and alignment. Folded into `FP` after the text, so a field type
+        /// that is an alias from outside the block moves the fingerprint when its layout moves.
+        const FP_POD_LAYOUT: &[u64] = &[$(
+            ::core::mem::size_of::<$P>() as u64,
+            ::core::mem::align_of::<$P>() as u64,
+            $(
+                ::core::mem::offset_of!($P, $pf) as u64,
+                ::core::mem::size_of::<$pt>() as u64,
+                ::core::mem::align_of::<$pt>() as u64,
+            )*
+        )*];
     };
 
     // ---- tags and consts ----
@@ -194,6 +471,32 @@ macro_rules! kind {
         /// The constants' wire text: names, types and values.
         const FP_CONSTS: &str = stringify!($( $C: $ct = $cv; )*);
     };
+    // ---- ADDED items (row 24 A): declared like BASE ones plus `since = n`; hashed into ADDITIONS_FP only ----
+    (@added_tags $( $(#[$td:meta])* $TAG:ident = $tv:literal , since = $ts:literal , absent = $ab:ident ; )*) => {
+        $( $(#[$td])* pub const $TAG: u16 = $tv; )*
+        $( const _: () = assert!(
+            ($TAG >= 0x0100 && $TAG <= 0x01FF) || ($TAG >= 0x0200 && $TAG <= 0x4FFF),
+            "a kind tag is outside 0x0100..=0x4FFF"
+        ); )*
+        /// The ADDED tags with the revision each arrived in, in declaration order (ADDED starts at 2).
+        pub const ADDED: &[$crate::versions::Added] = &[
+            $( $crate::versions::Added { tag: $TAG, since: $ts, absent: $crate::kind!(@absent $ab) } ),*
+        ];
+        /// The ADDED tags' numbers, in declaration order.
+        pub const ADDED_LIST: &[u16] = &[$($TAG),*];
+        /// The ADDED tags' wire text: names, numbers and `since`.
+        pub(super) const FP_ADDED_TAGS: &str = stringify!($( $TAG = $tv, since = $ts, absent = $ab; )*);
+    };
+    // How an ADDED tag reads when absent: optional (`not_stated`) or authority (`strict`, d2A binding b).
+    (@absent not_stated) => { $crate::versions::Absent::NotStated };
+    (@absent strict) => { $crate::versions::Absent::Strict };
+    (@added_consts $( $(#[$cd:meta])* $C:ident : $ct:ty = $cv:expr , since = $cs:literal ; )*) => {
+        $( $(#[$cd])* pub const $C: $ct = $cv; )*
+        /// Each ADDED constant's `since`, in declaration order.
+        const ADDED_CONST_SINCE: &[u32] = &[$($cs),*];
+        /// The ADDED constants' wire text: names, types, values and `since`.
+        const FP_ADDED_CONSTS: &str = stringify!($( $C: $ct = $cv, since = $cs; )*);
+    };
 
     // ---- methods: one at a time, in declaration order (= slot = M_ bit) ----
     (@methods $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*]) => {
@@ -206,15 +509,24 @@ macro_rules! kind {
         const _: () = assert!(REQUIRED & !ALL == 0, "REQUIRED names a bit no method has");
         /// The kind's wire fingerprint (interface revision C.4, C.7): the header line, the views, records,
         /// tags and constants, and every method signature. Names, numbers, field types and order; never a
-        /// comment, never a default body. This is what a stamp carries for the kind.
-        pub const FP: u64 = $crate::fp::fp_parts(&[
-            FP_HEAD.as_bytes(),
-            FP_VIEWS.as_bytes(),
-            FP_PODS.as_bytes(),
-            tag::FP_TAGS.as_bytes(),
-            FP_CONSTS.as_bytes(),
-            stringify!($($sigs)*).as_bytes(),
-        ]);
+        /// comment, never a default body. Then the layouts (designer 2A-move Z3b): every pod's size,
+        /// alignment and field offsets with each field type's size and alignment, then every view field type's
+        /// size and alignment, so an alias whose text is equal and whose layout is not moves it. This is what a
+        /// stamp carries for the kind.
+        pub const FP: u64 = $crate::fp::fold_words(
+            $crate::fp::fold_words(
+                $crate::fp::fp_parts(&[
+                    FP_HEAD.as_bytes(),
+                    FP_VIEWS.as_bytes(),
+                    FP_PODS.as_bytes(),
+                    tag::FP_TAGS.as_bytes(),
+                    FP_CONSTS.as_bytes(),
+                    stringify!($($sigs)*).as_bytes(),
+                ]),
+                &[FP_POD_LAYOUT],
+            ),
+            FP_VIEW_LAYOUT,
+        );
         $crate::kind! { @finish $ctx $($gen)* }
     };
     // ---- `extras { items }`, after the last method: hand-written module items (the typed helpers, the host-side
@@ -706,7 +1018,45 @@ macro_rules! kind {
         }
     };
 
-    // ---- the entry: the IF §7.6 grammar, with or without a retired list ----
+    // ---- a declaration at its own REVISION (Z8): for tests of ADDED items only. ADDED starts at revision 2,
+    // and every kind of this crate is at 1, so a test kind that declares one states the revision it is at. A
+    // real kind's REVISION is `versions::revision_of` (tests/kind_additions.rs holds every kind to it) ----
+    (
+        @at_revision $rev:literal
+        $(#[$doc:meta])*
+        pub trait $Trait:ident : kind = $kind:tt , abi = $abi:tt $(, $session:ident)? {
+            views { $($views:tt)* }
+            pods { $($pods:tt)* }
+            tags { $($tags:tt)* }
+            consts { $($consts:tt)* }
+            retired { $($retired:tt)* }
+            added { tags { $($atags:tt)* } consts { $($aconsts:tt)* } }
+            $($methods:tt)*
+        }
+    ) => {
+        $crate::kind! { @number $kind [$rev] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($atags)*] [$($aconsts)*]
+            [$($methods)*] }
+    };
+
+    // ---- the entry: the IF §7.6 grammar, with or without a retired list, and with an optional `added`
+    // block after it (row 24 A; `retired {}` may be empty) ----
+    (
+        $(#[$doc:meta])*
+        pub trait $Trait:ident : kind = $kind:tt , abi = $abi:tt $(, $session:ident)? {
+            views { $($views:tt)* }
+            pods { $($pods:tt)* }
+            tags { $($tags:tt)* }
+            consts { $($consts:tt)* }
+            retired { $($retired:tt)* }
+            added { tags { $($atags:tt)* } consts { $($aconsts:tt)* } }
+            $($methods:tt)*
+        }
+    ) => {
+        $crate::kind! { @number $kind [] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($atags)*] [$($aconsts)*]
+            [$($methods)*] }
+    };
     (
         $(#[$doc:meta])*
         pub trait $Trait:ident : kind = $kind:tt , abi = $abi:tt $(, $session:ident)? {
@@ -718,8 +1068,8 @@ macro_rules! kind {
             $($methods:tt)*
         }
     ) => {
-        $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
-            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($methods)*] }
+        $crate::kind! { @number $kind [] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [] [] [$($methods)*] }
     };
     (
         $(#[$doc:meta])*
@@ -731,8 +1081,8 @@ macro_rules! kind {
             $($methods:tt)*
         }
     ) => {
-        $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
-            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [] [$($methods)*] }
+        $crate::kind! { @number $kind [] [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [] [] [] [$($methods)*] }
     };
 }
 
@@ -1246,6 +1596,257 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    // Two declarations whose pod text is the same token for token (`pub a: super::Inner`) and whose layout is
+    // not: `Inner` is a 4-byte type in one and an 8-byte type in the other (designer 2A-move Z3).
+    pub mod lay_a {
+        pub type Inner = u32;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// One field whose type is named, not spelled.
+                    pub struct P { pub a: super::Inner }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+    pub mod lay_b {
+        pub type Inner = u64;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// One field whose type is named, not spelled.
+                    pub struct P { pub a: super::Inner }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+
+    /// Z3: each pod's size and alignment are folded into the kind fingerprint, so two kinds whose text is equal
+    /// and whose pod layout differs have different fingerprints.
+    #[test]
+    fn a_pods_layout_moves_the_fingerprint_where_its_text_does_not() {
+        assert_eq!(core::mem::size_of::<lay_a::secret::P>(), 4);
+        assert_eq!(core::mem::size_of::<lay_b::secret::P>(), 8);
+        assert_ne!(
+            lay_a::secret::FP,
+            lay_b::secret::FP,
+            "a pod's size and alignment are in the kind fingerprint"
+        );
+    }
+
+    // Z3b: two declarations equal token for token whose pods have the same size and alignment and whose field
+    // offsets differ: `b` sits at 1 in one and at 3 in the other (`X` and `Y` swap a 1-byte and a 3-byte type).
+    pub mod lay_c {
+        pub type X = u8;
+        pub type Y = [u8; 3];
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// Fields whose types are named, not spelled.
+                    pub struct P { pub a: super::X, pub b: super::Y, pub c: u32 }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+    pub mod lay_d {
+        pub type X = [u8; 3];
+        pub type Y = u8;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// Fields whose types are named, not spelled.
+                    pub struct P { pub a: super::X, pub b: super::Y, pub c: u32 }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+
+    /// Z3b: each pod field's offset is folded into the kind fingerprint: equal size and alignment do not make
+    /// two layouts equal.
+    #[test]
+    fn a_pod_fields_offset_moves_the_fingerprint_where_size_and_alignment_do_not() {
+        assert_eq!(
+            core::mem::size_of::<lay_c::secret::P>(),
+            core::mem::size_of::<lay_d::secret::P>()
+        );
+        assert_eq!(
+            core::mem::align_of::<lay_c::secret::P>(),
+            core::mem::align_of::<lay_d::secret::P>()
+        );
+        assert_ne!(
+            core::mem::offset_of!(lay_c::secret::P, b),
+            core::mem::offset_of!(lay_d::secret::P, b)
+        );
+        assert_ne!(
+            lay_c::secret::FP,
+            lay_d::secret::FP,
+            "a pod field's offset is in the kind fingerprint"
+        );
+    }
+
+    // Z3b, views: a view field's type may be an outside alias too (`ty` takes any path); the wire is the view's
+    // fields read and written one by one (`Get` / `Put` per field type), so a 4-byte and an 8-byte field under
+    // one spelled name differ on the wire with equal text. (`__views` sits inside the kind's module, so the
+    // alias is two modules up.)
+    pub mod lay_e {
+        pub type Inner = u32;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {
+                    /// One field whose type is named, not spelled.
+                    pub struct V<'a> { pub a: super::super::Inner, pub s: Str<'a> }
+                }
+                pods {}
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+    pub mod lay_f {
+        pub type Inner = u64;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {
+                    /// One field whose type is named, not spelled.
+                    pub struct V<'a> { pub a: super::super::Inner, pub s: Str<'a> }
+                }
+                pods {}
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+
+    /// Z3b, views: each view field's type size and alignment are folded into the kind fingerprint.
+    #[test]
+    fn a_view_fields_type_moves_the_fingerprint_where_its_text_does_not() {
+        assert_ne!(
+            core::mem::size_of::<lay_e::Inner>(),
+            core::mem::size_of::<lay_f::Inner>()
+        );
+        assert_ne!(
+            lay_e::secret::FP,
+            lay_f::secret::FP,
+            "a view field's type layout is in the kind fingerprint"
+        );
+    }
+
+    // `fp_a` with one ADDED tag and one ADDED const (row 24): the base fingerprint must not move. It is
+    // declared at revision 2: ADDED starts there (Z8).
+    pub mod fp_d {
+        crate::kind! {
+            @at_revision 2
+            pub trait B: kind = 2, abi = 2 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                retired {}
+                added {
+                    tags {
+                        /// An optional record introduced at revision 2.
+                        LATER = 0x0300, since = 2, absent = not_stated;
+                        /// An added authority limit: absent reads strict (d2A binding b).
+                        LIMIT = 0x0301, since = 2, absent = strict;
+                    }
+                    consts {
+                        FB_LATER: u32 = 0b10, since = 2;
+                    }
+                }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Ok(crate::records::Reply::new())
+                }
+            }
+        }
+    }
+
+    /// Row 24 (A): an ADDED item is not in the kind fingerprint and moves the kind's additions hash.
+    #[test]
+    fn an_added_item_moves_the_additions_hash_not_the_fingerprint() {
+        assert_eq!(
+            fp_a::secret::FP,
+            fp_d::secret::FP,
+            "an ADDED item is not hashed into the kind fingerprint"
+        );
+        assert_ne!(
+            fp_a::secret::ADDITIONS_FP,
+            fp_d::secret::ADDITIONS_FP,
+            "an ADDED item moves the additions hash"
+        );
+        assert_eq!(fp_a::secret::ADDITIONS_FP, fp_b::secret::ADDITIONS_FP);
+        assert_eq!(fp_d::secret::tag::LATER, 0x0300);
+        assert_eq!(fp_d::secret::FB_LATER, 0b10);
+        assert_eq!(
+            fp_d::secret::tag::ADDED,
+            &[
+                crate::versions::Added {
+                    tag: 0x0300,
+                    since: 2,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: 0x0301,
+                    since: 2,
+                    absent: crate::versions::Absent::Strict,
+                },
+            ]
+        );
+        assert!(fp_a::secret::tag::ADDED.is_empty());
+        // A declaration's REVISION is the engine's; `@at_revision` (tests of ADDED items only, Z8) states its own.
+        assert_eq!(
+            fp_a::secret::REVISION,
+            crate::versions::revision_of(fp_a::secret::KIND)
+        );
+        assert_eq!(fp_d::secret::REVISION, 2);
+        // Every real kind: revision 1, nothing ADDED (all current items are BASE).
+        assert!(crate::plane::tag::ADDED.is_empty() && crate::plane::REVISION == 1);
+    }
+
+    // `fp_d` with its authority item read `not_stated` instead of `strict`: the downgrade d2A binding (b)
+    // forbids, which the `.added` pin in `ci/abi.pin` must catch (d2A R1).
+    pub mod fp_e {
+        crate::kind! {
+            @at_revision 2
+            pub trait B: kind = 2, abi = 2 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                retired {}
+                added {
+                    tags {
+                        /// An optional record introduced at revision 2.
+                        LATER = 0x0300, since = 2, absent = not_stated;
+                        /// The same limit, its absence downgraded to `not_stated`.
+                        LIMIT = 0x0301, since = 2, absent = not_stated;
+                    }
+                    consts {
+                        FB_LATER: u32 = 0b10, since = 2;
+                    }
+                }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Ok(crate::records::Reply::new())
+                }
+            }
+        }
+    }
+
+    /// d2A R1: an ADDED item's `absent` reading is in the additions hash, so flipping `strict` to
+    /// `not_stated` moves the pinned value (and never the kind fingerprint).
+    #[test]
+    fn a_flip_of_an_added_items_absent_reading_moves_the_additions_hash() {
+        assert_eq!(fp_d::secret::FP, fp_e::secret::FP);
+        assert_ne!(fp_d::secret::ADDITIONS_FP, fp_e::secret::ADDITIONS_FP);
     }
 
     /// The default bodies are not hashed; the signatures and docs are (IF §7.5).

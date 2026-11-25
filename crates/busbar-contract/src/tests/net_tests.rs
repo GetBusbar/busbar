@@ -817,3 +817,48 @@ fn authority_debug_omits_credentials_and_query_values() {
         "Authority { has_userinfo: true, web: true, .. }"
     );
 }
+
+/// Designer 2A R2a: two named readings of loopback, each fact once. GRANT (`*_is_loopback`: the http pin, the
+/// provider plaintext acceptance, the credential-in-clear rule, the listener exemption) is narrow; DENY
+/// (`*_may_be_loopback`: the egress guard's refusals) adds what may reach loopback without being it.
+#[test]
+fn the_grant_and_deny_readings_of_loopback_decide_each_spelling_once() {
+    // (host, grant, deny)
+    for (host, grant, deny) in [
+        ("127.0.0.1", true, true),
+        ("127.9.8.7", true, true),
+        ("[::1]", true, true),
+        ("::1", true, true),
+        ("::ffff:127.0.0.1", true, true),
+        ("[::ffff:127.0.0.1]", true, true),
+        ("localhost", true, true),
+        ("LocalHost", true, true),
+        ("localhost.", true, true),
+        // Designer 2A-move 17:19 RC2: a short spelling of 127.0.0.1 (as host_ip and a browser read it) IS
+        // loopback; the unspecified addresses are neither reading (no grant: a listener or dial on them is not
+        // loopback-only; the guard refuses them in every class by its own never-dial set, guard.rs `never_a_destination`).
+        ("127.1", true, true),
+        ("0.0.0.0", false, false),
+        ("::", false, false),
+        ("[::]", false, false),
+        ("::127.0.0.1", false, true),
+        ("[::127.0.0.1]", false, true),
+        ("app.localhost", false, true),
+        ("a.b.LOCALHOST", false, true),
+        ("10.0.0.1", false, false),
+        ("::ffff:10.0.0.1", false, false),
+        ("[::2]", false, false),
+        ("localhost.example", false, false),
+        ("evil-localhost", false, false),
+        ("127.0.0.1.example.com", false, false),
+        ("", false, false),
+    ] {
+        assert_eq!(host_is_loopback(host), grant, "grant {host:?}");
+        assert_eq!(host_may_be_loopback(host), deny, "deny {host:?}");
+    }
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert!(ip_is_loopback(ip("::ffff:127.0.0.1")));
+    assert!(!ip_is_loopback(ip("::127.0.0.1")));
+    assert!(ip_may_be_loopback(ip("::127.0.0.1")));
+    assert!(!ip_may_be_loopback(ip("::ffff:10.0.0.1")));
+}
