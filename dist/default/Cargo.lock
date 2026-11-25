@@ -3207,7 +3207,7 @@ dependencies = [
 [[package]]
 name = "serde-saphyr"
 version = "2.2.0"
-source = "git+https://github.com/MattJackson/serde-saphyr?rev=34461cdf00e17aea91654dc744aa6ae585458411#34461cdf00e17aea91654dc744aa6ae585458411"
+source = "git+https://github.com/MattJackson/serde-saphyr?rev=cda48920bb6a79b12fb9bc92164da5defe598782#cda48920bb6a79b12fb9bc92164da5defe598782"
 dependencies = [
  "annotate-snippets",
  "base64 0.23.1",
