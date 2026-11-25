@@ -135,7 +135,46 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
         at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
         Some(7)
     );
-    assert_eq!(report.len(), 2, "{report:?}");
+    // The card line, the fee line and one line per class written at 0 (a, b, in, w: INTERFACE-MOVE
+    // row 10, RULING lane 1A money, 24 Nov 20:5x, item 3).
+    assert_eq!(report.len(), 6, "{report:?}");
+}
+
+/// INTERFACE-MOVE row 10 (RULING, lane 1A money, 24 Nov 20:5x, item 3): 1.6.0 refuses a present card
+/// that leaves a price-required class unpriced, so the upgrade states an explicit 0 for each class a
+/// 1.5.5 lane left unstated (1.5.5 billed it at nothing: the same money), ONE report line per class,
+/// naming the class and the lanes it was written on.
+#[test]
+fn each_class_a_1_5_5_lane_left_unstated_is_written_at_0_with_one_report_line_per_class() {
+    let moves = Moves {
+        legacy: Some(legacy()),
+        ..Moves::default()
+    };
+    let (after, report) = moved(
+        "rate_card:\n  m: {a_utok: 3, input_utok: 2}\n  n: {b_utok: 4, cache_write_utok: 5}\n  \
+         o: {a_utok: 1, b_utok: 1, input_utok: 1, cache_write_utok: 1}\n",
+        &moves,
+    )
+    .unwrap();
+    for (lane, class) in [("m", "b"), ("m", "w"), ("n", "a"), ("n", "in")] {
+        assert_eq!(
+            at(&after, &["xyz", "rate_card", lane, "units", class]).cloned(),
+            Some(Value::from(0)),
+            "{lane}.{class} is stated at 0"
+        );
+    }
+    let zeroed: Vec<&String> = report
+        .iter()
+        .filter(|line| line.contains("written at 0"))
+        .collect();
+    assert_eq!(zeroed.len(), 4, "one line per class: {report:?}");
+    for (class, lanes) in [("a", "n"), ("b", "m"), ("in", "n"), ("w", "m")] {
+        let head = format!("`xyz.rate_card` units.{class}: written at 0 on lane(s) {lanes} ");
+        assert!(
+            zeroed.iter().any(|line| line.starts_with(&head)),
+            "{head}...: {report:?}"
+        );
+    }
 }
 
 /// UPG-FIX-2: a plane's legacy map names its 1.5.5 fee (`per_request_fee`) as its fee class, as
