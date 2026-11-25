@@ -58,3 +58,35 @@ fn resolver_delegates_to_plugin_and_fails_closed_on_empty_or_error() {
         Secret::new("second-value".to_string())
     );
 }
+
+/// SA-14: a secret plugin's free refusal text never reaches the boot/apply error, whatever it says.
+#[test]
+fn a_plugin_refusal_text_that_echoes_the_value_never_reaches_the_error() {
+    use busbar_contract::secret::codes::ERROR_KIND_DENIED;
+    use busbar_contract::secret::SecretResolve as _;
+    const VALUE: &str = "hunter2-the-secret-value";
+    let reference = fixed_reference("echoing-source");
+    let r = fixed_resolver(vec![(
+        reference.clone(),
+        Err(SecretRefused {
+            error_kind: ERROR_KIND_DENIED,
+            text: format!("backend rejected the value {VALUE}"),
+        }),
+    )]);
+    let scope = busbar_contract::config_time::ConfigScope::config_time();
+
+    let plain = r.resolve(&reference).unwrap_err();
+    assert!(!plain.contains(VALUE), "{plain}");
+    let scoped = r.resolve_at_config(&reference, &scope).unwrap_err();
+    assert!(!scoped.contains(VALUE), "{scoped}");
+    let text = r.resolve_string_at_config(&reference, &scope).unwrap_err();
+    assert!(!text.contains(VALUE), "{text}");
+    let refused = r.resolve_refusing(&reference, None).unwrap_err();
+    assert!(!refused.text.contains(VALUE), "{}", refused.text);
+    assert_eq!(refused.error_kind, ERROR_KIND_DENIED);
+    assert!(
+        refused.text.contains("echoing-source") && refused.text.contains("failed to resolve"),
+        "the fixed text still names the instance: {}",
+        refused.text
+    );
+}
