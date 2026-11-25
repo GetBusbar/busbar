@@ -88,8 +88,9 @@ impl LeaseTick {
             None;
         // PERF-1 A: the retained process pulse drives the terminal book's retirement pipeline
         // (`Node::drive_retire`): it touches a held unit only when one of its joins changed, so a
-        // pass costs what changed, never the units held. A tick's pass also re-examines the units
-        // money held at their join (`drive_retire_tick`); a journal pulse's pass does not. The
+        // pass costs what changed, never the units held. A tick's pass, and a money commit's
+        // (LOADSMOKE-2: the join those units wait on changed), also re-examines the units money
+        // held at their join (`drive_retire_tick`); a journal pulse's pass does not. The
         // whole-book sweep is the shutdown drain's alone.
         type NativeDrive = std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send>>;
         let drive = |node: &Arc<crate::root::plane_node::Node>, tick: bool| -> NativeDrive {
@@ -108,7 +109,22 @@ impl LeaseTick {
         // came). The drive's own journal confirmations fire the pulse; it was lost while it ran.
         let mut again = false;
         let mut again_tick = false;
+        // LOADSMOKE-2, LEVEL: the money writer's committed watermark the units money held at their
+        // join were last re-examined against. Each loop pass compares it with the watermark now:
+        // one that moved past it, with units held, gets a tick's pass (those units' join changed),
+        // so a commit whose pulse came while nothing waited on it is never lost.
+        let mut money_seen = busbar_kernel::governance::batch::seam::committed_before();
         loop {
+            let committed = busbar_kernel::governance::batch::seam::committed_before();
+            if committed > money_seen && this.node.native_pending() != 0 {
+                money_seen = committed;
+                if driving.is_some() {
+                    again = true;
+                    again_tick = true;
+                } else {
+                    driving = Some(drive(&this.node, true));
+                }
+            }
             tokio::select! {
                 biased;
                 () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => {
@@ -152,6 +168,11 @@ impl LeaseTick {
                         driving = Some(drive(&this.node, false));
                     }
                 }
+                // LOADSMOKE-2: the money writer committed. Heard whatever the node holds (a guard
+                // read at the select's entry would miss a unit installed after it); the loop's
+                // level check above decides the pass, so a finished unit leaves the book once its
+                // money commits, never a second later on the next tick.
+                () = crate::root::durability::money_pulse().notified() => {}
                 result = async {
                     match flushing.as_mut() {
                         Some(flushing) => flushing.await,

@@ -939,8 +939,9 @@ impl Node {
         self.retire_joined(false).await
     }
 
-    /// The upkeep tick's pass: [`Self::drive_retire`], then the units money (or their carrier)
-    /// held at their join, each re-examined once. A journal pulse never re-examines them.
+    /// The upkeep tick's pass, and a money commit's (LOADSMOKE-2): [`Self::drive_retire`], then the
+    /// units money (or their carrier) held at their join, each re-examined once. A journal pulse
+    /// never re-examines them.
     pub(crate) async fn drive_retire_tick(&self) -> usize {
         let retired = self.drive_retire().await;
         retired + self.retire_joined(true).await

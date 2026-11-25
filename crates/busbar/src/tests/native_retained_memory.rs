@@ -374,3 +374,82 @@ async fn a_finished_unit_gives_its_place_back_while_the_notary_holds_its_receipt
     })
     .await;
 }
+
+/// LOADSMOKE-2: a finished unit leaves the Node book as soon as its last join holds. On the cold
+/// path that join is money's: the batch holding its unit's tail commits two money ticks after it
+/// was handed (100 ms each by default), well after its journal and notary joins, so the
+/// retirement pass that finds it joinable finds its money held and parks it for re-examination.
+/// Re-examined only on the upkeep's 1 s tick (`FLUSH_INTERVAL`), every finished unit waited up to
+/// a second more in the book, and the book held a second or more of served units under load
+/// (e2e_load_smoke: +52 MiB of live heap over a minute at 1,421 calls a second, its sites the
+/// retained units', against a 54.5 MiB resident bound). Calls one at a time, each sent once the
+/// previous unit retired: none waits for the upkeep's next tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_unit_retires_once_its_money_commits_not_on_the_next_upkeep_tick() {
+    const UNITS: usize = 6;
+    // Under the upkeep's 1 s tick, over two 100 ms money ticks and the retirement pass.
+    const RETIRED_WITHIN: Duration = Duration::from_millis(750);
+    let upstream = kept_alive_upstream().await;
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
+        per_request_fee: 0,
+    };
+    with_native_fixture(deployment(card, &upstream), |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(1)
+            .build()
+            .expect("the client builds");
+
+        let held = fixture.node.native_pending();
+        let mut waited = Vec::with_capacity(UNITS);
+        for call in 0..UNITS {
+            let response = client
+                .post(format!("http://{addr}/v1/chat/completions"))
+                .json(&busbar_contract::json::json!({
+                    "model": POOL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                }))
+                .send()
+                .await
+                .expect("the chat call is answered");
+            let status = response.status();
+            let body = response.bytes().await.expect("the whole answer reads");
+            assert_eq!(
+                status,
+                200,
+                "call {call} of {UNITS} is served: {}",
+                String::from_utf8_lossy(&body)
+            );
+            let answered = std::time::Instant::now();
+            // The node's own upkeep retires it: nothing here drives a pass.
+            let retired = tokio::time::timeout(Duration::from_secs(5), async {
+                while fixture.node.native_pending() > held {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .is_ok();
+            assert!(
+                retired,
+                "call {call}: its finished unit never left the book ({} units held)",
+                fixture.node.native_pending()
+            );
+            waited.push(answered.elapsed());
+        }
+        assert!(
+            waited.iter().all(|waited| *waited < RETIRED_WITHIN),
+            "a finished unit stayed in the book after its answer, each call's wait {waited:?}, \
+             not under {RETIRED_WITHIN:?}: its money committed within two money ticks, and it \
+             waited for the upkeep's next 1 s tick to be re-examined"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}

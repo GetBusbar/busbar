@@ -759,6 +759,8 @@ impl TailBook {
         if matches!(pass, FlushPass::Applied) {
             let committed = self.applied_generation.swap(closed, Ordering::AcqRel);
             seam::mark_committed(committed);
+            // The units money held at their join are re-examined against it now (LOADSMOKE-2).
+            super::money_pulse().notify_waiters();
         } else {
             bound.latch.observe(tokio::time::Instant::now());
         }
