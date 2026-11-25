@@ -991,3 +991,32 @@ fn the_opt_in_reading_is_the_cells_state_and_recent_error_rate() {
         MemberReading::default()
     );
 }
+
+/// 1B (11:45) CHANGE c1: a generation assembled with no hook declaring the p95 writes no slot of
+/// its routes' p95 rings; one assembled with such a hook does. The average is kept either way.
+#[test]
+fn only_a_generation_holding_a_p95_hook_samples_its_routes_ring() {
+    let seat = RetainedBreaker::new();
+    let pos = DestinationId::new(0);
+    let bind = |samples: bool| {
+        seat.generation(
+            [(pos, retained_registration("alpha"))],
+            BreakerPolicy::new(),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap()
+        .sampling_head_times(samples)
+    };
+    let plain = bind(false);
+    plain.record_head_time(pos, 40_000);
+    assert_eq!(plain.head_time_ms(pos), Some(40.0));
+    assert_eq!(
+        plain.head_time_p95_ms(pos),
+        None,
+        "no p95 hook: no ring slot"
+    );
+    let sampled = bind(true);
+    sampled.record_head_time(pos, 40_000);
+    assert_eq!(sampled.head_time_p95_ms(pos), Some(40));
+}

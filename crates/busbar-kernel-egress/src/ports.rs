@@ -310,8 +310,9 @@ const HEAD_SAMPLES: usize = 32;
 /// ONE MEMBER'S TIME TO ITS ANSWER HEAD: a moving average in ONE atomic (an `f64`'s bits; 0 = no
 /// sample), folded on each answered attempt as 1.5.5 folded its lane's (v1.5.5
 /// crates/busbar/src/proxy/engine/mod.rs:2158), beside a bounded ring of its last
-/// [`HEAD_SAMPLES`] answers (whole milliseconds rounded up; 0 = an empty slot) that the p95 is
-/// assembled from only when a hook asks for it. No lock and no allocation on either side.
+/// [`HEAD_SAMPLES`] answers (whole milliseconds rounded up; 0 = an empty slot), written only for a
+/// generation that holds a hook declaring the p95 (decided when it is assembled) and assembled
+/// into the p95 only when such a hook asks. No lock, no retry and no allocation on either side.
 #[derive(Debug, Default)]
 pub struct HeadTime {
     average: AtomicU64,
@@ -320,23 +321,25 @@ pub struct HeadTime {
 }
 
 impl HeadTime {
-    /// Fold one sample, in microseconds. A zero reading counts as one: an answer took some time.
-    pub fn record(&self, micros: u64) {
+    /// Fold one sample, in microseconds (a zero reading counts as one: an answer took some time):
+    /// ONE relaxed load and ONE relaxed store of the average, lossy under a race (two answers
+    /// folded at once keep one of them, as an average of recent times may), and, when `sampled`
+    /// (the generation holds a hook declaring the p95), one slot of the ring.
+    pub fn record(&self, micros: u64, sampled: bool) {
         let micros = micros.max(1);
-        let whole_ms = u32::try_from(micros.div_ceil(1000)).unwrap_or(u32::MAX);
-        let slot = self.next.fetch_add(1, Ordering::Relaxed) as usize % HEAD_SAMPLES;
-        self.recent[slot].store(whole_ms, Ordering::Relaxed);
+        if sampled {
+            let whole_ms = u32::try_from(micros.div_ceil(1000)).unwrap_or(u32::MAX);
+            let slot = self.next.fetch_add(1, Ordering::Relaxed) as usize % HEAD_SAMPLES;
+            self.recent[slot].store(whole_ms, Ordering::Relaxed);
+        }
         let sample = micros as f64 / 1000.0;
-        let _ = self
-            .average
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
-                let next = if bits == 0 {
-                    sample
-                } else {
-                    HEAD_TIME_WEIGHT * sample + (1.0 - HEAD_TIME_WEIGHT) * f64::from_bits(bits)
-                };
-                Some(next.to_bits())
-            });
+        let bits = self.average.load(Ordering::Relaxed);
+        let next = if bits == 0 {
+            sample
+        } else {
+            HEAD_TIME_WEIGHT * sample + (1.0 - HEAD_TIME_WEIGHT) * f64::from_bits(bits)
+        };
+        self.average.store(next.to_bits(), Ordering::Relaxed);
     }
 
     /// The average in milliseconds; `None` before the first sample.
@@ -756,17 +759,33 @@ mod head_time_tests {
     fn the_p95_is_the_nearest_rank_of_the_recent_answers_in_whole_milliseconds_rounded_up() {
         let head = HeadTime::default();
         assert_eq!((head.average_ms(), head.p95_ms()), (None, None));
-        head.record(1);
+        head.record(1, true);
         assert_eq!(head.p95_ms(), Some(1), "a microsecond rounds up to one");
         for ms in 1..=20u64 {
-            head.record(ms * 1000);
+            head.record(ms * 1000, true);
         }
         // 21 samples: 1, 1..=20; the nearest rank of p95 is the 20th of 21.
         assert_eq!(head.p95_ms(), Some(19));
         // The ring holds the last answers only: a burst of slow ones displaces them all.
         for _ in 0..HEAD_SAMPLES {
-            head.record(500_000);
+            head.record(500_000, true);
         }
         assert_eq!(head.p95_ms(), Some(500));
+    }
+}
+
+#[cfg(test)]
+mod head_time_unsampled_tests {
+    use super::HeadTime;
+
+    /// 1B (11:45) CHANGE c1: a generation with no hook declaring the p95 writes no slot of the
+    /// ring, and the average is still kept.
+    #[test]
+    fn an_unsampled_answer_keeps_the_average_and_writes_no_ring_slot() {
+        let head = HeadTime::default();
+        head.record(40_000, false);
+        head.record(90_000, false);
+        assert_eq!(head.average_ms(), Some(50.0));
+        assert_eq!(head.p95_ms(), None, "no p95 hook: the ring stays empty");
     }
 }
