@@ -318,3 +318,51 @@ async fn the_plane_driver_s_future_dropped_mid_flight_bills_once() {
         );
     }
 }
+
+/// FREEZE ITEM N1 (designer review burst 19:40): the admission's LAST fee participant carries its
+/// grant itself, so it never outlives every grant holder. Here the reservation's own grant
+/// reference (its sibling field, the only other holder once the owner ended) is dropped first,
+/// while the reservation's participation still lives: nothing may leave then (the grant's drop
+/// would hand the charge alone), and the participation's end hands the charge and the refund it
+/// settles in ONE tail (request +1 kept, fee netted to 0), never the SW-NET shape of a charge tail
+/// followed by a refund tail.
+#[tokio::test]
+async fn the_last_participant_carries_the_charge_past_every_other_grant_holder() {
+    let r = rig().await;
+    let capture = seam::capture();
+    admit(&r);
+    let reservation = r
+        .money
+        .reserve_admission(UnitKey::new(1), &r.key)
+        .expect("a reservation of the live admission");
+    r.money.settle_end(UnitKey::new(1), 503);
+    let owner = capture.take();
+    assert_eq!(
+        carrying_the_charge(&owner, &r.key.id),
+        0,
+        "the reservation still participates: the charge waits for the last participant: {owner:?}"
+    );
+    let crate::plane_driver::money::ReservationMoney { fee, grant, .. } = reservation;
+    // Every grant holder outside the participation goes first.
+    drop(grant);
+    let early = capture.take();
+    assert!(
+        early.is_empty(),
+        "a participant still lives: nothing leaves before it ends: {early:?}"
+    );
+    drop(fee);
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "ONE tail for the admission: {built:?}");
+    assert_eq!(built[0].event, TailEvent::Alone, "{built:?}");
+    assert_eq!(
+        sum(&built, &r.key.id, false),
+        1,
+        "the request charged once: {built:?}"
+    );
+    assert_eq!(
+        sum(&built, &r.key.id, true),
+        0,
+        "the fee charged and refunded in the same tail: {built:?}"
+    );
+    drop(capture);
+}
