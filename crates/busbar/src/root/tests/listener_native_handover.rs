@@ -456,7 +456,7 @@ fn what_the_adopted_session_hands_up_is_the_callers_message_close_or_loss() {
 fn a_credential_the_routes_chain_read_is_never_handed_to_the_adopting_transport() {
     let pairs: [(&str, &[u8]); 5] = [
         ("Authorization", b"Bearer secret"),
-        ("sec-websocket-key", b"dGhlIHNhbXBsZSBub25jZQ=="),
+        ("sec-websocket-key", b"AAAAAAAAAAAAAAAAAAAAAA=="),
         ("X-Api-Key", b"secret"),
         ("sec-websocket-protocol", b"realtime"),
         ("upgrade", b"websocket"),
@@ -484,7 +484,7 @@ fn client_credentials_never_forwarded_to_the_adopting_transport_on_an_anonymous_
         ("X-Api-Key", b"secret"),
         ("x-goog-api-key", b"secret"),
         ("cookie", b"session=secret"),
-        ("sec-websocket-key", b"dGhlIHNhbXBsZSBub25jZQ=="),
+        ("sec-websocket-key", b"AAAAAAAAAAAAAAAAAAAAAA=="),
         ("upgrade", b"websocket"),
     ];
     let withheld: Vec<Box<str>> = vec!["authorization".into()];

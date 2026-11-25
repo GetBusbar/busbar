@@ -109,8 +109,9 @@ kid="$(jq -r '.id // empty' <<<"$mint")"
 step mint_status "$mint_code"
 
 # step 1: a garbage bearer token -> expect the ingress-native 401, never routed
+BAD_TOKEN=not-a-real-token
 auth_status="$(curl -sS -m 20 -o "$W/auth.body" -w '%{http_code}' -X POST "http://127.0.0.1:${LP}/v1/chat/completions" \
-  -H 'Authorization: Bearer not-a-real-token' -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $BAD_TOKEN" -H 'Content-Type: application/json' \
   -d '{"model":"m-openai-chat","messages":[{"role":"user","content":"ping"}]}')"
 step auth_status "$auth_status"
 stepjson auth_body "$(jq -c . "$W/auth.body" 2>/dev/null || jq -n --arg raw "$(cat "$W/auth.body" 2>/dev/null)" '{raw:$raw}')"
