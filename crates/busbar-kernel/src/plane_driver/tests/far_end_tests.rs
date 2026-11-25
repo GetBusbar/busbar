@@ -6175,8 +6175,9 @@ mod credential_owner_split {
     /// `protected` term out of the dial's secure-connection requirement. That term was true only
     /// for a prepared body (`take_prepared`), which nothing in the product ever filled. Every
     /// credential the far end can still present carries its own requirement: a configured binding's
-    /// field, a configured passthrough relaying the caller's own key (bring your own key), a native
-    /// binding's answer and a caller-mode connection grant. Each such dial is refused on a
+    /// field, a Caller-source member lent the caller's own key from the admitted head's carrier (bring
+    /// your own key; BYOK-MODEL rules 1-2 and INTERFACE-MOVE row 15 replaced the passthrough flag), a
+    /// native binding's answer and a caller-mode connection grant. Each such dial is refused on a
     /// connector that is not secure (nothing dialled, nothing recorded against the member) and goes
     /// out once the connector is secure.
     #[tokio::test]
@@ -6184,12 +6185,7 @@ mod credential_owner_split {
         use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
         use crate::auth_bindings::native_tests::{native_binding, NativePort};
         const CALLER_KEY: &[u8] = b"caller-own-provider-key";
-        for case in [
-            "configured",
-            "configured passthrough",
-            "native",
-            "caller-mode grant",
-        ] {
+        for case in ["configured", "caller source", "native", "caller-mode grant"] {
             for secured in [false, true] {
                 let mut r = rig(
                     &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
@@ -6198,19 +6194,20 @@ mod credential_owner_split {
                 );
                 r.table.secured.store(secured, Ordering::SeqCst);
                 r.auth.require_secure.store(true, Ordering::SeqCst);
-                let auth = Arc::clone(&r.auth) as Arc<dyn OutboundAuth>;
+                // The Caller-source member's port: what it was lent is the caller's own key.
+                let mut lending = None;
                 let binding = match case {
                     "configured" => None,
-                    "configured passthrough" => Some(AuthBinding::Configured(
-                        crate::plane_driver::ConfiguredAuthBinding {
-                            auth,
-                            handle: 1,
-                            style_flags: busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS,
-                            points: AuthPoints::HEAD,
-                            passthrough: true,
-                            per_request: None,
-                        },
-                    )),
+                    "caller source" => {
+                        // As the seat assembles a Caller-source member set: its own caller route
+                        // (carriers and refusal latch), the member's credential read from the carrier.
+                        let source = super::byok_far_end_tests::caller_source();
+                        r.egress.caller_fields =
+                            crate::plane_driver::CallerRoutes::of([(POOL, &source)]);
+                        let (binding, port) = super::byok_far_end_tests::caller_binding(0);
+                        lending = Some(port);
+                        Some(binding)
+                    }
                     "native" => Some(AuthBinding::Native(
                         NativeRouteBindings::new([(
                             "p".into(),
@@ -6234,15 +6231,24 @@ mod credential_owner_split {
                         .auth = Some(binding);
                 }
                 let unit = match case {
-                    "configured passthrough" => UnitRoute {
-                        caller_credential: Some(
-                            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                                CALLER_KEY.to_vec(),
-                            ))
-                            .foreign_to_busbar(),
-                        ),
-                        ..route()
-                    },
+                    "caller source" => {
+                        // The caller's own key on the declared carrier the gate did not consume.
+                        let mut head = http::HeaderMap::new();
+                        head.insert(
+                            http::header::AUTHORIZATION,
+                            http::HeaderValue::from_static("Bearer bbk_busbar-virtual-key"),
+                        );
+                        head.insert(
+                            http::HeaderName::from_static("x-api-key"),
+                            http::HeaderValue::from_bytes(CALLER_KEY).unwrap(),
+                        );
+                        UnitRoute {
+                            admitted: Some(crate::auth_bindings::caller_source::AdmittedHead::new(
+                                head,
+                            )),
+                            ..route()
+                        }
+                    }
                     "caller-mode grant" => alices_unit(),
                     _ => route(),
                 };
@@ -6277,11 +6283,12 @@ mod credential_owner_split {
                         "{case}: the refusal is not blamed on the member"
                     );
                 }
-                if case == "configured passthrough" && secured {
+                if case == "caller source" && secured {
+                    let port = lending.as_ref().expect("the Caller-source member's port");
                     assert_eq!(
-                        *r.auth.callers.lock().unwrap(),
-                        vec![Some(CALLER_KEY.to_vec())],
-                        "the caller's own key is what the passthrough binding was lent"
+                        *port.lent.lock().unwrap(),
+                        vec![vec![CALLER_KEY.to_vec()]],
+                        "the caller's own key is what the Caller-source member was lent"
                     );
                 }
             }

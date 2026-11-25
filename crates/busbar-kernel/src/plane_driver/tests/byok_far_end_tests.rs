@@ -50,7 +50,7 @@ fn admitted() -> http::HeaderMap {
 }
 
 /// A Caller source on `x-api-key`, as assembly fixes it under a `keys` chain reading `authorization`.
-fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSource {
+pub(crate) fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSource {
     crate::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
         crate::auth_bindings::caller_source::choose_carrier(
             &[
