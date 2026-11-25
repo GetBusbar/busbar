@@ -242,10 +242,14 @@ pub(crate) async fn read_ledger_cell(
 }
 
 /// THE ONE READER of many distinct buckets of one window (the /metrics scrape), each cell exactly
-/// as [`read_ledger_cell`] reads it alone, all in ONE observation: both generations are pinned
-/// once, the base rows are read in point reads of at most `scan_items` addresses, each node-row
-/// family is one scan of the window's partition (all buckets at once), and one `guards_hold`
-/// proves the whole read unchanged. Retried while the sources change under it.
+/// as [`read_ledger_cell`] reads it alone: both generations are pinned once, the base rows are read
+/// in point reads of at most `scan_items` addresses, each node-row family is one scan of the
+/// window's partition (all buckets at once), and [`guards_hold_by_bucket`] proves the read
+/// unchanged in guard reads of at most `scan_items` addresses (designer 1A CHANGE c-b: a store
+/// bounds a point read by its scan limit). Each guard read carries both generations and whole
+/// buckets, so every bucket is still ONE observation (its guard read's), exactly as alone; buckets
+/// of different guard reads are not one observation together (the /metrics scrape, not money).
+/// Retried while the sources change under it.
 pub(crate) async fn read_ledger_cells(
     store: &CoreStore,
     buckets: &[&str],
@@ -274,7 +278,6 @@ pub(crate) async fn read_ledger_cells(
         let usage = bucket_rows(store, NODE_USAGE, buckets, window).await?;
         let corrections = bucket_rows(store, NODE_CORRECTION, buckets, window).await?;
         let mut cells = Vec::with_capacity(buckets.len());
-        let mut guards = vec![corrections_seen.predicate(), base_seen.predicate()];
         for ((pair, usage), corrections) in base.chunks(2).zip(usage).zip(corrections) {
             let [plain_seen, dated_seen] =
                 <[Expect; 2]>::try_from(pair.to_vec()).map_err(|_| corrupt())?;
@@ -288,7 +291,6 @@ pub(crate) async fn read_ledger_cells(
                 address: row.address.clone(),
                 value: Some(row.value.clone()),
             }));
-            guards.extend(predicates(&expects[2..]));
             cells.push(LedgerCell {
                 base_plain: usage_of(&plain_seen)?,
                 base_dated: usage_of(&dated_seen)?,
@@ -300,12 +302,39 @@ pub(crate) async fn read_ledger_cells(
         if cells.len() != buckets.len() {
             return Err(corrupt());
         }
-        if !store.guards_hold(&guards).await.map_err(failure)? {
+        let generations = [corrections_seen.predicate(), base_seen.predicate()];
+        if !guards_hold_by_bucket(store, &generations, &cells).await? {
             continue;
         }
         return Ok(cells);
     }
     Err(changing())
+}
+
+/// Whether every guard of `cells` still holds, in guard reads of at most `scan_items` addresses.
+/// Every read carries both `generations` (pinned before any row was read) and the guards of whole
+/// buckets only (its base rows and node rows, `expects[2..]`), so a held read proves both
+/// partitions unchanged from the pin to it and its buckets' rows equal at it: its buckets are one
+/// observation at that read. One bucket (whatever its size) is one read, the single-key read's
+/// exact guard set and order, so [`read_ledger_cell`] reads exactly as it always has.
+async fn guards_hold_by_bucket(
+    store: &CoreStore,
+    generations: &[Predicate],
+    cells: &[LedgerCell],
+) -> RecordStoreResult<bool> {
+    let bound = store.limits().scan_items.max(1);
+    let mut guards = generations.to_vec();
+    for cell in cells {
+        let own = predicates(cell.expects.get(2..).ok_or_else(corrupt)?);
+        if guards.len() > generations.len() && guards.len() + own.len() > bound {
+            if !store.guards_hold(&guards).await.map_err(failure)? {
+                return Ok(false);
+            }
+            guards.truncate(generations.len());
+        }
+        guards.extend(own);
+    }
+    store.guards_hold(&guards).await.map_err(failure)
 }
 
 fn summed<'a>(
