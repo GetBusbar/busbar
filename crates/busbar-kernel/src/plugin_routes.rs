@@ -423,6 +423,10 @@ fn kind_noun(kind: RouteKind) -> &'static str {
     }
 }
 
+/// The most route claims one instance (a plugin instance or a plane instance) may make in one
+/// generation: the overlap rule compares every pair of claims (RED STUB: not enforced yet).
+pub const MAX_CLAIMS_PER_INSTANCE: usize = 256;
+
 /// The method bits a plugin route is served for, so its claim carries what is served: a GET route
 /// is served for HEAD too ([`route_method_of`]).
 fn served_bits(method: &RouteMethod) -> u32 {
