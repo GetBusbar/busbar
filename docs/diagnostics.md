@@ -195,7 +195,7 @@ The store refused a group of durability journal records with no effect: nothing 
 
 **What to do:** For size or refused, the store must accept every request up to the bound it declares: raise the store's request size limit, or correct the bound its plugin declares. For overloaded, check the store's health and availability. For fenced, another writer took over this dataset; see the store's writer lines. If it repeats and the stall does not clear, keep the log lines and the store as evidence.
 <a id="node-identity-unreadable"></a>
-### BUSBAR-1017 — The node's persisted identity does not read (boot refuses to start)
+### BUSBAR-1049 — The node's persisted identity does not read (boot refuses to start)
 
 - **Severity:** fatal
 - **Since:** 1.6.0
@@ -206,7 +206,7 @@ The node keeps its stable identity in the file `node-identity` in its data direc
 **What to do:** Restore the file from the node's backup and restart. If the node's identity is truly lost, delete the file to start this node as a new node: its earlier audit chain then ends where it ended and is not continued. A file that could not be written points at the data directory's permissions or disk. This is a deliberate boot refusal, not a crash.
 
 <a id="node-identity-forked"></a>
-### BUSBAR-1018 — Another live process already runs as this node (boot refuses to start)
+### BUSBAR-1056 — Another live process already runs as this node (boot refuses to start)
 
 - **Severity:** fatal
 - **Since:** 1.6.0

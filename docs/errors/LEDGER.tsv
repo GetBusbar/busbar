@@ -344,5 +344,5 @@ BUSBAR-7114	plane-judge-rate-limited	1.6.0
 BUSBAR-3175	config-path-claim-overlap	1.6.0
 BUSBAR-3176	config-path-unclaimable	1.6.0
 BUSBAR-1019	journal-group-refused	1.6.0
-BUSBAR-1017	node-identity-unreadable	1.6.0
-BUSBAR-1018	node-identity-forked	1.6.0
+BUSBAR-1049	node-identity-unreadable	1.6.0
+BUSBAR-1056	node-identity-forked	1.6.0
