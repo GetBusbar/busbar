@@ -677,8 +677,10 @@ fn single_impl_traits_late_binding_and_capability_minting_stay_frozen() {
     let mints = minting(&facts, &lints, &mut failures);
 
     match super::base_revision(&root) {
-        None => failures.push("no base revision: the frozen lists need Git history".to_string()),
-        Some(base) => {
+        Err(error) => failures.push(format!(
+            "no base revision: the frozen lists need Git history: {error}"
+        )),
+        Ok(base) => {
             if let Some(text) = super::file_at(&root, &base, LINTS) {
                 let before: Lints = sonic_rs::from_str(&text).expect("base lints");
                 shrink_only(&lints, &before, &mut failures);
