@@ -126,3 +126,20 @@ fn a_mint_naming_no_caller_source_set_is_refused_with_its_code() {
         "no Caller-source set is live: every name is refused"
     );
 }
+
+/// J-K1 (designer 2A-sec-B 16:18): the lift never maps a PLANE term onto core's reserved grant kind: core's own
+/// field name (`allow_caller_credential`) is its only source. A plane grant whose kinds name `caller_credential`
+/// is refused by the lift, never stored as the caller-credential grant.
+#[test]
+fn the_lift_never_maps_a_plane_term_onto_the_reserved_kind() {
+    busbar_kernel::test_hooks::member_sets::declare_grant("jk1term", &[CALLER_CREDENTIAL_KIND]);
+    let lifted = mint_body(json!({"name": "k", "allowed_jk1term": ["*"]}));
+    assert!(
+        !lifted
+            .as_ref()
+            .and_then(|(_, plane)| plane.as_ref())
+            .is_some_and(|scopes| scopes.iter().any(|s| s.kind == CALLER_CREDENTIAL_KIND)),
+        "a plane term never lifts onto the reserved kind: {:?}",
+        lifted.map(|(_, plane)| plane)
+    );
+}

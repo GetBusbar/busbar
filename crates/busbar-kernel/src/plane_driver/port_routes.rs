@@ -530,6 +530,21 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
     }
 }
 
+/// Every word a loaded plane image's describe can make a scope kind of (BYOK-MODEL B6, designer 2A-sec-B AB1). RED
+/// STUB: the walk kinds and the checked kinds only (the old reading).
+#[must_use]
+pub fn described_kinds(
+    _routes: &[RouteInfo],
+    admissions: &[wire::AdmissionItem<'_>],
+    checked: &[Box<str>],
+) -> Vec<Box<str>> {
+    admissions
+        .iter()
+        .map(|admission| Box::<str>::from(admission.walk_kind))
+        .chain(checked.iter().cloned())
+        .collect()
+}
+
 /// Add the kinds a loaded plane image's describe states, before any instance opens: each route's
 /// record built from its `D_ROUTE` and `D_ROUTE_ADMISSION` (and `D_ROUTE_RESOURCES`) exactly as
 /// [`plan`] builds it at mount, and the kinds it checks grants under that no route states
