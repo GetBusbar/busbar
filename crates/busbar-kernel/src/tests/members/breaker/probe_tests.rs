@@ -76,7 +76,7 @@ fn active_probe_recovers_only_suppressions_predating_its_dispatch() {
         );
         for pool in ["", POOL, "late"] {
             assert_eq!(state(&unit, pool, d) != LaneState::Ready, stale);
-            assert_eq!(unit.reported_hard_down(pool, d).pool, stale);
+            assert_eq!(unit.reported_hard_down(pool, d).member_set, stale);
             assert_eq!(unit.cell(pool, d).outcomes_in_window(NOW, 60), (1, 0));
         }
     }

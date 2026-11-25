@@ -1,0 +1,6 @@
+# YAML goldens (YAML-3.0-MOVE ruling 3): busbar's config reader over the YAML corpus.
+# status: PENDING. This placeholder holds no rows, so busbar-kernel config::yaml_goldens::yaml_goldens
+# prints "YAML GOLDENS SKIPPED" with its reason and compares nothing.
+# To fill it: run the busbar-release CI job `yaml-goldens` on the commit whose parser the goldens
+# freeze (BUSBAR_YAML_GOLDENS_WRITE=1), take ci-reports/yaml-goldens/yaml_goldens.txt from the job's
+# artifacts, and commit it here unchanged (its header records the pipeline id).

@@ -300,8 +300,10 @@ impl GovState {
 
     /// The selected correction events still awaiting an outcome (quarantine), lazily, in
     /// selection order.
-    fn correction_quarantine_events(&self) -> impl Iterator<Item = RecoveryEvent> + '_ {
-        self.selected_recovery_events()
+    fn correction_quarantine_events(
+        &self,
+    ) -> impl Iterator<Item = std::sync::Arc<RecoveryEvent>> + '_ {
+        self.selected_recovery_snapshot()
             .into_iter()
             .filter(move |event| {
                 event.kind == RecoveryKind::Correction
@@ -366,7 +368,7 @@ impl GovState {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                if retained.as_ref() != Some(&selected) {
+                if retained.as_ref() != Some(&*selected) {
                     return Err(unresolved(
                         "quarantined correction checkpoint is not yet selected",
                     ));
@@ -450,7 +452,7 @@ impl GovState {
         cost: &crate::cost::CostBasis,
     ) -> RecordStoreResult<()> {
         let mut first_error = None;
-        for event in self.selected_recovery_events() {
+        for event in self.selected_recovery_snapshot() {
             if event.kind != RecoveryKind::Correction || event.state == RecoveryState::Settled {
                 continue;
             }

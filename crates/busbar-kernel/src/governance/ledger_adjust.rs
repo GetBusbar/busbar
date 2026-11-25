@@ -350,17 +350,17 @@ mod epoch_tests;
 /// The exact day/entry that was served. Timestamp-only historical balances retain the
 /// old latest-entry-at-or-before-the-epoch lookup among their undated segments.
 pub(crate) fn correction_segments<'a>(
-    models: &'a [LaneCell],
+    cells: &'a [LaneCell],
     lane: &str,
     raw: RawRateEra,
     at_ms: u64,
     day: u64,
 ) -> (Option<&'a LaneCell>, Option<&'a LaneCell>) {
-    let lane_models = models.iter().filter(|m| &*m.lane == lane);
-    let dated = lane_models
+    let lane_cells = cells.iter().filter(|m| &*m.lane == lane);
+    let dated = lane_cells
         .clone()
         .find(|m| m.era == raw && m.day == Some(day));
-    let undated = lane_models
+    let undated = lane_cells
         .filter(|m| m.day.is_none())
         .filter(|m| {
             if raw.entry_id.is_some() {

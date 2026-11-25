@@ -184,6 +184,17 @@ The durability journal refuses to stage spend (the store's in-flight queue is ex
 
 **What to do:** Check the store's latency and availability; readiness returns once the journal stages again.
 
+<a id="journal-group-refused"></a>
+### BUSBAR-1019 — The store refused a journal commit with no effect; the journal waits on it
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `journal-group-refused`
+
+The store refused a group of durability journal records with no effect: nothing was applied, no record is lost or written twice, and the journal sends the same group again on every flush. Until the store accepts it the journal does not advance, and once its flush has stalled past the stall limit money-bearing work is refused (BUSBAR-1016). The line names the node; the kind of refusal (size: the encoded commit request is larger than the request bound the store declares, so it was not sent; refused: the store refused it, for example a store instance that accepts less than the bound it declares; overloaded: the store was busy or not attached; fenced or stale: this writer's authority or its queue slot moved); the bound the store declares (declared); the encoded size of the refused request (encoded); the runs in the group; and how many groups were refused since the journal opened (refused). It is reported once per run of refusals; the next group the store applies re-arms it.
+
+**What to do:** For size or refused, the store must accept every request up to the bound it declares: raise the store's request size limit, or correct the bound its plugin declares. For overloaded, check the store's health and availability. For fenced, another writer took over this dataset; see the store's writer lines. If it repeats and the stall does not clear, keep the log lines and the store as evidence.
+
 ## 2xxx — Audit chain
 
 <a id="audit-chain-verify-failed"></a>
@@ -485,12 +496,12 @@ A `plugins.first_party_floors` floor is not a valid MAJOR.MINOR.PATCH version. I
 
 **What to do:** Fix or remove the named `plugins.first_party_floors` entry so the floor is a bare MAJOR.MINOR.PATCH version. Until then that first-party plugin is refused on every boot.
 
-<a id="config-pool-heterogeneous"></a>
+<a id="config-member-set-heterogeneous"></a>
 ### BUSBAR-3010 — Heterogeneous member set (cross-protocol failover may not preserve all features)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
-- **Slug:** `config-pool-heterogeneous`
+- **Slug:** `config-member-set-heterogeneous`
 
 A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.
 
@@ -690,9 +701,9 @@ RETIRED. Nothing emits this code: serving no longer looks for 1.5.5 overlay inpu
 - **Since:** 1.6.0
 - **Slug:** `retired-env-var-ignored`
 
-busbar 1.6 retired the launch variables BUSBAR_PROVIDERS, BUSBAR_WORKER_THREADS, TOKIO_WORKER_THREADS, BUSBAR_UPSTREAM_HTTP1_ONLY and BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE. None refuses a start: each one set is said once, never echoing its value. BUSBAR_PROVIDERS is read as the providers catalog path, as 1.5.5 read it, unless --providers names one; the two upstream variables are applied over their configuration keys, as 1.5.5 applied them; the two worker variables are ignored: the data-plane worker count is `advanced.worker_threads` when the configuration states it, else one per CPU core the process may use. Emitted pre-tracing, to stderr, at boot and by --validate.
+busbar 1.6 retired the launch variables BUSBAR_PROVIDERS, BUSBAR_WORKER_THREADS, TOKIO_WORKER_THREADS, BUSBAR_UPSTREAM_HTTP1_ONLY and BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE. None refuses a start: each one set is said once, never echoing its value. BUSBAR_PROVIDERS is read as the providers catalog path, as 1.5.5 read it, unless --providers names one; the two upstream variables are applied over their configuration keys, as 1.5.5 applied them; the two worker variables choose the data-plane worker count around `advanced.worker_threads`, as 1.5.5 ordered them (BUSBAR_WORKER_THREADS wins over the key, TOKIO_WORKER_THREADS stands in for an unset key), and one that is not a positive integer is not read. Emitted pre-tracing, to stderr, at boot and by --validate.
 
-**What to do:** Move the value into config.yaml where a key exists (`providers_file:`, the upstream keys), validate, then remove the variable from the launcher.
+**What to do:** Move the value into config.yaml where a key exists (`providers_file:`, the upstream keys, `advanced.worker_threads`), validate, then remove the variable from the launcher.
 
 <a id="config-operator-inert"></a>
 ### BUSBAR-3030 — An auth plugin states the operator credential but is not first-party (ignored)
@@ -749,78 +760,78 @@ Member sets, providers and members share one route namespace (`/<name>/...`), so
 
 **What to do:** Rename the member set (or the provider or member) so every name is distinct, and update the references to it.
 
-<a id="config-pool-members-invalid"></a>
+<a id="config-member-set-members-invalid"></a>
 ### BUSBAR-3105 — A member set's member list is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-members-invalid`
+- **Slug:** `config-member-set-members-invalid`
 
 A member set has no members, a member written as a mapping names no entry (it writes neither `name` nor the plane's own word for one member), a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.
 
 **What to do:** Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set.
 
-<a id="config-pool-failover-invalid"></a>
+<a id="config-member-set-failover-invalid"></a>
 ### BUSBAR-3106 — A member set's failover block is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-failover-invalid`
+- **Slug:** `config-member-set-failover-invalid`
 
 `failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).
 
 **What to do:** Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`.
 
-<a id="config-pool-on-exhausted-invalid"></a>
+<a id="config-member-set-on-exhausted-invalid"></a>
 ### BUSBAR-3107 — A member set's on_exhausted block is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-on-exhausted-invalid`
+- **Slug:** `config-member-set-on-exhausted-invalid`
 
 `on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.
 
 **What to do:** Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`).
 
-<a id="config-pool-affinity-invalid"></a>
+<a id="config-member-set-affinity-invalid"></a>
 ### BUSBAR-3108 — A member set's affinity header name is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-affinity-invalid`
+- **Slug:** `config-member-set-affinity-invalid`
 
 `affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.
 
 **What to do:** Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block.
 
-<a id="config-pool-fallback-cycle"></a>
+<a id="config-member-set-fallback-cycle"></a>
 ### BUSBAR-3109 — Member sets' on_exhausted fallbacks form a cycle
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-fallback-cycle`
+- **Slug:** `config-member-set-fallback-cycle`
 
 Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.
 
 **What to do:** Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`.
 
-<a id="config-pool-breaker-invalid"></a>
+<a id="config-member-set-breaker-invalid"></a>
 ### BUSBAR-3110 — A member set's circuit-breaker settings are invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-breaker-invalid`
+- **Slug:** `config-member-set-breaker-invalid`
 
 A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].
 
 **What to do:** Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default.
 
-<a id="config-pool-hooks-invalid"></a>
+<a id="config-member-set-hooks-invalid"></a>
 ### BUSBAR-3111 — A member set's hook list is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-hooks-invalid`
+- **Slug:** `config-member-set-hooks-invalid`
 
 A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.
 
@@ -991,12 +1002,12 @@ A provider's `protocol:` is not one this binary carries: it is misspelled, or th
 
 **What to do:** Use one of the protocols the message lists, or run a build that carries the plane for it.
 
-<a id="config-plane-pool-invalid"></a>
+<a id="config-plane-member-set-invalid"></a>
 ### BUSBAR-3127 — A plane section's member set is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-plane-pool-invalid`
+- **Slug:** `config-plane-member-set-invalid`
 
 A member set in a plane section (at a set path the plane declares) is not one its walk can be built from: under a set key the plane declared, the key holds no map of named sets, a set is no map, writes no `members:` list, has a `member_granted` that is neither true nor false, or a `breaker:` block with a field the breaker does not have; a member's `tier` is neither a word nor an unsigned integer that fits u32; one set name is held by two of the plane's set paths; a set writes a key core does not read and the plane's schema does not state; a set writes `hooks:`, which no section set honours; or a set shares its name with a registration of the section, or a member is another plane's registration or no registration of the section.
 
@@ -1298,6 +1309,28 @@ A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_
 A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), so it can accept media sessions, and hooks reach that plane instance's walks: a global hook, the plane's section `hooks`, or a member set it walks that names gates or an ordering strategy or inherits the `default: true` hook. A media session answers its caller first and walks to its member after that answer, and there is no stage at which a walk after the answer can be shown to hooks, so such a session could never be walked. The configuration is refused at load and by `--validate` rather than ending every such session when it is placed.
 
 **What to do:** Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).
+
+<a id="config-path-claim-overlap"></a>
+### BUSBAR-3175 — Two plugin instances claim one route path
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-path-claim-overlap`
+
+Every plugin route (an export instance's scope or route, a hook's route) is judged when the configuration is assembled, before any listener mounts it. Two declarations overlap when they name one method on one path, the path compared with parameter names dropped (`{id}` and `{name}` are one parameter) and letter case ignored. The plugin route table is one table that both listeners read, so an operator route and a data route on one path and method overlap too. Two owners of one route would leave one of them silently unserved or make the mount fail, so the configuration is refused and nothing is mounted.
+
+**What to do:** Keep one of the two instances the message names, or move one of the routes to another path. A hook's routes sit under `/hooks/<instance>/` and an export's under `/exports/<instance>/`; only the scrape sink claims a free path such as `/metrics`.
+
+<a id="config-path-unclaimable"></a>
+### BUSBAR-3176 — A plugin route is declared at a path it may not claim
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-path-unclaimable`
+
+Every plugin route's path is judged when the configuration is assembled, before any listener mounts it. It is refused when it is not a canonical path (it starts with `/`; it has no empty, `.` or `..` segment and no trailing `/`; it holds no percent-encoding, backslash, `?`, `#`, space or control character; a parameter is a whole `{name}` segment and a catch-all a whole `{*name}` segment, the last one), when it is one of core's own paths (the admin API surface, the health probes, `/stats`, the token and connect paths, the delegated-credential surface and every path the installed issuer mounts, compared without letter case), or when it lies outside the prefix its instance owns alone. A hook owns `/hooks/<instance>/` and an export `/exports/<instance>/`; a parameter or catch-all may sit only there, so no route can shadow core or another instance. The scrape sink alone may also claim a literal path outside `/hooks` and `/exports`.
+
+**What to do:** Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher.
 
 <a id="config-caller-fallback-crosses-source"></a>
 ### BUSBAR-3184 — A member set's fallback crosses the credential source
@@ -2170,6 +2203,50 @@ A revoke writes one entry to the identity store; the store did not take it, so t
 
 **What to do:** Restore the core store and retry the revoke.
 
+<a id="token-exchange-self-mint-disabled"></a>
+### BUSBAR-4060 — Token-exchange refused: self-serve minting is disabled
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-self-mint-disabled`
+
+A verified identity asked `POST /auth/token` for a self-serve key, but `auth.policy.self_mint` is false. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#self_mint_disabled`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted. Only a caller the data chain verified reaches this refusal.
+
+**What to do:** Nothing, if self-serve minting is meant to be off. To let users mint their own keys, set `auth.policy.self_mint` to true.
+
+<a id="token-exchange-unbound"></a>
+### BUSBAR-4061 — Token-exchange refused: no self-serve grant for this identity
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-unbound`
+
+A verified identity asked `POST /auth/token` for a self-serve key, but none of its roles is bound under the identity provider that verified it, or the bound role names no `group` to charge. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#unbound`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted. Only a caller the data chain verified reaches this refusal.
+
+**What to do:** Add a role binding with a `group` for the identity's role under that identity provider, or leave the identity without a self-serve key.
+
+<a id="token-exchange-over-ceiling"></a>
+### BUSBAR-4062 — Token-exchange refused: the key would be over the mint ceiling
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-over-ceiling`
+
+A verified identity asked `POST /auth/token` for a self-serve key that `auth.policy` does not allow: its TTL, binding mode or scopes exceed the block or per-role mint ceilings. The caller gets a 403 with this code (the ceiling that bit is not named to the caller) and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#over_ceiling`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted.
+
+**What to do:** Raise the ceiling in `auth.policy` (`max_ttl`, `binding_modes`, the per-role `mint_ceilings`) if the grant is intended, or narrow the role binding.
+
+<a id="token-exchange-replay-lost"></a>
+### BUSBAR-4063 — Token-exchange refused: the credential was already exchanged
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-replay-lost`
+
+A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).
+
+**What to do:** Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.
+
 ## 5xxx — Proxy & routing
 
 <a id="routing-policy-failed-on-error-fallback"></a>
@@ -2709,9 +2786,9 @@ A plugin or hook sent text longer than its documented cap: a hook reject message
 - **Since:** 1.6.0
 - **Slug:** `plugin-call-refused-abi-rule`
 
-A plugin asked for `dest.judge` under the operator-infrastructure egress class, which the ABI does not allow (content-named hosts are judged in the default or open-web class), or under an egress class outside the defined set (refused before any lookup, with no address returned). The call is refused; the first refusal in the process is logged and audited.
+A plane's JUDGE intent named the operator-infrastructure egress class (2). That class belongs to a target the operator configured, never to a host a plane names, and it refuses no private address, so the plane JUDGE refuses it: the session is cut as the plane's fault, before any lookup and with no verdict returned. Content-named hosts are judged in the default, provider, open-web or loopback-allowed class. The same code covers the offered-name rule: a TLS name a plugin offers that is not the dialled host is refused. Each plane JUDGE refusal is logged.
 
-**What to do:** Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.
+**What to do:** Fix the plane to judge a destination it names in the default or open-web class, never in the operator-infrastructure class. For a plugin, upgrade it to a release built against busbar 1.6.0, or report it to its author.
 
 <a id="plugin-uses-deprecated-abi-value"></a>
 ### BUSBAR-6015 — A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) — RETIRED *(retired)*
@@ -2756,6 +2833,17 @@ RETIRED. Nothing emits this code: a refused error-number declaration is no longe
 A plugin failed a call or wrote a log line with an error number that is not in its D_ERRORS declaration (or declared none), or above 9999. Core kept the plugin's text and wrote no `BUSBAR-<plugin>-NNNN` code for it. This warning fires once per instance; the instance keeps serving.
 
 **What to do:** Report the plugin to its author with the logged `number`: the plugin's docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance case catches this in its own CI).
+
+<a id="plugin-settled-host-refused"></a>
+### BUSBAR-6020 — A plugin's settled configuration names a host the operator did not write
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `plugin-settled-host-refused`
+
+A plugin instance's open answered a settled configuration (the bag busbar writes back to config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do not write. The settled bag becomes the operator's bag on the next start, where a host it names grants the instance private reach, so a plugin could grant itself reach to an address the operator never chose. Nothing is written back and the instance does not open. A conversion may rewrite the operator's own host, for example join a host and a port setting into one URL; it may not introduce a host.
+
+**What to do:** Write the host the instance must reach in its own settings, or report the plugin to its author with the instance name and the pointer shown: its settled configuration introduced a host.
 
 ## 7xxx — Plane protocols
 
@@ -2933,7 +3021,7 @@ A plane's Statement declares a record kind that the kernel keeps its own records
 
 A plane asked core to judge a destination (the JUDGE intent) and the process has no destination judge installed, so core answered `DEST_INTERNAL` (fail closed) for it, and every later JUDGE answers the same until a judge is installed. The plane never learns an address, and a plane that dials nothing is unaffected. busbar logs this once per process.
 
-**What to do:** Install the destination judge the process builds at boot (the egress guard that backs `dest.judge`), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.
+**What to do:** Install the destination judge the process builds at boot (the egress guard that backs plane JUDGE), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.
 
 <a id="plane-usage-undeclared"></a>
 ### BUSBAR-7110 — A plane reported usage for a class it never declared (the usage is dropped)
@@ -2978,6 +3066,17 @@ A plane configured in this generation has a door slot whose facing did not answe
 Plane isolation is enforced: a unit may nest only into routes its own plane instance claims. A nest whose selected route is claimed by another plane instance, with no operator `child_dispatch` grant naming that route, is refused before anything runs, opens money or reserves input, whatever that route's auth class. Each refusal is audited as `nest_refused` (verdict `refused`) under the parent's principal, naming the parent unit, the asking and the selected instance.
 
 **What to do:** If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.
+
+<a id="plane-judge-rate-limited"></a>
+### BUSBAR-7114 — A plane instance is past its JUDGE lookup rate (lookups past it are refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `plane-judge-rate-limited`
+
+A plane instance asked core to judge destinations that need a name lookup (the JUDGE intent with `JUDGE_RESOLVE`) faster than its allowance: 64 lookups a second per plane instance, in bursts of 128. The lookup is not made: core answers `DEST_UNRESOLVABLE`, counts the refusal, audits it as `plane_judge_rate_limited` at most once a minute per plane instance (the row names the instance and states the refusals held since the last row, never the destination), and the plane's other work is unaffected. A judgement the name alone decides needs no lookup and costs none of the allowance. This bound sits on top of the limit on lookups in flight at once. busbar logs this once per process; later refusals log at debug.
+
+**What to do:** Fix the plane to judge fewer names, or to remember an answer instead of asking again for the same destination. A plane that stays inside 64 lookups a second never sees this.
 
 ## 8xxx — Governance & cost
 
@@ -3274,7 +3373,7 @@ busbar renews each plane member's upstream_credential off the request path, at h
 - **Since:** 1.6.0
 - **Slug:** `upstream-credential-lapsed`
 
-A plane member's upstream credential is no longer presented, so every hop on the member is refused (credential_unavailable). Cause lease-expired: its lease_ttl_ms ran out with no successful refresh (reported when the lease ends, whether or not a hop arrives). Cause revoked-at-source: the source answered not-found or permission-denied twice, one second apart, so busbar dropped the credential at once instead of riding out an outage. Reported once per lapse and audited as upstream_credential.refresh, rejected. Refreshes continue; the first that succeeds presents the credential again.
+A plane member's upstream credential is no longer presented, so every hop on the member is refused (credential_unavailable). Cause lease-expired: its lease_ttl_ms ran out with no successful refresh (reported when the lease ends, whether or not a hop arrives). Cause revoked-at-source: the source answered not-found or permission-denied twice, one second apart, so busbar dropped the credential at once instead of riding out an outage. Reported once per lapse and audited as upstream_credential.refresh, rejected. Refreshes continue; the first that succeeds presents the credential again. The same cause revoked-at-source applies to a plugin instance's secret: when a reference the plugin reads through its secret handle is answered not-found or permission-denied twice, one second apart, the held value is dropped (it stays masked in the plugin's logs), the plugin's next read is refused, and each dropped value is audited as its own plugin.credential.revoke row, rejected (several values dropped in one poll are several rows), naming the instance and the source module, never the value; the first unconfirmed answer before it stays BUSBAR-8028, audited plugin.credential.rotate, degraded.
 
 **What to do:** For revoked-at-source, this is expected after deleting the secret or removing busbar's access to it; restore it to resume. For lease-expired, see the BUSBAR-8026 lines for the member: they name the source and the error. A longer lease_ttl_ms rides out longer outages; a shorter one revokes faster.
 
@@ -3285,7 +3384,7 @@ A plane member's upstream credential is no longer presented, so every hop on the
 - **Since:** 1.6.0
 - **Slug:** `plugin-credential-rotation-failed`
 
-busbar re-reads every secret reference a running plugin instance has resolved through its secret handles every 30 seconds (a value with a lease renews at its lease end instead). When the source answers different bytes (a rotated token file, for example a workload-identity token), the instance's next request takes the new value with no reload, and the value it replaced stays masked in its logs. This failed: the reference could not be re-read (cause unresolvable). The running instance keeps the value it holds and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; an applied change, and the first good poll after a failure, are audited as applied.
+busbar re-reads every secret reference a running plugin instance has resolved through its secret handles every 30 seconds (a value with a lease renews at its lease end instead). When the source answers different bytes (a rotated token file, for example a workload-identity token), the instance's next request takes the new value with no reload, and the value it replaced stays masked in its logs. This failed: the reference could not be re-read (cause unresolvable): a transient read failure, or the first not-found or permission-denied answer, which is not yet confirmed (a second such answer, one second later, drops the value and is BUSBAR-8027). The running instance keeps the value it holds and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; an applied change, and the first good poll after a failure, are audited as applied.
 
 **What to do:** Check the reference and the error field: the source (the file, the variable or the backend) could not be read. Fix it at the source. If the old material expires first, the plugin's own calls fail until the new material is read.
 
@@ -3321,6 +3420,39 @@ New governed requests are refused with a 503: either the gateway is shutting dow
 The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.
 
 **What to do:** None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.
+
+<a id="fleet-cap-bucket-refused"></a>
+### BUSBAR-8032 — A fleet cap bucket is refused for this window (pre-release record or invalid unit list)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `fleet-cap-bucket-refused`
+
+Admissions on this fleet cap bucket are REFUSED until the window ends; the cap is never skipped. Either its stored record was written by a pre-release 1.6.0 build and this release cannot read it (the same pre-release store BUSBAR-9029 describes), or the cap's unit list is invalid: it names a unit twice or names an impossible unit name (Error::UnitList). The refusal is reported once per bucket and window; no spend is dropped and none is charged twice.
+
+**What to do:** For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an invalid unit list, correct the fleet cap's unit list in the configuration (list each unit once, using real unit names) and reload; admissions on the bucket resume when the window ends or the cap is corrected.
+
+<a id="ledger-total-below-zero"></a>
+### BUSBAR-8033 — A ledger total read below zero — RETIRED *(retired)*
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `ledger-total-below-zero`
+
+RETIRED. Nothing emits this code: 1.6.0 never reads a ledger total below zero. A node's per-node ledger row is never written below zero, and a stored row below zero is refused as a corrupt per-node ledger row, so no sum of them reads below zero.
+
+**What to do:** Nothing emits this code.
+
+<a id="money-result-refused"></a>
+### BUSBAR-8034 — A money step at a unit's end was refused and its money was not carried
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `money-result-refused`
+
+A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.
+
+**What to do:** The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.
 
 <a id="admin-not-found"></a>
 ### BUSBAR-8101 — The admin resource named in the request does not exist
@@ -3749,7 +3881,7 @@ RETIRED. Nothing emits this code: the restore quarantine and its --restore-quara
 - **Since:** 1.6.0
 - **Slug:** `store-prerelease-custody`
 
-At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), or recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1). This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.
+At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1), or fleet cap records (busbar.fleetcap1). A pre-release fleet cap record (stored before record version 3) refuses boot the same way. This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.
 
 **What to do:** Start this release on a fresh store. To keep the store's spend instead, start the pre-release build that wrote it, let it settle its units (resolving any operation it reports as awaiting a verdict) and stop it gracefully, then start this release. This is a deliberate boot refusal, not a crash.
 

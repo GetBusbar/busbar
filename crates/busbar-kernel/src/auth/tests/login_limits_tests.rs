@@ -821,3 +821,46 @@ async fn concurrent_replays_of_one_login_state_have_exactly_one_winner() {
     }
     assert_eq!(fresh, 1);
 }
+
+static SUMMARIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn capture_summary(action: &str, resource: &str, _: &'static str, principal: &str) {
+    if action == "auth.login_throttled.suppressed" && principal == "login-limiter" {
+        lock(&SUMMARIES).push(resource.to_string());
+    }
+}
+
+/// CODES-C4 (designer 2A): login gains what the one gate gains. A suppressed login record is
+/// written by the guard's sweep once its minute has passed, with no further sign-in; and at
+/// shutdown (every reading past every window) before its minute has passed. Each once.
+#[test]
+fn a_suppressed_login_count_is_written_without_another_refusal_and_at_shutdown() {
+    let now = T0 - T0 % 60;
+    let guard = LoginGuard::with_sink(capture_summary);
+    assert!(guard.audit("auth.login_throttled", "m", "fp:owed-a", 900, now));
+    assert!(!guard.audit("auth.login_throttled", "m", "fp:owed-a", 900, now + 1));
+    assert!(!guard.audit("auth.login_throttled", "m", "fp:owed-a", 900, now + 2));
+    guard.write_owed(now + 59, 0);
+    assert!(
+        lock(&SUMMARIES).is_empty(),
+        "nothing owed inside the minute"
+    );
+    guard.write_owed(now + 60, 0);
+    assert_eq!(
+        lock(&SUMMARIES).clone(),
+        vec!["2".to_string()],
+        "the sweep writes the count with no further sign-in"
+    );
+    guard.write_owed(now + 300, 0);
+    assert_eq!(lock(&SUMMARIES).len(), 1, "written once");
+
+    let closing = LoginGuard::with_sink(capture_summary);
+    assert!(closing.audit("auth.login_failed", "m", "fp:owed-b", 900, now));
+    assert!(!closing.audit("auth.login_failed", "m", "fp:owed-b", 900, now + 1));
+    closing.write_owed(u64::MAX, u64::MAX);
+    assert_eq!(
+        lock(&SUMMARIES).clone(),
+        vec!["2".to_string(), "1".to_string()],
+        "the shutdown write takes the count inside its minute"
+    );
+}

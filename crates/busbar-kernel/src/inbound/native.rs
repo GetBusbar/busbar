@@ -169,9 +169,7 @@ impl PhysicalPlan {
         // The head's fields as borrowed pairs, on the stack for any ordinary head (as the framed
         // path lends them): the route match reads them and keeps nothing.
         let mut fields: smallvec::SmallVec<[(&str, &[u8]); 32]> = smallvec::SmallVec::new();
-        for (name, value) in &head.fields {
-            fields.push((name.as_str(), value.as_slice()));
-        }
+        fields.extend(head.fields.iter());
         let line = match self.guests.matched(&head.method, &head.target, &fields) {
             Matched::Line(line) => line,
             Matched::MethodMiss(_) | Matched::NoRoute if self.unrouted.is_some() => {
@@ -507,7 +505,6 @@ impl PhysicalConnection {
             cancelled: CancellationToken::new(),
             ending: tokio::sync::watch::Sender::new(None),
             revocation: Mutex::new(None),
-            cancelled_by: Mutex::new(None),
             _request: request.clone(),
         });
         {
@@ -564,7 +561,7 @@ impl Drop for PhysicalConnection {
     fn drop(&mut self) {
         let flows = std::mem::take(&mut *self.flows.lock().unwrap_or_else(PoisonError::into_inner));
         for state in flows.into_values().filter_map(|state| state.upgrade()) {
-            state.cancel("the physical connection dropped");
+            state.cancel();
         }
     }
 }
@@ -572,22 +569,14 @@ impl Drop for PhysicalConnection {
 fn head_size(head: &Head) -> Option<usize> {
     // Retain allocation debt, including unused capacity and the header descriptor array.
     // Logical lengths alone would refund backing that this immutable Head still owns.
-    let mut bytes = head
+    let bytes = head
         .method
         .capacity()
         .checked_add(head.target.capacity())?
         .checked_add(head.authority.capacity())?
         .checked_add(head.query.as_ref().map_or(0, String::capacity))?
-        .checked_add(
-            head.fields
-                .capacity()
-                .checked_mul(std::mem::size_of::<(String, Vec<u8>)>())?,
-        )?;
-    for (name, value) in &head.fields {
-        bytes = bytes
-            .checked_add(name.capacity())?
-            .checked_add(value.capacity())?;
-    }
+        // The field lines: their one allocation, charged as when each line was its own (HEADER-COPY).
+        .checked_add(head.fields.charge()?)?;
     Some(bytes)
 }
 
@@ -608,23 +597,11 @@ struct StreamState {
     /// The watch on the revocation of the subject this request was admitted on, held while the
     /// request is live: a cancelled or retired request no longer cuts its connection.
     revocation: Mutex<Option<RevocationWatch>>,
-    /// DIAG-B9 (temporary): the first owner whose release cancelled this request, read by a
-    /// DATA unit that finds its admitted request no longer live.
-    cancelled_by: Mutex<Option<&'static str>>,
     // The response/feed owner may outlive both the Router call and all input backing.
     _request: RequestLease,
 }
 impl StreamState {
-    fn cancel(&self, who: &'static str) {
-        {
-            let mut by = self
-                .cancelled_by
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if by.is_none() {
-                *by = Some(who);
-            }
-        }
+    fn cancel(&self) {
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Cancelled;
         self.cancelled.cancel();
         drop(
@@ -663,7 +640,7 @@ impl StreamOwner {
             }
             same
         };
-        self.state.cancel("the stream owner retired");
+        self.state.cancel();
         removed
     }
     pub fn stream(&self) -> u64 {
@@ -893,11 +870,7 @@ impl RequestBinding {
                 query: self.head.query.as_deref().unwrap_or_default(),
                 query_present: self.head.query.is_some(),
                 authority: &self.head.authority,
-                headers: self
-                    .head
-                    .fields
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value.as_slice())),
+                headers: self.head.fields.iter(),
                 peer: &self.facts.peer,
                 tls_peer_cert: self.facts.peer_certificate(),
                 body,
@@ -936,14 +909,6 @@ impl RequestBinding {
             return Err(ArrivalRefusal::Cancelled);
         }
         Ok(())
-    }
-    /// DIAG-B9 (temporary): the owner whose release first cancelled this request, if any.
-    pub fn diag_cancelled_by(&self) -> Option<&'static str> {
-        *self
-            .state
-            .cancelled_by
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
@@ -1060,9 +1025,7 @@ impl PhysicalRequest {
 impl Drop for PhysicalRequest {
     fn drop(&mut self) {
         if self.cancel_on_drop {
-            self.binding
-                .state
-                .cancel("the physical request dropped before completion");
+            self.binding.state.cancel();
         }
     }
 }
@@ -1248,9 +1211,7 @@ impl CompletingPhysicalRequest {
 impl Drop for CompletingPhysicalRequest {
     fn drop(&mut self) {
         if self.cancel_on_drop {
-            self.binding
-                .state
-                .cancel("the completing request dropped before authorization");
+            self.binding.state.cancel();
         }
     }
 }
@@ -1431,7 +1392,7 @@ impl PhysicalAdminExecution {
 }
 impl Drop for PhysicalAdminExecution {
     fn drop(&mut self) {
-        self.binding.state.cancel("the admin execution dropped");
+        self.binding.state.cancel();
     }
 }
 
@@ -1475,7 +1436,7 @@ impl PhysicalPublicExecution {
 }
 impl Drop for PhysicalPublicExecution {
     fn drop(&mut self) {
-        self.binding.state.cancel("the public execution dropped");
+        self.binding.state.cancel();
     }
 }
 
@@ -1534,9 +1495,7 @@ impl PhysicalExecutionOwner {
 }
 impl Drop for PhysicalExecutionOwner {
     fn drop(&mut self) {
-        self.binding
-            .state
-            .cancel("the physical execution owner dropped");
+        self.binding.state.cancel();
     }
 }
 

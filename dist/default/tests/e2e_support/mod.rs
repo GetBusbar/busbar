@@ -844,8 +844,20 @@ impl Node {
 
     /// One operator request on the admin listener.
     pub fn operator(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
+        self.operator_as(ADMIN_TOKEN, method, path, body)
+    }
+
+    /// One admin request on the admin listener presenting `token`: the operator's, or an admin
+    /// key's (each admin key is its own principal, with its own mutation budget).
+    pub fn operator_as(
+        &self,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Reply {
         let body = body.map(Value::to_string).unwrap_or_default();
-        let authorization = bearer(ADMIN_TOKEN);
+        let authorization = bearer(token);
         send(
             self.admin,
             method,
@@ -1159,6 +1171,11 @@ pub struct GrpcAnswer {
     pub content_type: Option<String>,
     /// `grpc-status` from the head (a trailers-only answer) or the closing trailers.
     pub grpc_status: Option<String>,
+    /// `grpc-message` as sent (percent-encoded), from the same place as `grpc_status`.
+    pub grpc_message: Option<String>,
+    /// `grpc-status-details-bin` as sent (the base64 of a `google.rpc.Status`), from the same
+    /// place as `grpc_status`.
+    pub grpc_details: Option<String>,
     /// The answer's DATA bytes, length-prefixed messages as sent.
     pub body: Vec<u8>,
     /// Whether the answer closed in trailers (or was trailers-only).
@@ -1218,6 +1235,8 @@ pub async fn grpc_call(
         http_status: response.status().as_u16(),
         content_type: header(response.headers(), "content-type"),
         grpc_status: header(response.headers(), "grpc-status"),
+        grpc_message: header(response.headers(), "grpc-message"),
+        grpc_details: header(response.headers(), "grpc-status-details-bin"),
         body: Vec::new(),
         trailers: false,
     };
@@ -1241,6 +1260,8 @@ pub async fn grpc_call(
         answer.trailers = true;
         if let Some(status) = header(&trailers, "grpc-status") {
             answer.grpc_status = Some(status);
+            answer.grpc_message = header(&trailers, "grpc-message");
+            answer.grpc_details = header(&trailers, "grpc-status-details-bin");
         }
     }
     Ok(answer)
@@ -1371,9 +1392,19 @@ pub fn mint_aws(
     name: &str,
     grant: (&str, Value),
 ) -> Result<(Key, String, String), String> {
+    mint_aws_as(node, ADMIN_TOKEN, name, grant)
+}
+
+/// [`mint_aws`], minted by the admin principal `token` presents.
+pub fn mint_aws_as(
+    node: &Node,
+    token: &str,
+    name: &str,
+    grant: (&str, Value),
+) -> Result<(Key, String, String), String> {
     let mut spec = json!({ "name": name, "issue": ["sigv4"] });
     spec[grant.0] = grant.1;
-    let reply = node.operator("POST", "/api/v1/admin/keys", Some(&spec));
+    let reply = node.operator_as(token, "POST", "/api/v1/admin/keys", Some(&spec));
     if reply.status >= 300 {
         return Err(format!("the operator mints an AWS key: {}", reply.status));
     }
@@ -1404,4 +1435,32 @@ pub fn mint_aws(
         issued("public_id")?,
         issued("secret")?,
     ))
+}
+
+/// The most key mints one minting principal is given: under the 60 a minute the admin API spends
+/// per principal (`ratelimit::MutationClass::Crud`), so a principal's whole share never waits.
+pub const MINTS_PER_PRINCIPAL: usize = 55;
+
+/// The most minting principals one node is given: each is one mint of the operator's own (its
+/// static token's 60 a minute), which also connects and approves agents at boot.
+pub const MAX_MINTING_PRINCIPALS: usize = 40;
+
+/// The admin principals a run of about `mints` key mints is spread over, as their tokens: one
+/// admin key per [`MINTS_PER_PRINCIPAL`] mints, each holding only `post_keys` (the least grant that
+/// mints a key). Each admin key is its own principal with its own mutation budget, as
+/// `docs/admin-api.md` recommends one principal per automation; the operator's budget and the
+/// guard itself are untouched. The node's admin chain must admit keys (`[admin-tokens, keys]`).
+pub fn minting_principals(node: &Node, tag: &str, mints: usize) -> Vec<String> {
+    let count = mints
+        .div_ceil(MINTS_PER_PRINCIPAL)
+        .clamp(1, MAX_MINTING_PRINCIPALS);
+    (0..count)
+        .map(|n| {
+            node.mint(&json!({
+                "name": format!("{tag}-minter-{n}"),
+                "admin": { "scope": "full", "verbs": ["post_keys"] },
+            }))
+            .token
+        })
+        .collect()
 }

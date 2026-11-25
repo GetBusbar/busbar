@@ -117,12 +117,21 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
             metrics: Vec::new(),
         }
     };
-    assert!(supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, true)).unwrap());
+    // CN1 (designer ruling DELETE): the loader refuses either fact at load, naming it, so no image
+    // the policy captures can state attempt usage.
     assert!(
-        !supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_PREPARED_ESTIMATES, false))
-            .unwrap()
+        supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, true))
+            .unwrap_err()
+            .contains("describe.attempt_usage")
     );
+    assert!(
+        supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_PREPARED_ESTIMATES, false))
+            .unwrap_err()
+            .contains("describe.prepared_estimates")
+    );
+    assert!(!supports_attempt_usage(&described(p::UNIT_COUNT, 0, false)).unwrap());
     assert!(supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, false)).is_err());
     // Unit 2 was UNIT_TOKENS: retired, the describe is refused.
     assert!(supports_attempt_usage(&described(2, p::FB_ATTEMPT_USAGE, true)).is_err());
+    assert!(supports_attempt_usage(&described(2, 0, false)).is_err());
 }

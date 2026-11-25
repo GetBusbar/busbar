@@ -78,10 +78,13 @@ fn empty_blob(fmt: u32) -> ReadBlob {
     }
 }
 
+/// The payload format word for opaque octets.
+const BLOB_OCTETS: u32 = 3;
+
 /// An octets blob carrying `bytes`.
 fn octets(bytes: &[u8]) -> ReadBlob {
     ReadBlob {
-        fmt: busbar_contract::kinds::codes::BLOB_OCTETS,
+        fmt: BLOB_OCTETS,
         flags: 0,
         bytes: bytes.to_vec(),
     }
@@ -974,7 +977,6 @@ fn a_claim_conflict_names_both_files() {
 /// blob every `Need` constructor makes is admitted.
 #[test]
 fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
-    use busbar_contract::kinds::codes::BLOB_OCTETS;
     let with_bytes = vec![need_with_details("scheme-a", octets(b"opaque"))];
     let with_format = vec![need_with_details("scheme-a", empty_blob(BLOB_OCTETS))];
     let zero = vec![need_with_details(

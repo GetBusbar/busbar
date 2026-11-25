@@ -309,6 +309,11 @@ async fn read(
     Ok(values)
 }
 async fn check(store: &CoreStore, predicates: Vec<Predicate>) -> Result<(), RecoveryError> {
+    // (XRAY2-5) No predicate, nothing to check: a read of zero addresses observes nothing and
+    // every expectation below holds vacuously, so it is not sent.
+    if predicates.is_empty() {
+        return Ok(());
+    }
     // Move each address into the read instead of cloning it; only the expectations stay behind.
     let (addresses, expected): (Vec<_>, Vec<_>) = predicates
         .into_iter()
@@ -333,7 +338,14 @@ async fn head(
     store: &CoreStore,
     operation: &[u8; 16],
 ) -> Result<Option<(Head, Secret<Vec<u8>>)>, RecoveryError> {
-    let Some(raw) = read(store, vec![address(operation)]).await?.pop().flatten() else {
+    let raw = read(store, vec![address(operation)]).await?.pop().flatten();
+    selection_head(raw)
+}
+/// A selection row as read: absent, or its decoded head beside the exact bytes.
+fn selection_head(
+    raw: Option<Secret<Vec<u8>>>,
+) -> Result<Option<(Head, Secret<Vec<u8>>)>, RecoveryError> {
+    let Some(raw) = raw else {
         return Ok(None);
     };
     let decoded: Head =
@@ -1059,8 +1071,12 @@ const PRECHECKS: usize = 16;
 
 /// What one batch crossing decided.
 enum Crossed {
-    /// Every member is selected; their events, for the post-write verification.
-    Applied(Vec<RecoveryEvent>),
+    /// Every member is selected: its event and the head this attempt wrote, for the post-write
+    /// verification, and whether the answer came on the attempt's first crossing.
+    Applied {
+        rows: Vec<(RecoveryEvent, Head)>,
+        on: AppliedOn,
+    },
     /// A definite no-effect on the attempt's first crossing: `conflict` for a failed condition,
     /// otherwise a refusal of the whole candidate.
     Definite {
@@ -1311,6 +1327,89 @@ impl StoreRecovery {
         self.keep_verified(&history);
         Ok(())
     }
+    /// (XRAY2-6, S1-a) The post-write verification after a DEFINITE Applied on the first crossing
+    /// of this process's own selection CAS (`AppliedOn::FirstCrossing`). That CAS applied
+    /// atomically under this owner's H, O and admission, the exact bytes of the original it selects
+    /// (its R row) and the predecessor `prepare` proved (`Exact`, or `Absent`). So the selected
+    /// ancestry is that original over the ancestry `prepare` proved, and ownership and custody held
+    /// when it applied: the second verify re-proved exactly that, and is not made. What the CAS
+    /// did not carry is still read:
+    /// - the row it wrote, read back (PERF-STORE-GROUPING T7): a definite answer from a store
+    ///   plugin is not proof that the store holds it;
+    /// - the origin parent, on which the CAS carries no guard (SHUTDOWN-HANG F2.1(3)): its
+    ///   selected ancestry must still name the origin checkpoint, and its row must still be the one
+    ///   that ancestry was read from. Its head is read in the same read as the read-back and its
+    ///   ancestry walked only after it, so the origin is proved fresh after the selection is seen
+    ///   held; a proof read before the read-back never stands in for it.
+    ///
+    /// Every other outcome keeps the complete `verify_written_checkpoint`: a re-driven attempt
+    /// (its earlier crossing was in doubt) and a no-effect another driver resolved.
+    async fn verify_applied_checkpoint(
+        &self,
+        event: &RecoveryEvent,
+        written: &Head,
+    ) -> Result<(), RecoveryError> {
+        let value = Secret::new(json::to_vec(written).map_err(|e| invalid_from(&e))?);
+        let Some(origin) = event.origin_reference()? else {
+            return check(
+                &self.store,
+                vec![Predicate {
+                    address: address(&event.operation_id),
+                    expected: ExpectedValue::Exact(value),
+                }],
+            )
+            .await;
+        };
+        // (SV, persist_prefix_preproof_cannot_replace_fresh_post_cas_origin_verification) The
+        // read-back and the parent's head are ONE read, and the parent's ancestry is walked only
+        // after it: the origin is proved fresh after the selection is seen held, never by a proof
+        // read before it. Same number of store round trips as reading the parent first.
+        let mut values = read(
+            &self.store,
+            vec![address(&event.operation_id), address(&origin.operation_id)],
+        )
+        .await?;
+        let parent = values.pop().flatten();
+        if values.pop().flatten().as_ref() != Some(&value) {
+            return Err(RecoveryError::Conflict(
+                "recovery evidence changed during verification".into(),
+            ));
+        }
+        let mut history = self.continuing();
+        let (tip, raw) = selection_head(parent)?
+            .ok_or_else(|| invalid("recovery origin has no selected parent"))?;
+        let fingerprint = origin.event_fingerprint;
+        let mut named = false;
+        history
+            .selection(&origin.operation_id, &tip, |at, _| {
+                named |= at.event_digest == fingerprint;
+                Ok(())
+            })
+            .await?;
+        if !named {
+            return Err(invalid(
+                "recovery origin is outside selected parent ancestry",
+            ));
+        }
+        history.finish().await?;
+        // The parent row the ancestry was read from, and the written row, still hold.
+        check(
+            &self.store,
+            vec![
+                Predicate {
+                    address: address(&event.operation_id),
+                    expected: ExpectedValue::Exact(value),
+                },
+                Predicate {
+                    address: address(&origin.operation_id),
+                    expected: ExpectedValue::Exact(raw),
+                },
+            ],
+        )
+        .await?;
+        self.keep_verified(&history);
+        Ok(())
+    }
     async fn verify_origin_at(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
         let mut history = self.history();
         self.verify_origin_with_history(event, HeadPin::Strict, &mut history)
@@ -1557,6 +1656,16 @@ fn applied(result: WriteResult) -> Result<bool, RecoveryError> {
         )),
     }
 }
+/// How a selection that applied was answered (XRAY2-6, S1-a).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppliedOn {
+    /// A DEFINITE Applied on the attempt's first crossing: the decision of this process's own
+    /// atomic CAS, under exactly the predicates it was built with.
+    FirstCrossing,
+    /// A re-drive of a retained attempt whose earlier crossing had an unknown outcome: the
+    /// complete post-write verification decides.
+    Redrive,
+}
 /// What one single-operation selection crossing decided.
 enum Selected {
     Applied,
@@ -1738,8 +1847,9 @@ impl StoreRecovery {
                 }
             }
             match selection_outcome(result)? {
-                Selected::Applied => break true,
-                Selected::Conflict if !redrive => break false,
+                Selected::Applied if redrive => break Some(AppliedOn::Redrive),
+                Selected::Applied => break Some(AppliedOn::FirstCrossing),
+                Selected::Conflict if !redrive => break None,
                 Selected::Conflict => {
                     // (F2.1(1), owner ruling 2026-11-16 "Re-select, after authority check") The
                     // re-drive resubmitted the retained attempt under its own commit key, and the
@@ -1767,11 +1877,15 @@ impl StoreRecovery {
                 }
             }
         };
-        if !selected {
-            self.no_effect(event, &pending.head, pending.predecessor.as_ref())
-                .await?;
-        } else {
-            self.verify_written_checkpoint(event).await?;
+        match selected {
+            None => {
+                self.no_effect(event, &pending.head, pending.predecessor.as_ref())
+                    .await?
+            }
+            Some(AppliedOn::FirstCrossing) => {
+                self.verify_applied_checkpoint(event, &pending.head).await?
+            }
+            Some(AppliedOn::Redrive) => self.verify_written_checkpoint(event).await?,
         }
         self.state
             .lock()
@@ -2424,10 +2538,15 @@ impl StoreRecovery {
             }
             let members = next.members.clone();
             match self.cross(next).await {
-                Ok(Crossed::Applied(events)) => {
-                    let verified: Vec<_> = stream::iter(events)
-                        .map(|event| async move {
-                            let answer = self.verify_written_checkpoint(&event).await;
+                Ok(Crossed::Applied { rows, on }) => {
+                    let verified: Vec<_> = stream::iter(rows)
+                        .map(|(event, written)| async move {
+                            let answer = match on {
+                                AppliedOn::FirstCrossing => {
+                                    self.verify_applied_checkpoint(&event, &written).await
+                                }
+                                AppliedOn::Redrive => self.verify_written_checkpoint(&event).await,
+                            };
                             (event.operation_id, answer)
                         })
                         .buffered(PRECHECKS)
@@ -2565,12 +2684,19 @@ impl StoreRecovery {
             Ok(()) => {
                 let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 state.batch = None;
-                let mut events = Vec::with_capacity(rows.len());
+                let mut written = Vec::with_capacity(rows.len());
                 for row in rows {
                     state.pending.remove(&row.event.operation_id);
-                    events.push(row.event);
+                    written.push((row.event, row.head));
                 }
-                Ok(Crossed::Applied(events))
+                Ok(Crossed::Applied {
+                    rows: written,
+                    on: if redrive {
+                        AppliedOn::Redrive
+                    } else {
+                        AppliedOn::FirstCrossing
+                    },
+                })
             }
             Err(BatchFailed::Unresolved(why)) => {
                 if fenced {

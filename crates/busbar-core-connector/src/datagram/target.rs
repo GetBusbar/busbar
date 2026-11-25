@@ -77,7 +77,7 @@ mod tests {
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
-    use busbar_contract::conn::codes::connector::EGRESS_DEFAULT;
+    use busbar_contract::conn::codes::EGRESS_DEFAULT;
 
     use super::EgressTargets;
     use crate::datagram::{DatagramAudit, PathRefusal, TargetJudge};

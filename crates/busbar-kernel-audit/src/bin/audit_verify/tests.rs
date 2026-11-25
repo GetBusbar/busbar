@@ -115,13 +115,13 @@ fn current_producer_output_verifies_with_wide_numbers_and_repeated_groups() {
         usage: Usage {
             lines: vec![
                 UsageLine {
-                    class: busbar_contract::MeterClassId::new("input"),
+                    class: busbar_contract::ids::MeterClassId::new("input"),
                     quantity: u64::MAX.into(),
                     source: QuantitySource::Count,
                     estimated: false,
                 },
                 UsageLine {
-                    class: busbar_contract::MeterClassId::new("output"),
+                    class: busbar_contract::ids::MeterClassId::new("output"),
                     quantity: 9007199254740993u64.into(),
                     source: QuantitySource::KernelFrames { factor: 7 },
                     estimated: true,
@@ -563,7 +563,7 @@ fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit:
             },
             usage: Usage {
                 lines: vec![UsageLine {
-                    class: busbar_contract::MeterClassId::new("input"),
+                    class: busbar_contract::ids::MeterClassId::new("input"),
                     quantity: busbar_contract::Count::parse(if seq == 1 { "27" } else { "27.5" })
                         .unwrap(),
                     source: QuantitySource::Count,

@@ -65,6 +65,8 @@ busbar-ffi = { path = "../busbar-ffi", features = ["host"] }
 # contract crate's).
 zerocopy = { version = "0.8", features = ["derive"] }
 libloading = { workspace = true }
+# The host counter an over-cap projection is refused under (busbar_hook_project_over_cap_total).
+metrics = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
 futures = { workspace = true }
 serde = { workspace = true }
