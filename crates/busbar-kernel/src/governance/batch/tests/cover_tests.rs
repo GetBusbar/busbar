@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M10 B2c: EVERY MONEY EVENT BUILDS ITS TAIL THROUGH THE SAME DARK SEAM, not only the port's
-//! buffered terminal (B2). One test per event kind: a host measurement's terminal hand-off,
-//! every refund shape (in place in the admission's dated cohort, the plane fee unit, into a
-//! rolled window, the dated fee-unit refund, and each clamp), and the observed fee of a native
-//! admission (fee debt). The selected-session money path is deleted (DEL-SELECTED-SESSION), so
-//! no selected unit builds a tail here.
+//! M10 B2c: EVERY MONEY EVENT BUILDS ITS TAIL THROUGH THE SAME SEAM, not only the port's
+//! buffered terminal (B2), ported onto the switch's cold path (designer 1A-switch RULING
+//! 20:29/20:50: port, not retire). One test per event kind: a host measurement's terminal
+//! hand-off, every refund shape (in place in the admission's dated cohort, the plane fee unit,
+//! into a rolled window, the dated fee-unit refund, and each clamp), and the observed fee of a
+//! native admission (fee debt). The selected-session money path is deleted
+//! (DEL-SELECTED-SESSION), so no selected unit builds a tail here.
 //!
 //! With the capture on, each event builds EXACTLY ONE tail and the test spells its cells
-//! (bucket, window, segment, exact count) out by hand; a clamp builds none. With the capture off
-//! the same script builds nothing and leaves exactly the cells and metering rows the lit run
-//! left: the seam changes nothing it observes. The cost basis names no rate card, so every unit
-//! here is unpriced: its count still rides the tail (cost nothing, still limited).
+//! (bucket, window, segment, exact count) out by hand; a clamp builds none. Uncaptured (the
+//! switch has no dark mode: the seam always reports, and with no capture and no sink nobody
+//! keeps a tail) the same script leaves exactly the cells the captured run left, and the old
+//! path's totals, stated as literal numbers per bucket: the capture changes nothing it observes.
+//! The cost basis names no rate card, so every unit here is unpriced: its count still rides the
+//! tail (cost nothing, still limited).
 //!
-//! Declared from `seam.rs` (the batch `mod.rs` is another step's file), so every path is spelled
-//! from the crate root.
+//! Declared from the batch tests module (`tests/mod.rs`), so every path is spelled from the crate
+//! root.
 
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
@@ -48,7 +51,6 @@ const REFUSED_UNIT: u64 = 17;
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
     vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount,
@@ -253,37 +255,10 @@ fn alone(capture: &seam::Capture, at: &str, expected: BTreeMap<CellKey, i128>) {
 }
 
 // ---- a host measurement ----------------------------------------------------------------------
-
-struct NoRecovery;
-#[async_trait::async_trait]
-impl crate::governance::recovery::RecoverySink for NoRecovery {
-    async fn persist(
-        &self,
-        _: &crate::governance::recovery::RecoveryEvent,
-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
-        Ok(())
-    }
-    async fn replay(
-        &self,
-    ) -> Result<
-        Vec<crate::governance::recovery::RecoveryEvent>,
-        crate::governance::recovery::RecoveryError,
-    > {
-        Ok(Vec::new())
-    }
-}
-
-/// A governor with today's unit custody attached (what a measurement needs today).
-async fn custody() -> Arc<GovState> {
-    let g = gov().await;
-    g.attach_recovery_sink(Arc::new(NoRecovery))
-        .await
-        .expect("a recovery sink");
-    g.attach_unit_checkpoint_sink(crate::governance::unit_checkpoint_store::fixture::sink().await)
-        .await
-        .expect("unit custody");
-    g
-}
+//
+// The switch measures with no unit custody (UNWIRE, SW-B3/SW-HOST): the terminal hand-off accrues
+// its counts and its metering row in memory inside its unit's end
+// (`GovState::accrue_measured_terminal`), so a bare governor measures.
 
 fn meter_caller(seal: &KernelSeal) -> Caller {
     Caller::issue(seal, "widget-meter".into(), KindCode::Hook)
@@ -352,17 +327,21 @@ fn measure(seal: &KernelSeal, g: &Arc<GovState>, quiet: impl Fn(&str)) {
 async fn a_host_measurement_emits_one_tail_beside_its_custody_hand_off_and_keeps_its_refusal() {
     let seal = crate::seal::acquire();
     let capture = seam::capture();
-    // Kept while dark: with no custody a measurement is refused before any plugin work, and the
-    // refusal moves nothing.
+    // A refused measurement moves nothing: a runtime at its capacity refuses before any plugin
+    // work (the old path's custody refusal is gone with custody; this is the refusal that stays).
     let bare = gov().await;
     let runtime = MeasurementRuntime::new(&seal, bare.clone(), 1).expect("a runtime");
+    let place = runtime
+        .reserve(&seal, meter_binding(&seal), &meter_context(&seal), 3)
+        .expect("the one place");
     assert!(matches!(
-        runtime.reserve(&seal, meter_binding(&seal), &meter_context(&seal), 3),
+        runtime.reserve(&seal, meter_binding(&seal), &meter_context(&seal), 4),
         Err(Refusal::Unavailable)
     ));
+    drop(place);
     assert!(capture.take().is_empty(), "a refusal builds nothing");
 
-    let lit = custody().await;
+    let lit = gov().await;
     measure(&seal, &lit, |at| {
         assert!(capture.take().is_empty(), "{at}");
     });
@@ -423,22 +402,33 @@ async fn a_host_measurement_emits_one_tail_beside_its_custody_hand_off_and_keeps
         )]),
         "the metering row the terminal's custody files: the lane as its member, no provider"
     );
-    assert!(
-        pending(&lit).is_empty(),
-        "today custody files that row, not the accumulator"
+    assert_eq!(
+        pending(&lit),
+        meters_of(&tail),
+        "the switch accrues that row in memory beside the cells (no custody files it), and the \
+         tail carries exactly it"
     );
     drop(capture);
 
-    let dark = custody().await;
-    assert!(!seam::building());
+    let dark = gov().await;
     measure(&seal, &dark, |_| {});
+    assert_eq!(
+        pending(&dark),
+        meters_of(&tail),
+        "uncaptured, the same metering row"
+    );
     let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
+    assert!(capture.take().is_empty(), "nothing is kept uncaptured");
     drop(capture);
     assert_eq!(
         held(&dark, [KEY, POOL]),
+        expected,
+        "the old path's hand-off, literal: 2.5 widgets and one micro-gadget on both targets"
+    );
+    assert_eq!(
+        held(&dark, [KEY, POOL]),
         held(&lit, [KEY, POOL]),
-        "today's hand-off"
+        "the capture changes nothing it observes"
     );
 }
 
@@ -525,26 +515,86 @@ async fn every_refund_emits_one_tail_of_the_effect_applied_and_a_clamp_emits_non
     drop(capture);
 
     let dark = gov().await;
-    assert!(!seam::building());
-    refunds(&dark, &cost, &key, |_, _| {});
+    let (_, parked) = refunds(&dark, &cost, &key, |_, _| {});
     let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
+    assert!(capture.take().is_empty(), "nothing is kept uncaptured");
     drop(capture);
+    // THE OLD PATH'S REFUNDS, LITERAL, per bucket (requests, flat fees, plane fee units): four
+    // requests stand where no window rolled, with only tomorrow's flat fee (the two flat fees and
+    // the plane fee unit were refunded); a rolled bucket's current window holds tomorrow's request
+    // and fee alone.
+    assert_eq!(
+        by_bucket(&held(&dark, buckets.iter().map(String::as_str))),
+        literal(&buckets, &rolled_past(&dark, &parked), (4, 1, 0), (1, 1, 0)),
+        "the old path's refunds"
+    );
     assert_eq!(
         held(&dark, buckets.iter().map(String::as_str)),
         held(&lit, buckets.iter().map(String::as_str)),
-        "today's refunds"
+        "the capture changes nothing it observes"
     );
 }
 
+/// What each bucket's current window holds, comparable to literal totals: (requests, flat fees,
+/// plane fee units in micro-units).
+fn by_bucket(cells: &BTreeMap<CellKey, i128>) -> BTreeMap<String, (i128, i128, i128)> {
+    let mut out: BTreeMap<String, (i128, i128, i128)> = BTreeMap::new();
+    for (key, n) in cells {
+        let at = out.entry(key.bucket.clone()).or_default();
+        match &key.segment {
+            Segment::Requests => at.0 += *n,
+            Segment::Fee { .. } => at.1 += *n,
+            Segment::Unit { unit, .. } if unit.as_str() == PER_REQUEST => at.2 += *n,
+            Segment::Unit { .. } => {}
+        }
+    }
+    out
+}
+
+/// The buckets whose window rolled past the one `charge` landed on.
+fn rolled_past(g: &GovState, charge: &FeeCharge) -> BTreeSet<String> {
+    charge
+        .cells
+        .iter()
+        .filter(|(bucket, window)| {
+            g.budget
+                .read(bucket.as_str())
+                .get(bucket.as_str())
+                .is_some_and(|cell| cell.window_start > *window)
+        })
+        .map(|(bucket, _)| String::from(bucket.as_str()))
+        .collect()
+}
+
+/// Literal totals per bucket: each of `rolled` holds `on_rolled`, every other bucket `kept`.
+fn literal(
+    buckets: &BTreeSet<String>,
+    rolled: &BTreeSet<String>,
+    kept: (i128, i128, i128),
+    on_rolled: (i128, i128, i128),
+) -> BTreeMap<String, (i128, i128, i128)> {
+    buckets
+        .iter()
+        .map(|bucket| {
+            let totals = if rolled.contains(bucket) {
+                on_rolled
+            } else {
+                kept
+            };
+            (bucket.clone(), totals)
+        })
+        .collect()
+}
+
 /// The dated fee-unit refund (`refund_fee_unit_in_era`): in place in the named rate era's
-/// cohort, clamped once nothing is left there, and into rolled windows.
+/// cohort, clamped once nothing is left there, and into rolled windows. Answers every bucket
+/// touched and the charge refunded into rolled windows.
 fn fee_unit_refunds(
     g: &GovState,
     cost: &CostBasis,
     key: &VirtualKey,
     mut seen: impl FnMut(&str, BTreeMap<CellKey, i128>),
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, FeeCharge) {
     let set = plane_set();
     let mut buckets = BTreeSet::new();
     let admitted = g.try_admit(cost, key, &set, NOW).expect("admitted");
@@ -578,7 +628,7 @@ fn fee_unit_refunds(
     seen("tomorrow's plane admission ends", on_charged(&next, 1, 1));
     buckets.extend(buckets_of(&q));
     buckets.extend(buckets_of(&next));
-    buckets
+    (buckets, q)
 }
 
 #[tokio::test]
@@ -586,21 +636,34 @@ async fn a_dated_fee_unit_refund_emits_the_cohort_it_took_back_and_a_clamp_emits
     let (cost, key) = (cost(), key());
     let lit = gov().await;
     let capture = seam::capture();
-    let buckets = fee_unit_refunds(&lit, &cost, &key, |at, expected| {
+    let (buckets, _) = fee_unit_refunds(&lit, &cost, &key, |at, expected| {
         alone(&capture, at, expected)
     });
     drop(capture);
 
     let dark = gov().await;
-    assert!(!seam::building());
-    fee_unit_refunds(&dark, &cost, &key, |_, _| {});
+    let (_, parked) = fee_unit_refunds(&dark, &cost, &key, |_, _| {});
     let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
+    assert!(capture.take().is_empty(), "nothing is kept uncaptured");
     drop(capture);
+    // THE OLD PATH'S FEE-UNIT REFUNDS, LITERAL, per bucket (requests, flat fees, plane fee units):
+    // three requests and tomorrow's one plane fee unit where no window rolled (the two dated fee
+    // units were taken back in place); a rolled bucket's current window holds tomorrow's request
+    // and fee unit alone.
+    assert_eq!(
+        by_bucket(&held(&dark, buckets.iter().map(String::as_str))),
+        literal(
+            &buckets,
+            &rolled_past(&dark, &parked),
+            (3, 0, Count::ONE.micros()),
+            (1, 0, Count::ONE.micros()),
+        ),
+        "the old path's fee-unit refunds"
+    );
     assert_eq!(
         held(&dark, buckets.iter().map(String::as_str)),
         held(&lit, buckets.iter().map(String::as_str)),
-        "today's refunds"
+        "the capture changes nothing it observes"
     );
 }
 
@@ -629,13 +692,14 @@ fn observed(
 }
 
 /// The observed charge, its observed refund and release, and a refund that finds a foreign
-/// incarnation on its first leg (that leg keeps its count).
+/// incarnation on its first leg (that leg keeps its count). Answers every bucket touched and that
+/// first leg's bucket.
 fn fee_debt(
     g: &Arc<GovState>,
     cost: &CostBasis,
     key: &VirtualKey,
     mut seen: impl FnMut(&str, BTreeMap<CellKey, i128>),
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, String) {
     let (observer, a) = observed(g, cost, key);
     seen("an observed admission", on_charged(&a, 1, 1));
     g.refund_charge_observed(&a, Some(&observer));
@@ -659,7 +723,7 @@ fn fee_debt(
     assert_eq!(observer.status(), FeeDebtStatus::Unresolved);
     let mut buckets = buckets_of(&a);
     buckets.extend(buckets_of(&b));
-    buckets
+    (buckets, String::from(first.as_str()))
 }
 
 #[tokio::test]
@@ -667,21 +731,28 @@ async fn an_observed_fee_emits_one_tail_per_applied_mutation_and_none_for_a_fore
     let (cost, key) = (cost(), key());
     let lit = gov().await;
     let capture = seam::capture();
-    let buckets = fee_debt(&lit, &cost, &key, |at, expected| {
+    let (buckets, _) = fee_debt(&lit, &cost, &key, |at, expected| {
         alone(&capture, at, expected)
     });
     drop(capture);
 
     let dark = gov().await;
-    assert!(!seam::building());
-    fee_debt(&dark, &cost, &key, |_, _| {});
+    let (_, foreign) = fee_debt(&dark, &cost, &key, |_, _| {});
     let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
+    assert!(capture.take().is_empty(), "nothing is kept uncaptured");
     drop(capture);
+    // THE OLD PATH'S OBSERVED FEE, LITERAL, per bucket (requests, flat fees, plane fee units): the
+    // first admission was refunded and released (nothing stands); the second's request stands on
+    // every bucket and its fee only on the foreign-incarnation leg the refund could not take.
+    assert_eq!(
+        by_bucket(&held(&dark, buckets.iter().map(String::as_str))),
+        literal(&buckets, &BTreeSet::from([foreign]), (1, 0, 0), (1, 1, 0)),
+        "the old path's observed fee"
+    );
     assert_eq!(
         held(&dark, buckets.iter().map(String::as_str)),
         held(&lit, buckets.iter().map(String::as_str)),
-        "today's observed fee"
+        "the capture changes nothing it observes"
     );
 }
 
@@ -690,7 +761,6 @@ async fn an_observed_fee_emits_one_tail_per_applied_mutation_and_none_for_a_fore
 #[test]
 fn a_refused_add_is_handed_on_refused_and_counted_never_dropped() {
     let capture = seam::capture();
-    let before = seam::refused_tails();
     // Inside a unit end: the refusal marks that unit's tail; a later report cannot clear it.
     let end = seam::unit_end(REFUSED_UNIT);
     seam::add(|_| Err(TailError::TooLarge));
@@ -722,8 +792,11 @@ fn a_refused_add_is_handed_on_refused_and_counted_never_dropped() {
         ],
         "each refused tail is handed on as refused, with its first refusal"
     );
-    assert!(
-        seam::refused_tails() >= before + 2,
-        "the switch's alarm counts both"
+    // The switch counts a refused tail where it is handed (the node's tail book,
+    // root `durability::money_tails::TailBook::hand`, one per `Err`): both reach it refused.
+    assert_eq!(
+        built.iter().filter(|one| one.tail.is_err()).count(),
+        2,
+        "the switch's sink counts both"
     );
 }
