@@ -434,7 +434,7 @@ mod run_book_commit {
     use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
     use busbar_kernel::governance::batch::final_flush::Pass;
     use busbar_kernel::governance::batch::run_tail::{
-        binding_address, RunId, RunReading, RunUsage,
+        binding_address, RunBinding, RunId, RunReading, RunUsage,
     };
     use busbar_kernel::governance::batch::seam::{Built, TailEvent};
     use busbar_kernel::governance::GovState;
@@ -550,6 +550,42 @@ mod run_book_commit {
             run_reads.load(Ordering::SeqCst),
             bare_reads.load(Ordering::SeqCst),
             "an attached run book with no run reads nothing on the money tick or its lane"
+        );
+    }
+
+    /// IX-J REVIEW 19:07 CHANGE 1 (designer 1A-switch): the run work a graceful stop's LAST money
+    /// batch decided is done in the stop, not left to the lane's server (a spawned task the exit
+    /// never waits for). A create's binding committed in the final pass: its work row is written
+    /// (its waiting create answers, never a 503 with its binding committed and its fee billed) by
+    /// one bounded step of every live lane after the final money pass. Red: the final pass returned
+    /// with the lane's work still queued.
+    #[tokio::test]
+    async fn the_final_pass_does_the_run_work_its_last_batch_committed() {
+        let faults = NativeFaults::open().await;
+        let core = crate::root::real_store::core_over(faults.clone()).await;
+        let latch = super::super::new_latch();
+        let writer = MoneyWriter::open(Arc::clone(&core), 9_403, Arc::clone(&latch))
+            .await
+            .expect("a fresh money node");
+        let node = crate::root::plane_node::Node::new();
+        node.tails.bind(writer, latch).expect("bound once");
+        attach(&node.tails, &core).await;
+        let run = RunId::new("widget-plane", *b"run-of-widgets-3").expect("a run id");
+        let binding =
+            RunBinding::new(vec!["acme".to_string()], "widgets", "key-1").expect("a binding");
+        {
+            let mut ticker = node.tails.bound.get().expect("bound").writer.lock().await;
+            assert!(ticker.runs.bind(run, binding), "the binding is held");
+        }
+        let pass = node.final_pass().await;
+        assert!(matches!(pass, Pass::Applied), "{pass:?}");
+        assert!(
+            !node.tails.holds(),
+            "the final pass committed everything held"
+        );
+        assert!(
+            !node.tails.lanes_queued(),
+            "the run work the final batch decided is done before the stop goes on"
         );
     }
 }
