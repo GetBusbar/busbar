@@ -87,8 +87,13 @@ const JOURNAL: NamespaceId = NamespaceId(*b"busbar.journal4\0");
 const OWNER_MAGIC: &[u8; 8] = b"BBJOWN01";
 /// Estimate allowance per predicate or mutation (framing beside its address and value).
 const FRAME: usize = 64;
-/// Estimate allowance for the candidate header.
-const HEADER: usize = 1024;
+/// Estimate allowance for the candidate header. `candidate_codec`'s fixed part is magic 8, version
+/// 4, fingerprint 32, codec 4, attempt id 64, time guard at most 19, the two counts 16 and the
+/// one-byte result payload 9: 156 bytes. A larger allowance refused, as `TooLarge`, a move of one
+/// cell that does fit a small bound (1024 left only 1024 of a 2048-byte bound for rows whose real
+/// encoding needs about 1150 with the header). The encoded candidate is still checked against the
+/// bound ([`plan`]), so this only decides where selection starts.
+const HEADER: usize = 256;
 /// How often a chunk is halved before a candidate that will not fit is an error.
 const HALVINGS: u32 = 24;
 
