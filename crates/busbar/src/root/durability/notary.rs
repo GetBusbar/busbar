@@ -799,7 +799,10 @@ impl Notary {
         let now = Instant::now();
         let (version, head) = self.feed.cell.read();
         self.seen_version = version;
-        if head.seq > self.committed_through && self.tail_first_ms.is_none() {
+        // The tail starts after the last line a page in hand covers: a page being funded or
+        // signed holds its own `first_ms`, so its lines never re-arm the tail (else the gauge
+        // keeps counting from them after they are stamped: BUSBAR-2050 on an idle node).
+        if head.seq > self.paged_through() && self.tail_first_ms.is_none() {
             self.tail_first_ms = Some(head.wall_ms);
         }
         if self.signing.as_ref().is_some_and(|s| now >= s.deadline) {
@@ -1227,6 +1230,15 @@ impl Notary {
             );
             self.halted = Some(why);
         }
+    }
+
+    /// The last line a page covers: the page being signed or funded, else the last one staged.
+    fn paged_through(&self) -> u64 {
+        self.signing
+            .as_ref()
+            .map(|signing| signing.page.to)
+            .or_else(|| self.funding.as_ref().map(|funding| funding.page.to))
+            .unwrap_or(self.committed_through)
     }
 
     fn publish_progress(&self) {
