@@ -485,7 +485,7 @@ store:
 # inspect with `busbar --list-plugins`. See docs/plugins.md.
 # plugins:
 #   enabled: true                            # MASTER SWITCH (default false)
-#   dir: plugins                             # where the signed .tar.gz tarballs live
+#   dir: /etc/busbar/plugins                 # signed .tar.gz tarballs; packaged installs use this path
 #   trust:
 #     publishers:                            # third-party ed25519 signing keys (allowlist)
 #       - name: acme
