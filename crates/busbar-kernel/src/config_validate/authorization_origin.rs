@@ -11,9 +11,9 @@ use crate::audit::auditlog::AuditRowInput;
 /// The audit action of a stated authorization origin that changed between generations.
 pub const AUTHORIZATION_ORIGIN_CHANGED: &str = "plugin.authorization_origin_changed";
 
-/// One `--validate` line for `instance` (module `module`): `setting` Some with `origin` Some, the operator's value
-/// at that setting pins that origin; `setting` Some with `origin` None, the value there pins nothing; `setting`
-/// None, no setting names one and the plugin may state it at open.
+/// One `--validate` line per auth instance (designer 2A-move 16:21): `setting` Some with `origin` Some, the
+/// operator's value at that setting is the pin; `setting` Some with `origin` None, the value there pins nothing;
+/// `setting` None, the pin is whatever the plugin states at open, which `--validate` (it opens nothing) cannot know.
 #[must_use]
 pub fn authorization_origin_line(
     instance: &str,
@@ -24,20 +24,17 @@ pub fn authorization_origin_line(
     let (instance, module) = (instance.escape_debug(), module.escape_debug());
     match (setting, origin) {
         (Some(setting), Some(origin)) => format!(
-            "authorization origin: {instance} (module {module}): the setting at {} pins {}",
+            "browser-redirect pin: {instance} (module {module}): operator setting {} {}",
             setting.escape_debug(),
             origin.escape_debug()
         ),
         (Some(setting), None) => format!(
-            "authorization origin: {instance} (module {module}): the setting at {} pins no origin (it is not an \
-             absolute https URL, http only on a loopback host, with no user info); a browser login of this \
-             instance is refused at bind",
+            "browser-redirect pin: {instance} (module {module}): operator setting {} pins no origin (it is not \
+             an absolute https URL, http only on a loopback host, with no user info)",
             setting.escape_debug()
         ),
         (None, _) => format!(
-            "authorization origin: {instance} (module {module}): no setting names one; its plugin states it at \
-             open and the open pins that origin for the generation (a plugin that states none: a browser login of \
-             this instance is refused at bind)"
+            "browser-redirect pin: {instance} (module {module}): stated at open (not known to --validate)"
         ),
     }
 }
@@ -62,7 +59,8 @@ pub fn origin_changed_row(
         principal: "busbar".into(),
         kind: Some("plugin".into()),
         message: format!(
-            "{instance}: module={}: the authorization origin its plugin states at open changed from {} to {}",
+            "{instance}: module={}: the authorization origin its plugin states at open changed from {} to {} (recorded at install, \
+             before the listeners bind)",
             module.escape_debug(),
             shown(before),
             shown(after)
