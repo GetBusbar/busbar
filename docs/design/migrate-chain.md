@@ -23,8 +23,8 @@ ladder, no step table and no version detector.
 
 `RECORD_FORMAT` is 1 and `records::has_step` answers no step: `records::evolve` leaves a current
 manifest as it is and refuses every other format (NEWER above it, UNSUPPORTED below it) before any
-write. The development builds' formats 1 and 2 lived under the manifest namespace `busbar.format1`,
-now retired: the kernel refuses such a store at boot (PRE-RELEASE). The seam (the manifest's
+write. The 1.6.0 pre-release builds wrote formats 1 and 2 under the manifest namespace `busbar.format1`,
+now retired: the kernel refuses such a store at boot before any write. The seam (the manifest's
 `migrating_to` tail, the step's cursor, the migration owner's final publication) stays for the
 next release's first step; `records::has_step` and `records::initial_cursor` are what the kernel's
 admission asks for.
