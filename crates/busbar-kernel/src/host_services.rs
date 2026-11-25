@@ -2807,10 +2807,19 @@ impl KernelServices {
                 let instance = Arc::clone(caller.namespace());
                 let scope = crate::host_records::record_scope_len(&instance);
                 let prefix = record_key(&instance, &list.prefix);
+                // Aikido 1074606970: the store is read only as far as the answer needs, never the
+                // whole namespace before `limit` is applied. The store's pages come in strictly
+                // ascending key order (`HostRecords::scan` refuses any other), so once `limit` live
+                // rows past `after` are held, plus one for each queued write that may hide or
+                // replace one of them, every later stored row sorts after the answer. Stored rows
+                // the answer cannot hold (at or before `after`, or emptied) are not kept. A chained
+                // kind is verified whole, so it is still read whole.
+                let needed = limit.saturating_add(queued.len());
                 return submit_async(workers, later, async move {
                     let Ok(mut rows) = crate::fallible::vec_exact(limit) else {
                         return failed(STORE_FAILED);
                     };
+                    let after = list.after.as_deref();
                     let mut cursor = None;
                     loop {
                         let page = match records
@@ -2826,10 +2835,17 @@ impl KernelServices {
                                 return failed(STORE_FAILED);
                             }
                             key.drain(..scope);
-                            rows.push((key, value.into_exposed(&crate::seal::lend())));
+                            let value = value.into_exposed(&crate::seal::lend());
+                            if framing.is_none()
+                                && (value.is_empty()
+                                    || after.is_some_and(|at| key.as_slice() <= at))
+                            {
+                                continue;
+                            }
+                            rows.push((key, value));
                         }
                         cursor = page.next;
-                        if cursor.is_none() {
+                        if cursor.is_none() || (framing.is_none() && rows.len() >= needed) {
                             break;
                         }
                     }
