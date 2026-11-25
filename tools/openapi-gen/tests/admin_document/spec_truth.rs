@@ -251,12 +251,15 @@ fn discovery_declares_the_plane_members_it_serves() {
     assert!(plane["properties"]["last_refresh"].is_object());
 }
 
-/// A key body carries the plane grants it is minted with and read back with, `allowed_<term>`.
+/// A key body carries the plane grants it is minted with, patched with and read back with,
+/// `allowed_<term>`: `PATCH /keys/{id}` lifts them before its closed body is read, exactly as the mint
+/// does, so a document without them on `UpdateKeyReq` refuses a PATCH the wire accepts.
 #[test]
 fn key_bodies_declare_their_plane_grants() {
     let doc = doc();
     for component in [
         "CreateKeyReq",
+        "UpdateKeyReq",
         "KeyView",
         "CreatedKeyView",
         "RotatedKeyView",
@@ -277,6 +280,11 @@ fn key_bodies_declare_their_plane_grants() {
         schema(&doc, "CreateKeyReq")["additionalProperties"].as_bool(),
         Some(false),
         "a mint still refuses any member it does not declare"
+    );
+    assert_eq!(
+        schema(&doc, "UpdateKeyReq")["additionalProperties"].as_bool(),
+        Some(false),
+        "a PATCH still refuses any member it does not declare"
     );
 }
 
