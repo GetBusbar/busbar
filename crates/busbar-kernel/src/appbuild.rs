@@ -2164,14 +2164,16 @@ async fn build_app_native(
     }
     config::security_policy::check_candidate(prior, &cfg, &plugins_cfg)?;
     // A rebuild that changes the operator credential is applied (owner's rule Q4-RELOAD-CRED): the
-    // candidate's admin chain is installed over its own definitions, and the change is audited
-    // once, when the candidate goes live.
-    let operator_change = prior.and_then(|running| {
-        config::operator_file::operator_credential_change(
-            &cfg.identity_providers,
-            &running.identity_providers,
-        )
-    });
+    // candidate's admin chain is installed over its own definitions, and each changed definition
+    // is audited once, when the candidate goes live.
+    let operator_change = prior
+        .map(|running| {
+            config::operator_file::operator_credential_changes(
+                &cfg.identity_providers,
+                &running.identity_providers,
+            )
+        })
+        .unwrap_or_default();
     // The operator file-policy reference (§3.6.1): a disk read sets it on the candidate; every
     // other build carries the running generation's unchanged.
     let operator_file_defs = cfg
@@ -3109,11 +3111,10 @@ async fn build_app_native(
             held.carry_named(marker, named);
         }
     }
-    // The reload's operator row (Q4-RELOAD-CRED): the definition and what changed, never its
-    // settings. Carried with the built candidate and written when it goes live (`AppHandle`'s
-    // publication), so a build or publication refused after this point writes none.
-    app.operator_reload_rows =
-        Arc::new(std::sync::Mutex::new(operator_change.into_iter().collect()));
+    // The reload's operator rows (Q4-RELOAD-CRED): one per changed definition, naming it and what
+    // changed, never its settings. Carried with the built candidate and written when it goes live
+    // (`AppHandle`'s publication), so a build or publication refused after this point writes none.
+    app.operator_reload_rows = Arc::new(std::sync::Mutex::new(operator_change));
     Ok((
         app,
         rotate_gov_credentials,
