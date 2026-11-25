@@ -68,4 +68,4 @@ store:
 #   enabled: true                                # master switch — default false
 #   dir: /etc/busbar/plugins                     # ABSOLUTE — the default ("plugins") resolves to /plugins here
 #   fetch:
-#     - github: "<owner>/<store-plugin-repo>@<tag>"  # or omit `fetch` and bind-mount the signed tarball yourself
+#     - release: "<owner>/<store-plugin-repo>@<tag>"  # or omit `fetch` and bind-mount the signed tarball yourself

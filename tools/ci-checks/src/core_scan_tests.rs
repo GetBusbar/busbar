@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::boundary::{
-    core_file_findings, declares_fs_need, listed_in, lock_findings, normalize, scan_core,
-    scan_plugin_repo, words_of, Vocab,
+    core_file_findings, declares_fs_need, external_crates, listed_in, lock_findings, normalize,
+    scan_core, scan_plugin_repo, words_of, Vocab, Workspace,
 };
 use super::fleet::{parse_registry, vocabulary_findings};
 
@@ -694,4 +694,371 @@ fn core_scan_skips_vendored_third_party_but_still_reads_crates() {
         "{found:#?}"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G06b (designer 1, BOUNDARY-DESIGN-GROUPS 11:57: "do not rename core KIND words"): the plane kind's ABI
+/// items the registry lists under `core_kind_items:` name kinds core owns, so S5 passes exactly those
+/// identifiers; an authn word in any other item, a literal or a longer name holding a listed one still fails.
+#[test]
+fn core_scan_s5_passes_only_the_listed_core_kind_items() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert_eq!(
+        parse_registry(&yaml).core_kind_items,
+        [
+            "auth",
+            "ticket_record",
+            "D_PROTOCOL_AUTH",
+            "D_ROUTE_AUTH_PATH",
+            "FC_AUTH"
+        ]
+    );
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "crates/busbar-plugin-abi/src/kinds/plane.rs";
+    let listed = "pub struct PlaneReq {\n    pub auth: u32,\n    pub ticket_record: u32,\n}\n\
+                  pub const D_PROTOCOL_AUTH: u32 = 0x01BD;\n\
+                  pub const D_ROUTE_AUTH_PATH: u32 = 0x4004;\n\
+                  pub const FC_AUTH: u32 = 2;\n";
+    let found = core_file_findings(rel, listed, &vocab, &BTreeSet::new());
+    assert!(at(&found, "(S5 abi-kind-neutral)").is_empty(), "{found:#?}");
+    let unlisted = "pub struct PlaneReq {\n    pub auth_scheme: u32,\n    pub ticket: u32,\n}\n\
+                    pub const D_ROUTE_CRED: u32 = 0x4005;\n\
+                    pub const FC_AUTH_EXPIRED: u32 = 9;\n\
+                    pub const NAME: &str = \"auth\";\n";
+    let found = core_file_findings(rel, unlisted, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S5 abi-kind-neutral)"),
+        [
+            format!("{rel}:2"),
+            format!("{rel}:3"),
+            format!("{rel}:5"),
+            format!("{rel}:6"),
+            format!("{rel}:7")
+        ],
+        "{found:#?}"
+    );
+}
+
+/// G09c (designer 1, BOUNDARY-DESIGN-GROUPS 11:57): `busbar_route_policy_rejections_total` keeps its 1.5.5
+/// label key `pool` (the serving plane's stated word, Z2-33; 1.5.5 dashboards stay byte-identical). The
+/// registry's `contract_metric_labels:` lists exactly that metric and key: S2 does not read that key literal
+/// in that metric's macro, and reads everything else, the rest of the same line and another metric's key.
+#[test]
+fn core_scan_s2_leaves_only_the_listed_customer_contract_label() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert_eq!(
+        parse_registry(&yaml).contract_metric_labels,
+        ["ROUTE_POLICY_REJECTIONS_TOTAL:pool"]
+    );
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "crates/busbar-kernel/src/plane_driver/port_hooks.rs";
+    let text = "pub fn rejected(policy: Arc<str>, set: Arc<str>) {\n\
+                \x20   metrics::counter!(\n\
+                \x20       ROUTE_POLICY_REJECTIONS_TOTAL,\n\
+                \x20       \"policy\" => policy,\n\
+                \x20       \"pool\" => set,\n\
+                \x20       \"status\" => \"409\",\n\
+                \x20   );\n\
+                \x20   metrics::counter!(OTHER_TOTAL, \"pool\" => set);\n\
+                \x20   metrics::counter!(ROUTE_POLICY_REJECTIONS_TOTAL, \"model\" => set);\n\
+                \x20   metrics::counter!(ROUTE_POLICY_REJECTIONS_TOTAL, \"pool\" => pool_name);\n\
+                }\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{rel}:8"), format!("{rel}:9"), format!("{rel}:10")],
+        "{found:#?}"
+    );
+    // Line 10: the listed key passes, the core identifier beside it (`pool_name`) is still read.
+    assert_eq!(
+        found
+            .iter()
+            .filter(|f| f.starts_with(&format!("{rel}:10:")))
+            .count(),
+        1,
+        "{found:#?}"
+    );
+}
+
+/// G08 (boundary plan; PT1 F3; recommended YES by the security doctor): the config migrator's input is
+/// 1.5.5 config, so S2 does not read `crates/busbar-migrate/`. Only that crate path: S3 still reads it, and
+/// the same text in the binary's `root/migrate.rs` or a crate whose name only starts the same is still S2.
+#[test]
+fn core_scan_s2_exempts_only_the_migrator_crate() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "/// The 1.5.5 `pools:` block moves under its plane.\n\
+                pub fn is_pools(key: &str) -> bool {\n    key == \"pools\"\n}\n";
+    let migrator = "crates/busbar-migrate/src/legacy_markers.rs";
+    let found = core_file_findings(migrator, text, &vocab, &BTreeSet::new());
+    assert!(at(&found, "(S2 ").is_empty(), "{found:#?}");
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        [format!("{migrator}:3")],
+        "{found:#?}"
+    );
+    for other in [
+        "crates/busbar/src/root/migrate.rs",
+        "crates/busbar-migrate-extra/src/lib.rs",
+        "crates/busbar-kernel/src/busbar-migrate/x.rs",
+    ] {
+        let found = core_file_findings(other, text, &vocab, &BTreeSet::new());
+        assert_eq!(
+            at(&found, "(S2 concept-words)"),
+            [
+                format!("{other}:1"),
+                format!("{other}:2"),
+                format!("{other}:3")
+            ],
+            "{found:#?}"
+        );
+    }
+}
+
+/// G13 (boundary plan; recommended YES by the security doctor): a `RETIRED_VALUES` table declaration keeps
+/// each retired value's old name (D9, E01), so S2 does not read it through its `;`, in a kind's value list
+/// or a `const`, as it does not read a retired `diagnostics!` row. A live value beside it and a use of the
+/// table are still read.
+#[test]
+fn core_scan_s2_skips_only_a_retired_values_table() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "crates/busbar-plugin-abi/src/kinds/hook.rs";
+    let text = "kind_values! {\n\
+                \x20   /// Values this kind once named.\n\
+                \x20   RETIRED_VALUES: &[(&str, u32)] = &[(\"W_MODEL\", 0x100), (\"UNIT_TOKENS\", 2)];\n\
+                \x20   W_MODEL_LIVE: u32 = 0x101;\n\
+                }\n\
+                pub const RETIRED_VALUES: &[(&str, u32)] = &[\n\
+                \x20   (\"S_STAGE_MODEL\", 0x115),\n\
+                ];\n\
+                pub fn count() -> usize {\n\
+                \x20   plane::RETIRED_VALUES.len() + MODEL_COUNT\n\
+                }\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{rel}:4"), format!("{rel}:10")],
+        "{found:#?}"
+    );
+}
+
+/// G15 (boundary plan BP-06; recommended YES by the security doctor): a `use` path whose first segment is a
+/// third-party crate of the file's own `Cargo.toml` names that crate's API (core-connector's
+/// `windows_sys::Win32::System::Diagnostics::ToolHelp`), which core cannot rename, so S2 does not read its
+/// segments. An `as` alias, a path into a path or workspace-path dependency (core's own crates), a core
+/// identifier holding the word and the same `use` in a crate that does not depend on the crate still fail.
+#[test]
+fn core_scan_s2_leaves_a_use_path_into_a_third_party_crate() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let root = scan_scratch("external-use");
+    scan_put(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\n\
+         busbar-ports = { path = \"crates/busbar-ports\" }\nsyn = \"2\"\n",
+    );
+    scan_put(
+        &root,
+        "crates/conn/Cargo.toml",
+        "[package]\nname = \"conn\"\n\n[dependencies]\nbusbar-ports = { workspace = true }\n\
+         local-thing = { path = \"../local-thing\" }\nsyn = { workspace = true }\n\n\
+         [target.'cfg(windows)'.dependencies]\n\
+         windows-sys = { version = \"0.61\", features = [\"Win32_System_Diagnostics_ToolHelp\"] }\n",
+    );
+    let lib = "use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, THREADENTRY32};\n\
+               use windows_sys::Win32::System::Diagnostics::ToolHelp as ToolKit;\n\
+               use busbar_ports::tool::Seat;\n\
+               use local_thing::tool::Seat2;\n\
+               pub fn tool_count() -> usize {\n    0\n}\n";
+    scan_put(&root, "crates/conn/src/lib.rs", lib);
+    scan_put(
+        &root,
+        "crates/other/Cargo.toml",
+        "[package]\nname = \"other\"\n",
+    );
+    scan_put(
+        &root,
+        "crates/other/src/lib.rs",
+        "use windows_sys::Win32::System::Diagnostics::ToolHelp::THREADENTRY32;\n",
+    );
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "crates/conn/src/lib.rs:2",
+            "crates/conn/src/lib.rs:3",
+            "crates/conn/src/lib.rs:4",
+            "crates/conn/src/lib.rs:5",
+            "crates/other/src/lib.rs:1",
+        ],
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    // The manifest reading: a path dependency, here or through the workspace, is core's own crate.
+    let workspace = "[workspace.dependencies]\nbusbar-ports = { path = \"crates/busbar-ports\" }\n";
+    let manifest =
+        "[dependencies]\nbusbar-ports = { workspace = true }\nlocal = { path = \"../l\" }\n\
+                    serde = \"1\"\n[dev-dependencies]\ntokio.workspace = true\n\
+                    [target.'cfg(windows)'.dependencies]\nwindows-sys = \"0.61\"\n";
+    let workspace = Workspace::parse(workspace).expect("the workspace manifest parses");
+    let external: Vec<String> = external_crates(manifest, &workspace).into_iter().collect();
+    assert_eq!(external, ["serde", "tokio", "windows_sys"]);
+}
+
+/// Ruling 2A-sec 15:33 (G08, G13, G15): each exception is keyed on its scope, not on the word. The very
+/// words the exceptions pass (`pools`, `S_STAGE_MODEL`, `W_MODEL`, a `tool` use path) stay S2 findings in
+/// first-party core code outside the scope: a core crate, a live constant outside a `RETIRED_VALUES`
+/// table, a `use` rooted in `crate`/`self`/`super`.
+#[test]
+fn core_scan_s2_exceptions_stay_red_for_first_party_core() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    // G08: the migrator's 1.5.5 word, written in a core crate, is a finding.
+    let kernel = "crates/busbar-kernel/src/config/legacy.rs";
+    let found = core_file_findings(
+        kernel,
+        "pub const BLOCK: &str = \"pools\";\n",
+        &vocab,
+        &BTreeSet::new(),
+    );
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{kernel}:1")],
+        "{found:#?}"
+    );
+    // G13: the retired names as LIVE constants outside the table are findings; the table row is not.
+    let rel = "crates/busbar-plugin-abi/src/kinds/hook.rs";
+    let text = "pub const S_STAGE_MODEL: u32 = 0x115;\n\
+                pub const W_MODEL: u32 = 0x100;\n\
+                pub const RETIRED_VALUES: &[(&str, u32)] = &[(\"S_STAGE_MODEL\", 0x115)];\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{rel}:1"), format!("{rel}:2")],
+        "{found:#?}"
+    );
+    // G15: a `use` into core's own tree (crate/self/super) with the same word is a finding.
+    let root = scan_scratch("external-use-first-party");
+    scan_put(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    scan_put(
+        &root,
+        "crates/conn/Cargo.toml",
+        "[package]\nname = \"conn\"\n\n[dependencies]\nwindows-sys = \"0.61\"\n",
+    );
+    scan_put(
+        &root,
+        "crates/conn/src/lib.rs",
+        "use windows_sys::Win32::System::Diagnostics::tool::THREADENTRY32;\n\
+         use crate::tool::Seat;\n\
+         use self::tool::Seat2;\n\
+         use super::tool::Seat3;\n",
+    );
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "crates/conn/src/lib.rs:2",
+            "crates/conn/src/lib.rs:3",
+            "crates/conn/src/lib.rs:4",
+        ],
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review 2A-sec 16:10 G15 K1: first-party is decided by workspace membership and by source, not by whether a
+/// dependency has a `path`. A crate named by `git =` at the URL the root manifest `[patch]`es to this tree
+/// (busbar-crypto's `busbar-crypto-backend`) and a workspace member named by `git =` are core's own crates:
+/// a `use` into either with a core-vocabulary word stays an S2 finding. A git crate of another source is
+/// third-party and is not read.
+#[test]
+fn core_scan_s2_reads_a_use_path_into_a_first_party_git_crate() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let root = scan_scratch("external-use-git-first-party");
+    scan_put(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n\n\
+         [patch.'https://github.com/GetBusbar/busbar']\n\
+         busbar-crypto-backend = { path = \"backend\" }\n",
+    );
+    scan_put(
+        &root,
+        "crates/ports/Cargo.toml",
+        "[package]\nname = \"busbar-ports\"\n",
+    );
+    scan_put(&root, "crates/ports/src/lib.rs", "pub fn seat() {}\n");
+    scan_put(
+        &root,
+        "crates/facade/Cargo.toml",
+        "[package]\nname = \"facade\"\n\n[dependencies]\n\
+         busbar-crypto-backend = { git = \"https://github.com/GetBusbar/busbar\", rev = \"abc\" }\n\
+         busbar-ports = { git = \"https://example.invalid/mirror\", rev = \"abc\" }\n\
+         other-lib = { git = \"https://example.invalid/other\", rev = \"abc\" }\n",
+    );
+    scan_put(
+        &root,
+        "crates/facade/src/lib.rs",
+        "use busbar_crypto_backend::tool::Seat;\n\
+         use busbar_ports::tool::Seat2;\n\
+         use other_lib::tool::Seat3;\n",
+    );
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/facade/src/lib.rs:1", "crates/facade/src/lib.rs:2"],
+        "{found:#?}"
+    );
+}
+
+/// Review 2A-sec 16:10 G15 K2: the root manifest decides which `{ workspace = true }` dependency is core's
+/// own. An unparseable or absent root manifest is an error of the check, never an empty workspace that
+/// would turn busbar-contract into a third-party crate and mask every `use` into it.
+#[test]
+fn core_scan_unreadable_root_manifest_is_an_error() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    for (name, root_manifest) in [
+        (
+            "root-manifest-unparseable",
+            Some("[workspace\nmembers = [\n"),
+        ),
+        ("root-manifest-absent", None),
+    ] {
+        let root = scan_scratch(name);
+        if let Some(text) = root_manifest {
+            scan_put(&root, "Cargo.toml", text);
+        }
+        scan_put(
+            &root,
+            "crates/conn/Cargo.toml",
+            "[package]\nname = \"conn\"\n\n[dependencies]\nbusbar-contract = { workspace = true }\n",
+        );
+        scan_put(
+            &root,
+            "crates/conn/src/lib.rs",
+            "use busbar_contract::tool::Seat;\n",
+        );
+        let outcome = scan_core(&root, &vocab);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            outcome.as_ref().is_err_and(|e| e.contains("Cargo.toml")),
+            "{name}: an unreadable root manifest is an error, not an empty workspace: {outcome:#?}"
+        );
+    }
 }

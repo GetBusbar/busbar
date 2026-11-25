@@ -1395,7 +1395,7 @@ async fn red_a_book_with_no_signing_key_lends_every_principal_its_own_reference(
         let money = PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted::default()));
         let slot = money.caller_refs().expect("the book lends a slot");
         if let Some(m) = material {
-            gov.bind_deployment_caller_ref(m);
+            gov.bind_deployment_caller_ref(m.into());
         }
         let lent = |p: &str| {
             slot.read()
@@ -1460,7 +1460,7 @@ async fn the_signing_material_keys_the_reference_and_the_keyset_backs_it() {
             .expect("gov"),
     );
     let slot = gov.caller_ref_slot();
-    gov.bind_deployment_caller_ref([7u8; 32]);
+    gov.bind_deployment_caller_ref([7u8; 32].into());
     let by_keyset = slot.read().unwrap().as_ref().unwrap().caller_ref("p");
     gov.set_signing_key(Some(
         crate::governance::signing::TokenSigner::from_secret_bytes(&[9u8; 32], "k"),

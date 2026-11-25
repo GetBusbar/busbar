@@ -14,6 +14,8 @@ const NOW: u64 = 1_700_000_000;
 /// The probe fold's one test that takes no token (it reads a crate-private cell census); the ones
 mod probe;
 
+mod plugin_cell;
+
 fn consecutive_cfg(base_cooldown_secs: u64, max_cooldown_secs: u64) -> BreakerCfg {
     BreakerCfg {
         base_cooldown_secs,

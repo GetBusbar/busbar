@@ -817,7 +817,7 @@ impl AuditChain {
     /// root derives its caller-ref material from the key before the key is split into grants).
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn derived_secret(&self, label: &[u8]) -> Option<[u8; 32]> {
+    pub fn derived_secret(&self, label: &[u8]) -> Option<busbar_contract::secure::SecureArray<32>> {
         self.signer.as_ref().map(|k| k.derived_secret(label))
     }
 
