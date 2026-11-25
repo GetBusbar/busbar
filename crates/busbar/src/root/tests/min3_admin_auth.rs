@@ -531,6 +531,51 @@ async fn a_reload_that_changes_two_operator_definitions_writes_one_row_per_chang
     }
 }
 
+/// Q4-RELOAD-CRED j1 (2A-sec): a reload that REMOVES the operator credential (the definition
+/// deleted, or re-pointed away from the operator module) is refused as a whole, as a restart
+/// finding: the refusal names the definition and that a restart is required, one
+/// `auth.operator.refused` row names it, neither reveals the credential, the running generation
+/// keeps admitting its credential, and no reload row is written. Adding and changing still apply.
+#[tokio::test]
+async fn a_reload_that_removes_the_operator_credential_is_refused_and_the_running_one_stays() {
+    let test = OperatorReload::new();
+    let operator = test.operator;
+    let rules = &test.rules;
+    let before = serving_with(|| test.deployment(Some(TOKEN_A)), rules).await;
+    let refusal = match reloaded(test.deployment(None), &before.app, rules).await {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a reload that removes the operator credential must be refused"),
+    };
+    assert!(
+        refusal.starts_with(&format!(
+            "identity-providers.{operator} is the operator credential: this configuration removes \
+             it, so the change was refused and nothing was changed"
+        )),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("Restart the process to remove the operator credential"),
+        "{refusal}"
+    );
+    no_credential_in(&refusal);
+    assert_eq!(
+        held_refusals(),
+        vec![format!(
+            "auth.operator.refused operator:removed/{operator}#reload"
+        )],
+        "one refusal row names the removed definition"
+    );
+    assert!(
+        admits(&before.app, TOKEN_A).await,
+        "the running generation keeps admitting credential A"
+    );
+    assert!(
+        reload_rows().is_empty(),
+        "a refused reload writes no reload row: {:?}",
+        reload_rows()
+    );
+}
+
 /// Q4-RELOAD-CRED, the other two changes a reload can make to the operator credential: adding one
 /// where the process started with none, and removing the one it started with. Each is applied (the
 /// admin listener judges by the reloaded definitions) and writes exactly one operator row naming
