@@ -1007,3 +1007,23 @@ fn a_final_after_an_expired_receipt_is_counted_late_and_coded_with_its_bill() {
     assert!(coded[0].contains(&run().to_string()) && coded[0].contains("3000000"));
     assert!(coded[1].contains(&other_run().to_string()) && coded[1].contains("5000000"));
 }
+
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): run money rows are born in 1.6.0, so the binding (and the
+/// receipt) this build writes is version 1, the only version read: a binding naming any other
+/// version is refused as corrupt.
+#[test]
+fn the_binding_and_the_receipt_are_version_one() {
+    let bytes = binding().encode();
+    assert_eq!(bytes[0], 1, "the binding is version 1");
+    let receipt = *stated(1, 3_000_000, 0, 7).receipt();
+    assert_eq!(receipt.encode()[0], 1, "the receipt is version 1");
+    for other in [0u8, 2, 3] {
+        let mut moved = bytes.clone();
+        moved[0] = other;
+        assert_eq!(
+            RunBinding::decode(&moved),
+            Err(RunError::Corrupt),
+            "{other}"
+        );
+    }
+}
