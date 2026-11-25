@@ -37,10 +37,6 @@ notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not 
 audit-as-crates-io = true
 notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
 
-[policy.hyper-util]
-audit-as-crates-io = true
-notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
-
 [policy.is]
 audit-as-crates-io = true
 notes = "Unchanged is 0.11.1 from the MattJackson/str0m fork repository; see the str0m exemption."
@@ -437,9 +433,9 @@ version = "0.27.9"
 criteria = "safe-to-run"
 
 [[exemptions.hyper-util]]
-version = "0.1.21@git:6008c6a4a06490b18a8c057d3944739d4a51424e"
+version = "0.1.21"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision (engine 2afdaf4b82, 19 Nov: the serialization-labels cohort repin of h2, hyper and hyper-util), replacing the exemption for 2abd71ba it is 1 commit ahead of (src/server/conn/auto/mod.rs, +6 -5): auto::Builder::serialization_observer renamed labels and forwards the label sink to both protocols. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "crates.io hyper-util 0.1.21 replaces the MattJackson/hyper-util fork revision 6008c6a4 (2 commits forwarding serialization labels through auto::Builder; no busbar caller). No imported audit covers 0.1.21. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.idna]]
 version = "1.1.0"
