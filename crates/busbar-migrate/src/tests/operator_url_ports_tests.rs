@@ -163,7 +163,13 @@ fn a_web_url_an_unknown_scheme_and_an_undeclared_module_are_left_as_written() {
     let (after, report) = upgraded(text);
     let before = busbar_contract::yaml::from_str::<Value>(text).expect("yaml");
     assert_eq!(after, before);
-    assert!(report.is_empty(), "{report:?}");
+    // DEFAULT-PORTS (2A-move 22:38): "no data for a scheme = URL left as written + the report line".
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].starts_with("store.settings.url: a memcached URL with no port")
+            && report[0].contains("no plugin's distribution entry states"),
+        "{report:?}"
+    );
 }
 
 #[test]
@@ -206,7 +212,9 @@ fn a_comma_host_list_is_left_as_written_and_named_never_half_rewritten() {
         ("postgres://a,b:5433/db", "postgres://a:5432,b:5433/db"),
         (
             "mongodb://busbar:corpus-store-password@h1:27017,h2/app?replicaSet=rs0",
-            "mongodb://busbar:corpus-store-password@h1:27017,h2:27017/app?replicaSet=rs0",
+            // DEFAULT-PORTS (2A-move 22:38): no plugin's distribution entry states this scheme, so the
+            // list is left as written (and named).
+            "mongodb://busbar:corpus-store-password@h1:27017,h2/app?replicaSet=rs0",
         ),
         (
             "redis://cache-a,[fd00::9]",
