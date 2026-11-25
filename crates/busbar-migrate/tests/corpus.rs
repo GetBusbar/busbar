@@ -67,7 +67,9 @@ use busbar_migrate::records::units::LegacyColumns;
 use busbar_migrate::records::{
     self, Candidate, Committed, Native, Page, RecordStore, StoreFail, HEAD, ROW, SUMMARY_KEY,
 };
-use busbar_migrate::{Change, Facts, FetchPaths, Inputs, Moves, Operator, Written, CONFIG_FORMAT};
+use busbar_migrate::{
+    Change, Facts, FetchPaths, Inputs, Moves, Operator, SchemePort, Written, CONFIG_FORMAT,
+};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/corpus");
 const MANIFEST: &str = "MANIFEST";
@@ -78,6 +80,9 @@ const FACTS: &str = "facts.yaml";
 const RECORDS: &str = "records.tsv";
 const FILES: &str = "files";
 const BLESS: &str = "BUSBAR_CORPUS_BLESS";
+/// The default distribution's manifest: its `[package.metadata.busbar.scheme-ports]` table is the default port each
+/// plugin's distribution entry states for its URL schemes, which the boot hands the upgrade (DEFAULT-PORTS).
+const DISTRIBUTION: &str = include_str!("../../../dist/default/Cargo.toml");
 /// The directory lock beside config.yaml (never removed, never read for content).
 const LOCK_SUFFIX: &str = ".busbar-lock";
 /// The suffix of a kept original.
@@ -947,6 +952,8 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
             }),
             // The installed modules' declared `fetch` endpoint positions the case states.
             fetch_paths: case.facts.fetch_paths.clone(),
+            // The scheme ports the distribution entries state, as the boot hands them in.
+            scheme_ports: distribution_scheme_ports(),
             ..Moves::default()
         },
         operator: Operator {
@@ -1336,4 +1343,35 @@ fn the_seed_cases_are_the_golden_files_byte_for_byte() {
             "{case}"
         );
     }
+}
+
+/// The scheme ports [`DISTRIBUTION`] states (`[package.metadata.busbar.scheme-ports]`, each row
+/// `<identity> = "<scheme>:<port> ..."`), as the boot hands them in (`src/linked_gen.rs` `scheme_port_rows`).
+fn distribution_scheme_ports() -> Vec<SchemePort> {
+    let mut ports = Vec::new();
+    let mut inside = false;
+    for line in DISTRIBUTION.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[package.metadata.busbar.scheme-ports]";
+            continue;
+        }
+        if !inside || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (_, value) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("a scheme-ports row is `<identity> = \"...\"`: {line}"));
+        for stated in value.trim().trim_matches('"').split_whitespace() {
+            let (scheme, port) = stated
+                .split_once(':')
+                .unwrap_or_else(|| panic!("a scheme port is `<scheme>:<port>`: {stated}"));
+            ports.push(SchemePort {
+                scheme: scheme.to_owned(),
+                port: port
+                    .parse()
+                    .unwrap_or_else(|_| panic!("a scheme port's port is 1-65535: {stated}")),
+            });
+        }
+    }
+    ports
 }
