@@ -470,9 +470,6 @@ pub struct FieldsRequest<'a> {
     pub headers: &'a [(Vec<u8>, Vec<u8>)],
     /// The transport's default fields, sent after [`Self::headers`].
     pub defaults: &'a [(Vec<u8>, Vec<u8>)],
-    /// The caller's verified credential, for a passthrough binding (`abi::auth::MODE_PASSTHROUGH`):
-    /// a handle on the unit's one shared buffer, lent to the plugin without a copy (SP-AU6).
-    pub caller_credential: Option<crate::redacted::SharedSecret>,
     /// The call's extensions blob (`abi::mechanism::extensions`), lent as `FieldsIn::head.extensions`:
     pub extensions: &'a [u8],
 }
@@ -500,7 +497,6 @@ impl Default for FieldsRequest<'_> {
             timestamp: 0,
             headers: &[],
             defaults: &[],
-            caller_credential: None,
             extensions: &[],
         }
     }
@@ -512,10 +508,6 @@ impl std::fmt::Debug for FieldsRequest<'_> {
             .field("point", &self.point)
             .field("method", &String::from_utf8_lossy(self.method))
             .field("authority", &self.authority)
-            .field(
-                "caller_credential",
-                &self.caller_credential.as_ref().map(|_| "<redacted>"),
-            )
             .finish_non_exhaustive()
     }
 }
