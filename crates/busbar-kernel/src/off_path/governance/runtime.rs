@@ -600,19 +600,18 @@ use crate::governance::BudgetCell;
 use crate::persistence::observations::BudgetTotal;
 
 /// `native_runtime`: each scraped bucket's usage cell and its (bucket, window), read in bucket
-/// order (the /metrics scrape).
+/// order (the /metrics scrape): the stored cells in one observation per window
+/// (`GovState::bucket_cells_async`), not one per bucket.
 pub(crate) async fn native_runtime_scrape_cells<'b>(
     state: &crate::governance::GovState,
     buckets: &[(&'b str, &str)],
     now: u64,
 ) -> RecordStoreResult<(Vec<BudgetCell>, Vec<(&'b str, u64)>)> {
-    let mut cells = Vec::with_capacity(buckets.len());
-    let mut windows = Vec::with_capacity(buckets.len());
-    for (id, period) in buckets {
-        let window = crate::governance::budget_window(period, now);
-        cells.push(state.bucket_cell_async(id, window).await?);
-        windows.push((*id, window));
-    }
+    let windows: Vec<(&'b str, u64)> = buckets
+        .iter()
+        .map(|(id, period)| (*id, crate::governance::budget_window(period, now)))
+        .collect();
+    let cells = state.bucket_cells_async(&windows).await?;
     Ok((cells, windows))
 }
 
