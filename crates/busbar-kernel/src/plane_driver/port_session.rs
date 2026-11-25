@@ -1981,9 +1981,9 @@ impl Answer {
                 op,
                 target,
                 reference,
-                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the money
-                // doctor's run ceiling (RUN-ONCE-BILLING D, step IX-*); nothing here reads it yet.
-                lifetime_s: _,
+                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the run's
+                // ceiling (RUN-ONCE-BILLING D): a WORK_OPEN stating it opens a billed run (RUN-ONCE-WIRE).
+                lifetime_s,
             } => {
                 let target = target.map(|t| self.lent.put(t.as_bytes()));
                 let reference = reference.map(|r| self.lent.put(r.as_bytes()));
@@ -1992,6 +1992,7 @@ impl Answer {
                     op,
                     target,
                     reference,
+                    lifetime_s,
                 });
             }
             PlaneOut::Push { ttl_s, recs } => self.intents.push(Intent::Push {

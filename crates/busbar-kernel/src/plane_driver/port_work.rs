@@ -30,7 +30,8 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{WORK_LIVE, WORK_SETTLED};
 use busbar_plugin_abi::records::{tag as g, Records};
 
-use super::port_intents::DurableWork;
+use super::port_intents::{DurableWork, RefusedRuns, RunUsageSink};
+use crate::governance::batch::run_tail::{RunBinding, RunId};
 use crate::host_services::{ActiveSet, RecoveryWork, WallMs};
 use crate::host_work::{
     owner_of, parse_reference, reference_text, RecoveryBinding, Reference, Work, WorkBook,
@@ -98,6 +99,9 @@ pub struct StoreWork {
     peer_pages: usize,
     /// Each instance's live-run count in progress, resumed by cursor across ticks.
     peer_scans: std::sync::Mutex<foldhash::HashMap<Arc<str>, PeerScan>>,
+    /// Where a run's binding goes (RUN-ONCE-WIRE): the node's money sink, installed by assembly
+    /// ([`Self::with_runs`]); [`RefusedRuns`] (the default) binds nothing, so no run is opened billed.
+    sink: Arc<dyn RunUsageSink>,
 }
 
 /// Pages of one instance's live-run count read per tick (IX-C REVIEW 15:30 CHANGE 4): a larger
@@ -461,6 +465,8 @@ pub struct RunOpening {
     slot: Arc<RunSlot>,
     written: tokio::sync::oneshot::Receiver<()>,
     published: bool,
+    /// The run's ceiling (wall ms: opened + its lifetime), the one its binding carries.
+    ceiling_ms: u64,
 }
 
 impl RunOpening {
@@ -560,7 +566,16 @@ impl StoreWork {
             closing: Arc::default(),
             peer_pages: PEER_PAGES_PER_TICK,
             peer_scans: std::sync::Mutex::default(),
+            sink: Arc::new(RefusedRuns),
         }
+    }
+
+    /// The node's run money sink (RUN-ONCE-WIRE ruling (c), (e)), installed once by assembly: a billed run's
+    /// binding is pushed to it by [`Self::open_billed_run`].
+    #[must_use]
+    pub fn with_runs(mut self, sink: Arc<dyn RunUsageSink>) -> Self {
+        self.sink = sink;
+        self
     }
 
     /// RUN-ONCE B: open a run's work on the request WITHOUT a store call. The live charge is
@@ -622,6 +637,7 @@ impl StoreWork {
             slot: Arc::clone(&slot),
             written: waiter,
             published: false,
+            ceiling_ms: crate::host_work::run_ceiling_ms(now_ms, lifetime_s),
         };
         // The instance is listed before its row is queued, so a tick that takes the row sees it.
         locked(&self.run_instances).insert(Arc::clone(&instance));
@@ -635,6 +651,38 @@ impl StoreWork {
             close_ms: crate::host_work::run_close_ms(now_ms, lifetime_s),
         });
         Ok(opening)
+    }
+
+    /// RUN-ONCE-WIRE ruling (c): [`Self::open_run`] AND, in the same call that takes the run's live
+    /// charge, its binding (`payer`, at the run's ceiling) pushed to the node's money sink
+    /// (RunOp::Bind; no store call, no lock the tick holds). The tick writes the run's work row only
+    /// once that binding COMMITTED ([`Self::flush_runs`]), so a work row without its binding cannot
+    /// exist.
+    ///
+    /// # Errors
+    /// As [`Self::open_run`]; `R_UNSUPPORTED` when the sink takes no binding (no money book, or
+    /// its inbox full): the opening drops, its charge released, nothing dispatched.
+    pub fn open_billed_run(
+        &self,
+        plane: &Caller<'_>,
+        principal: &[u8],
+        target: &str,
+        lifetime_s: u32,
+        payer: RunBinding,
+    ) -> Result<RunOpening, u32> {
+        let opening = self.open_run(plane, principal, target, lifetime_s)?;
+        let run = RunId::new(plane.name, opening.run).map_err(|_| R_UNSUPPORTED)?;
+        if !self.sink.bind(run, payer.until(opening.ceiling_ms)) {
+            return Err(R_UNSUPPORTED);
+        }
+        Ok(opening)
+    }
+
+    /// Whether the assembled sink bills runs (RUN-ONCE-WIRE ruling (a)): recovery is made ready only
+    /// when it does.
+    #[must_use]
+    pub fn bills_runs(&self) -> bool {
+        self.sink.bills()
     }
 
     /// THE TICK's run writer (RUN-ONCE B, C), run after the money batch commit. For every
@@ -1406,6 +1454,22 @@ impl DurableWork for StoreWork {
                 // Unconfirmed custody never authorises the paid create.
                 Err(R_UNSUPPORTED)
             }
+        })
+    }
+
+    fn open_run<'a>(
+        &'a self,
+        plane: &'a Caller<'_>,
+        principal: &'a [u8],
+        target: &'a str,
+        lifetime_s: u32,
+        payer: RunBinding,
+        deadline: std::time::Instant,
+    ) -> BoxFut<'a, Result<Box<str>, u32>> {
+        Box::pin(async move {
+            let opening = self.open_billed_run(plane, principal, target, lifetime_s, payer)?;
+            // No recorded run, no paid send: past the deadline the create is refused fail-closed.
+            opening.committed(deadline).await.map_err(|_| R_UNSUPPORTED)
         })
     }
 
