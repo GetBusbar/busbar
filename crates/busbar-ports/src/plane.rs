@@ -216,6 +216,8 @@ pub enum PlaneOut<'o> {
     /// RUN_USAGE (RUN-ONCE, 1.6.0): the USAGE rows of this answer are the final usage of the run whose work
     /// reference is `run.run` (the WK_REF text core answered its WORK_OPEN with), not the stating request's.
     /// At most one per answer (a second is BadRecords); USAGE rows without it bill the request as before.
+    /// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it; only
+    /// the other rows are the run's usage.
     RunUsage(RunUsage<'o>),
     Lookup {
         flags: u32,
@@ -477,6 +479,8 @@ pub struct WorkAnswer<'a> {
 /// RUN_USAGE (RUN-ONCE), as `codec::plane::decode_run_usage` reads it: the run (its WK_REF text, the work core
 /// opened for it) whose final usage the answer's USAGE rows are, and the plane's evidence digest, recorded beside
 /// the run's receipt and never compared (the receipt digest is the run id, class and count only).
+/// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it; only the
+/// other rows are the run's usage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunUsage<'o> {
     pub run: &'o str,
