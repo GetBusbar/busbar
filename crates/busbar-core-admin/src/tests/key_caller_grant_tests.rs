@@ -143,3 +143,31 @@ fn the_lift_never_maps_a_plane_term_onto_the_reserved_kind() {
         lifted.map(|(_, plane)| plane)
     );
 }
+
+/// KC2 tail (designer 2A-sec 19:43): a refused mint or PATCH that asked the caller-credential grant writes a row
+/// naming the grant asked for, by its word only: `allow_caller_credential`, never the set names it listed (live
+/// or not). A body that asked no caller-credential grant states nothing of it.
+#[test]
+fn kc2_a_refused_rows_statement_names_the_caller_grant_word_only() {
+    let asked = refused_grant_asked(Some(&[caller("team-a"), ScopeRef::of("pool", "fast")]));
+    assert_eq!(
+        asked,
+        Some(json!({ "asked": [ALLOW_CALLER_CREDENTIAL] })),
+        "the refused row names the grant asked for"
+    );
+    let text = asked.map(|asked| asked.to_string()).unwrap_or_default();
+    assert!(
+        !text.contains("team-a") && !text.contains("fast"),
+        "the word only, never a set name: {text}"
+    );
+    assert_eq!(
+        refused_grant_asked(Some(&[caller("*")])),
+        Some(json!({ "asked": [ALLOW_CALLER_CREDENTIAL] }))
+    );
+    assert_eq!(
+        refused_grant_asked(Some(&[ScopeRef::of("pool", "fast")])),
+        None,
+        "a body asking no caller-credential grant states nothing of it"
+    );
+    assert_eq!(refused_grant_asked(None), None);
+}
