@@ -38,11 +38,12 @@
 //! path counted its unflushed counts. A delta commits nothing of them, so a candidate whose debit
 //! the committed rows alone cannot hold (it would take a stored total below zero, which the
 //! below-zero repair would then undo) is not sent: [`CorrectionCells::settle`] waits for this
-//! node's money writer to commit those counts (bounded by the money stall limit; past it the
-//! correction is refused, nothing applied) and the candidate is rebuilt from a fresh read. A
-//! refusal judged on the day's metering (committed rows only) while the target's counts are still
-//! in memory is re-judged the same way. Exactly-once is unchanged: the receipt (`Absent`) in the
-//! one candidate.
+//! node's money writer to commit ONE money generation past what the plan read of memory (bounded
+//! by the money stall limit; past it the correction is refused, nothing applied) and the
+//! candidate is rebuilt from a fresh read. A refusal judged on counts (NotMetered, Exceeds,
+//! Unplaced) while counts were still in memory, or on a window whose cell rolled past it still
+//! holding them, is re-judged ONCE the same way and the fresh read's answer is given.
+//! Exactly-once is unchanged: the receipt (`Absent`) in the one candidate.
 
 use crate::cold::governance::ledger as ledger_cold;
 use crate::governance::state::durable_cell;
@@ -156,9 +157,9 @@ pub(crate) trait CorrectionCells: Sync {
         candidate: &CorrectionCandidate<Self::Guard>,
     ) -> impl Future<Output = RecordStoreResult<Commit>> + Send;
     /// THE SWITCH (SW-CORR): before `candidate` is sent (or, with `None`, before a refusal judged
-    /// on the day's metering is answered), whether it leans on counts the writing node still
-    /// holds in memory, not yet committed. Then the layout waits for them to commit (bounded)
-    /// and answers `true`: the caller rebuilds from a fresh read. `false`: send it (or answer the
+    /// on counts is answered), whether it leans on counts the writing node still holds in
+    /// memory, not yet committed. Then the layout waits for them to commit (bounded) and answers
+    /// `true`: the caller rebuilds from a fresh read. `false`: send it (or answer the
     /// refusal) as built. An `Err` is a refusal: nothing was sent. A layout that reads no memory
     /// leans on none.
     fn settle(
@@ -253,11 +254,11 @@ pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
         let planned = plan(cells, op, receipt, adj, targets, history, day).await;
         // THE SWITCH (SW-CORR): judged on the committed rows plus the writing node's counts still
         // in memory. A candidate that leans on them (a debit the committed rows alone cannot
-        // hold), or a refusal judged on the day's metering (committed rows only) while the
-        // target's counts are still in memory, waits for them to commit and is rebuilt.
+        // hold), or a refusal judged on counts while counts were still in memory, waits for one
+        // money commit past them and is rebuilt (a refusal is re-judged once, then answered).
         let settled = match &planned {
             Ok(Ok(candidate)) => cells.settle(Some(candidate)).await,
-            Ok(Err(refused)) if on_metering(refused, targets) => cells.settle(None).await,
+            Ok(Err(refused)) if on_counts(refused) => cells.settle(None).await,
             _ => Ok(false),
         };
         match settled {
@@ -301,16 +302,17 @@ pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
     }
 }
 
-/// Whether `refused` was judged on the day's metering (NotMetered, or an Exceeds that names no
-/// target bucket: `ledger_correction_metering_exceeds`), which reads committed rows only.
-fn on_metering(refused: &AdjustRefused, targets: &[(String, u64)]) -> bool {
-    match refused {
-        AdjustRefused::NotMetered { .. } => true,
-        AdjustRefused::Exceeds { bucket, .. } => {
-            !targets.iter().any(|(target, _)| target == bucket)
-        }
-        _ => false,
-    }
+/// Whether `refused` was judged on counts (the day's metering, or a target's capacity): NotMetered,
+/// Exceeds, Unplaced. Such a refusal judged while the writing node's counts were still in memory
+/// (or a cell had rolled past the window still holding them) is re-judged once on a fresh read
+/// after the money commit past them ([`CorrectionCells::settle`]) before it is answered.
+fn on_counts(refused: &AdjustRefused) -> bool {
+    matches!(
+        refused,
+        AdjustRefused::NotMetered { .. }
+            | AdjustRefused::Exceeds { .. }
+            | AdjustRefused::Unplaced { .. }
+    )
 }
 
 /// The one candidate `apply_correction_candidate` would send first (or its refusal), unsent: for

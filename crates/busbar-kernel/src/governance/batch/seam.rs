@@ -239,13 +239,6 @@ impl Drop for Grouped {
 #[cfg(test)]
 pub(crate) struct Capture(());
 
-/// Whether this thread holds a capture (kernel tests only): a kernel test without one runs no
-/// money writer, so nothing will ever commit what memory holds.
-#[cfg(test)]
-pub(crate) fn capturing() -> bool {
-    BUILT.with(|built| built.borrow().is_some())
-}
-
 /// Start keeping this thread's finished tails (kernel tests only).
 #[cfg(test)]
 pub(crate) fn capture() -> Capture {
