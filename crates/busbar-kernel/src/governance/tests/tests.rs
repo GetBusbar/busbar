@@ -5644,6 +5644,41 @@ async fn a_planes_session_fee_charges_one_per_session() {
     );
 }
 
+/// R12-ZEROFEE guard (reviewer 1 09:10, CHANGE c1): a fee unit the plane prices at zero is not
+/// FILED on its fee lane, but the admission still CHARGES the route's full set of fee units, as
+/// 1.5.5 counted billable requests whatever the price: billable requests, unit caps and the
+/// native ordinary line's fee count (the fee result over the charged set) read those counts.
+/// Plane `sp` prices `per_request` at 0 (`per_session` 40); plane `zp` configures no fees at all.
+/// One admission on each, by a route stating every fee unit: each charges the whole set, so each
+/// counts one billable request (2), and the spend is the one priced session fee (40).
+/// Executor: `#[tokio::test]` (a current-thread tokio runtime with its reactor), never a bare
+/// `block_on`.
+#[tokio::test]
+async fn a_zero_priced_fee_unit_is_still_charged_and_counted_as_a_billable_request() {
+    use busbar_kernel_ledger::cost::FeeUnits;
+    let (_store, gov, k) = team_gov().await;
+    let cost = plane_fee_cost(1_000);
+    for plane in ["sp", "zp"] {
+        let grant = gov
+            .try_admit(&cost, &k, &plane_pool(plane, "call"), AT)
+            .expect("admitted");
+        assert_eq!(
+            grant.charge().fee_units(),
+            FeeUnits::EVERY,
+            "plane {plane}: the admission charges every fee unit its route states, priced or not"
+        );
+    }
+    assert_eq!(spend(&gov, &cost).await, 40, "the one priced session fee");
+    assert_eq!(
+        gov.priced_bucket_async(&cost, "k1", WINDOW_TOTAL, AT)
+            .await
+            .unwrap()
+            .billable_requests,
+        2,
+        "a per_request priced at zero is still a billable request"
+    );
+}
+
 /// A plane whose route charges both of core's fee units: `per_request` 3 and `per_session` 40.
 fn both_fees_cost(cap: i64) -> crate::cost::CostBasis {
     use busbar_kernel_ledger::cost::PlaneFees;
