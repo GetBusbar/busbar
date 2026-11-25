@@ -543,7 +543,7 @@ async fn a_rotation_keeps_a_row_sealed_under_the_old_key_readable_through_the_re
         .unwrap();
     gov.set_signing_keys(Some(super::SigningKeys {
         signer: TokenSigner::from_secret_bytes(&NEW, DEFAULT_KID),
-        verify_only: vec![OLD],
+        verify_only: vec![OLD.into()],
     }));
     let keys = gov
         .at_rest_keys()
@@ -572,7 +572,7 @@ async fn dropping_the_previous_key_drops_its_cursor_key_and_its_at_rest_key_toge
     let install = |signer: [u8; 32], verify_only: Vec<[u8; 32]>| {
         gov.set_signing_keys(Some(super::SigningKeys {
             signer: TokenSigner::from_secret_bytes(&signer, DEFAULT_KID),
-            verify_only,
+            verify_only: verify_only.into_iter().map(Into::into).collect(),
         }));
     };
     install(OLD, Vec::new());
