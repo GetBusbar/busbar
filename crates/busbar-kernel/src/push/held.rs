@@ -195,6 +195,103 @@ impl Judge for u32 {
     }
 }
 
+/// A PUSH_TARGET judged at a pending admission's screen and not yet written (2A-sec ruling (c), 25 Nov 02:30): the
+/// plane is answered its verdict at once (a SET's [`Self::reference`]); [`StorePushQueue::write_judged_target`]
+/// writes it at admission, with the request's other held writes. Dropped unwritten (the request was refused later,
+/// by a hook or by the money), nothing of it was ever stored.
+pub struct JudgedTarget {
+    reference: Option<Box<str>>,
+    write: Judged,
+}
+
+impl JudgedTarget {
+    /// The SET's reference, answered to the plane at the screen; None for a DELETE.
+    #[must_use]
+    pub fn reference(&self) -> Option<&str> {
+        self.reference.as_deref()
+    }
+
+    /// A target a test host judged, whose write that host keeps itself.
+    #[cfg(test)]
+    pub(crate) fn by_host(reference: Option<&str>) -> Self {
+        Self {
+            reference: reference.map(Into::into),
+            write: Judged::ByHost,
+        }
+    }
+}
+
+/// What a judged target writes at admission.
+enum Judged {
+    Set(SetJudged),
+    Delete(DeleteJudged),
+    /// A test host's: it writes nothing here.
+    #[cfg(test)]
+    ByHost,
+}
+
+/// A judged SET: the target and its sealed row, its reference chosen.
+struct SetJudged {
+    target: Arc<Target>,
+    row: Secret<Vec<u8>>,
+}
+
+/// A judged DELETE: the task and the subject whose target it removes.
+struct DeleteJudged {
+    task: Box<str>,
+    subject: Box<str>,
+}
+
+/// Whether `subject` may hold the target of `task` in `held` now: Ok = the task's old target (its own, replaced),
+/// else the refusal. Another subject's task is answered as unknown (a SET does not learn that it exists); the caps
+/// count live targets, a replaced live one not twice.
+fn admits(
+    held: &HashMap<[u8; 16], Arc<Target>>,
+    now: u64,
+    task: &str,
+    subject: &str,
+) -> Result<Option<Arc<Target>>, Refusal> {
+    let old = held.values().find(|t| *t.task == *task).cloned();
+    if old.as_ref().is_some_and(|old| *old.subject != *subject) {
+        return Err(Refusal::Unknown);
+    }
+    let replaced = usize::from(old.as_ref().is_some_and(|old| old.live(now)));
+    let live = held.values().filter(|t| t.live(now));
+    let mine = live.clone().filter(|t| *t.subject == *subject).count();
+    if mine - replaced >= PER_SUBJECT || live.count() - replaced >= PER_INSTANCE {
+        return Err(Refusal::OverCap);
+    }
+    Ok(old)
+}
+
+/// The checks of a DELETE (`recs` = PUSH_REF, the task), as `setter`: a verified caller holding the task's target.
+fn judge_delete_in(
+    table: &HeldTable,
+    setter: Option<&Setter<'_>>,
+    recs: &[u8],
+) -> Result<DeleteJudged, Refusal> {
+    let setter = setter
+        .filter(|s| !s.subject.is_empty())
+        .ok_or(Refusal::NotStanding)?;
+    let mut records = Records::new(recs).map_while(Result::ok);
+    let task = records
+        .next()
+        .filter(|rec| rec.tag == plane::PUSH_REF)
+        .and_then(|rec| rec.text().ok())
+        .ok_or(Refusal::Invalid)?;
+    let held = table.by_ref.load();
+    if !held
+        .values()
+        .any(|t| *t.task == *task && *t.subject == *setter.subject)
+    {
+        return Err(Refusal::Unknown);
+    }
+    Ok(DeleteJudged {
+        task: task.into(),
+        subject: setter.subject.into(),
+    })
+}
+
 /// Why core refused a SET, a DELETE or a held push. Each has its published code (`diag`) and a generic
 /// REFUSED status the plane renders ([`Refusal::status`]); none carries a value of the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1115,7 +1212,8 @@ impl StorePushQueue {
 
     /// PUSH_TARGET SET, as `setter` (None: no verified caller), the address judged by `judge` (the instance's
     /// destination judge), asked only once the setter stands and the address is one core delivers to (designer
-    /// 2A B3: no resolution for a caller who cannot SET). Answers the target's reference.
+    /// 2A B3: no resolution for a caller who cannot SET). Answers the target's reference. Judged and written at
+    /// once: [`Self::judge_set_target`] then [`Self::write_judged_target`] with nothing between.
     ///
     /// # Errors
     /// The [`Refusal`] the plane is answered with; it is counted and reported on the instance's table.
@@ -1128,14 +1226,106 @@ impl StorePushQueue {
         judge: impl Judge,
     ) -> Result<Box<str>, Refusal> {
         let table = self.held_table(who);
-        let set = self.set_in(who, &table, setter, ttl_s, recs, &judge).await;
+        let set = match self
+            .judge_set_in(who, &table, setter, ttl_s, recs, &judge)
+            .await
+        {
+            Ok(judged) => {
+                let reference: Box<str> = hex(&judged.target.reference).into();
+                self.write_set_in(who, &table, judged)
+                    .await
+                    .map(|()| reference)
+            }
+            Err(refusal) => Err(refusal),
+        };
         if let Err(refusal) = set {
             table.refused(refusal, (self.clock)());
         }
         set
     }
 
-    async fn set_in(
+    /// PUSH_TARGET SET judged at a pending admission's screen (2A-sec ruling (c), 25 Nov 02:30): every check
+    /// [`Self::set_target`] makes (the setter's standing, the address, the destination judge, the task's owner and
+    /// the caps), its reference chosen and its row sealed, and NOTHING written. The plane is answered the
+    /// reference now; [`Self::write_judged_target`] writes it at admission, with the request's other held writes.
+    /// Dropped unwritten (a request refused later, by a hook or by the money), it leaves no target.
+    ///
+    /// # Errors
+    /// The [`Refusal`] the plane is answered with; it is counted and reported on the instance's table.
+    pub async fn judge_set_target(
+        &self,
+        who: &Caller<'_>,
+        setter: Option<&Setter<'_>>,
+        ttl_s: u64,
+        recs: &[u8],
+        judge: impl Judge,
+    ) -> Result<JudgedTarget, Refusal> {
+        let table = self.held_table(who);
+        let judged = self
+            .judge_set_in(who, &table, setter, ttl_s, recs, &judge)
+            .await;
+        match judged {
+            Ok(judged) => Ok(JudgedTarget {
+                reference: Some(hex(&judged.target.reference).into()),
+                write: Judged::Set(judged),
+            }),
+            Err(refusal) => {
+                table.refused(refusal, (self.clock)());
+                Err(refusal)
+            }
+        }
+    }
+
+    /// PUSH_TARGET DELETE judged at a pending admission's screen (2A-sec ruling (c)): the setter and the task's
+    /// target checked as [`Self::delete_target`] checks them, nothing removed until [`Self::write_judged_target`].
+    ///
+    /// # Errors
+    /// As [`Self::delete_target`]; counted and reported on the instance's table.
+    pub async fn judge_delete_target(
+        &self,
+        who: &Caller<'_>,
+        setter: Option<&Setter<'_>>,
+        recs: &[u8],
+    ) -> Result<JudgedTarget, Refusal> {
+        let table = self.held_table(who);
+        match judge_delete_in(&table, setter, recs) {
+            Ok(judged) => Ok(JudgedTarget {
+                reference: None,
+                write: Judged::Delete(judged),
+            }),
+            Err(refusal) => {
+                table.refused(refusal, (self.clock)());
+                Err(refusal)
+            }
+        }
+    }
+
+    /// Writes a target judged at the screen, at admission. Its owner and the caps are checked again under the
+    /// table's write lock: what changed since the screen refuses the write.
+    ///
+    /// # Errors
+    /// The [`Refusal`] of the write, counted and reported on the instance's table (the plane was answered at the
+    /// screen; the caller ends the request on it).
+    pub async fn write_judged_target(
+        &self,
+        who: &Caller<'_>,
+        judged: JudgedTarget,
+    ) -> Result<(), Refusal> {
+        let table = self.held_table(who);
+        let written = match judged.write {
+            Judged::Set(set) => self.write_set_in(who, &table, set).await,
+            Judged::Delete(delete) => self.write_delete_in(who, &table, &delete).await,
+            #[cfg(test)]
+            Judged::ByHost => Ok(()),
+        };
+        if let Err(refusal) = written {
+            table.refused(refusal, (self.clock)());
+        }
+        written
+    }
+
+    /// Every check of a SET, and its target and sealed row made; nothing written.
+    async fn judge_set_in(
         &self,
         who: &Caller<'_>,
         table: &HeldTable,
@@ -1143,7 +1333,7 @@ impl StorePushQueue {
         ttl_s: u64,
         recs: &[u8],
         judge: &dyn Judge,
-    ) -> Result<Box<str>, Refusal> {
+    ) -> Result<SetJudged, Refusal> {
         // Standing first: a caller who cannot SET costs no parse, no seal and no resolution.
         let setter = setter
             .filter(|s| !s.subject.is_empty() && !s.key_id.is_empty())
@@ -1172,26 +1362,9 @@ impl StorePushQueue {
         if judge.judge(set.url).await != DEST_ALLOWED {
             return Err(Refusal::Address);
         }
-        let _write = table.write.lock().await;
         let now = (self.clock)();
-        let held = table.by_ref.load_full();
-        let old = held.values().find(|t| *t.task == *set.task).cloned();
-        if old
-            .as_ref()
-            .is_some_and(|old| *old.subject != *setter.subject)
-        {
-            // Answered as an unknown target is: a SET does not learn that another subject holds the task.
-            return Err(Refusal::Unknown);
-        }
-        let replaced = usize::from(old.as_ref().is_some_and(|old| old.live(now)));
-        let live = held.values().filter(|t| t.live(now));
-        let mine = live
-            .clone()
-            .filter(|t| *t.subject == *setter.subject)
-            .count();
-        if mine - replaced >= PER_SUBJECT || live.count() - replaced >= PER_INSTANCE {
-            return Err(Refusal::OverCap);
-        }
+        // The task's owner and the caps as the table stands now; checked again when the target is written.
+        admits(&table.by_ref.load_full(), now, set.task, setter.subject)?;
         let reference: [u8; 16] = crypto::random::<16>().map_err(|_| Refusal::Unavailable)?;
         let label = label(who);
         let binding = binding(&label, &reference);
@@ -1211,9 +1384,39 @@ impl StorePushQueue {
             set.headers.as_bytes(),
         )
         .ok_or(Refusal::Invalid)?;
+        let target = Arc::new(Target {
+            reference,
+            task: set.task.into(),
+            subject: setter.subject.into(),
+            key_id: setter.key_id.into(),
+            method: set.method.into(),
+            base: base.as_str().into(),
+            query: Secret::new(query.as_bytes().to_vec()),
+            headers: Secret::new(set.headers.as_bytes().to_vec()),
+            pinned,
+            expires_at,
+            window: AtomicU64::new(0),
+            pending: Mutex::new(VecDeque::new()),
+        });
+        Ok(SetJudged { target, row })
+    }
+
+    /// Writes a judged SET: under the table's write lock, its owner and the caps checked again, the row stored
+    /// (the task's old target deleted with it), then the table and the row of the act.
+    async fn write_set_in(
+        &self,
+        who: &Caller<'_>,
+        table: &HeldTable,
+        judged: SetJudged,
+    ) -> Result<(), Refusal> {
+        let SetJudged { target, row } = judged;
+        let _write = table.write.lock().await;
+        let now = (self.clock)();
+        let held = table.by_ref.load_full();
+        let old = admits(&held, now, &target.task, &target.subject)?;
         let mut mutations = vec![Mutation::Put {
             schema: TARGETS.into(),
-            key: reference.to_vec(),
+            key: target.reference.to_vec(),
             value: row,
         }];
         if let Some(old) = &old {
@@ -1229,20 +1432,6 @@ impl StorePushQueue {
         {
             return Err(Refusal::Unavailable);
         }
-        let target = Arc::new(Target {
-            reference,
-            task: set.task.into(),
-            subject: setter.subject.into(),
-            key_id: setter.key_id.into(),
-            method: set.method.into(),
-            base: base.as_str().into(),
-            query: Secret::new(query.as_bytes().to_vec()),
-            headers: Secret::new(set.headers.as_bytes().to_vec()),
-            pinned,
-            expires_at,
-            window: AtomicU64::new(0),
-            pending: Mutex::new(VecDeque::new()),
-        });
         let mut next: HashMap<[u8; 16], Arc<Target>> = held
             .iter()
             .filter(|(_, t)| t.live(now))
@@ -1251,7 +1440,7 @@ impl StorePushQueue {
         if let Some(old) = &old {
             next.remove(&old.reference);
         }
-        next.insert(reference, target);
+        next.insert(target.reference, Arc::clone(&target));
         table.by_ref.store(Arc::new(next));
         let act = if old.is_some() {
             Act::Replaced
@@ -1260,12 +1449,12 @@ impl StorePushQueue {
         };
         table.row(
             act,
-            set.task,
+            &target.task,
             "success",
-            setter.subject,
-            format!("origin {}", origin(&base)),
+            &target.subject,
+            format!("origin {}", origin(&target.base)),
         );
-        Ok(hex(&reference).into())
+        Ok(())
     }
 
     /// PUSH_TARGET DELETE (`recs` = PUSH_REF, the task), as `setter`: the task's target is removed.
@@ -1280,34 +1469,28 @@ impl StorePushQueue {
         recs: &[u8],
     ) -> Result<(), Refusal> {
         let table = self.held_table(who);
-        let done = self.delete_in(who, &table, setter, recs).await;
+        let done = match judge_delete_in(&table, setter, recs) {
+            Ok(judged) => self.write_delete_in(who, &table, &judged).await,
+            Err(refusal) => Err(refusal),
+        };
         if let Err(refusal) = done {
             table.refused(refusal, (self.clock)());
         }
         done
     }
 
-    async fn delete_in(
+    /// Removes a judged DELETE's target: found again under the table's write lock (gone since: unknown).
+    async fn write_delete_in(
         &self,
         who: &Caller<'_>,
         table: &HeldTable,
-        setter: Option<&Setter<'_>>,
-        recs: &[u8],
+        judged: &DeleteJudged,
     ) -> Result<(), Refusal> {
-        let setter = setter
-            .filter(|s| !s.subject.is_empty())
-            .ok_or(Refusal::NotStanding)?;
-        let mut records = Records::new(recs).map_while(Result::ok);
-        let task = records
-            .next()
-            .filter(|rec| rec.tag == plane::PUSH_REF)
-            .and_then(|rec| rec.text().ok())
-            .ok_or(Refusal::Invalid)?;
         let _write = table.write.lock().await;
         let held = table.by_ref.load_full();
         let target = held
             .values()
-            .find(|t| *t.task == *task && *t.subject == *setter.subject)
+            .find(|t| *t.task == *judged.task && *t.subject == *judged.subject)
             .cloned()
             .ok_or(Refusal::Unknown)?;
         self.remove_targets(who, table, &held, &[target], Act::Deleted)
