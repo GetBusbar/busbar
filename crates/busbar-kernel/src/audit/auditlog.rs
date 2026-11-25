@@ -4603,12 +4603,15 @@ async fn drain_native_bounded(
 mod native_tests;
 
 /// THE `auth.operator` AUDIT FAMILY (OPERATOR-FROM-ADMITTED-AUTH §3.10): which operator credential a
-/// boot accepted, which claimant it ignored, and every refusal. Held like a plugin refusal until the
-/// audit chain opens, so process start can raise them.
+/// boot accepted or a reload changed, which claimant it ignored, and every refusal. Held like a
+/// plugin refusal until the audit chain opens, so process start can raise them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorAudit {
     /// The first boot build accepted the operator credential (one row per backed definition).
     Accepted,
+    /// A rebuild applied a change to the operator credential (one row per rebuild, naming the
+    /// definition and `changed`, `added` or `removed`; never its settings).
+    Reloaded,
     /// A claimant that is not first-party and that nothing references: ignored.
     Inert,
     /// A referenced claimant that is not first-party.
@@ -4628,7 +4631,7 @@ pub enum OperatorAudit {
 impl OperatorAudit {
     const fn action(self) -> &'static str {
         match self {
-            Self::Accepted => "auth.operator.accepted",
+            Self::Accepted | Self::Reloaded => "auth.operator.accepted",
             Self::Inert => "auth.operator.inert",
             _ => "auth.operator.refused",
         }
@@ -4636,7 +4639,7 @@ impl OperatorAudit {
 
     const fn outcome(self) -> &'static str {
         match self {
-            Self::Accepted => busbar_contract::vocab::OUTCOME_APPLIED,
+            Self::Accepted | Self::Reloaded => busbar_contract::vocab::OUTCOME_APPLIED,
             Self::Inert => busbar_contract::vocab::OUTCOME_DEGRADED,
             _ => busbar_contract::vocab::OUTCOME_REFUSED,
         }
@@ -4645,6 +4648,7 @@ impl OperatorAudit {
     const fn reason(self) -> &'static str {
         match self {
             Self::Accepted => "accepted",
+            Self::Reloaded => "reloaded",
             Self::Inert => "inert",
             Self::RefusedThirdParty => "third_party",
             Self::RefusedAmbiguous => "ambiguous",
