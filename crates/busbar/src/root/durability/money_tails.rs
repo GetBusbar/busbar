@@ -191,7 +191,7 @@ struct Bound {
 
 /// THE RUN WORK of the published serving generation (IX-J): its durable WORK rows (IX-C
 /// `StoreWork`, one per generation) and the node's governance (the admission view a committed run
-/// final raises, with no tail). Attached by the generation ([`TailBook::attach_runs`]); until then
+/// final raises, with no tail). Published by the generation ([`TailBook::publish_runs`]); until then
 /// the run book is neither expired, resolved, ridden nor settled. Its work rows are written by its
 /// own [`RunWorkLane`], beside the money writer (IX-J REVIEW 15:53 CHANGE 5): the tick only queues.
 #[derive(Clone)]
@@ -419,8 +419,10 @@ impl TailBook {
     /// ADDED as the published one; the earlier one stays on the tick (its waiting run rows are
     /// written by its own lane, its expiry scanned) until nothing but its lane holds its StoreWork
     /// (designer 1A-switch 17:17, wiring CHANGE 3). The same StoreWork attached again (a
-    /// publication that is an in-place edit) keeps its lane and takes the new governance.
-    pub(crate) fn attach_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
+    /// publication that is an in-place edit) keeps its lane and takes the new governance. A
+    /// publication EVENT that adds one generation (concrete types, many per process), not a
+    /// late-bound seam: boot owns no slot this fills (A4, 40815 single_impl item (a)).
+    pub(crate) fn publish_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         let run_work = match runs
             .iter()
