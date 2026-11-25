@@ -728,11 +728,11 @@ diagnostics! {
         "A group referenced by a key was gone by the time usage was accrued (the group was deleted between admission and accrual), so busbar degrades to ledgering the tokens on the key's own bucket only rather than lose them. The request was already admitted and served; nothing is lost. This is a per-request, self-degrading path, so it is emitted at debug.",
         "None — self-heals; tokens are preserved on the key bucket. Frequent occurrence for one key means a group is being deleted out from under active keys; reconcile the key's group assignment.";
 
-    /// Metering flush had key(s) fail to persist this tick; already aggregated to one warn per tick.
-    METERING_FLUSH_PARTIAL_FAILURE = 8008, Governance, Actionable, "metering-flush-partial-failure", "1.6.0", false,
-        "Metering flush: some keys failed to persist this tick (retained for retry)",
-        "A metering flush tick could not persist one or more keys' usage deltas to the store. busbar retains the failed deltas and retries them on the next tick, so no usage is lost. This is already collapsed to ONE aggregate warning per tick (per-key detail is at debug), so it fires at a human cadence, not per key.",
-        "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    METERING_FLUSH_PARTIAL_FAILURE = 8008, Governance, Actionable, "metering-flush-partial-failure", "1.6.0", true,
+        "Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED",
+        "RETIRED. Nothing emits this code: metering rows are committed by the cold-path batch, in the same candidate as the audit lines that carry them; there is no separate metering flush that can partly fail.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// Metering write-behind accumulator hit its cap; a new cell was coalesced into an overflow sentinel.
     METERING_PENDING_OVERFLOW_COALESCED = 8019, Governance, Actionable, "metering-pending-overflow-coalesced", "1.6.0", false,
@@ -752,11 +752,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: an admin key rotation publishes the identity commit it made and mints the new secret from that commit; there is no follow-up cache reconcile that can fail and lose the secret.",
         "Nothing emits this code.";
 
-    /// Budget flush had bucket(s) fail to persist this tick; already aggregated to one warn per tick.
-    BUDGET_FLUSH_PARTIAL_FAILURE = 8011, Governance, Actionable, "budget-flush-partial-failure", "1.6.0", false,
-        "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)",
-        "A budget flush tick could not persist one or more group-budget buckets to the store. busbar re-marks those buckets dirty and retries them on the next tick, so no spend is lost. This is already collapsed to ONE aggregate warning per tick (per-bucket detail is at debug), so it fires at a human cadence, not per bucket.",
-        "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    BUDGET_FLUSH_PARTIAL_FAILURE = 8011, Governance, Actionable, "budget-flush-partial-failure", "1.6.0", true,
+        "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED",
+        "RETIRED. Nothing emits this code: budget counts are committed by the cold-path batch as each node's own rows, in the same candidate as the audit lines that carry them; there is no separate budget flush that can partly fail.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// --config-only boot: the config overlay was not merged; running on base config.yaml/providers.yaml alone.
     OVERLAY_IGNORED = 8012, Governance, Actionable, "safe-mode-overlay-quarantined", "1.6.0", false,

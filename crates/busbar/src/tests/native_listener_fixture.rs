@@ -425,8 +425,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
     // terminal book is funded from it before any plane, book or listener exists, and the
     // listener admits under it, as at boot. The node is the process's own (`plane_node::node`):
-    // every GovState the root builds hands its fee captures to it (`fee_debt_owner`), and the
-    // native dial charges its account; this process boots this one deployment ([`in_own_process`]).
+    // the native dial charges its account; this process boots this one deployment ([`in_own_process`]).
     let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
     let node = root::plane_node::node();
     node.rebind_terminal_storage(&budget);

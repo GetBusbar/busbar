@@ -25,16 +25,6 @@ impl From<ReasonCode> for NativeAdmissionError {
     }
 }
 
-impl From<crate::governance::fee_debt::FeeDebtRefusal> for NativeAdmissionError {
-    fn from(reason: crate::governance::fee_debt::FeeDebtRefusal) -> Self {
-        use crate::governance::fee_debt::FeeDebtRefusal;
-        match reason {
-            FeeDebtRefusal::Capacity => Self::StorageCapacity,
-            FeeDebtRefusal::Identity => Self::Declaration,
-        }
-    }
-}
-
 /// Owns an ordinary callback's admission until physical startup and Pending validation succeed.
 /// The factory checks the actual book/Open/grant; no caller-supplied cleanup closure is accepted.
 pub struct AdmissionRollback {
@@ -97,8 +87,6 @@ impl Drop for AdmissionRollback {
 struct PendingAdmission {
     gov: Arc<GovState>,
     admission: Option<(Arc<UnitMoney>, Arc<AdmitGrant>)>,
-    // FEE-DEBT r1: the original nonparticipating observer, moved into the FeeAccount on install.
-    observer: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
 }
 
 impl PendingAdmission {
@@ -107,7 +95,6 @@ impl PendingAdmission {
         Self {
             gov,
             admission: Some((Arc::new(money), Arc::new(grant))),
-            observer: None,
         }
     }
 
@@ -123,7 +110,6 @@ impl PendingAdmission {
 impl Drop for PendingAdmission {
     fn drop(&mut self) {
         if let Some((_, grant)) = &self.admission {
-            let observer = self.observer.as_deref();
             // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the rolled-back
             // admission's charge (reported here, once; the grant's drop then reports nothing),
             // its refund and its release ride one tail: the unit end open here, or one tail of
@@ -131,8 +117,8 @@ impl Drop for PendingAdmission {
             // apart and a crash after the charge's would bill a unit that never was.
             let _one = crate::governance::batch::seam::grouped();
             grant.end_charge_in_tail();
-            self.gov.refund_charge_observed(grant.charge(), observer);
-            self.gov.release_request_observed(grant.charge(), observer);
+            self.gov.refund_charge(grant.charge());
+            self.gov.release_request(grant.charge());
         }
         // The final grant reference then releases the actual concurrency and shutdown hold.
     }
@@ -247,15 +233,6 @@ impl PlaneMoney {
             fee,
             charge: Default::default(),
         };
-        // FEE-DEBT r1: the native ordinary route funds its observer from the original request
-        // before the first charge; refusal leaves the admission gate closed.
-        let observer = match &ordinary {
-            Some((slot, _)) => Some(crate::governance::fee_debt::FeeDebtObserver::reserve(
-                &self.gov,
-                slot.source(),
-            )?),
-            None => None,
-        };
         // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
         // MONEY-DECLARED-UNITS); its limits and its one request are, as any unit's.
         let charges = request.charges_money();
@@ -268,28 +245,8 @@ impl PlaneMoney {
         let grant = {
             let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
             estimates.extend(request.estimates().each());
-            match &observer {
-                Some(observer) => self
-                    .gov
-                    .try_admit_observed_as(
-                        &money.cost,
-                        &money.key,
-                        &money.member_set,
-                        money.arrived,
-                        Some(&plan),
-                        observer,
-                        charges,
-                        &estimates,
-                    )
-                    .map_err(|refused| match refused {
-                        crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
-                            NativeAdmissionError::Blocked(Box::new(blocked))
-                        }
-                        crate::governance::fee_debt::ObservedAdmission::Observer(reason) => {
-                            NativeAdmissionError::from(reason)
-                        }
-                    })?,
-                None if charges => self
+            match (charges, estimates.is_empty()) {
+                (true, _) => self
                     .gov
                     .try_admit_estimated(
                         &money.cost,
@@ -301,7 +258,7 @@ impl PlaneMoney {
                     )
                     .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
                 // A counted unit stating no estimate is admitted exactly as before.
-                None if estimates.is_empty() => self
+                (false, true) => self
                     .gov
                     .try_admit_counted(
                         &money.cost,
@@ -311,7 +268,7 @@ impl PlaneMoney {
                         Some(&plan),
                     )
                     .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
-                None => self
+                (false, false) => self
                     .gov
                     .try_admit_estimated_as(
                         &money.cost,
@@ -325,8 +282,7 @@ impl PlaneMoney {
                     .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
             }
         };
-        let mut pending = PendingAdmission::new(self.gov.clone(), money, grant);
-        pending.observer = observer;
+        let pending = PendingAdmission::new(self.gov.clone(), money, grant);
         let key = request.unit();
         self.install_native_pending_with(key, pending, |open| {
             let admitted = request
@@ -346,7 +302,6 @@ impl PlaneMoney {
             if let Some((slot, state)) = ordinary {
                 open.ordinary_terminal = Some(Arc::clone(slot));
                 state.request = Some(admitted.clone());
-                state.fee.clone_from(&open.fee.account.observer);
             }
             Ok(admitted)
         })
@@ -416,7 +371,6 @@ impl PlaneMoney {
                 let account = Arc::new(FeeAccount {
                     gov: self.gov.clone(),
                     money: money.clone(),
-                    observer: pending.observer.clone(),
                     state: Mutex::new(FeeState {
                         children: 0,
                         parent_refund: None,

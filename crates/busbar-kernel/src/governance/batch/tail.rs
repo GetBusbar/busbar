@@ -21,8 +21,8 @@
 //! The flusher writes, per (bucket, window), the plain row and the dated row
 //! (`ExactUsageDelta::of(cell, false|true)` -> `SegmentedUsage` -> `add_usage_batch_deduped`,
 //! exact_debt.rs). [`Segment`] is that `UsageSegment` one to one, so a folded (bucket, window)
-//! rebuilds both rows by `SegmentedUsage::deltas` exactly as today. Metering rows are written from
-//! `(MeterIdentity, MeterCounts)` by `metering_chunk` (metering_flush.rs); [`MeterDelta`] is
+//! rebuilds both rows by `SegmentedUsage::deltas` exactly as today. Metering rows were written from
+//! `(MeterIdentity, MeterCounts)` by the old metering flush (deleted, D3); [`MeterDelta`] is
 //! `MeterCounts` one to one. Metering is never negative today (a refund moves only budget cells);
 //! the one exception is a held session's SIGNED remainder (M10 B2b,
 //! `MoneyTail::add_session_meter`).

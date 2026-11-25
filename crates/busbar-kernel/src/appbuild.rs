@@ -1425,15 +1425,6 @@ pub trait RootRules: Send + Sync {
     fn unloaded_plane_refusal(&self, _keys: &[&str]) -> Option<String> {
         None
     }
-
-    /// The native fee-debt observer owner (the composition root's Node book), given to the
-    /// GovState while it is built ([`governance::GovState::with_fee_debt_owner`]). A build with
-    /// no root (a utility, a fixture) has none: its captures are offered to no owner.
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn governance::fee_debt::FeeDebtAssociate>> {
-        None
-    }
 }
 
 /// The rules of a build with no composition root's rules to judge by (a utility, a test fixture): it
@@ -2530,10 +2521,6 @@ async fn build_app_native(
         // §3.8): core holds no operator token digest.
         match governance::GovState::new_with_signing_keys(core, signer).await {
             Ok(gs) => {
-                let gs = match rules.fee_debt_owner() {
-                    Some(owner) => gs.with_fee_debt_owner(owner),
-                    None => gs,
-                };
                 let gs = if storeless { gs.names_no_store() } else { gs };
                 // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared
                 // by several nodes, so its hard caps are enforced across the fleet.
