@@ -6155,9 +6155,11 @@ mod credential_owner_split {
         // Retirement publishes the deferred transport verdict; inspect after that publication.
         drop(far);
         let observed = r.book.observed.lock().unwrap().clone();
-        assert!(
-            observed.is_empty(),
-            "the caller's own rejected grant records nothing against the member: {observed:?}"
+        // T6 (ruled 16:19): the one no-op reading `record_reading` always reports, nothing charged.
+        assert_eq!(
+            observed,
+            vec![(DestinationId::new(1), Outcome::RecordNothing)],
+            "the caller's own rejected grant records nothing against the member"
         );
     }
 
