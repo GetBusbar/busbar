@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use super::boundary::{
     core_file_findings, declares_fs_need, external_crates, listed_in, lock_findings, normalize,
-    scan_core, scan_plugin_repo, words_of, Vocab,
+    scan_core, scan_plugin_repo, words_of, Vocab, Workspace,
 };
 use super::fleet::{parse_registry, vocabulary_findings};
 
@@ -906,7 +906,8 @@ fn core_scan_s2_leaves_a_use_path_into_a_third_party_crate() {
         "[dependencies]\nbusbar-ports = { workspace = true }\nlocal = { path = \"../l\" }\n\
                     serde = \"1\"\n[dev-dependencies]\ntokio.workspace = true\n\
                     [target.'cfg(windows)'.dependencies]\nwindows-sys = \"0.61\"\n";
-    let external: Vec<String> = external_crates(manifest, workspace).into_iter().collect();
+    let workspace = Workspace::parse(workspace).expect("the workspace manifest parses");
+    let external: Vec<String> = external_crates(manifest, &workspace).into_iter().collect();
     assert_eq!(external, ["serde", "tokio", "windows_sys"]);
 }
 

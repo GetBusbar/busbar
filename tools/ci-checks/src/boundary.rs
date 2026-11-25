@@ -1528,8 +1528,10 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
         test_modules.extend(scan_source(&file, &text).test_modules);
         texts.push((file, text));
     }
-    // G15: the third-party crates of each file's own crate, by its manifest (read once per manifest).
-    let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    // G15: the third-party crates of each file's own crate, by its manifest (read once per manifest), against the
+    // workspace's first-party crates (read once, when the first crate manifest needs them; K2: an unreadable
+    // root manifest is an error of the check, never an empty workspace).
+    let mut workspace: Option<Workspace> = None;
     let mut externals: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     for (file, text) in texts {
         let relative = rel(root, &file);
@@ -1547,7 +1549,12 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
                 if !externals.contains_key(&manifest) {
                     let body = std::fs::read_to_string(&manifest)
                         .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
-                    externals.insert(manifest.clone(), external_crates(&body, &workspace));
+                    if workspace.is_none() {
+                        workspace = Some(Workspace::read(root)?);
+                    }
+                    if let Some(workspace) = &workspace {
+                        externals.insert(manifest.clone(), external_crates(&body, workspace));
+                    }
                 }
                 externals.get(&manifest).cloned().unwrap_or_default()
             }
@@ -1562,26 +1569,179 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
     Ok(findings)
 }
 
+/// G15: one dependency as the first-party decision reads it: the package it names (its `package`, else its
+/// key), whether it has a `path` and its `git` source, if any.
+#[derive(Debug)]
+struct DepSource {
+    package: String,
+    path: bool,
+    git: Option<String>,
+}
+
+impl DepSource {
+    fn of(name: &str, spec: &toml_edit::Item) -> Self {
+        DepSource {
+            package: spec
+                .get("package")
+                .and_then(toml_edit::Item::as_str)
+                .unwrap_or(name)
+                .to_string(),
+            path: spec.get("path").is_some(),
+            git: spec
+                .get("git")
+                .and_then(toml_edit::Item::as_str)
+                .map(source_key),
+        }
+    }
+}
+
+/// A source URL as cargo compares it: case, a trailing `/` and a trailing `.git` do not make another source.
+fn source_key(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    url.strip_suffix(".git").map(str::to_string).unwrap_or(url)
+}
+
+/// G15 (review 2A-sec 16:10, K1 and K2): the first-party crates of this repository, from the root manifest.
+/// A crate is first-party when it is a workspace member (by package name), when it has a `path`, or when its
+/// `git` source is one the root manifest `[patch]`es to a `path` in this tree for that crate (busbar-crypto's
+/// `busbar-crypto-backend`). Path-ness alone does not decide it.
+#[derive(Debug, Default)]
+pub(crate) struct Workspace {
+    /// The workspace members' package names.
+    members: BTreeSet<String>,
+    /// The `members` entries, as written.
+    member_patterns: Vec<String>,
+    /// `[workspace.dependencies]`, by key.
+    deps: BTreeMap<String, DepSource>,
+    /// Each `[patch.'<source>']` table (by [`source_key`]): the crates it patches to a `path` in this tree.
+    patched: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Workspace {
+    /// The root manifest `Cargo.toml` under `root` and each member's manifest. K2: an unreadable or unparseable
+    /// manifest is an error, never an empty workspace (which would make every workspace dependency external).
+    pub(crate) fn read(root: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(root.join("Cargo.toml"))
+            .map_err(|error| format!("Cargo.toml: {error}"))?;
+        let mut workspace = Self::parse(&text)?;
+        for pattern in workspace.member_patterns.clone() {
+            for manifest in member_manifests(root, &pattern)? {
+                let body = std::fs::read_to_string(&manifest)
+                    .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
+                let doc = toml_edit::ImDocument::parse(body.as_str())
+                    .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
+                let name = doc
+                    .get("package")
+                    .and_then(|p| p.get("name"))
+                    .and_then(toml_edit::Item::as_str)
+                    .ok_or_else(|| format!("{}: no [package] name", rel(root, &manifest)))?;
+                workspace.members.insert(name.to_string());
+            }
+        }
+        Ok(workspace)
+    }
+
+    /// The root manifest's text: its own package, `members`, `[workspace.dependencies]` and `[patch.*]`.
+    /// Members' package names are [`Workspace::read`]'s. An unparseable manifest is an error (K2).
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let doc =
+            toml_edit::ImDocument::parse(text).map_err(|error| format!("Cargo.toml: {error}"))?;
+        let mut workspace = Workspace::default();
+        if let Some(name) = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(toml_edit::Item::as_str)
+        {
+            workspace.members.insert(name.to_string());
+        }
+        if let Some(members) = doc
+            .get("workspace")
+            .and_then(|w| w.get("members"))
+            .and_then(toml_edit::Item::as_array)
+        {
+            for member in members.iter() {
+                let member = member
+                    .as_str()
+                    .ok_or("Cargo.toml: a workspace member is not a string")?;
+                workspace.member_patterns.push(member.to_string());
+            }
+        }
+        if let Some(deps) = doc
+            .get("workspace")
+            .and_then(|w| w.get("dependencies"))
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            for (name, spec) in deps.iter() {
+                workspace
+                    .deps
+                    .insert(name.to_string(), DepSource::of(name, spec));
+            }
+        }
+        if let Some(patch) = doc.get("patch").and_then(toml_edit::Item::as_table_like) {
+            for (source, table) in patch.iter() {
+                let Some(table) = table.as_table_like() else {
+                    continue;
+                };
+                let local = table
+                    .iter()
+                    .filter(|(_, spec)| spec.get("path").is_some())
+                    .map(|(name, _)| name.to_string());
+                workspace
+                    .patched
+                    .entry(source_key(source))
+                    .or_default()
+                    .extend(local);
+            }
+        }
+        Ok(workspace)
+    }
+
+    fn first_party(&self, dep: &DepSource) -> bool {
+        dep.path
+            || self.members.contains(&dep.package)
+            || dep.git.as_ref().is_some_and(|source| {
+                self.patched
+                    .get(source)
+                    .is_some_and(|local| local.contains(&dep.package))
+            })
+    }
+}
+
+/// The manifests a `members` entry names: `dir/name`, or one `*` in its last segment (`crates/*`) over the
+/// directories holding a `Cargo.toml`. Any other glob is an error (the check does not guess a member set).
+fn member_manifests(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+    let (dir, last) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+    let glob = |c: char| matches!(c, '*' | '?' | '[' | ']' | '{' | '}');
+    if dir.contains(glob) || last.matches('*').count() > 1 || last.contains(|c| glob(c) && c != '*')
+    {
+        return Err(format!(
+            "Cargo.toml: workspace member `{pattern}`: only one `*` in the last segment is read"
+        ));
+    }
+    let Some((prefix, suffix)) = last.split_once('*') else {
+        return Ok(vec![root.join(pattern).join("Cargo.toml")]);
+    };
+    let mut out = Vec::new();
+    for entry in sorted_entries(&root.join(dir))? {
+        let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let manifest = entry.join("Cargo.toml");
+        if name.len() >= prefix.len() + suffix.len()
+            && name.starts_with(prefix)
+            && name.ends_with(suffix)
+            && manifest.is_file()
+        {
+            out.push(manifest);
+        }
+    }
+    Ok(out)
+}
+
 /// G15: the third-party crates a crate manifest depends on, as code names them (`windows-sys` is
 /// `windows_sys`), from every dependency table (`[dependencies]`, `[build-dependencies]`,
-/// `[dev-dependencies]` and each `[target.'cfg(..)'.*]`). A dependency with a `path`, here or through
-/// `workspace = true` in the workspace manifest `workspace`, is a crate of this repository (core) and never
+/// `[dev-dependencies]` and each `[target.'cfg(..)'.*]`). A first-party crate ([`Workspace`]: a member, a
+/// `path`, or a `git` source the root patches to this tree), here or through `workspace = true`, is never
 /// one of them. An unreadable manifest names none.
-pub(crate) fn external_crates(manifest: &str, workspace: &str) -> BTreeSet<String> {
-    let local_in_workspace: BTreeSet<String> = toml_edit::ImDocument::parse(workspace)
-        .ok()
-        .and_then(|doc| {
-            doc.get("workspace")
-                .and_then(|w| w.get("dependencies"))
-                .and_then(toml_edit::Item::as_table_like)
-                .map(|deps| {
-                    deps.iter()
-                        .filter(|(_, spec)| spec.get("path").is_some())
-                        .map(|(name, _)| name.to_string())
-                        .collect()
-                })
-        })
-        .unwrap_or_default();
+pub(crate) fn external_crates(manifest: &str, workspace: &Workspace) -> BTreeSet<String> {
     let Ok(doc) = toml_edit::ImDocument::parse(manifest) else {
         return BTreeSet::new();
     };
@@ -1596,7 +1756,15 @@ pub(crate) fn external_crates(manifest: &str, workspace: &str) -> BTreeSet<Strin
                     .get("workspace")
                     .and_then(toml_edit::Item::as_bool)
                     .unwrap_or(false);
-                if spec.get("path").is_some() || (inherited && local_in_workspace.contains(name)) {
+                let first_party = if inherited {
+                    workspace
+                        .deps
+                        .get(name)
+                        .is_some_and(|dep| workspace.first_party(dep))
+                } else {
+                    workspace.first_party(&DepSource::of(name, spec))
+                };
+                if first_party {
                     continue;
                 }
                 out.insert(name.replace('-', "_"));
