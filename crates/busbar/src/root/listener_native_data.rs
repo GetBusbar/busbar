@@ -449,7 +449,21 @@ impl DataSettlement {
 
     /// Registration never exposed a response feed. The caller first drops the unpublished
     /// body so its blocked producer can stop, then retains this join through actual retirement.
-    pub(super) async fn registration_failed(mut self) -> Result<(), InputError> {
+    /// Ended (not cut short), the unit's node handle is handed out with its result, for the
+    /// connection's slot, whose supervisor then sends the carrier receipt: a registration end cut
+    /// short (a panic, its future dropped) never handed it, so its drop retires the carrier
+    /// itself, and exactly one receipt is ever sent (SETTLE-ON-DROP-2).
+    pub(super) async fn registration_failed(
+        mut self,
+    ) -> (Result<(), InputError>, NativeNodeHandle) {
+        let ended = self.end_unregistered().await;
+        *self.handed.get_mut() = true;
+        (ended, self.node.clone())
+    }
+
+    /// [`Self::registration_failed`]'s end of the unit: its session joined, its end elected as
+    /// unregistered, its money settled as the cut it is.
+    async fn end_unregistered(&mut self) -> Result<(), InputError> {
         let failed = self.join_work().await;
         // Never registered: W04's carrier receipt is the physical half of this terminal.
         self.node.unregistered(self.ran, failed)?;
