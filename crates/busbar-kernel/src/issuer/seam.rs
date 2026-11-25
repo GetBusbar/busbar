@@ -50,6 +50,11 @@ type IssuerBuildFn =
 type IssuerSettleFn =
     fn(&IssuerHandle, Vec<String>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
+type IssuerRewrapFn = fn(
+    Arc<crate::persistence::facade::CoreStore>,
+    Arc<crate::governance::at_rest::AtRestKeys>,
+) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
+
 type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
 /// One credential presentation, lent for the length of its judgement: the request's method, the
@@ -271,6 +276,13 @@ pub struct IssuerSeam {
     /// Whether the generation holding `handle` serves as an authorization server: settled and
     /// issuing. A dormant or unsettled generation verifies no proof of possession.
     pub serves: fn(&IssuerHandle) -> bool,
+
+    /// The owner's step of the at-rest re-wrap pass (Designer 2A-sec-A 16:17 B1): the state it keeps
+    /// sealed under core's at-rest key (the issuer's kept signing key) and that opens only under the
+    /// previous key is re-sealed under the current one. `Ok(true)`: re-sealed now; `Ok(false)`: nothing
+    /// rests on the previous key; `Err`: still pending, so the pass is not complete and the previous
+    /// key may not be dropped yet.
+    pub rewrap: IssuerRewrapFn,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -284,6 +296,18 @@ pub fn install(seam: IssuerSeam) {
 
 pub fn seam() -> Option<&'static IssuerSeam> {
     SEAM.get()
+}
+
+/// The installed owner's step of the at-rest re-wrap pass ([`IssuerSeam::rewrap`]) over `store` under
+/// `keys`. `Ok(false)` when this build links no owner: it keeps nothing sealed.
+pub async fn rewrap(
+    store: Arc<crate::persistence::facade::CoreStore>,
+    keys: Arc<crate::governance::at_rest::AtRestKeys>,
+) -> Result<bool, String> {
+    match SEAM.get() {
+        Some(seam) => (seam.rewrap)(store, keys).await,
+        None => Ok(false),
+    }
 }
 
 /// Settle the generation `handle` with its protected resources ([`IssuerSeam::settle`]). Nothing to
