@@ -1523,7 +1523,7 @@ fn written_facts(
             tier: written
                 .tier
                 .as_deref()
-                .map(busbar_contract::kept::Text::from),
+                .map(|tier| busbar_contract::kept::Text::from(Arc::<str>::from(tier))),
             ..busbar_kernel::plane_driver::MemberFacts::default()
         }
     })
