@@ -40,14 +40,23 @@
 //! (`CoreStore::request_bound()`, lowered by M16's `within_commit_bound` exactly as the journal
 //! sizes its commits) and, when the store declares a bound, checked against the REAL encoding
 //! before it is sent ([`crate::persistence::commit_size::encodes_within`]). A batch over it is
-//! HALVED, as is one the store refuses for size (`Overloaded`, or the same batch refused twice).
-//! One tail that can never commit (it alone encodes over the bound, its fold or the node's total
-//! leaves the exact range, or it carries selected money) is refused ALONE ([`Refusal`], counted,
-//! reported in [`TickOutcome::refused`] so its unit retires, CODED BUSBAR-8036 with its unit, cells,
-//! deltas and pricing version); the writer keeps moving. With no declared bound (or a store
-//! accepting less than it declares) the STORE proves one item too large: refused for size alone,
-//! then a W-only PROBE batch accepted, then refused alone again (a store that is down refuses the
-//! probe too and never makes money refused).
+//! HALVED, as is a batch of several items the same batch refused twice (a store accepting less
+//! than it declares answers a plain refusal). `Overloaded` (the host is busy) and `Stale` are NOT
+//! refusals of the batch: the same batch is sent again, as it is.
+//!
+//! ONLY A SIZE ANSWER PROVES ONE ITEM TOO LARGE (designer 1A-switch FREEZE BLOCKER 6). One item is
+//! too large only when it is POSITIVELY identified: alone, its real encoding is over the store's
+//! DECLARED commit bound (`CoreStore::request_bound`, the bound `RuntimeJournal::commit_limits`
+//! is decided from). The store contract has no explicit size answer at this base, so nothing else
+//! proves it: an `Overloaded` answer, a plain refusal (however often) or a store that is down
+//! never refuses an item alone; the one item is re-sent as it is, and the money latch is what
+//! protects the node while it waits. One tail that can never commit (it alone encodes over the
+//! declared bound, its fold or the node's total leaves the exact range, or it carries selected
+//! money) is refused ALONE ([`Refusal`], counted, reported in [`TickOutcome::refused`] so its unit
+//! retires, CODED BUSBAR-8036 once with its unit, cells, deltas and pricing version); the writer
+//! keeps moving. ONE REFUSAL, ONE CODE: the writer codes TAILS only; a rider refused alone is
+//! handed to its owner ([`RiderEnd::Refused`]), which codes it once (a run rider: IX-D
+//! `RunBook::rode`, BUSBAR-8035).
 //!
 //! RIDERS NEVER POISON THE NODE (designer 1A MW CHANGE 1): one address per candidate (a rider
 //! naming an address the open candidate carries waits for the next chunk), and a candidate the
@@ -96,8 +105,9 @@ const WATERMARK_VERSION: u8 = 1;
 const WATERMARK_BYTES: usize = 1 + 8 + 8 + 32;
 /// Sends of the fresh-node take before `open` gives up (each undecided answer is re-driven).
 const TAKE_ATTEMPTS: usize = 8;
-/// Consecutive plain refusals of one identical batch after which it is halved (a store that
-/// accepts less than it declares answers a size refusal as a plain refusal).
+/// Consecutive plain refusals of one identical batch of SEVERAL items after which it is halved (a
+/// store that accepts less than it declares answers a size refusal as a plain refusal). Halving
+/// refuses nothing; a plain refusal never proves one item too large (FREEZE BLOCKER 6).
 const REFUSALS_BEFORE_HALVING: u32 = 2;
 
 /// Encoded-size estimate of one row beyond its variable bytes: its mutation framing, its fixed key
@@ -516,9 +526,8 @@ pub enum Refusal {
     Overflow(String),
     /// It carries selected money (decision (a)).
     Selected,
-    /// Alone it encodes over the store's request bound, or the store PROVED it too large: alone,
-    /// it was refused for size with no effect (W read unchanged) after the store accepted a
-    /// probe batch, and again after that.
+    /// Alone, its real encoding is over the store's DECLARED commit bound (the one positive size
+    /// answer; an `Overloaded` answer or a plain refusal never proves it).
     TooLarge,
     /// Its rows are not a valid commit (the candidate refused them: a repeated predicate or an
     /// overlapping write of its own). Riders only; the node is never refused for a rider.
@@ -681,19 +690,9 @@ struct Chunk {
     sent: Sent,
     /// Plain refusals of this identical batch in a row.
     refusals: u32,
-    /// Halve once `W` is read unchanged (a size refusal applied nothing).
+    /// Halve once `W` is read unchanged (a batch of several items, refused plainly twice, applied
+    /// nothing). Never set for one item: a plain refusal is not a size answer.
     halve: bool,
-    /// A PROBE: no tail, no rider, only `W` advanced by one. Sent after a one-item batch was
-    /// refused for size, to learn whether the store accepts commits at all (designer 1A MW CHANGE
-    /// 2: a store that is down must never make a served unit's money refused).
-    probe: bool,
-}
-
-/// One held item, for the size proof of a one-item batch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Item {
-    Tail(TailId),
-    Rider(RiderId),
 }
 
 enum Prepare {
@@ -741,7 +740,8 @@ enum Step {
     Stop(TickEnd),
     Fence(String),
     Refuse(String),
-    /// Too large: halve (or refuse the one item, when `proven` by the real encoding).
+    /// Too large: halve (or refuse the one item, when `proven` by its real encoding over the
+    /// declared bound: the only size answer).
     Shrink {
         proven: bool,
     },
@@ -769,11 +769,6 @@ pub struct MoneyWriter {
     /// each applied batch); `None` = as many as fit the estimate.
     tail_cap: Option<usize>,
     rider_cap: Option<usize>,
-    /// The one item a one-item batch carried when the store refused it for size, and whether the
-    /// store has since accepted a probe (then the next such refusal proves it too large).
-    suspect: Option<(Item, bool)>,
-    /// Build a probe batch next.
-    probe: bool,
     /// The store's one request bound as core's commit sizing, DECIDED ONCE (M16): at open from
     /// `store`, and in production replaced by the runtime journal's own decided value
     /// ([`Self::with_commit_limits`]), so both writers read one bound.
@@ -807,8 +802,6 @@ impl MoneyWriter {
             stats: MoneyStats::default(),
             tail_cap: None,
             rider_cap: None,
-            suspect: None,
-            probe: false,
             commit_limits,
         })
     }
@@ -894,12 +887,7 @@ impl MoneyWriter {
                     self.latch.writer_empty();
                     break TickEnd::Applied;
                 }
-                let built = if std::mem::take(&mut self.probe) {
-                    self.probe_chunk().map(Some)
-                } else {
-                    self.next_chunk(&mut out)
-                };
-                match built {
+                match self.next_chunk(&mut out) {
                     Ok(Some(chunk)) => self.chunk = Some(chunk),
                     Ok(None) => continue,
                     Err(error) => {
@@ -941,37 +929,27 @@ impl MoneyWriter {
         let Some((id, tail)) = self.queue.pop_front() else {
             return;
         };
-        if self.suspect.is_some_and(|(item, _)| item == Item::Tail(id)) {
-            self.suspect = None;
-        }
         refused_money(self.node, &id.0.to_string(), &tail, &refusal);
         self.stats.refused_tails = self.stats.refused_tails.saturating_add(1);
         self.latch.release(1);
         out.refused.push((id, refusal));
     }
 
+    /// Refuse the FRONT held rider alone and HAND it to its owner ([`RiderEnd::Refused`]), counted.
+    /// ONE REFUSAL, ONE CODE (designer 1A-switch FREEZE BLOCKER 6): the writer codes TAILS only
+    /// (BUSBAR-8036); a rider's owner codes its rider once (a run rider: IX-D `RunBook::rode`,
+    /// BUSBAR-8035), so the writer never codes it as a tail. Its line here is uncoded.
     fn refuse_front_rider(&mut self, refusal: Refusal, out: &mut TickOutcome) {
         let Some(rider) = self.riders.pop_front() else {
             return;
         };
-        if self
-            .suspect
-            .is_some_and(|(item, _)| item == Item::Rider(rider.id))
-        {
-            self.suspect = None;
-        }
-        match rider.money.as_ref().filter(|money| !money.is_empty()) {
-            // A run tail's money is a served unit's bill: coded as a refused tail.
-            Some(money) => {
-                refused_money(self.node, &format!("rider-{}", rider.id.0), money, &refusal)
-            }
-            None => tracing::error!(
-                node = self.node,
-                rider = rider.id.0,
-                refusal = ?refusal,
-                "a money rider is refused alone; nothing of it is written"
-            ),
-        }
+        tracing::warn!(
+            node = self.node,
+            rider = rider.id.0,
+            kind = ?rider.kind,
+            refusal = ?refusal,
+            "a money rider is refused alone and handed to its owner; nothing of it is written"
+        );
         self.stats.refused_riders = self.stats.refused_riders.saturating_add(1);
         out.riders.push(RiderEnd::Refused {
             id: rider.id,
@@ -983,27 +961,12 @@ impl MoneyWriter {
         let Some(chunk) = self.chunk.take() else {
             return;
         };
-        if let Some((item, _)) = self.suspect {
-            let carried = match item {
-                Item::Tail(id) => chunk.tails.contains(&id),
-                Item::Rider(id) => chunk.riders.iter().any(|rider| rider.id == id),
-            };
-            if chunk.probe {
-                // The store accepts commits: the next size refusal of the item alone proves it.
-                self.suspect = Some((item, true));
-            } else if carried {
-                self.suspect = None;
-            }
-        }
         self.own.adopt(&chunk.totals);
         self.watermark = chunk.target;
         let n = chunk.tails.len().min(self.queue.len());
         self.queue.drain(..n);
         self.latch.release(n);
-        if !chunk.probe {
-            // A probe saves no money: it never clears the money latch.
-            self.latch.committed(Instant::now());
-        }
+        self.latch.committed(Instant::now());
         out.committed.extend(chunk.tails);
         out.riders.extend(
             chunk
@@ -1028,30 +991,17 @@ impl MoneyWriter {
         }
     }
 
-    /// The batch in flight is too large: halve it, or refuse its one item when that item is PROVEN
-    /// too large alone: by the real encoding (`proven`), or BY THE STORE (designer 1A MW CHANGE 2:
-    /// with no declared bound, or a store accepting less than it declares, the encoding proves
-    /// nothing). The store's proof: the one-item batch was refused for size with no effect and W
-    /// read unchanged, then the store ACCEPTED a probe batch (W only), then it refused the item
-    /// alone for size again. A store that is down refuses the probe too, so it never makes a
-    /// served unit's money refused; the item is then sent again as it is.
+    /// The batch in flight is too large: halve it, or refuse its ONE item alone only when that
+    /// item is `proven` too large: its real encoding is over the store's DECLARED commit bound
+    /// (designer 1A-switch FREEZE BLOCKER 6: the only size answer). Anything else proves nothing
+    /// about one item: it is sent again as it is (the batch is rebuilt from the same held items,
+    /// `W` having read unchanged), never refused alone.
     fn shrink(&mut self, proven: bool, out: &mut TickOutcome) {
         let Some(chunk) = self.chunk.take() else {
             return;
         };
         let (tails, riders) = (chunk.tails.len(), chunk.riders.len());
-        let single = match (chunk.tails.first(), chunk.riders.first()) {
-            (Some(id), None) if tails == 1 => Some(Item::Tail(*id)),
-            (None, Some(rider)) if riders == 1 => Some(Item::Rider(rider.id)),
-            _ => None,
-        };
-        let probe = chunk.probe;
         self.restore(chunk.riders);
-        if probe {
-            // The store refused even a W-only batch: it proves nothing about the item.
-            return;
-        }
-        self.stats.halvings = self.stats.halvings.saturating_add(1);
         if tails > 1 {
             self.tail_cap = Some(tails / 2);
         } else if riders > 1 {
@@ -1059,19 +1009,15 @@ impl MoneyWriter {
         } else if tails == 1 && riders == 1 {
             // Riders first (latency: the create's answer waits for its binding).
             self.tail_cap = Some(0);
-        } else if let Some(item) = single {
-            if proven || self.suspect == Some((item, true)) {
-                self.suspect = None;
-                match item {
-                    Item::Tail(_) => self.refuse_front_tail(Refusal::TooLarge, out),
-                    Item::Rider(_) => self.refuse_front_rider(Refusal::TooLarge, out),
-                }
-            } else {
-                // Refused for size alone: does the store accept anything? Probe it.
-                self.suspect = Some((item, false));
-                self.probe = true;
+        } else {
+            if proven && tails == 1 {
+                self.refuse_front_tail(Refusal::TooLarge, out);
+            } else if proven && riders == 1 {
+                self.refuse_front_rider(Refusal::TooLarge, out);
             }
+            return;
         }
+        self.stats.halvings = self.stats.halvings.saturating_add(1);
     }
 
     /// The candidate is not a valid commit. A rider aboard is the cause the node never answers
@@ -1131,6 +1077,7 @@ impl MoneyWriter {
                 Ok(seen) if seen == Some(chunk.target) => return Step::Applied,
                 Ok(seen) if seen == Some(chunk.previous) => {
                     if chunk.halve {
+                        // Several items, refused plainly: halve (refuses nothing).
                         return Step::Shrink { proven: false };
                     }
                     chunk.sent = Sent::Never;
@@ -1215,17 +1162,21 @@ impl MoneyWriter {
                     return Step::Fence("the store fenced this writer".into());
                 }
                 chunk.sent = Sent::Dropped;
-                match cause {
-                    Some(NoEffectCause::Backend(
-                        busbar_contract::persistence::Failure::Overloaded,
-                    )) => {
+                // FREEZE BLOCKER 6: only a PLAIN refusal of a batch of SEVERAL items counts
+                // towards halving it. `Overloaded` (the host is busy), `Stale` and anything else
+                // are not refusals of this batch: the same batch is sent again (after `W` reads
+                // unchanged). One item is never halved and never refused alone here: a plain
+                // refusal is not a size answer.
+                let several = chunk.tails.len().saturating_add(chunk.riders.len()) > 1;
+                if several
+                    && cause
+                        == Some(NoEffectCause::Backend(
+                            busbar_contract::persistence::Failure::Refused,
+                        ))
+                {
+                    chunk.refusals = chunk.refusals.saturating_add(1);
+                    if chunk.refusals >= REFUSALS_BEFORE_HALVING {
                         chunk.halve = true;
-                    }
-                    _ => {
-                        chunk.refusals = chunk.refusals.saturating_add(1);
-                        if chunk.refusals >= REFUSALS_BEFORE_HALVING {
-                            chunk.halve = true;
-                        }
                     }
                 }
                 Step::Stop(TickEnd::Uncertain(format!(
@@ -1336,7 +1287,7 @@ impl MoneyWriter {
             }
             tails.push(*id);
         }
-        let (mut puts, totals) = match own_rows(self.node, &batch, &self.own) {
+        let (puts, totals) = match own_rows(self.node, &batch, &self.own) {
             Ok(rows) => rows,
             Err(_) if tails.len() > 1 => {
                 // A total leaves the exact range within this batch: halve towards the one tail.
@@ -1369,20 +1320,7 @@ impl MoneyWriter {
             .checked_add(1)
             .ok_or(MoneyCommitError::Exhausted)?;
         let riders: Vec<Rider> = self.riders.drain(..riders).collect();
-        self.seal(tails, riders, puts, totals, false).map(Some)
-    }
-
-    /// THE PROBE (designer 1A MW CHANGE 2): a batch of nothing but `W` advanced by one, under the
-    /// same exactly-once rules as every batch. It tells a store that refuses one item for size
-    /// from a store that accepts nothing.
-    fn probe_chunk(&self) -> Result<Chunk, MoneyCommitError> {
-        self.seal(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            OwnTotals::default(),
-            true,
-        )
+        self.seal(tails, riders, puts, totals).map(Some)
     }
 
     /// The batch over `puts` (the node's own rows, totals `totals`): `W` guards it, the riders'
@@ -1393,7 +1331,6 @@ impl MoneyWriter {
         riders: Vec<Rider>,
         mut puts: Vec<(Address, Secret<Vec<u8>>)>,
         totals: OwnTotals,
-        probe: bool,
     ) -> Result<Chunk, MoneyCommitError> {
         let watermark_at = watermark_address(self.node)?;
         let seq = self
@@ -1425,15 +1362,15 @@ impl MoneyWriter {
             sent: Sent::Never,
             refusals: 0,
             halve: false,
-            probe,
         })
     }
 }
 
-/// THE ONE REFUSED-MONEY LINE (designer 1A MW CHANGE 5, BUSBAR-8036): a tail (or a rider's run
-/// tail) refused alone is a bill LOST for a unit already served. The line carries what an operator
-/// needs to correct it: the unit (the caller's handle), every cell with its signed delta, every
-/// metering row with its identity, pricing version and counts, and why.
+/// THE ONE REFUSED-MONEY LINE (designer 1A MW CHANGE 5, BUSBAR-8036): a TAIL refused alone (never
+/// a rider: its owner codes it, FREEZE BLOCKER 6) is a bill LOST for a unit already served. The
+/// line carries what an operator needs to correct it: the unit (the caller's handle), every cell
+/// with its signed delta, every metering row with its identity, pricing version and counts, and
+/// why.
 fn refused_money(node: u64, unit: &str, money: &MoneyTail, refusal: &Refusal) {
     let cells = money
         .cells()
