@@ -1925,3 +1925,252 @@ async fn a_decided_conflict_nothing_explains_twice_is_terminal_and_names_the_sto
     assert_eq!(watermark_of(&store, 331).await.map(|w| w.seq), Some(0));
     assert!(stored(&store).await.is_empty(), "nothing applied");
 }
+
+/// The node rows `node`'s own money rows write for `tail` alone (over no committed total).
+fn node_rows_of(node: u64, tail: &MoneyTail) -> BTreeSet<Address> {
+    let mut batch = MoneyBatch::default();
+    batch.add_tail(tail).expect("the tail folds");
+    own_rows(node, &batch, &OwnTotals::default())
+        .expect("the rows build")
+        .0
+        .into_iter()
+        .map(|(address, _)| address)
+        .collect()
+}
+
+/// Every line of `lines` naming `id` as its unit.
+fn naming(lines: &[String], id: TailId) -> usize {
+    let unit = format!("unit={} ", id.0);
+    lines.iter().filter(|line| line.contains(&unit)).count()
+}
+
+/// Designer 1A-switch RULING 16:33 and REVIEW 17:15 / 17:17 MUST 1: a rider whose Put names a node
+/// row its OWN money folds into is valid by its own rows beside `W`, and invalid in every candidate
+/// it rides (its own money writes that row too). Its check alone folds its own money exactly as
+/// the batch does, so it is POSITIVELY the culprit: refused alone and handed to its owner, the
+/// tails beside it commit in the same tick, and the writer never stalls on it (red: it was sent
+/// alone, invalid again, every tick, and no tail committed again).
+#[tokio::test]
+async fn the_rider_naming_its_own_money_row_is_refused_alone_and_the_tails_commit() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let node = 341;
+    let mut money = open(&store, node).await;
+    let held = vec![unit(7), unit(8)];
+    let tails_rows: BTreeSet<Address> = held
+        .iter()
+        .flat_map(|tail| node_rows_of(node, tail))
+        .collect();
+    let (mut rider, receipt) = run_rider(41, b"run-names-its-own-row", 40);
+    let own_row = node_rows_of(node, rider.money.as_ref().expect("run money"))
+        .into_iter()
+        .find(|address| !tails_rows.contains(address))
+        .expect("the run money writes a node row no tail writes");
+    rider
+        .puts
+        .push((own_row, Secret::new(b"not a total".to_vec())));
+    money.ride(rider);
+    let tagged = ids(&held);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    assert!(outcomes.iter().all(|o| !o.terminal()), "{outcomes:?}");
+    assert_eq!(
+        rider_ends(&outcomes),
+        vec![RiderEnd::Refused {
+            id: RiderId(41),
+            refusal: Refusal::Invalid(format!("{:?}", InvalidCandidate::Overlap)),
+        }]
+    );
+    assert_eq!(
+        committed(&outcomes),
+        tagged.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    assert_eq!(money.stats().refused_riders, 1);
+    assert_eq!(money.tail_cap, None);
+    assert_eq!(
+        read_rows(&store, vec![receipt]).await.unwrap(),
+        vec![None],
+        "nothing of the refused rider is written"
+    );
+    assert_eq!(stored(&store).await, expected(held.iter()), "billed once");
+    let later = vec![unit(9)];
+    assert_eq!(money.tick(ids(&later)).await.end, TickEnd::Applied);
+    assert_eq!(stored(&store).await, expected(held.iter().chain(&later)));
+}
+
+/// REVIEW 17:15 / 17:17 CHANGE 2 and CHANGE 3: a candidate invalid for a cause that never clears
+/// (here `Version`: a writer fault, deterministic) is TERMINAL and paged, never a silent retry each
+/// tick, and no rider is refused for it. A terminal writer never writes its held tails and a
+/// restart takes a new node id, so each tail it holds (also one handed after the end) is logged
+/// ONCE, coded BUSBAR-8036 with its unit, cells and deltas.
+#[tokio::test]
+async fn a_writer_fault_cause_is_terminal_and_codes_every_held_tail_once() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 351).await;
+    let (rider, receipt) = run_rider(51, b"run-beside-a-writer-fault", 40);
+    money.ride(rider);
+    invalid_next_as(1, InvalidCandidate::Version);
+    let held = vec![unit(10), unit(11)];
+    let tagged = ids(&held);
+    let from = faults.attempts();
+    let first = money.tick(tagged.clone()).await;
+    match &first.end {
+        TickEnd::Refused(reason) => assert!(reason.contains("Version"), "{reason}"),
+        other => panic!("a writer fault is terminal at once: {other:?}"),
+    }
+    assert!(first.riders.is_empty(), "no rider is refused: {first:?}");
+    assert_eq!(money.stats().refused_riders, 0);
+    let later = vec![unit(12)];
+    let tagged_later = ids(&later);
+    let again = money.tick(tagged_later.clone()).await;
+    assert!(again.terminal(), "sticky: {again:?}");
+    assert!(money.tick(Vec::new()).await.terminal());
+    assert_eq!(faults.attempts(), from, "nothing is ever sent");
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert_eq!(lines.len(), 3, "each held tail once: {lines:?}");
+    for (id, _) in tagged.iter().chain(&tagged_later) {
+        assert_eq!(naming(&lines, *id), 1, "{id:?} in {lines:?}");
+    }
+    assert!(
+        lines.iter().all(|line| line.contains("delta=")),
+        "{lines:?}"
+    );
+    assert_eq!(read_rows(&store, vec![receipt]).await.unwrap(), vec![None]);
+    assert!(stored(&store).await.is_empty(), "nothing applied");
+}
+
+/// REVIEW 17:15 HOLDS / TESTS owed (fenced is not unexplained): after one unexplained conflict the
+/// writer is taken over; the next send's answer is a FENCE, reported Fenced (sticky), never counted
+/// as the second unexplained conflict (the store-consistency refusal). Its held tail is logged once,
+/// coded BUSBAR-8036 (CHANGE 3).
+#[tokio::test]
+async fn a_fence_after_an_unexplained_conflict_is_fenced_and_not_a_store_fault() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let first = writer(&faults).await;
+    let mut zombie = open(&first, 361).await;
+    faults.conflict_without_apply.store(1, Ordering::SeqCst);
+    let held = vec![unit(23)];
+    let tagged = ids(&held);
+    let once = zombie.tick(tagged.clone()).await;
+    assert!(matches!(once.end, TickEnd::Uncertain(_)), "{once:?}");
+    let successor = writer(&faults).await;
+    take_over(&successor, first.authority().expect("the first writer"))
+        .await
+        .expect("the successor takes the first writer over");
+    let fenced = zombie.tick(Vec::new()).await;
+    assert!(
+        matches!(fenced.end, TickEnd::Fenced(_)),
+        "a fence, not an unexplained conflict: {fenced:?}"
+    );
+    let again = zombie.tick(Vec::new()).await;
+    assert!(matches!(again.end, TickEnd::Fenced(_)), "sticky: {again:?}");
+    assert_eq!(watermark_of(&successor, 361).await.map(|w| w.seq), Some(0));
+    assert!(stored(&successor).await.is_empty(), "nothing applied");
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert_eq!(lines.len(), 1, "the held tail once: {lines:?}");
+    assert_eq!(naming(&lines, tagged[0].0), 1, "{lines:?}");
+}
+
+/// TESTS owed (REVIEW 17:17): a riders-alone halving (one rider valid alone, tails beside it, the
+/// candidate invalid for an address cause) is undone by the riders-alone apply: `tail_cap` is
+/// `None` again, the tails commit in the same tick, and the next tick takes every tail in one batch.
+#[tokio::test]
+async fn after_a_riders_alone_apply_the_tail_cap_is_none_again() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 371).await;
+    let (rider, receipt) = run_rider(71, b"run-alone-first", 40);
+    money.ride(rider);
+    invalid_next_as(1, InvalidCandidate::Overlap);
+    let held = vec![unit(13), unit(14)];
+    let tagged = ids(&held);
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(outcome.riders, vec![RiderEnd::Committed(RiderId(71))]);
+    assert_eq!(
+        outcome.committed,
+        tagged.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    assert_eq!(outcome.chunks, 2, "the rider alone, then the tails");
+    assert_eq!(money.tail_cap, None, "the halving is undone");
+    assert_eq!(money.rider_cap, None);
+    let later: Vec<MoneyTail> = (0..4).map(|i| unit(30 + i)).collect();
+    let next = money.tick(ids(&later)).await;
+    assert_eq!(next.end, TickEnd::Applied, "{next:?}");
+    assert_eq!(next.chunks, 1, "every tail in one batch");
+    assert_eq!(
+        read_rows(&store, vec![receipt]).await.unwrap(),
+        vec![Some(b"run-done".to_vec())]
+    );
+    let run_money = vec![only("run-widgets", 40)];
+    assert_eq!(
+        stored(&store).await,
+        expected(held.iter().chain(&later).chain(&run_money))
+    );
+}
+
+/// REVIEW 17:15 CHANGE 4 / TESTS owed (the check alone's error path): a rider's check alone that
+/// cannot be stamped for a transient cause refuses nobody (the batch is built and sent again,
+/// everything commits once); one the store's authority denies is a FENCE, as a prepare denied it
+/// is: terminal, sticky, no rider refused, nothing more sent, the held tail coded once.
+#[tokio::test]
+async fn a_rider_check_alone_not_stamped_is_retried_and_one_denied_authority_is_fenced() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 381).await;
+    let (rider, receipt) = run_rider(81, b"run-check-unstamped", 40);
+    money.ride(rider);
+    invalid_next_as(1, InvalidCandidate::Overlap);
+    alone_denied(AccessError::Entropy);
+    let held = vec![unit(15)];
+    let tagged = ids(&held);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    assert!(
+        matches!(outcomes[0].end, TickEnd::Uncertain(_)),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        rider_ends(&outcomes),
+        vec![RiderEnd::Committed(RiderId(81))]
+    );
+    assert_eq!(committed(&outcomes), vec![tagged[0].0]);
+    assert_eq!(money.stats().refused_riders, 0);
+    assert_eq!(
+        read_rows(&store, vec![receipt]).await.unwrap(),
+        vec![Some(b"run-done".to_vec())]
+    );
+    let mut fenced = open(&store, 391).await;
+    let (rider, denied) = run_rider(91, b"run-check-denied", 50);
+    fenced.ride(rider);
+    invalid_next_as(1, InvalidCandidate::Overlap);
+    alone_denied(AccessError::Authority);
+    let later = vec![unit(16)];
+    let tagged_later = ids(&later);
+    let from = faults.attempts();
+    let outcome = fenced.tick(tagged_later.clone()).await;
+    assert!(matches!(outcome.end, TickEnd::Fenced(_)), "{outcome:?}");
+    assert!(
+        outcome.riders.is_empty(),
+        "no rider is refused: {outcome:?}"
+    );
+    let again = fenced.tick(Vec::new()).await;
+    assert!(matches!(again.end, TickEnd::Fenced(_)), "sticky: {again:?}");
+    assert_eq!(faults.attempts(), from, "a fenced writer sends nothing");
+    assert_eq!(read_rows(&store, vec![denied]).await.unwrap(), vec![None]);
+    let run_money = vec![only("run-widgets", 40)];
+    assert_eq!(
+        stored(&store).await,
+        expected(held.iter().chain(&run_money)),
+        "only the first writer's money"
+    );
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert_eq!(
+        lines.len(),
+        1,
+        "the fenced writer's held tail once: {lines:?}"
+    );
+    assert_eq!(naming(&lines, tagged_later[0].0), 1, "{lines:?}");
+}
