@@ -1354,6 +1354,17 @@ A `POST /keys` or `PATCH /keys/{id}` body's `allow_caller_credential` names a me
 
 **What to do:** Name a member set of the running configuration whose members are `upstream_credentials: passthrough`, or `*` for every such set. A key that must reach no such set states `allow_caller_credential: []` or leaves it out.
 
+<a id="caller-key-absent"></a>
+### BUSBAR-3190 — A caller brought no upstream key on its passthrough carrier
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `caller-key-absent`
+
+A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.
+
+**What to do:** Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
@@ -2158,17 +2169,6 @@ No `auth.signing_key` is configured or the delegate keyset could not sign, so no
 A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.
 
 **What to do:** Restore the core store and retry the revoke.
-
-<a id="caller-key-absent"></a>
-### BUSBAR-4060 — A caller brought no upstream key on its passthrough carrier
-
-- **Severity:** actionable
-- **Since:** 1.6.0
-- **Slug:** `caller-key-absent`
-
-A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.
-
-**What to do:** Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.
 
 ## 5xxx — Proxy & routing
 
