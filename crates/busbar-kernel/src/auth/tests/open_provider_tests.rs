@@ -65,3 +65,31 @@ fn an_open_auth_provider_states_its_remaining_cooldown() {
         Some("7")
     );
 }
+
+/// Designer 2A-sec-B K2 (doctor-authorised answer change for the admin door): a STOPPED auth provider does not
+/// recover by itself, so the admin door's no-verdict 503 states no `Retry-After` for it (a client would retry every
+/// second at something only a new lease clears). An open provider still states its remaining cooldown, and a
+/// no-verdict with no provider stopped or open (a module failure, a deadline) still states the fixed second.
+#[test]
+fn a_stopped_auth_provider_states_no_wait_at_the_admin_door() {
+    assert_eq!(
+        admin_no_verdict_wait(None, true),
+        None,
+        "a stopped provider: 503 with no Retry-After"
+    );
+    assert_eq!(
+        admin_no_verdict_wait(Some(7), true),
+        Some(7),
+        "an open provider states its cooldown even beside a stopped one"
+    );
+    assert_eq!(
+        admin_no_verdict_wait(None, false),
+        Some(1),
+        "a no-verdict with nothing open or stopped: the fixed second"
+    );
+    assert_eq!(
+        admin_no_verdict_wait(Some(0), false),
+        Some(1),
+        "a cooldown that just passed: retry in a second"
+    );
+}

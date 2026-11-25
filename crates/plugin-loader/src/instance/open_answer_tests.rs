@@ -74,3 +74,74 @@ fn the_open_cooldown_is_read_without_the_tables_lock() {
         "the reading follows every transition: a stopped instance has no cooldown"
     );
 }
+
+/// Designer 2A-sec-B K2: a STOPPED instance does not recover by itself, so a door that refuses because of it states
+/// no wait. What the door reads: whether an instance of the kind is stopped, one atomic load, no lock; it follows
+/// every transition and the lease's release.
+#[test]
+fn a_stopped_instance_is_read_without_the_tables_lock_until_its_lease_ends() {
+    let table = Arc::new(SlotTable::new());
+    set_health_sink(super::health_sink_tests::test_sink);
+    let lease = table.alloc(record(KindCode::Auth, "k2-stopped"), &[50_000; 64]);
+    assert!(!table.kind_stopped(KindCode::Auth), "none stopped");
+    table.fault(lease.slot(), false, FaultReason::BadToken);
+    let held = table.hold_transitions();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = {
+        let table = Arc::clone(&table);
+        std::thread::spawn(move || {
+            let _ = tx.send(table.kind_stopped(KindCode::Auth));
+        })
+    };
+    let read = rx.recv_timeout(std::time::Duration::from_secs(10));
+    drop(held);
+    reader.join().expect("the reader returns");
+    assert_eq!(
+        read,
+        Ok(true),
+        "the stopped auth instance is read while every transition lock is held"
+    );
+    assert!(
+        !table.kind_stopped(KindCode::Hook),
+        "another kind is not stopped"
+    );
+    drop(lease);
+    assert!(
+        !table.kind_stopped(KindCode::Auth),
+        "the stopped lease ended: none stopped"
+    );
+}
+
+/// Designer 2A-sec-B K3: the operator view (`/stats`, a scrape) reads every instance's breaker without the slot
+/// table's mutex, so an unauthenticated stats read never contends with the watchdog or the fault path.
+#[test]
+fn the_breaker_views_are_read_without_the_tables_lock() {
+    let table = Arc::new(SlotTable::new());
+    set_health_sink(super::health_sink_tests::test_sink);
+    let lease = table.alloc(record(KindCode::Hook, "k3-views"), &[50_000; 64]);
+    for _ in 0..3 {
+        table.fault(lease.slot(), false, FaultReason::MissingFail);
+    }
+    let held = table.hold_transitions();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = {
+        let table = Arc::clone(&table);
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                table
+                    .breakers()
+                    .into_iter()
+                    .map(|view| (view.instance.to_string(), view.state))
+                    .collect::<Vec<_>>(),
+            );
+        })
+    };
+    let read = rx.recv_timeout(std::time::Duration::from_secs(2));
+    drop(held);
+    reader.join().expect("the reader returns");
+    assert_eq!(
+        read,
+        Ok(vec![("k3-views".to_string(), "open")]),
+        "the views are read while every transition lock is held"
+    );
+}

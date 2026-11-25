@@ -1805,6 +1805,13 @@ fn retry_after_of_cooldown(cooldown: Option<u64>) -> u64 {
     open_wait_secs(cooldown.unwrap_or(0))
 }
 
+/// RED STUB (designer 2A-sec-B K2): the admin no-verdict 503's wait for an open provider's remaining `cooldown`, with
+/// `stopped` = an auth provider is stopped. Today's answer: a stopped provider is not consulted.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn admin_no_verdict_wait(cooldown: Option<u64>, _stopped: bool) -> Option<u64> {
+    Some(retry_after_of_cooldown(cooldown))
+}
+
 /// The `Retry-After` of the admin door's no-verdict 503: the remaining cooldown of an open auth provider, else
 /// [`ADMIN_AUTH_RETRY_AFTER`]'s one second.
 #[must_use]
