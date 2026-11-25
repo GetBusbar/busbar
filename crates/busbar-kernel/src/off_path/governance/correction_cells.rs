@@ -31,9 +31,11 @@ use busbar_contract::COUNT_SCALE;
 use crate::governance::batch::final_flush::commit::stall_limit;
 use crate::governance::batch::hydrate::{with_node_sums, Deficits};
 use crate::governance::state::durable_cell;
-use crate::governance::{cohort_tag, era_bucket, BudgetEra, GovState, LaneCell, ERA_LANE_SEP};
+use crate::governance::{
+    cohort_tag, era_bucket, parse_cohort_tag, BudgetEra, GovState, LaneCell, ERA_LANE_SEP,
+};
 use crate::off_path::governance::correction_candidate::{
-    Commit, CorrectionCandidate, CorrectionCells,
+    CellDelta, Commit, CorrectionCandidate, CorrectionCells,
 };
 use crate::off_path::governance::correction_rows::{
     access, add, changing, corrupt, decided, failure, generation, predicates, prepare,
@@ -287,12 +289,14 @@ fn lane_count(row: &UsageLedger, lane: &str, unit: &str) -> RecordStoreResult<i1
 /// in-memory cell `lanes` (one snapshot, the cell holding `window`) holds beyond the committed
 /// rows `cell` read.
 ///
-/// The cell holds the others' spend as its cold read last merged it plus every count this node
-/// accrued (`cur`); its flushed watermark (`flushed`) holds the others' spend plus what was
-/// acknowledged committed, so `cur - flushed` (the cell's own debt) bounds what is not yet
-/// committed. The committed rows this node's memory can hold are the Store's summed rows less
-/// this node's own correction rows (a correction never enters the cell). Per segment the counts
-/// still in memory are `cur - committed`, kept within `[min(0, debt), max(0, debt)]`: exact
+/// The cell holds the others' spend as its cold read last merged it, every count this node
+/// accrued, and this node's own applied corrections ([`NodeCorrectionCells::apply_to_memory`];
+/// the cold read takes them out of the others', so they are counted once) (`cur`); its flushed
+/// watermark (`flushed`) holds the others' spend plus what was acknowledged committed, so
+/// `cur - flushed - own corrections` (the cell's own debt) bounds what is not yet committed. The
+/// committed rows are the Store's rows summed per segment, SIGNED (base + every node's rows,
+/// corrections included; never clamped). Per segment the counts still in memory are
+/// `cur - committed`, kept within `[min(0, debt), max(0, debt)]`: exact
 /// while the others' rows have not moved since the cell's last cold read (always on one node);
 /// when they moved it only ever counts less than memory holds (a positive debt) or the whole of a
 /// pending refund (a negative one), so a debit is never allowed past what was spent.
@@ -306,10 +310,16 @@ fn unsaved(
     if lanes.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let reading = cell.reading()?;
-    let committed = durable_cell(bucket, reading.plain, reading.dated, window)?;
+    // The committed rows per unit segment, SIGNED (never clamped: a total below zero while its
+    // counts are in memory is the very case): the frozen base's segments plus every node's rows.
+    let base = durable_cell(
+        bucket,
+        cell.base_plain.clone(),
+        cell.base_dated.clone(),
+        window,
+    )?;
     let mut stored: BTreeMap<(String, String, String), i128> = BTreeMap::new();
-    for lane in &committed.lanes {
+    for lane in &base.lanes {
         for (unit, count) in &lane.cur {
             add(
                 stored
@@ -319,13 +329,26 @@ fn unsaved(
             )?;
         }
     }
-    for (row, total) in cell.own_corrections(node) {
+    for (row, total) in cell.node_sums()? {
         if let Counter::Unit(unit) = &row.counter {
             add(
                 stored
                     .entry((row.lane.clone(), row.era.clone(), unit.clone()))
                     .or_default(),
-                total.checked_neg().ok_or_else(corrupt)?,
+                total,
+            )?;
+        }
+    }
+    // This node's own correction rows: in its cell (`apply_to_memory`) AND in the rows, never in
+    // its debt (they are not counts a tail will commit).
+    let mut corrected: BTreeMap<(String, String, String), i128> = BTreeMap::new();
+    for (row, total) in cell.own_corrections(node) {
+        if let Counter::Unit(unit) = &row.counter {
+            add(
+                corrected
+                    .entry((row.lane.clone(), row.era.clone(), unit.clone()))
+                    .or_default(),
+                total,
             )?;
         }
     }
@@ -336,8 +359,11 @@ fn unsaved(
         for unit in units {
             let cur = lane.cur.get(unit).map_or(0, |count| count.micros());
             let flushed = lane.flushed.get(unit).map_or(0, |count| count.micros());
-            let debt = cur.checked_sub(flushed).ok_or_else(corrupt)?;
             let at = (lane.lane.to_string(), era.clone(), unit.clone());
+            let debt = cur
+                .checked_sub(flushed)
+                .and_then(|debt| debt.checked_sub(corrected.get(&at).copied().unwrap_or(0)))
+                .ok_or_else(corrupt)?;
             let beyond = cur
                 .checked_sub(stored.get(&at).copied().unwrap_or(0))
                 .ok_or_else(corrupt)?;
@@ -431,15 +457,79 @@ impl<'a> NodeCorrectionCells<'a> {
         Ok(false)
     }
 
-    /// Map the candidate's deltas (shared rows' shape) to this node's per-era rows.
+    /// THE SWITCH (SW-CORR round 2): the deltas of a correction THIS call applied reach this
+    /// node's in-memory cells at once, so admission is judged on the corrected count (the cold
+    /// read takes this node's own correction rows out of the others' spend, so they are counted
+    /// once: here). Each of this node's correction-row deltas moves `cur` of its (lane, era) in
+    /// the cell holding its window, under the cell's shard lock; nothing else of the cell moves
+    /// (no tail carries a correction). A cell holding another window, or none, is left alone. A
+    /// debit past what the cell holds stops at zero (the cell then counts more: conservative).
+    pub(crate) fn apply_to_memory(&self, deltas: &[CellDelta]) -> RecordStoreResult<()> {
+        let Some(gov) = self.memory else {
+            return Ok(());
+        };
+        let dated = lock(&self.dated).clone();
+        let rows = Self::row_deltas(deltas, &dated)?;
+        for (row, micros) in rows.corrections {
+            let Counter::Unit(unit) = &row.counter else {
+                continue;
+            };
+            let cohort = if row.era.is_empty() {
+                BudgetEra::from(0)
+            } else {
+                match parse_cohort_tag(&row.era)? {
+                    Some(cohort) => cohort,
+                    None => return Err(corrupt()),
+                }
+            };
+            let mut cells = gov.budget.write(&row.bucket);
+            let Some(held) = cells
+                .get_mut(row.bucket.as_str())
+                .filter(|held| held.window_start == row.window)
+            else {
+                continue;
+            };
+            let at = held
+                .lanes
+                .iter_mut()
+                .find(|lane| *lane.lane == *row.lane && lane.cohort() == cohort);
+            match at {
+                Some(lane) => {
+                    let now = lane.cur.get(unit).map_or(0, |count| count.micros());
+                    let next = now.saturating_add(micros).max(0);
+                    if next == 0 {
+                        lane.cur.remove(unit);
+                    } else {
+                        lane.cur.insert(unit.clone(), Count::from_micros(next));
+                    }
+                }
+                None if micros > 0 => {
+                    let counts = BTreeMap::from([(unit.clone(), Count::from_micros(micros))]);
+                    if let Some(lane) = LaneCell::in_cohort(
+                        Arc::from(row.lane.as_str()),
+                        cohort,
+                        counts,
+                        BTreeMap::new(),
+                        BTreeMap::new(),
+                    ) {
+                        held.lanes.push(lane);
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Map a candidate's deltas (shared rows' shape) to this node's per-era rows.
     fn row_deltas(
-        candidate: &CorrectionCandidate<RowsSeen>,
+        deltas: &[CellDelta],
         dated: &BTreeMap<String, String>,
     ) -> RecordStoreResult<RowDeltas> {
         let mut rows = RowDeltas::default();
         // (bucket, window, lane, unit) -> plain delta minus the dated deltas: the undated era.
         let mut undated: BTreeMap<(String, u64, String, String), i128> = BTreeMap::new();
-        for delta in &candidate.deltas {
+        for delta in deltas {
             let UsageAddress {
                 bucket_id,
                 window_start,
@@ -525,7 +615,7 @@ impl<'a> NodeCorrectionCells<'a> {
             own_adjustments.extend(seen.adjustments.iter().cloned());
             dated.extend(seen.dated.iter().cloned());
         }
-        let rows = Self::row_deltas(candidate, &dated)?;
+        let rows = Self::row_deltas(&candidate.deltas, &dated)?;
         let receipt_at = shared::receipt_row_address(candidate.op)?;
         let mut predicates = vec![Predicate {
             address: receipt_at.clone(),
