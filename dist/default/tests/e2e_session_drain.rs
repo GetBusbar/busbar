@@ -7,8 +7,9 @@
 //! (`/readyz` 503, `/healthz` 503 `draining`). When the listeners drain, the held session's plane is
 //! told why (P_ENDING, END_DRAINING) and the session is closed in band as a restart (`CR_DRAIN`, WebSocket 1012) well before the drain window ends, a new session
 //! is refused, the request in flight is answered in full, and the process exits 0: the writer
-//! retired with every unit's spend settled. Started again on the same store, the node serves the
-//! spend of the request answered during the drain.
+//! retired with every unit's spend settled: the held session's unit sealed its 101 before the exit,
+//! and started again on the same store, the node serves the spend of the request answered during
+//! the drain.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -28,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _};
 use e2e_support::{
-    bearer, chat_answer, realtime, realtime_section, Deployment, Node, CHAT, WAIT,
+    bearer, chat_answer, realtime, realtime_section, Deployment, Node, ADMIN_TOKEN, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
@@ -286,6 +287,43 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         .recv_timeout(WAIT)
         .expect("the chat request reached its provider");
 
+    // The held session's unit is sealed when the listeners drain: past that edge the admin listener
+    // takes no new request, so its record is read by a `/records` long-poll already held open
+    // across the edge (each empty page's cursor is followed, so no record is missed).
+    let admin = node.admin;
+    let key_id = key.id.clone();
+    let session_record = std::thread::spawn(move || {
+        let authorization = bearer(ADMIN_TOKEN);
+        let mut cursor = String::new();
+        loop {
+            let reply = e2e_support::send(
+                admin,
+                "GET",
+                &format!("/api/v1/admin/records?key={key_id}&limit=1000&wait=10{cursor}"),
+                &[("Authorization", authorization.as_str())],
+                b"",
+            );
+            if reply.status != 200 {
+                return Err(format!(
+                    "the records read: {} {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+            let page = reply.json();
+            if let Some(found) = page["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|record| record["status"] == 101))
+            {
+                return Ok(found.to_string());
+            }
+            match page["next_cursor"].as_str() {
+                Some(next) => cursor = format!("&cursor={next}"),
+                None => return Err(format!("a records page carries a cursor: {}", reply.text())),
+            }
+        }
+    });
+
     let signalled = Instant::now();
     node.terminate();
 
@@ -374,11 +412,22 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         "a graceful stop with a held session and a request in flight exits clean: {status:?}"
     );
 
+    // The stopped node sealed the held session's unit (its 101) before it exited.
+    match session_record.join() {
+        Ok(Ok(_record)) => {}
+        Ok(Err(why)) => panic!("the held session's unit was never sealed: {why}"),
+        Err(_) => panic!(
+            "the held session's unit was never sealed: the admin listener closed before its record \
+             was read"
+        ),
+    }
+
     // Started again on the same store, the node serves the spend the stopped one settled: the
-    // request answered during the drain is filed under its model, once. `/records` is not read
-    // here: it serves one node's own sealed chain, and a restarted process is a new node that opens
-    // a new chain (docs/operations.md, docs/admin-api.md `GET /records`), so no restarted node
-    // serves its predecessor's unit records.
+    // request answered during the drain is filed under its model, once. Its record is not read on
+    // `/records`: it is sealed after the drain edge, when the admin listener takes no new request,
+    // and `/records` serves one node's own sealed chain while a restarted process is a new node
+    // that opens a new chain (docs/operations.md, docs/admin-api.md `GET /records`), so no
+    // restarted node serves its predecessor's unit records.
     node.reboot();
     let deadline = Instant::now() + WAIT;
     loop {
