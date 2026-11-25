@@ -67,7 +67,7 @@ fn generation(base: &App, tag: u64) -> Arc<App> {
                 admin_scope: None,
                 verbs: None,
                 plane_grants: BTreeMap::new(),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]));

@@ -658,7 +658,7 @@ fn judge_with_plugins(
                 // BYOK-MODEL P10: the caller-credential grant is a grant list like any other: `["*"]` alone, or names.
                 if let Some(refusal) = grant_list_refusal(
                     &format!("role_bindings.{module}.{role}.allow_caller_credential"),
-                    &binding.allow_caller_credential,
+                    &binding.caller_credential_sets,
                 ) {
                     errors.push(coded::config_role_binding_invalid(refusal).into());
                 }
