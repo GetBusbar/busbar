@@ -1015,15 +1015,20 @@ fn at_rest_marker(
 }
 
 /// Designer 2A 15:08: a config whose signing keys do not open the state its store has sealed is
-/// refused here, once, from the marker row (BUSBAR-8040); the running keys are not touched.
+/// refused here, once, from the marker row (BUSBAR-8040); the running keys are not touched. The
+/// refusal row names who tried (binding 5): the principal of the admin apply or reload in flight,
+/// else (a boot, a signal reload) busbar itself.
 async fn admit_signing_keys(
     marker: Option<&governance::at_rest::marker::AtRestMarker>,
     keys: Option<&governance::SigningKeys>,
 ) -> Result<(), String> {
-    match marker {
-        Some(marker) => marker.admit(keys, "busbar").await,
-        None => Ok(()),
-    }
+    let Some(marker) = marker else {
+        return Ok(());
+    };
+    let principal = crate::auth::effect::current().and_then(|context| context.principal());
+    marker
+        .admit(keys, principal.as_deref().unwrap_or("busbar"))
+        .await
 }
 
 /// After the signing keys `kid` names were installed and the re-wrap pass ran: sealing runs under
