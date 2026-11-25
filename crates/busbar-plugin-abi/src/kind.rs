@@ -69,7 +69,8 @@
 ///
 /// **Pods and views take doc attributes only** (designer 2A-move Z3): `kind!` writes the one `#[repr(C)]`
 /// itself, and any other attribute (on a struct or a field) is not hashed, so it could change a layout with
-/// equal fingerprints; it does not compile. A doc comment does:
+/// equal fingerprints; it does not compile. A doc comment does (the control: each refused block below is this
+/// block with ONE attribute added):
 ///
 /// ```
 /// busbar_plugin_abi::kind! {
@@ -98,11 +99,20 @@
 /// ```compile_fail
 /// busbar_plugin_abi::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
-///         views {}
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
 ///         pods {
 ///             /// A pod.
 ///             #[allow(dead_code)]
-///             pub struct P { pub a: u32 }
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
 ///         }
 ///         tags {} consts { REQUIRED: u64 = 0b1; }
 ///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
@@ -114,9 +124,20 @@
 /// ```compile_fail
 /// busbar_plugin_abi::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
-///         views {}
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
 ///         pods {
-///             pub struct P { #[allow(dead_code)] pub a: u32 }
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 #[allow(dead_code)]
+///                 pub a: u32,
+///             }
 ///         }
 ///         tags {} consts { REQUIRED: u64 = 0b1; }
 ///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
@@ -129,10 +150,45 @@
 /// busbar_plugin_abi::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {
+///             /// A view.
 ///             #[allow(dead_code)]
-///             pub struct V<'a> { pub a: Str<'a> }
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
 ///         }
-///         pods {}
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// On a view's field:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 #[allow(dead_code)]
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
 ///         tags {} consts { REQUIRED: u64 = 0b1; }
 ///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
 ///     }
@@ -1455,6 +1511,109 @@ pub mod tests {
             lay_a::secret::FP,
             lay_b::secret::FP,
             "a pod's size and alignment are in the kind fingerprint"
+        );
+    }
+
+    // Z3b: two declarations equal token for token whose pods have the same size and alignment and whose field
+    // offsets differ: `b` sits at 1 in one and at 3 in the other (`X` and `Y` swap a 1-byte and a 3-byte type).
+    pub mod lay_c {
+        pub type X = u8;
+        pub type Y = [u8; 3];
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// Fields whose types are named, not spelled.
+                    pub struct P { pub a: super::X, pub b: super::Y, pub c: u32 }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+    pub mod lay_d {
+        pub type X = [u8; 3];
+        pub type Y = u8;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// Fields whose types are named, not spelled.
+                    pub struct P { pub a: super::X, pub b: super::Y, pub c: u32 }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+
+    /// Z3b: each pod field's offset is folded into the kind fingerprint: equal size and alignment do not make
+    /// two layouts equal.
+    #[test]
+    fn a_pod_fields_offset_moves_the_fingerprint_where_size_and_alignment_do_not() {
+        assert_eq!(
+            core::mem::size_of::<lay_c::secret::P>(),
+            core::mem::size_of::<lay_d::secret::P>()
+        );
+        assert_eq!(
+            core::mem::align_of::<lay_c::secret::P>(),
+            core::mem::align_of::<lay_d::secret::P>()
+        );
+        assert_ne!(
+            core::mem::offset_of!(lay_c::secret::P, b),
+            core::mem::offset_of!(lay_d::secret::P, b)
+        );
+        assert_ne!(
+            lay_c::secret::FP,
+            lay_d::secret::FP,
+            "a pod field's offset is in the kind fingerprint"
+        );
+    }
+
+    // Z3b, views: a view field's type may be an outside alias too (`ty` takes any path); the wire is the view's
+    // fields read and written one by one (`Get` / `Put` per field type), so a 4-byte and an 8-byte field under
+    // one spelled name differ on the wire with equal text. (`__views` sits inside the kind's module, so the
+    // alias is two modules up.)
+    pub mod lay_e {
+        pub type Inner = u32;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {
+                    /// One field whose type is named, not spelled.
+                    pub struct V<'a> { pub a: super::super::Inner, pub s: Str<'a> }
+                }
+                pods {}
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+    pub mod lay_f {
+        pub type Inner = u64;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {
+                    /// One field whose type is named, not spelled.
+                    pub struct V<'a> { pub a: super::super::Inner, pub s: Str<'a> }
+                }
+                pods {}
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+
+    /// Z3b, views: each view field's type size and alignment are folded into the kind fingerprint.
+    #[test]
+    fn a_view_fields_type_moves_the_fingerprint_where_its_text_does_not() {
+        assert_ne!(
+            core::mem::size_of::<lay_e::Inner>(),
+            core::mem::size_of::<lay_f::Inner>()
+        );
+        assert_ne!(
+            lay_e::secret::FP,
+            lay_f::secret::FP,
+            "a view field's type layout is in the kind fingerprint"
         );
     }
 
