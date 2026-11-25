@@ -18,6 +18,15 @@ pub fn validate_public_url(url: &str, blocked: &[String]) -> Result<(), Vec<Stri
 }
 
 fn collect_public_url_errors(url: &str, blocked: &[String], errors: &mut Vec<String>) {
+    // Userinfo first, and alone: every later error quotes the URL, which would echo the credential.
+    if authority_has_userinfo(url) {
+        errors.push(
+            "public_url must not carry userinfo (a name or password before '@') in its authority; \
+             it is handed to clients verbatim as their base URL"
+                .to_string(),
+        );
+        return;
+    }
     let is_https = scheme_is(url, "https");
     let is_http = scheme_is(url, "http");
     if !is_https && !is_http {
@@ -56,6 +65,16 @@ fn collect_public_url_errors(url: &str, blocked: &[String], errors: &mut Vec<Str
             "public_url '{url}' targets a blocked cloud-metadata host '{bad}'"
         ));
     }
+}
+
+/// Whether the authority (between `://` and the first `/`, `\`, `?` or `#`) holds an `@`: a
+/// username, a password, or an empty userinfo.
+fn authority_has_userinfo(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    rest[..end].contains('@')
 }
 
 #[cfg(test)]
