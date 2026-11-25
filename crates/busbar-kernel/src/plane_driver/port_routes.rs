@@ -523,11 +523,40 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
     let mut kinds = STATED_KINDS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for kind in names {
+    // BYOK-MODEL B6: core's caller-credential grant kind is never a plane's, whatever reached here (the root
+    // refuses a describe stating it before this; this is the last line, not the only one).
+    for kind in
+        names.filter(|kind| *kind != crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND)
+    {
         if !kinds.contains(kind) {
             kinds.insert(kind.into());
         }
     }
+}
+
+/// Every word a loaded plane image's describe can make a scope kind of (BYOK-MODEL B6, designer 2A-sec-B AB1): each
+/// admission's walk kind, each route's resource kinds (a selecting route's kinds become scope kinds of the plane's
+/// root term) and the kinds it checks grants under, whether or not its describe builds whole: what
+/// [`declare_described_kinds`] may declare, read off the same items. The root refuses a describe stating core's
+/// grant kind among them (`auth_bindings::caller_source::reserved_kind_refusal`) at every door.
+#[must_use]
+pub fn described_kinds(
+    routes: &[RouteInfo],
+    admissions: &[wire::AdmissionItem<'_>],
+    checked: &[Box<str>],
+) -> Vec<Box<str>> {
+    admissions
+        .iter()
+        .map(|admission| admission.walk_kind)
+        .filter(|kind| !kind.is_empty())
+        .map(Box::<str>::from)
+        .chain(
+            routes
+                .iter()
+                .flat_map(|route| route.resource_kinds.iter().cloned()),
+        )
+        .chain(checked.iter().cloned())
+        .collect()
 }
 
 /// Add the kinds a loaded plane image's describe states, before any instance opens: each route's
@@ -572,7 +601,10 @@ pub fn declare_described_kinds(
             records
                 .iter()
                 .flat_map(|record| record.scope.kinds())
-                .chain(checked.iter().map(|kind| &**kind)),
+                .chain(checked.iter().map(|kind| &**kind))
+                .filter(|kind| {
+                    *kind != crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND
+                }),
         );
     }
 }

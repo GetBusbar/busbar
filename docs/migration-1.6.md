@@ -370,6 +370,9 @@ In a configuration written for 1.6.0, an empty chain (`auth: { chain: [] }`) is 
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
 The tools plane refuses to boot behind it.
+On such an open relay a request carrying an `Authorization` header that no reader of its listener reads is no
+longer refused for that header: nothing there judges it, so it is the caller's own (the 1.5.5 passthrough recipe
+carries the caller's provider key there).
 
 #### Grants and hooks
 
@@ -1037,8 +1040,15 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   booting: at each endpoint setting an installed plugin declares, it writes the port the module
   dialled into such a URL, right after the host (`redis://cache.internal:6379/0`), keeping the
   userinfo, an IPv6 address's brackets and the rest of the URL as written, with one report line
-  naming the setting, the scheme and the port, never the URL. A URL written with `${VAR}` is not
-  rewritten; its report line names the setting, and you state the port yourself.
+  naming the setting, the scheme and the port, never the URL. A URL listing more than one host gets
+  the port after each listed host that states none; a list the upgrade cannot read is left as
+  written and named. The port is the one the plugin's distribution entry states for the scheme
+  (the store plugins for `postgres`/`postgresql` 5432, `mysql`/`mariadb` 3306 and
+  `redis`/`rediss`/`valkey`/`valkeys` 6379, the directory plugin for `ldap` 389 and `ldaps` 636);
+  a URL of a scheme no entry states (`mongodb://`, `amqp://`, `nats://`) is left as written, and
+  its report line names the setting and the scheme: state its port yourself before 1.6.0 starts.
+  A URL written with `${VAR}` is not rewritten; its report line names the setting, and you state
+  the port yourself.
 - **The `busbar-transport-tcp` and `busbar-transport-stdio` plugins are gone; nothing you configured
   changes.** Busbar itself now listens on and dials every TCP socket and runs and frames
   `transport: stdio` child-process servers, so the two plugins had no work left and are not in

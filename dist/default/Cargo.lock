@@ -355,11 +355,12 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=199599d07ca9d68e3d010b1df9f1b4c8ba1d30b7#199599d07ca9d68e3d010b1df9f1b4c8ba1d30b7"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=53fcfa5e506342a843a11cf1ee1800e2730528d3#53fcfa5e506342a843a11cf1ee1800e2730528d3"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]
@@ -639,7 +640,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-complexity"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=607368ad97caf62f5dddf423464d0517ded02fcf#607368ad97caf62f5dddf423464d0517ded02fcf"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=bf8301c9dae95198f2ed8dd0d3c26a0ba378d2b6#bf8301c9dae95198f2ed8dd0d3c26a0ba378d2b6"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -649,7 +650,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=874cb8ea08a90dc2a4c81b4b4a7f379ac1d3064b#874cb8ea08a90dc2a4c81b4b4a7f379ac1d3064b"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=21666f18f693ebbd23e70753c4f759cdb87c45a6#21666f18f693ebbd23e70753c4f759cdb87c45a6"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -801,7 +802,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=8105282db44141ed7fd8cb5102ad40739fea6a32#8105282db44141ed7fd8cb5102ad40739fea6a32"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=018f5f66c5532ca83f2d8b05a8e3841207d3e0ef#018f5f66c5532ca83f2d8b05a8e3841207d3e0ef"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -833,7 +834,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=5e27291903e489c86d1925ca80f6c58c2d453a12#5e27291903e489c86d1925ca80f6c58c2d453a12"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=29cfd44b4a536b2051743dad123d448246b31fa2#29cfd44b4a536b2051743dad123d448246b31fa2"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -978,7 +979,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=4b41c565490ec82dcd2359c9e0d79952ebb2f574#4b41c565490ec82dcd2359c9e0d79952ebb2f574"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=f79cadaaea4994e222b322a7452c6827c8a77b9d#f79cadaaea4994e222b322a7452c6827c8a77b9d"
 dependencies = [
  "busbar-plugin-abi",
  "libc",
@@ -1034,14 +1035,13 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=9f38add1535d6e162a8e862c938a4f7a07ec4c73#9f38add1535d6e162a8e862c938a4f7a07ec4c73"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=d6806f82907c7faf8017997e0dea8c3836ea0024#d6806f82907c7faf8017997e0dea8c3836ea0024"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
  "h2",
  "http",
  "http-body",
- "httparse",
  "hyper",
  "serde",
  "sonic-rs",

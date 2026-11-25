@@ -532,8 +532,8 @@ impl Contract {
     }
 }
 
-/// The core contract as this source speaks it. `released` is filled from `pins/core.pin` at the first qa
-/// promotion; until then it is empty and only dev builds agree.
+/// The core contract as this source speaks it, with no released line: the loader adds the released lines,
+/// compiled in from `pins/core.pin` (busbar-plugin-loader `released::core`).
 pub const CORE_CONTRACT: Contract = Contract {
     name: "core",
     speaks: Version {
@@ -580,8 +580,8 @@ pub const fn version_of(kind: KindCode) -> Version {
         second: minor_of(kind),
     }
 }
-/// `kind`'s contract with fingerprint `wire` (`<kind>::FP`) and no released line yet: what the loader
-/// checks an image's kind words against. `released` comes from `pins/<kind>.pin` at the first qa promotion.
+/// `kind`'s contract with fingerprint `wire` (`<kind>::FP`) and no released line: what the loader
+/// checks an image's kind words against, with its released lines added from `pins/<kind>.pin` (`released::kind`).
 pub const fn contract_of(kind: KindCode, wire: u64) -> Contract {
     Contract {
         name: kind.word(),

@@ -7,7 +7,7 @@
 //! stated origins staged) writes no row and moves no memory, and the installed generation keeps serving; the
 //! next committed reload publishes once.
 
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_plugin_loader::instance::authorization::{OriginChange, StagedOrigins};
 use std::sync::Arc;
 

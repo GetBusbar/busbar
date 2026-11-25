@@ -300,6 +300,42 @@ diagnostics! {
         "Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
         "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
 
+    /// BYOK-MODEL rule 1: a Caller-source member (`upstream_credentials: passthrough`) on a protocol that declares no caller carrier.
+    CONFIG_CALLER_CARRIER_UNDECLARED = 3413, Config, Fatal, "config-caller-carrier-undeclared", "1.6.0", false,
+        "A passthrough member's protocol declares no carrier for the caller's own key",
+        "A member is configured `upstream_credentials: passthrough` (the caller brings its own upstream key), but the plane serving it declares no head field on which a caller may present that key for the member's protocol. Core reads a caller's key only on a carrier the protocol declares, so the member could never be given one. It is refused at startup, on `--validate` and on every configuration apply. The message names the member and the protocol.",
+        "Use `upstream_credentials: own` (Busbar's configured key) or `connection` for the member, or install a plane that declares a caller carrier for the protocol.";
+
+    /// BYOK-MODEL rule 2: every carrier a passthrough member could read is one the data chain consumes.
+    CONFIG_CALLER_CARRIER_CONSUMED = 3414, Config, Fatal, "config-caller-carrier-consumed", "1.6.0", false,
+        "A passthrough member's caller carriers are all read by the auth chain",
+        "A member is configured `upstream_credentials: passthrough`, but every head field its protocol declares for the caller's own upstream key is also a field the data auth chain reads a credential from (an identity provider's or the `keys` verifier's carrier), or core holds no carriers for a chain position. A credential the gate consumed is never sent upstream, so no carrier is left for the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names the protocol's carriers and the chain's.",
+        "Have callers authenticate to Busbar on a field the protocol does not declare (for example configure the `keys` verifier's `carriers`), so a declared field stays free for the provider key; or use `upstream_credentials: own`.";
+
+    /// BYOK-MODEL rule 4: a member set with passthrough members names two providers or mixes credential sources.
+    CONFIG_CALLER_SET_MIXED = 3415, Config, Fatal, "config-caller-member-set-mixed", "1.6.0", false,
+        "A member set mixes passthrough members with other providers or sources",
+        "A member set holds `upstream_credentials: passthrough` members of more than one provider, or passthrough members beside members that use Busbar's own key or a caller connection. A caller's key is never sent to a second provider and never replaced by the lane's key on failover, so such a set is refused at startup, on `--validate` and on every configuration apply. The message names the set and the providers.",
+        "Give each provider's passthrough members a member set of their own, with no member of another credential source.";
+
+    /// BYOK-MODEL rule 3: `allow_caller_credential` names a set that is not a passthrough member set.
+    CONFIG_CALLER_GRANT_UNKNOWN = 3416, Config, Fatal, "config-caller-grant-unknown", "1.6.0", false,
+        "A caller-credential grant names no passthrough member set",
+        "A role binding's `allow_caller_credential` names a member set none of whose members is `upstream_credentials: passthrough`. The grant would admit nothing, so it is refused rather than left inert. It is refused at startup, on `--validate` and on every configuration apply. The message names the set.",
+        "Name a member set whose members are `upstream_credentials: passthrough`, or `*` for every such set.";
+
+    /// RETIRED before 1.6.0 shipped (designer 2A-sec 19:43, RC3): the refusal of a caller's own key is a runtime auth refusal, BUSBAR-4073. The number is kept so a log line from a pre-release build still resolves; it is never reused.
+    RETIRED_CALLER_KEY_REFUSED = 3187, Config, Actionable, "caller-key-refused", "1.6.0", true,
+        "The key a caller brought on its passthrough carrier was refused — RETIRED",
+        "RETIRED. Nothing emits this code: the refusal of the key a caller brought on its passthrough carrier is a runtime authentication refusal, reported as BUSBAR-4073. The number is kept so a log line from a pre-release build still resolves to this page; it is never reused.",
+        "Nothing emits this code. See BUSBAR-4073.";
+
+    /// BYOK K4: a key mint or PATCH names, in `allow_caller_credential`, a set that is no passthrough member set of the live configuration.
+    KEY_CALLER_GRANT_UNKNOWN = 3188, Config, Actionable, "key-caller-grant-unknown", "1.6.0", false,
+        "A key's caller-credential grant names no passthrough member set",
+        "A `POST /keys` or `PATCH /keys/{id}` body's `allow_caller_credential` names a member set that is not a member set of the running configuration whose members are `upstream_credentials: passthrough`. The grant would admit nothing, so the request is refused with 400 and the key is not written. The message names the set. A set removed from the configuration later leaves the key's grant of it granting nothing.",
+        "Name a member set of the running configuration whose members are `upstream_credentials: passthrough`, or `*` for every such set. A key that must reach no such set states `allow_caller_credential: []` or leaves it out.";
+
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
     PLUGIN_DECLARES_RETIRED_ABI_VALUE = 6017, Plugins, Fatal, "plugin-declares-retired-abi-value", "1.6.0", false,
         "A plugin declares a retired ABI value",
@@ -471,6 +507,23 @@ diagnostics! {
         "A data chain would read a credential from the head field that carries a proof of possession (RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
         "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header."
         => config_auth_carrier_proof_field(at, carrier) "{at} names `{carrier}`, the field a proof of possession is carried in; a proof is not a credential, so remove it from the carriers";
+    /// BYOK-MODEL rule 4 across `on_exhausted`: a passthrough member set's fallback, followed transitively, leaves its provider and carrier, or a member set of another source falls back into a passthrough set.
+    CONFIG_CALLER_FALLBACK_CROSSES_SOURCE = 3184, Config, Fatal, "config-caller-fallback-crosses-source", "1.6.0", false,
+        "A member set's fallback crosses the credential source",
+        "A member set whose members are `upstream_credentials: passthrough` falls back (`on_exhausted`, followed through every further fallback) to a member set that is not a passthrough set of the same provider read on the same carrier, or a member set of another credential source falls back into a passthrough set. A caller's key is never sent to another provider, a caller is never served on Busbar's own key when its own fails or is absent, and a lane's walk never spills into a set that sends the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names both member sets.",
+        "Fall back from a passthrough member set only to a passthrough member set of the same provider, and from any other member set only to a set that is not passthrough; or set `on_exhausted` to reject.";
+
+    /// BYOK-MODEL: two outbound auth instances, authored or implicit, would carry one name.
+    CONFIG_AUTH_INSTANCE_NAME_SHARED = 3185, Config, Fatal, "config-auth-instance-name-shared", "1.6.0", false,
+        "Two outbound auth instances would carry one name",
+        "Core names the outbound auth instance it opens for a provider after the provider (`<provider>-outbound`, `<provider>-<protocol>-outbound`, `<provider>-<protocol>-caller-outbound` for a passthrough member's keyless one), and two of those names, or one of them and an authored `identity-providers:` instance, came out the same. Which instance a member is bound to must never depend on which of two same-named instances was opened last, so the configuration is refused at startup, on `--validate` and on every configuration apply. The message names the shared instance name.",
+        "Rename one of the providers whose names run together (for example a provider named after another provider and its protocol), or the authored instance.";
+
+    /// BYOK-MODEL rules 2-3: a plane image declares a credential word core reserves (a withheld field as a caller carrier, or the caller-credential grant kind).
+    PLANE_DECLARES_RESERVED_CREDENTIAL_WORD = 3186, Config, Fatal, "plane-declares-reserved-credential-word", "1.6.0", false,
+        "A plane image declares a credential word core reserves",
+        "A plane image's description declares, as a head field a caller may present its own upstream key on, a field core never lends upstream: one that frames or routes the upstream request (`host`, `content-length`, `transfer-encoding`, `connection`, `te`, `upgrade`, `trailer`, `keep-alive`), a forwarding field (`forwarded`, any `x-forwarded-*`), any `proxy-*` field, or one that carries a credential to Busbar (`cookie`, the admin token carrier `x-admin-token`, the proof-of-possession field); or it declares `caller_credential`, the grant kind core keeps for `allow_caller_credential`, as a scope kind (a route's walk kind, a checked kind or a resource kind a route selects). Lending a framing or forwarding field would let a declaration smuggle a request; the others would let plugin-written state widen what a caller's credential reaches. The image is refused when its description is read, at startup, on `--validate` and on every configuration apply. The message names the image and the word.",
+        "Install a plane image that does not declare the reserved word; report the image to its publisher.";
 
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
@@ -539,10 +592,10 @@ diagnostics! {
         "None — self-heals; the client is being correctly refused. Persistent volume from one principal indicates a misconfigured client or a probe; the durable audit chain already carries the first occurrence per window.";
 
     /// `keys` in the auth chain configured alongside upstream_credentials: passthrough. Warn-once (latched).
-    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT = 4011, Auth, Actionable, "keys-in-chain-passthrough-conflict", "1.6.0", false,
+    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT = 4011, Auth, Actionable, "keys-in-chain-passthrough-conflict", "1.6.0", true,
         "auth.chain names `keys` alongside upstream_credentials: passthrough",
-        "The auth chain names the `keys` verifier while `upstream_credentials` is set to `passthrough`. keys-in-chain requires a valid virtual key on every request and supersedes passthrough's accept-and-forward-the-caller-credential intent, so passthrough never takes effect. Warned once at first request.",
-        "Resolve the config conflict: use `upstream_credentials: own` (or omit it) alongside `keys`, or drop `keys` from the chain if you genuinely want to forward caller credentials. The two settings are mutually exclusive.";
+        "RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller whose key holds the `allow_caller_credential` grant (stated on `POST /keys` or `PATCH /keys/{id}`) brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.",
+        "Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their key (`POST /keys`, `PATCH /keys/{id}`), naming the passthrough member sets, within the minter's `auth.policy.mint_ceilings` (a minter holding a ceiling may mint it only where the ceiling states `allow_caller_credential`).";
 
     /// A client presented a principal id unsafe to use as a self-serve subject — a client error.
     SELF_SUBJECT_UNSAFE = 4012, Auth, BenignRecurring, "self-subject-unsafe", "1.6.0", false,
@@ -864,8 +917,8 @@ diagnostics! {
     /// A configuration with no `auth:` block is refused with it at validation (#358).
     OPEN_RELAY_NO_AUTH = 8014, Governance, Actionable, "open-relay-no-auth", "1.6.0", false,
         "auth.chain is empty — OPEN RELAY (every request admitted unauthenticated)",
-        "The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. Emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.",
-        "Add `auth: { chain: [anonymous] }` explicitly to run an open relay, naming under `auth.role_bindings.anonymous` what such a caller may reach (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain (`auth: { chain: [keys] }` with virtual keys minted through the admin API, and/or an auth plugin) before exposing busbar to any untrusted network. This is the same open-relay condition as BUSBAR-4004, surfaced at boot.";
+        "The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. That line is emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. When `auth.role_bindings.anonymous` also holds `allow_caller_credential` (the 1.5.5 passthrough recipe the upgrade carries over), a second line under this code, at WARN and on stderr, says that any caller that can reach the listener may send its own upstream key through a passthrough member set, unidentified; it is said at every boot and on every configuration apply whose configuration holds that grant. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.",
+        "Add `auth: { chain: [anonymous] }` explicitly to run an open relay, naming under `auth.role_bindings.anonymous` what such a caller may reach (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain (`auth: { chain: [keys] }` with virtual keys minted through the admin API, and/or an auth plugin) before exposing busbar to any untrusted network. This is the same open-relay condition as BUSBAR-4004, surfaced at boot. To let only identified callers bring their own provider key, remove `allow_caller_credential` from `anonymous` and grant it on their role binding or on their key (`allow_caller_credential` on `POST /keys` or `PATCH /keys/{id}`).";
 
     /// A stored recoverable credential opens under neither at-rest key, so it does not authenticate.
     CREDENTIAL_AT_REST_UNOPENABLE = 8023, Governance, Actionable, "credential-at-rest-unopenable", "1.6.0", false,
@@ -2010,6 +2063,12 @@ diagnostics! {
         "A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.",
         "Restore the core store and retry the revoke.";
 
+    /// RETIRED before 1.6.0 shipped (designer 2A-sec 19:43, RC3): a caller bringing no key is a runtime auth refusal, BUSBAR-4074. The number is kept so a log line from a pre-release build still resolves; it is never reused.
+    RETIRED_CALLER_KEY_ABSENT = 3190, Config, Actionable, "caller-key-absent", "1.6.0", true,
+        "A caller brought no upstream key on its passthrough carrier — RETIRED",
+        "RETIRED. Nothing emits this code: a caller that brings no upstream key on its passthrough carrier is refused at run time as an authentication refusal, reported as BUSBAR-4074. The number is kept so a log line from a pre-release build still resolves to this page; it is never reused.",
+        "Nothing emits this code. See BUSBAR-4074.";
+
     /// `POST /auth/token` refused: self-serve minting is disabled by `auth.policy.self_mint` (403).
     TOKEN_EXCHANGE_SELF_MINT_DISABLED = 4060, Auth, BenignRecurring, "token-exchange-self-mint-disabled", "1.6.0", false,
         "Token-exchange refused: self-serve minting is disabled",
@@ -2039,6 +2098,17 @@ diagnostics! {
         "A provider-less self-serve key was adopted by the first provider to sign its subject in",
         "A self-serve key carried from 1.5.5 names no identity provider when the 1.5.5 configuration named more than one provider able to mint self keys, because the upgrade cannot tell whose the key was. The first token exchange for the key's subject adopted the key for the identity provider that verified the caller; from then on every other provider is refused for that subject (BUSBAR-4043). The adoption is recorded in the admin audit log as `self_serve.adopt` / `applied` on `subject:<subject>#provider:<provider>`, and this line names the subject and the provider, never the key. It is logged once per adoption.",
         "Nothing, if the provider is the one that subject signed in through on 1.5.5. Otherwise the subject text was claimed by another provider's identity: DELETE /api/v1/admin/keys/{id} for that key, and the subject's next sign-in issues a new key through the right provider. A configuration that names one self-minting provider before the upgrade has that provider stamped on every carried key, so no key is adopted.";
+    /// BYOK-MODEL rule 7: the key a caller presented on a passthrough member's carrier was refused (by the upstream or the member's outbound auth); the request is answered 401 naming the carrier. Filed Auth (RC3); was BUSBAR-3187.
+    CALLER_KEY_REFUSED = 4073, Auth, Actionable, "auth-caller-key-refused", "1.6.0", false,
+        "The key a caller brought on its passthrough carrier was refused",
+        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), and the key the caller presented on the carrier assembly fixed for it was refused, by the upstream (401 or 403) or by the member's outbound auth. The upstream's own answer is not relayed: the request is answered 401 (`the credential was not accepted`), naming the carrier and never the key, with no Retry-After, and nothing is charged to the member. The walk ends at that member: no other member of the set is tried with the same key. Each refusal is counted (`busbar_caller_credential_refused_total`, cause `refused`) and audited (`egress.caller_credential_refused`, under the caller's verified principal) at most once per member set per minute, with that set's repeats counted.",
+        "Have the caller present a valid key for the member's provider on the named carrier. The key is the caller's own: no Busbar setting makes a refused key valid.";
+
+    /// BYOK-MODEL rule 7: a Caller-source attempt whose carrier held no key; the request is answered 401 naming the carrier. Filed Auth (RC3); was BUSBAR-3190.
+    CALLER_KEY_ABSENT = 4074, Auth, Actionable, "auth-caller-key-absent", "1.6.0", false,
+        "A caller brought no upstream key on its passthrough carrier",
+        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`, cause `absent`) and audited (`egress.caller_credential_refused`, under the caller's verified principal) at most once per member set per minute, with that set's repeats counted.",
+        "Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.";
 
     /// A login limiter is disabled by config.
     LOGIN_LIMITER_DISABLED = 4037, Auth, Actionable, "login-limiter-disabled", "1.6.0", false,
@@ -2067,7 +2137,7 @@ diagnostics! {
     /// A credential sign-in was refused because its account's failure ceiling is reached.
     LOGIN_THROTTLED_ACCOUNT = 4045, Auth, BenignRecurring, "login-throttled-account", "1.6.0", false,
         "Credential sign-in throttled: the account's failure ceiling is reached",
-        "A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 \"Too many sign-in attempts\" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window latches and is logged at warn; its audit row (`auth.login_throttled`) is always written, once per account and window, and spends none of the node's budget of 60 rejection rows a minute, so no number of other accounts' lockouts hides it (their number is bounded by the node's credential submission ceiling). Later refusals in the window log at debug.",
+        "A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 \"Too many sign-in attempts\" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window latches and is logged at warn; its audit row (`auth.login_throttled`) is always written, once per account and window, and spends none of the node's budget of 60 rejection rows a minute; when the node's audit latch table is full, each such refusal is logged at warn and its row is written without a latch (so either may repeat within the window), still spending none of that budget, so no number of other accounts' lockouts hides it (their number is bounded by the node's credential submission ceiling). Later refusals in the window log at debug.",
         "None for a single burst: it expires on its own. Repeated refusals for one account are a targeted attack or a user who forgot a password: see BUSBAR-4041. Keep `browser_login.max_failures` x ceil(directory reset window / failure window) below the directory's lockout threshold.";
 
     /// A credential sign-in was refused because its source address spent its failure or submission budget.
