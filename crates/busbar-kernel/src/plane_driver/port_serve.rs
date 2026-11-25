@@ -489,7 +489,24 @@ pub(super) fn absorb(
 ///
 /// # Errors
 /// The plane refused, failed or faulted, broke a once rule, or stated a FORWARD with nothing to walk.
+///
+/// GEMLEAK: at its end, ONCE, a run its WORK_OPEN opened whose walk was not served (exhausted, or a FORWARD core
+/// drove no walk for) and never dialled the far end is closed unread (`Resolver::walk_ended`).
 pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    body: &[u8],
+    drive: Drive<'_, M, S>,
+) -> Result<Ran, SessionError> {
+    let resolver = drive.resolver;
+    let ran = run_session_once(calls, req, body, drive).await;
+    resolver.walk_ended(
+        matches!(&ran, Ok(done) if done.exhausted) || matches!(&ran, Err(SessionError::NotDriven)),
+    );
+    ran
+}
+
+async fn run_session_once<K: Calls + ?Sized, M: Members, S: UpSend>(
     calls: &K,
     req: &PlaneIn<'_>,
     body: &[u8],

@@ -1048,14 +1048,10 @@ async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by
         "a run never dispatched releases its work (settled): its live-run slot and recovery poll are not held to \
          its ceiling"
     );
-    let mark = closed.map(|held| held.mark);
-    assert!(
-        matches!(
-            mark,
-            Some(RunMark::Unread(reason))
-                if !matches!(reason, UnreadReason::Expired | UnreadReason::Unreadable)
-        ),
-        "a run never dispatched is closed unread for its own reason (never billed, never expired): {mark:?}"
+    assert_eq!(
+        closed.map(|held| held.mark),
+        Some(RunMark::Unread(UnreadReason::Unsent)),
+        "a run never dispatched is closed unread, reason unsent (never billed, never expired)"
     );
     let stats = host.stats().await;
     assert_eq!(
