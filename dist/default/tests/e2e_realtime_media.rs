@@ -505,3 +505,71 @@ fn a_drain_closes_a_closed_line_call() {
     );
     assert_closed_as(&node, "draining");
 }
+
+/// m1 (1A REALTIME-CALLS-CORE): a call that outlives its request is billed as one unit for its
+/// whole life. Its duration is priced (`session_ms`, one micro a millisecond) under a 4-cent budget
+/// (40,000 micros): it is live past the request's deadline (30 s), the budget dries after it, at
+/// about 40 s of session, and the call is cut there (within the plane's checkpoint), its close row
+/// saying budget; ONE unit is sealed for it, its usage counting the session past the deadline.
+#[test]
+fn an_outliving_call_is_one_unit_billed_past_its_deadline_and_cut_when_its_budget_dries() {
+    let provider = Provider::start();
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session_ms: 1 }\n  fees: { per_request: 0, per_session: 0 }\n";
+    let node = calls_deployment(Deployment::new("media-outlives-billed"), &provider, rates)
+        .section("groups:\n  timed:\n    limits:\n      - { budget: 4, per: total }\n")
+        .boot();
+    let key = node.mint(&json!({
+        "name": "e2e-media-timed", "group": "timed", "allowed_streams": ["test-model"]
+    }));
+    let ticket = mint_ticket_for(&node, &key.token);
+    std::thread::sleep(SETTLE);
+    let records = node.records_of(&key).len();
+
+    let placed_at = Instant::now();
+    let mut caller = Caller::new(CHANNEL);
+    let placed = closed_line_call(&node, &ticket, &caller);
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, &provider, 1);
+
+    // The caller stays on the call: only the dried budget ends it.
+    let cut = caller.run_until(Duration::from_secs(70), || !closed_lines(&node).is_empty());
+    let lasted = placed_at.elapsed();
+    assert!(cut, "the call was never cut; log:\n{}", node.log());
+    assert!(
+        lasted >= Duration::from_secs(30),
+        "the call was cut before its request's deadline ({lasted:?}); log:\n{}",
+        node.log()
+    );
+    assert_closed_as(&node, "budget");
+
+    assert!(
+        wait_until(WAIT, || node.records_of(&key).len() > records),
+        "the cut call was never sealed; log:\n{}",
+        node.log()
+    );
+    std::thread::sleep(SETTLE);
+    let sealed = node.records_of(&key);
+    assert_eq!(
+        sealed.len(),
+        records + 1,
+        "the call is ONE unit: {sealed:#?}"
+    );
+    let record = &sealed[sealed.len() - 1];
+    let session_ms = record["usage"]["classes"]["session_ms"]
+        .as_u64()
+        .or_else(|| {
+            record["usage"]["classes"]["session_ms"]
+                .as_str()?
+                .parse()
+                .ok()
+        });
+    assert!(
+        session_ms.is_some_and(|ms| ms >= 30_000),
+        "the call's usage does not count its session past the deadline: {record}"
+    );
+}
