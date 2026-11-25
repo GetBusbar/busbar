@@ -1051,3 +1051,48 @@ async fn rc1_a_spill_target_never_receives_the_walks_capture() {
         "the spill target presents its own configured key"
     );
 }
+
+/// RC7 (designer 2A-sec-B 16:32), the upstream-refusal path through a real walk: an upstream answering 403 to the
+/// caller's own key (read hard) ends the walk after ONE upstream call; the walk names the carrier and states the
+/// cause the 401 carries as BUSBAR-4070 (`caller_key_refused`), states no Retry-After (`credential_refused`),
+/// counts the refusal (cause `refused`) and charges the member no hard-down.
+#[tokio::test]
+async fn rc7_an_upstream_403_to_the_callers_key_ends_the_walk_naming_the_carrier() {
+    let counted = MetricCount::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let (caller, _) = caller_rig(&[
+        ("a.test", Script::Headed(403, Some(WireFault::Hard), b"")),
+        ("b.test", Script::Headed(403, Some(WireFault::Hard), b"")),
+    ]);
+    let t = token();
+    let far = caller.egress.unit(with_admitted_head(route(), &admitted()));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let _ = drain(&far, &t).await;
+    assert!(
+        matches!(far.member(&t, 2).await, Pick::Exhausted { .. }),
+        "a refused caller key ends the walk"
+    );
+    assert!(far.caller_key_refused(&t), "the cause is the refused key");
+    assert_eq!(far.caller_carrier(&t).as_deref(), Some("x-api-key"));
+    assert!(
+        far.credential_refused(&t),
+        "no Retry-After is stated for it"
+    );
+    drop(far);
+    assert_eq!(caller.table.opened(), 1, "one upstream call");
+    assert_eq!(
+        counted.get("busbar_caller_credential_refused_total{cause=refused}"),
+        1
+    );
+    assert!(
+        caller
+            .book
+            .observed
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, outcome)| *outcome != Outcome::HardDown),
+        "the caller's refused key charges the member no hard-down"
+    );
+}
