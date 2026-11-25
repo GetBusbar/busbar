@@ -218,6 +218,7 @@ pub enum PlaneOut<'o> {
     /// At most one per answer (a second is BadRecords); USAGE rows without it bill the request as before.
     /// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it; only
     /// the other rows are the run's usage.
+    /// An answer to an RQ_RECOVERY request states no fee-unit row (BadRecords).
     RunUsage(RunUsage<'o>),
     Lookup {
         flags: u32,
@@ -481,6 +482,7 @@ pub struct WorkAnswer<'a> {
 /// the run's receipt and never compared (the receipt digest is the run id, class and count only).
 /// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it; only the
 /// other rows are the run's usage.
+/// An answer to an RQ_RECOVERY request states no fee-unit row (BadRecords).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunUsage<'o> {
     pub run: &'o str,
