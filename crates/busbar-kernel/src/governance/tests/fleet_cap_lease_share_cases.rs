@@ -244,3 +244,69 @@ async fn an_idle_return_is_not_reclaimed_by_the_same_tick_for_a_lease_that_admit
         "B admits the rest of the room but A's one"
     );
 }
+
+/// FLAKE-MCP-STDIO (CI 40811, `mcp_stdio_serve` `a_budgeted_stdio_session...`: the FIRST call of a
+/// budget of 2 requests refused "Rate limit exceeded (group 'tiny': requests per hour)"). The stdio
+/// line admission tops its lease up on the request path (`prepare_fleet_admission`, root
+/// `serve_lines` `admit_line_on`) while the boot's renewal (`run_budget_flusher`) claims the same
+/// lease off it. The renewal's first ask on one node is the whole room; if the line's top-up reads
+/// the lease after that grant is COMMITTED but before it is ADOPTED, it finds the lease empty,
+/// claims, is answered "exhausted" (the room is all this node's own, held by the renewal), and the
+/// line is refused while this node holds the whole room. A top-up must never see a grant of its
+/// own node in flight: it waits for the renewal under the one claim lock, then admits on the grant.
+/// Here the line arrives exactly in that gap; the cap still holds (2 admitted, the third refused).
+#[tokio::test]
+async fn a_line_top_up_racing_the_boot_renewal_admits_on_the_renewal_s_grant() {
+    const ROOM: u64 = 2;
+    let store = crate::real_store::core().await;
+    let a = Arc::new(node(&store).await);
+    a.fleet.roster_for_test(1);
+    let cm = Arc::new(rates(LimitMetric::Requests, ROOM, 0));
+    let k = Arc::new(key("vk_fleet_share_line"));
+    a.apply_fleet_cap_lists(&cm);
+
+    // The line arrives between the renewal's commit and its adoption. With the claim lock free
+    // there it tops up and is judged at once; held there, it waits for the renewal to finish.
+    let in_gap: Arc<std::sync::Mutex<Option<bool>>> = Arc::default();
+    {
+        let (a2, cm2, k2, in_gap2) = (a.clone(), cm.clone(), k.clone(), in_gap.clone());
+        a.fleet.on_renewal_committed(move || {
+            Box::pin(async move {
+                let free = a2.fleet.claiming.try_lock().is_ok();
+                if free {
+                    a2.prepare_fleet_caps(&cm2, &k2, "", NOW).await;
+                    let admitted = a2.try_admit(&cm2, &k2, "", NOW).is_ok();
+                    *in_gap2.lock().unwrap() = Some(admitted);
+                }
+            })
+        });
+    }
+    tick(&a, &cm).await;
+    assert_eq!(
+        held(&a),
+        ROOM,
+        "the boot renewal's first ask on a fleet of one holds the whole room"
+    );
+    let first = match *in_gap.lock().unwrap() {
+        Some(admitted) => admitted,
+        None => {
+            a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+            a.try_admit(&cm, &k, "", NOW).is_ok()
+        }
+    };
+    assert!(
+        first,
+        "the first line of a budget of {ROOM} is admitted: this node holds the whole room, a \
+         top-up racing the renewal's grant must not be refused as exhausted"
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    assert!(
+        a.try_admit(&cm, &k, "", NOW).is_ok(),
+        "the second line is within the room"
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    assert!(
+        a.try_admit(&cm, &k, "", NOW).is_err(),
+        "the third line is over the room: the cap still holds"
+    );
+}
