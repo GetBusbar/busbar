@@ -759,6 +759,11 @@ pub(crate) async fn validate_config_command() -> i32 {
             diagnostics::CONFIG_RATE_CARD_MISSING.banner()
         );
     }
+    // A hosted login boot leaves unserved for want of a pinned origin (BUSBAR-3177): the line
+    // boot's bind warns, so `--validate` shows what boot will not serve.
+    for line in busbar_kernel::auth::login::unserved_at_validate(cfg.auth.as_ref()) {
+        eprintln!("[warn] {line}");
+    }
     // Members and member groups are the planes' own: counted over every plane's resolved provider
     // catalog (a direct walk per member, a named walk per member group).
     let (members, groups) = cfg

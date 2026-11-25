@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::auth::login::{LoginMethod, LoginMethods, NativeDoor};
+use crate::auth::login::{BoundLogins, LoginMethod, LoginMethods, NativeDoor};
 use crate::config::AuthCfg;
 
 fn login_module_refusal(name: &str, module: &str, reason: &str) -> String {
@@ -138,21 +138,60 @@ pub(crate) fn declared_origins(
     Arc::from(origins)
 }
 
+/// Why a redirect login of `name` is left unserved: its provider's settings name no authorization
+/// endpoint, so it has no pinned origin (BUSBAR-3177). The bind warns this line and `--validate`
+/// prints it; it never refuses the generation.
+fn no_authorization_origin(name: &str) -> String {
+    browser_login_refusal(
+        &crate::diagnostics::CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN,
+        name,
+        &format!(
+            "this login is left unserved (the generation's other logins serve): hosted login for \
+             provider {name} needs authorize_base (GitHub: set it explicitly, even to the default \
+             `https://github.com`), or authorization_endpoint (OIDC, OAuth: set it even where \
+             discovery would find it): a redirect login sends the browser only to the origin of \
+             the absolute `https` URL in `identity-providers.{name}.settings` that configures its \
+             authorization endpoint, and these name none"
+        ),
+    )
+}
+
+/// THE ONE ORIGIN FUNCTION of hosted login (designer 2B-features 16:10/16:16, 2A-move R9): the
+/// origins `method`'s redirect login may send a browser to, decided ONCE, at bind, and pinned on
+/// its door ([`NativeDoor::redirect_origins`]). The begin's `Location` check reads only that pin
+/// and never parses a setting again. An empty pin leaves a redirect login unserved (fail closed);
+/// it never refuses the generation.
+///
+/// Today its one source is the provider's own settings, read at build ([`declared_origins`], on
+/// [`LoginMethod::authorize_origins`]). JOIN (INTERFACE-MOVE row 26): the opened instance's stated
+/// authorization redirect (`AuthOpening.authorization.redirect`, on `instance`) feeds this same set
+/// here, and no other site changes.
+fn pinned_redirect_origins(
+    method: &LoginMethod,
+    instance: &crate::auth::native_chain::OpenedAuth,
+) -> Arc<[Box<str>]> {
+    let _ = instance;
+    Arc::clone(&method.authorize_origins)
+}
+
 /// [`crate::auth::login::bind_native_logins`]: every method of `methods` is checked against
-/// `public_url` and its opened instance first, and only when all pass is each bound, so a refused
-/// generation binds nothing. A method already bound to the same port stays bound; one bound to
-/// another port refuses. A credential (form) login refuses unless `offer_credential`
+/// `public_url` and its opened instance first, and only when no check refuses the generation is
+/// each bindable one bound, so a refused generation binds nothing. A redirect login with no pinned
+/// origin ([`pinned_redirect_origins`]) is left unserved, warned once under BUSBAR-3177 naming it,
+/// and the others bind. A method already bound to the same port stays bound; one bound to another
+/// port refuses. A credential (form) login refuses unless `offer_credential`
 /// ([`crate::auth::login::CREDENTIAL_LOGIN_OFFERED`]).
 pub(crate) fn bind<'a>(
     methods: &LoginMethods,
     public_url: Option<&str>,
     opened: impl Iterator<Item = (&'a str, &'a crate::auth::native_chain::OpenedAuth)>,
     offer_credential: bool,
-) -> Result<(), String> {
+) -> Result<BoundLogins, String> {
     use busbar_plugin_abi::auth::M_LOGIN;
 
     let opened: BTreeMap<&str, &crate::auth::native_chain::OpenedAuth> = opened.collect();
     let mut doors = Vec::with_capacity(methods.methods.len());
+    let mut unserved = Vec::new();
     for (name, method) in &methods.methods {
         let checked = checked_public_url(name, public_url)?;
         let Some(instance) = opened.get(name.as_str()) else {
@@ -205,20 +244,10 @@ pub(crate) fn bind<'a>(
                 ),
             ));
         }
-        if kind == busbar_contract::auth::LoginKind::Redirect && method.authorize_origins.is_empty()
-        {
-            return Err(browser_login_refusal(
-                &crate::diagnostics::CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN,
-                name,
-                &format!(
-                    "hosted login for provider {name} needs authorize_base (GitHub: set it \
-                     explicitly, even to the default `https://github.com`), or \
-                     authorization_endpoint (OIDC, OAuth: set it even where discovery would \
-                     find it): a redirect login sends the browser only to the origin of the \
-                     absolute `https` URL in `identity-providers.{name}.settings` that configures \
-                     its authorization endpoint, and these name none"
-                ),
-            ));
+        let redirect_origins = pinned_redirect_origins(method, instance);
+        if kind == busbar_contract::auth::LoginKind::Redirect && redirect_origins.is_empty() {
+            unserved.push((name.clone(), no_authorization_origin(name)));
+            continue;
         }
         if let Some(bound) = method.door.get() {
             if !std::ptr::addr_eq(Arc::as_ptr(&bound.port), Arc::as_ptr(&instance.port)) {
@@ -229,16 +258,49 @@ pub(crate) fn bind<'a>(
                 ));
             }
         }
-        doors.push((method, Arc::clone(&instance.port), kind, checked));
+        doors.push((
+            method,
+            Arc::clone(&instance.port),
+            kind,
+            checked,
+            redirect_origins,
+        ));
     }
-    for (method, port, kind, public_url) in doors {
+    for (method, port, kind, public_url, redirect_origins) in doors {
         let _ = method.door.set(NativeDoor {
             port,
             kind,
             public_url: Arc::from(public_url),
+            redirect_origins,
         });
     }
-    Ok(())
+    for (name, line) in &unserved {
+        crate::diag_warn!(
+            crate::diagnostics::CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN,
+            method = %name,
+            "{line}"
+        );
+    }
+    Ok(BoundLogins { unserved })
+}
+
+/// [`crate::auth::login::unserved_at_validate`]: one [`no_authorization_origin`] line per provider
+/// with a `browser_login` block whose module a native auth image answers and whose settings pin no
+/// origin. `--validate` opens no login instance, so it cannot tell a redirect login from a
+/// credential one; the line reads as the bind's would for a redirect login.
+pub(crate) fn unserved_at_validate(auth: Option<&AuthCfg>) -> Vec<String> {
+    let Some(auth) = auth else {
+        return Vec::new();
+    };
+    auth.methods
+        .iter()
+        .filter(|(_, mc)| {
+            mc.browser_login.is_some()
+                && crate::preflight::native_auth_answers(&mc.module)
+                && declared_origins(&mc.settings).is_empty()
+        })
+        .map(|(name, _)| no_authorization_origin(name))
+        .collect()
 }
 
 impl LoginMethods {
