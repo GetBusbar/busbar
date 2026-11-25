@@ -66,7 +66,7 @@ fn classes(r: &mut Reply, unit: u32) {
     ] {
         let rec = p::UsageClassRec {
             unit,
-            _r: 0,
+            flags: 0,
             expected_units: f64::NAN,
         };
         r.put_pod_tail(t::D_USAGE_CLASS, &rec, class.as_bytes())

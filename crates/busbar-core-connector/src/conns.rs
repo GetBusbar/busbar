@@ -39,6 +39,9 @@ pub use crate::off_path::conns::test_support;
 // declared beside the test kit off the request-path tree.
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::off_path::conns::test_support_far_ends;
+// Row 18 T6: the process count of dialled sessions closed on their residue, defined once in the cold
+// module beside its audit row; exported (the static itself, no copy) for whoever reports the process.
+pub use crate::cold::conns::RESIDUE_CLOSED;
 pub mod tls;
 
 use foldhash::{HashMap, HashMapExt as _, HashSet, HashSetExt as _};

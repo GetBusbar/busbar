@@ -49,11 +49,13 @@ use busbar_ports::store::StoreHandle;
 use busbar_ports::transport::TransportPort;
 use busbar_ports::PluginCode;
 
-/// The real native auth instance's settled limits and method table, retained at open.
+/// The real native auth instance's settled limits and method table, retained at open, and (INTERFACE-MOVE row 26)
+/// the origins its browser login may be sent to for the generation.
 pub struct AuthOpening {
     pub port: Arc<dyn AuthPort>,
     pub limits: InstanceLimits,
     pub methods: u64,
+    pub authorization: authorization::AuthorizationOrigins,
 }
 
 /// Admission and description, before any binder, Needs or instance exists (HOST M3a).
@@ -483,6 +485,16 @@ impl Images {
     pub fn trusted(&self, identity: &str) -> bool {
         self.signer(identity)
             .is_some_and(crate::admit::Signer::trusted)
+    }
+
+    /// Whether a value the image with this identity produces may name operator reach (R1 point 3): the
+    /// capability of the signer its admission stored ([`crate::admit::Signer::may_name_operator_reach`]),
+    /// read in this one place. False for an unknown identity.
+    pub fn may_name_operator_reach(&self, identity: &str) -> bool {
+        self.entries
+            .iter()
+            .find(|e| &*e.identity == identity)
+            .is_some_and(|entry| entry.signer.may_name_operator_reach())
     }
 
     /// Plugin describe facts for admin/health (never shown to another plugin).
@@ -1071,6 +1083,9 @@ impl Registry {
                 .open_reserved_instance::<k::Auth, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Auth, spec.name, &opened.described.metrics)?;
+            // INTERFACE-MOVE row 26: the stated authorization endpoint, judged and pinned once, here.
+            let authorization =
+                self.pin_authorization(&spec, &opened.described, &opened.answer.answer())?;
             let proxy =
                 crate::call::kinds::auth::Proxy::bind(opened.instance).ok_or_else(not_this_kind)?;
             let limits = proxy.instance().limits;
@@ -1093,6 +1108,7 @@ impl Registry {
                 port,
                 limits,
                 methods,
+                authorization,
             })
         })
     }
@@ -1381,6 +1397,14 @@ impl Registry {
         let owned = OwnedSpec::new(s);
         Box::pin(async move {
             let spec = owned.spec();
+            // Ruling 3 (M17, BUSBAR-3180): a store image that does not declare `FB_ATOMIC_COMMIT` is refused from
+            // its describe facts here, before its dry run, so `--validate` refuses what the open would.
+            if let Some(e) = self
+                .entry_of(spec.identity)
+                .filter(|e| e.described.kind == KindCode::Store)
+            {
+                crate::adapters::store::atomic_commit(e.described.facts, spec.name, &e.identity)?;
+            }
             match self.entry_of(spec.identity).map(|e| e.described.kind) {
                 Some(KindCode::Store) => self.dry_run::<k::Store>(&spec, &*refs, unresolved).await,
                 Some(KindCode::Secret) => {
@@ -1832,6 +1856,9 @@ pub struct Described {
     pub items: Vec<(u16, Vec<u8>)>,
     pub schema: Option<Box<str>>,
     pub metrics: Vec<MetricInfo>,
+    /// INTERFACE-MOVE row 17: the D_ENDPOINT_PATH positions of `items`, decoded and judged once at admission
+    /// (`decode_described`) and kept; read through [`Described::endpoint_paths`].
+    pub endpoint_paths: Box<[busbar_ports::codec::endpoint_paths::EndpointPath]>,
 }
 
 impl Described {
@@ -1849,6 +1876,13 @@ impl Described {
     pub fn formats(&self) -> Option<busbar_plugin_abi::records::FormatsRec> {
         let (t, body) = self.items.iter().find(|(t, _)| *t == tag::D_FORMATS)?;
         busbar_plugin_abi::records::Rec { tag: *t, body }.pod().ok()
+    }
+
+    /// INTERFACE-MOVE row 17 (row 13 folded in): the image's D_ENDPOINT_PATH positions in describe order, each with
+    /// its purpose (`fetch` | `browser-redirect`), as admission decoded and judged them once (`decode_described`);
+    /// never decoded again. Read at check time only. A browser login reads its `browser-redirect` ones.
+    pub fn endpoint_paths(&self) -> &[busbar_ports::codec::endpoint_paths::EndpointPath] {
+        &self.endpoint_paths
     }
 
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
@@ -3135,6 +3169,16 @@ fn decode_kind_items(
         KindCode::Plane => {
             crate::adapters::plane::decode_describe(describe, described.methods, described.facts)
                 .map_err(|e| {
+                // J3: a retired describe word is the retired-word refusal (BUSBAR-7115), coded at admission.
+                if crate::adapters::plane::retired_describe(e) {
+                    let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
+                    busbar_contract::diag_warn!(
+                        diag,
+                        plugin = identity,
+                        word = e.0,
+                        "a plane image's describe states a word the plugin interface retired: the image is refused"
+                    );
+                }
                 Refusal::new(
                     RefusalCode::DescribeInvalid,
                     e.0,
@@ -3668,8 +3712,9 @@ mod route_auth_tests;
 #[cfg(test)]
 mod core_written_tests;
 
-/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
-pub(crate) mod operator_hosts;
+/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the values the operator wrote at the image's
+/// declared `fetch` endpoint positions (INTERFACE-MOVE row 17), its audit sink and the `--validate` notes.
+pub mod operator_hosts;
 
 #[cfg(test)]
 mod operator_hosts_tests;
@@ -3682,6 +3727,13 @@ mod image_hang_tests;
 
 #[cfg(test)]
 mod streak_tests;
+
+/// INTERFACE-MOVE row 26: the authorization endpoint an auth plugin states at open, judged and pinned as the
+/// generation's browser-login origin; its `--validate` notes and the per-generation change the root audits.
+pub mod authorization;
+
+#[cfg(test)]
+mod authorization_tests;
 
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
