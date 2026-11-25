@@ -122,7 +122,7 @@ async fn actual_route_keeps_original_lease_handle_and_pinned_snapshot_through_bo
         crate::inbound::native::tests::app(),
     ));
     assert!(!Arc::ptr_eq(&pinned, &handle.load()));
-    let budget = ProcessAdmission::with_limits(2, 32, 4);
+    let budget = ProcessAdmission::with_limits(1, 32, 4);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let source = request.copy_input(b"abc").unwrap().into_bytes();
     let (seen, received) = tokio::sync::oneshot::channel();

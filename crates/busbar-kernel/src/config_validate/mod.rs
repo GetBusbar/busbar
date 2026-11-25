@@ -20,6 +20,11 @@ const MAX_AFFINITY_HEADER_NAME_LEN: usize = 64;
 
 const MAX_SEMAPHORE_PERMITS: usize = tokio::sync::Semaphore::MAX_PERMITS;
 
+/// Largest `limits.max_inbound_concurrent`: the Operator reserve sits above the Data cap, and the
+/// total (`max + OPERATOR_RESERVE_MAX` at most) must fit one tokio Semaphore.
+const MAX_INBOUND_CONCURRENT: usize =
+    MAX_SEMAPHORE_PERMITS - crate::limits::process_admission::OPERATOR_RESERVE_MAX;
+
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 
 pub(crate) const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
@@ -1081,12 +1086,14 @@ fn validate_limits_with(
                 ).into());
     }
 
-    if limits.max_inbound_concurrent > MAX_SEMAPHORE_PERMITS {
+    if limits.max_inbound_concurrent > MAX_INBOUND_CONCURRENT {
         errors.push(
             coded::config_setting_out_of_range(format!(
-                "limits.max_inbound_concurrent must be <= {MAX_SEMAPHORE_PERMITS} (tokio::sync::\
-             Semaphore's hard permit ceiling — a value above it panics at build time instead of \
-             failing validation), or 0 to disable the inbound-concurrency layer entirely"
+                "limits.max_inbound_concurrent must be <= {MAX_INBOUND_CONCURRENT} (it counts Data \
+             requests in flight and the admin listener keeps up to 32 more; together they must fit \
+             tokio::sync::Semaphore's hard permit ceiling of {MAX_SEMAPHORE_PERMITS} — a value \
+             above it panics at build time instead of failing validation), or 0 to disable the \
+             inbound-concurrency layer entirely"
             ))
             .into(),
         );
