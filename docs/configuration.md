@@ -1255,7 +1255,7 @@ configuration.
 
 | Key | Type | Default | Values | Meaning |
 | --- | --- | --- | --- | --- |
-| `seal_every` | integer, milliseconds | `1` | whole number from `1` to `1000`, written with no unit | How often the notary signs a stamp over the newest audit line. One stamp vouches for every line before it. Each stamp carries the interval that signed it (`Stamp.every`, `crates/busbar-kernel-audit/src/stamp.rs:79`). The notary-stall alert fires when no stamp has been written for ten intervals, at least one second (`crates/busbar/src/root/durability/notary.rs:260-262`). `0`, `1001`, a negative number, a string such as `"1ms"` and a fraction are refused. |
+| `seal_every` | integer, milliseconds | `1` | whole number from `1` to `1000`, written with no unit | How often the notary signs a stamp over the newest audit line. One stamp vouches for every line before it. Each stamp carries the interval that signed it (`Stamp.every`, `crates/busbar-kernel-audit/src/stamp.rs:79`). The notary-stall alert fires when no stamp has been written for ten intervals, at least one second (`crates/busbar/src/root/durability/notary.rs:331-333`). `0`, `1001`, a negative number, a string such as `"1ms"` and a fraction are refused. |
 
 ```yaml
 audit:
