@@ -102,7 +102,7 @@ crate::kind! {
             CHAIN_SEED = 0x010E;
             /// INTERFACE-MOVE row 26, the `open` answer only: AUTHORIZATION_ENDPOINT (TEXT,
             /// 1..=AUTHORIZATION_ENDPOINT_MAX bytes), the instance's browser-redirect authorization endpoint, which
-            /// the plugin found at open (an OIDC discovery document). Written by `Open::settled`, LAST, after
+            /// the plugin found at open (an identity provider discovery document). Written by `Open::settled`, LAST, after
             /// INSTANCE and any CONFIG / CORE_CFG*, at most one, and only when no D_ENDPOINT_PATH position of purpose
             /// BROWSER_REDIRECT holds an operator value. Core reads it once, at open: an absolute `https` URL
             /// (`http` only on a loopback host: IP loopback or `localhost`) with no user info. It pins the URL's

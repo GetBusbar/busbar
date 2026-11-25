@@ -350,19 +350,19 @@ impl RateCardFields {
     }
 }
 
-/// INTERFACE-MOVE row 10, read ONCE at config apply: the composed card `card` with, on every lane it
-/// names, each class the lane's plane (of `planes`) declared price-optional that the lane leaves
+/// INTERFACE-MOVE row 10, read ONCE at config apply: the composed rate card `rate_card` with, on every
+/// lane it names, each class the lane's plane (of `planes`) declared price-optional that the lane leaves
 /// unpriced stated at an explicit 0. So the class costs nothing and the money layer never meets it
 /// unpriced: no request-path conditional reads the flag. A price-required class is never filled
-/// (validation refuses a card leaving one unpriced), a class the lane prices (itself or through a
-/// sum) keeps its rate, and an absent card stays absent (usage pricing off).
+/// (validation refuses a rate card leaving one unpriced), a class the lane prices (itself or through a
+/// sum) keeps its rate, and an absent rate card stays absent (usage pricing off).
 #[must_use]
 pub fn with_optional_zeros(
-    card: Option<BTreeMap<String, RateEntryCfg>>,
+    rate_card: Option<BTreeMap<String, RateEntryCfg>>,
     planes: &[&crate::plane_driver::registry::PlaneDeclaration],
 ) -> Option<BTreeMap<String, RateEntryCfg>> {
-    let mut card = card?;
-    for (key, entry) in card.iter_mut() {
+    let mut rate_card = rate_card?;
+    for (key, entry) in rate_card.iter_mut() {
         let (plane, lane) = busbar_kernel_ledger::cost::split_plane_lane(key);
         if lane.is_empty() {
             continue;
@@ -385,7 +385,7 @@ pub fn with_optional_zeros(
             );
         }
     }
-    Some(card)
+    Some(rate_card)
 }
 
 #[must_use]

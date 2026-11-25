@@ -1089,7 +1089,7 @@ diagnostics! {
     PUSH_HELD_REF_REFUSED = 7121, Plane, Actionable, "push-held-ref-refused", "1.6.0", false,
         "A held push named a target reference this node does not hold (refused)",
         "A data unit's held push named a reference that is unknown here, expired, malformed or another instance's; all are answered alike, so a reference cannot be probed. A reference another node set only minutes ago may not be learned yet (the cold path reloads held targets every 30 seconds): the plane answers it as retryable. Reported at most once a minute per instance, with the count of repeats.",
-        "None if it is rare. Repeated refusals mean a caller or agent presents references that were never set or have expired: check the plane's push configuration lifecycle.";
+        "None if it is rare. Repeated refusals mean a caller or a public callback presents references that were never set or have expired: check the plane's push configuration lifecycle.";
 
     /// DATA-PUSH-HELD-TARGET: A held push named a task its target was not set for (refused).
     PUSH_HELD_TASK_MISMATCH = 7122, Plane, Actionable, "push-held-task-mismatch", "1.6.0", false,
@@ -1598,8 +1598,8 @@ diagnostics! {
 
     CONFIG_RATE_CARD_INVALID = 3118, Config, Fatal, "config-rate-card-invalid", "1.6.0", false,
         "A rate card or fee is invalid",
-        "A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the card names that leaves a price-required class unpriced, or a negative per-request fee.",
-        "Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes."
+        "A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the rate card names that leaves a price-required class unpriced, or a negative per-request fee.",
+        "Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the rate card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes."
         => config_rate_card_invalid(detail) "{detail}",
         example "rate_card:\n  undefined-lane: { units: { <unit>: \"1.25\" } }   # no such member",
         detail "rate_card names <member noun> 'undefined-lane', which is not defined under <members key>:";
