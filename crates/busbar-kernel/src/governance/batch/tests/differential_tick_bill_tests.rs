@@ -818,8 +818,11 @@ fn pinned(run: &Run) -> Bill {
     };
     let meters = BTreeMap::from([
         // The admission era's row: the delivered units' requests (1, the session 4, and the
-        // three), every class settled in it (502's 0.5 widgets included). No fee base is metered.
+        // three), every class settled in it (502's 0.5 widgets included). Its fee base is the
+        // same 5: every metering row carries billable_requests = requests, the cell table's
+        // plain billable_requests above.
         (meter(run.era, "requests"), 5),
+        (meter(run.era, "billable_requests"), 5),
         (meter(run.era, WIDGETS), micros("9")),
         (meter(run.era, GADGETS), micros("3")),
         // The dated era's row: unit 5's classes, no request.
