@@ -430,12 +430,8 @@ impl PlaneMoney {
                 let open = Open::new(
                     money.clone(),
                     Some(grant.clone()),
-                    FeeParticipation {
-                        account,
-                        owner: true,
-                        // Rollback is owned by PendingAdmission until activation succeeds.
-                        refundable: false,
-                    },
+                    // Rollback is owned by PendingAdmission until activation succeeds.
+                    FeeParticipation::new(account, true, false),
                     checkpoint_audit,
                 );
                 open_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

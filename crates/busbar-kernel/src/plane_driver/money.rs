@@ -305,10 +305,10 @@ impl ParentMoney {
 /// One actual admission reserved for a later child. Its financial participation is linear:
 pub struct ReservationMoney {
     money: Arc<UnitMoney>,
-    /// Declared before `grant`, so it drops first (as `Open::fee` does): a reservation that is
-    /// the admission's last participant AND holds its last grant reference finds the grant alive,
-    /// so its charge and the refund it settles ride ONE tail (`FeeParticipation`'s drop), never
-    /// the grant's drop's charge tail followed by a refund tail (designer 1A-SWITCH SW-NET).
+    /// Declared before `grant` (as `Open::fee` is). The order is no longer what keeps the money
+    /// whole: the participation carries its own grant reference (`FeeParticipation::grant`), so
+    /// its charge and the refund it settles ride ONE tail whatever drops first (designer
+    /// 1A-SWITCH SW-NET; freeze item N1).
     fee: FeeParticipation,
     grant: Arc<AdmitGrant>,
     book: Arc<()>,
@@ -499,7 +499,8 @@ struct FeeAccount {
     completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
     /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
     /// owner and every child or reservation sharing it) has settled: the same step that settles
-    /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold.
+    /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold;
+    /// each participant keeps it ([`FeeParticipation::grant`], taken from here when it joins).
     grant: std::sync::Weak<AdmitGrant>,
 }
 
@@ -507,6 +508,30 @@ struct FeeParticipation {
     account: Arc<FeeAccount>,
     owner: bool,
     refundable: bool,
+    /// FREEZE ITEM N1: the admission's grant, held by the participation ITSELF (strong), so the
+    /// last participant to end always finds it alive in its drop, whatever other holder (its
+    /// `Open` or `ReservationMoney` sibling, a native slot, a node entry) went first: the charge
+    /// is carried into the grouped scope beside the release and the refund, and leaves in their
+    /// ONE tail; no grant drop can hand it alone before them. A field drops after `Drop::drop`
+    /// runs, so this reference is the last thing the participation lets go. `None` only for an
+    /// admission with no grant (`PlaneMoney::open`), which charges nothing.
+    grant: Option<Arc<AdmitGrant>>,
+}
+
+impl FeeParticipation {
+    /// A participant of `account`'s admission, holding the admission's grant (taken from the
+    /// account's link while the joining caller still holds a strong reference: the new `Open`'s
+    /// grant, the parent `Open`'s in the shard, the captured `ParentMoney`'s, or the pending
+    /// native admission's).
+    fn new(account: Arc<FeeAccount>, owner: bool, refundable: bool) -> Self {
+        let grant = account.grant.upgrade();
+        Self {
+            account,
+            owner,
+            refundable,
+            grant,
+        }
+    }
 }
 
 impl Drop for FeeParticipation {
@@ -541,9 +566,10 @@ impl Drop for FeeParticipation {
         // rides that ONE tail now, netted with the refund below, even when a holder (a native
         // slot's request, a node entry) keeps the grant past this end (`end_charge_in_tail`:
         // once; the grant's drop then reports nothing). Reported before the refund, so outside a
-        // unit end the charge's tail never follows its refund's.
-        let grant = result.and_then(|_| self.account.grant.upgrade());
-        if let Some(grant) = &grant {
+        // unit end the charge's tail never follows its refund's. The grant is this
+        // participation's own (N1): alive here even when every other holder already went.
+        let grant = result.and(self.grant.as_ref());
+        if let Some(grant) = grant {
             grant.end_charge_in_tail();
         }
         // SW-SEG: the request the refused-unspent owner released, in this same end, after the
@@ -580,7 +606,7 @@ impl Drop for FeeParticipation {
                 let m = &self.account.money;
                 self.account
                     .gov
-                    .settle_unit_hold(&m.cost, &m.key, &grant, &m.member_set);
+                    .settle_unit_hold(&m.cost, &m.key, grant, &m.member_set);
                 grant.settled();
             }
             self.account.completion.complete(result);
@@ -894,11 +920,7 @@ impl PlaneMoney {
         let open = Open::new(
             money,
             grant,
-            FeeParticipation {
-                account,
-                owner: true,
-                refundable: false,
-            },
+            FeeParticipation::new(account, true, false),
             captured_facts(self.post.as_ref(), key),
         );
         let replaced = {
@@ -988,12 +1010,7 @@ impl PlaneMoney {
         Ok(ReservationMoney {
             money: open.money.clone(),
             grant: grant.clone(),
-            fee: FeeParticipation {
-                account,
-                owner: false,
-
-                refundable: true,
-            },
+            fee: FeeParticipation::new(account, false, true),
             book: self.book.clone(),
         })
     }
@@ -1192,13 +1209,9 @@ impl PlaneMoney {
             Ok(Open::new(
                 Arc::new(money),
                 Some(parent.grant.clone()),
-                FeeParticipation {
-                    account,
-                    owner: false,
-                    // No child effects are admitted until activation succeeds. A failed
-                    // insertion must not mark an otherwise refundable parent fee incurred.
-                    refundable: true,
-                },
+                // No child effects are admitted until activation succeeds. A failed
+                // insertion must not mark an otherwise refundable parent fee incurred.
+                FeeParticipation::new(account, false, true),
                 checkpoint_audit,
             ))
         };
