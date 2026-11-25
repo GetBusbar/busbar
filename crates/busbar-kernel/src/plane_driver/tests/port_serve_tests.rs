@@ -1694,6 +1694,42 @@ fn a_deferred_forward_after_a_work_core_refused_alone_dials_nothing_and_ends_on_
     assert_eq!(ran.walk_refusal, Some(R_UNSUPPORTED), "the work's refusal");
 }
 
+/// 2A-sec XD-REC259 n1b (the shipped flow): a WORK_OPEN core refused alone, whose plane then answers the client its
+/// own refusal and never states a FORWARD, keeps its one response: no FORWARD was dropped, so the session is no
+/// exhausted walk: no P_EXHAUSTED, no core rendering after the plane's answer.
+#[test]
+fn a_work_core_refused_alone_whose_plane_answers_its_own_refusal_keeps_its_one_response() {
+    use busbar_plugin_abi::plane::P_WORK;
+    let plane = Plane {
+        request: vec![It::WorkOpen],
+        ..Plane::default()
+    };
+    *plane.pieces.lock().unwrap() =
+        VecDeque::from([vec![It::Respond(409), It::Body(b"refused"), It::End]]);
+    // `Store` refuses every WORK (`WorkOutcome::unsupported`).
+    let mut walk = Walk {
+        queue: [candidate()].into(),
+        ..Walk::default()
+    };
+    let ran = run_on(&plane, &mut walk, &Store).unwrap();
+    let log = plane.piece_log.lock().unwrap().clone();
+    assert!(
+        log.iter().all(|piece| piece.2 != P_EXHAUSTED),
+        "no P_EXHAUSTED: {log:?}"
+    );
+    assert_eq!(
+        statuses(&ran.client),
+        ["head 409", "body refused", "end"],
+        "the plane's one response, and nothing of core's after it"
+    );
+    let flags: Vec<u32> = log.iter().map(|piece| piece.2).collect();
+    assert_eq!(flags, [P_WORK], "{log:?}");
+    assert!(!ran.exhausted);
+    assert_eq!(ran.walk_refusal, None);
+    assert!(plane.upstream_after.lock().unwrap().is_empty());
+    assert!(walk.served.is_empty());
+}
+
 /// Ruling XD-REC259 (a), 2A-sec: the WORK_OPEN a FORWARD carries is held until the request is admitted, so a hook
 /// that refuses the walk leaves no work made: the hook's refusal is the caller's, no `upstream` is asked and nothing
 /// is dialled.
