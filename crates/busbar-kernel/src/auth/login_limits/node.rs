@@ -468,6 +468,13 @@ pub(crate) struct AuditGate {
     pub(crate) latches: HashMap<String, HashMap<String, Latch>>,
     /// How many (action, subject) latches `latches` holds.
     pub(crate) latched: usize,
+    /// No keyed (subject-named) latch expires before this (Unix seconds): a lower bound, set
+    /// exactly by each sweep of expired latches and lowered by each new keyed latch. A full gate
+    /// sweeps once it has passed, so expired latches make room though the action's subject-less
+    /// latch exists (2B-features G2), and never rescans a table of live latches on every record.
+    /// A subject-less latch is not counted: it may be dated to the window before
+    /// ([`AuditGate::admit`]) and would make every record rescan.
+    pub(crate) evict_at: u64,
     minute: u64,
     spent: u32,
     suppressed: u64,
@@ -495,6 +502,13 @@ pub(crate) struct Latch {
     pub(crate) secs: u64,
     pub(crate) owed: u64,
     pub(crate) first_until: u64,
+}
+
+impl Latch {
+    /// The end (Unix seconds, exclusive) of the window this latch is open in.
+    pub(crate) fn ends(&self) -> u64 {
+        window_end(self.window, self.secs)
+    }
 }
 
 /// What the gate decided for one record.
@@ -586,8 +600,9 @@ impl AuditGate {
             && !self.holds(action, subject)
         {
             // Full: the expired latches go (their counts owed) until the action's subject-less
-            // latch exists; still full, the new subject is held under that latch.
-            if !self.holds(action, "") {
+            // latch exists, and again once a keyed latch may have expired; still full, the new
+            // subject is held under that latch.
+            if !self.holds(action, "") || now >= self.evict_at {
                 decision.owed = self.take_expired(now);
             }
             if self.latched >= MAX_TRACKED {
