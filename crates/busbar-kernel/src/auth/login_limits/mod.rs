@@ -173,40 +173,70 @@ impl LoginGuard {
         source
     }
 
-    fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
-        self.audit_as(action, resource, principal, principal, window, now)
+    /// Judge and, when the gate admits it, write one record of `action` latched under its
+    /// `principal`, spending `budget`; whether it is the first of its window (the warn follows
+    /// that, not whether its row fit the budget).
+    fn audit(
+        &self,
+        action: &str,
+        resource: &str,
+        principal: &str,
+        window: u64,
+        budget: node::AuditBudget,
+        now: u64,
+    ) -> bool {
+        let decision = self.gate(action, principal, window, budget, now);
+        if decision.record {
+            self.write_row(action, resource, principal);
+        }
+        decision.first
     }
 
-    /// [`Self::audit`], latched in the gate under `subject` instead of the principal.
+    /// [`Self::audit`] in a minute's window, latched in the gate under `subject` instead of the
+    /// principal.
     fn audit_as(
         &self,
         action: &str,
         resource: &str,
         principal: &str,
         subject: &str,
-        window: u64,
+        budget: node::AuditBudget,
         now: u64,
     ) -> bool {
-        let record = self.gate(action, subject, window, now);
-        if record {
-            let outcome = match action {
-                "auth.login_succeeded" => crate::audit_ring::OUTCOME_APPLIED,
-                "auth.login_alarm" => crate::audit_ring::OUTCOME_DEGRADED,
-                _ => crate::audit_ring::OUTCOME_REJECTED,
-            };
-            (self.sink)(action, resource, outcome, principal);
+        let decision = self.gate(action, subject, 60, budget, now);
+        if decision.record {
+            self.write_row(action, resource, principal);
         }
-        record
+        decision.first
     }
 
-    /// The audit gate's judgement of one record of `action` about `subject`, the summary of what
-    /// earlier minutes suppressed written first.
-    fn gate(&self, action: &str, subject: &str, window: u64, now: u64) -> bool {
-        let decision = lock(&self.audit).login.admit(action, subject, window, now);
+    /// Write one admitted record to this guard's sink.
+    fn write_row(&self, action: &str, resource: &str, principal: &str) {
+        let outcome = match action {
+            "auth.login_succeeded" => crate::audit_ring::OUTCOME_APPLIED,
+            "auth.login_alarm" => crate::audit_ring::OUTCOME_DEGRADED,
+            _ => crate::audit_ring::OUTCOME_REJECTED,
+        };
+        (self.sink)(action, resource, outcome, principal);
+    }
+
+    /// The audit gate's judgement of one record of `action` about `subject`, spending `budget`,
+    /// the summary of what earlier minutes suppressed written first.
+    fn gate(
+        &self,
+        action: &str,
+        subject: &str,
+        window: u64,
+        budget: node::AuditBudget,
+        now: u64,
+    ) -> node::AuditDecision {
+        let decision = lock(&self.audit)
+            .login
+            .admit(action, subject, window, budget, now);
         if let Some(count) = decision.summary {
             self.write_summary(count);
         }
-        decision.record
+        decision
     }
 
     /// The login gate's summary row: how many login records the minutes that passed suppressed.
@@ -229,9 +259,13 @@ impl LoginGuard {
         window_secs: u64,
         now: u64,
     ) -> node::AuditDecision {
-        lock(&self.audit)
-            .exchange
-            .admit(action, subject, window_secs, now)
+        lock(&self.audit).exchange.admit(
+            action,
+            subject,
+            window_secs,
+            node::AuditBudget::Shared,
+            now,
+        )
     }
 
     /// Write what the gates owe with no further refusal: login's summary once its minute has
@@ -308,7 +342,15 @@ impl LoginGuard {
             diag_warn!(LOGIN_GLOBAL_ALARM, method = %method, failures_per_minute = rate,
                 "credential sign-in failures on this node passed the global alarm threshold; \
                  per-source limits are tightened while it holds");
-            self.audit("auth.login_alarm", method, "global", 60, now);
+            // A node-wide row, one a minute by its latch: outside every budget.
+            self.audit(
+                "auth.login_alarm",
+                method,
+                "global",
+                60,
+                node::AuditBudget::Exempt,
+                now,
+            );
         }
     }
 
@@ -435,12 +477,20 @@ impl LoginGuard {
     }
 
     /// THE LOGIN AUDIT GATE for a row the hosted flow writes itself: `true` when one row of
-    /// `action` about `subject` is to be written (the first in its minute, within the node's
-    /// login audit budget); else it is counted, and the count is written (to this guard's sink) as
-    /// one `auth.login_throttled.suppressed` summary row once its minute has passed.
+    /// `action` about `subject` is to be written (the first in its minute and, for a rejection or
+    /// throttle row, within the node's 60-a-minute login audit budget; a success row is never
+    /// budgeted); else it is counted, and the count is written (to this guard's sink) as one
+    /// `auth.login_throttled.suppressed` summary row once its minute has passed, by the next row or
+    /// the node's audit sweep.
     #[must_use]
     pub fn admit_audit(&self, action: &str, subject: &str, now: u64) -> bool {
-        self.gate(action, subject, 60, now)
+        // The hosted flow writes a success row or a failure row: a success spends no budget.
+        let budget = if action == "auth.login_succeeded" {
+            node::AuditBudget::Exempt
+        } else {
+            node::AuditBudget::Shared
+        };
+        self.gate(action, subject, 60, budget, now).record
     }
 
     /// Log, audit and count one throttled begin or callback (`limiter`); its `Retry-After`.
@@ -453,21 +503,43 @@ impl LoginGuard {
         now: u64,
     ) -> u64 {
         let principal = crate::cold::auth::login::source_principal(label);
-        // The node's two ceilings both audit under `source:node`; each keeps its own latch, so a
-        // begin ceiling refusal never hides the callback ceiling's in the same minute.
-        let subject = if limiter == "callback_ceiling" {
-            "source:node:callback"
-        } else {
-            principal.as_str()
-        };
-        let first = self.audit_as("auth.login_throttled", method, &principal, subject, 60, now);
         // The code names the limiter that refused: the node's begin ceiling (4070), the node's
         // callback ceiling or a source's callback budget (4071) or a source's begin budget (4033).
-        let code = match limiter {
-            "ceiling" => LOGIN_BEGIN_CEILING,
-            "callback" | "callback_ceiling" => LOGIN_CALLBACK_THROTTLED,
-            _ => LOGIN_THROTTLED_SOURCE,
+        // The node's two ceilings both audit under `source:node`, each with its own latch (a begin
+        // ceiling refusal never hides the callback ceiling's in the same minute) and outside every
+        // budget: their latches bound them to one row a minute each, and the node-wide refusal is
+        // the one row the operator must get. A source's row spends the shared budget.
+        let (code, budget, subject) = match limiter {
+            "ceiling" => (
+                LOGIN_BEGIN_CEILING,
+                node::AuditBudget::Exempt,
+                principal.as_str(),
+            ),
+            "callback_ceiling" => (
+                LOGIN_CALLBACK_THROTTLED,
+                node::AuditBudget::Exempt,
+                "source:node:callback",
+            ),
+            "callback" => (
+                LOGIN_CALLBACK_THROTTLED,
+                node::AuditBudget::Shared,
+                principal.as_str(),
+            ),
+            _ => (
+                LOGIN_THROTTLED_SOURCE,
+                node::AuditBudget::Shared,
+                principal.as_str(),
+            ),
         };
+        // The warn follows the latch (the first refusal of the minute), not whether its row fit.
+        let first = self.audit_as(
+            "auth.login_throttled",
+            method,
+            &principal,
+            subject,
+            budget,
+            now,
+        );
         if first {
             diag_warn!(code, method = %method, source = %label, limiter,
                 "hosted sign-in begin or callback throttled: the source (or the node) spent its \
@@ -745,6 +817,7 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
                         method,
                         &crate::cold::auth::login::source_principal(&label),
                         policy.source.failures.window_secs,
+                        node::AuditBudget::Shared,
                         now,
                     );
                     if first {
@@ -780,7 +853,15 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
             Ok(account::Reserved::Full) => {
                 guard.store_answered();
                 refund_source(guard);
-                let first = guard.audit("auth.login_throttled", method, principal, window, now);
+                // Its own budget: sixty anonymous rows a minute never hide an account lockout.
+                let first = guard.audit(
+                    "auth.login_throttled",
+                    method,
+                    principal,
+                    window,
+                    node::AuditBudget::Account,
+                    now,
+                );
                 if first {
                     diag_warn!(LOGIN_THROTTLED_ACCOUNT, method = %method, key = %principal,
                         retry_after = retry_after_secs,
@@ -833,12 +914,26 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
                     guard.store_failed("clear");
                 }
             }
-            guard.audit("auth.login_succeeded", method, principal, window, now);
+            guard.audit(
+                "auth.login_succeeded",
+                method,
+                principal,
+                window,
+                node::AuditBudget::Exempt,
+                now,
+            );
             CredentialVerdict::Identified(principal_id)
         }
         LoginJudged::Plugin(LoginOutcome::Reject) | LoginJudged::Faulted => {
             guard.global_failure(&policy, method, now);
-            guard.audit("auth.login_failed", method, principal, window, now);
+            guard.audit(
+                "auth.login_failed",
+                method,
+                principal,
+                window,
+                node::AuditBudget::Shared,
+                now,
+            );
             if let (Some(h), Some(fp)) = (hint, &fingerprint) {
                 let widest = policy
                     .per_method

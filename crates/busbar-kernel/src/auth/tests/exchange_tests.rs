@@ -915,6 +915,7 @@ async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
                     window: 100 * SEC / WINDOW_S,
                     secs: WINDOW_S,
                     owed: 0,
+                    first_until: 0,
                 },
             );
         }

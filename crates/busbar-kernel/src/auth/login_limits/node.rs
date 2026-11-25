@@ -393,28 +393,45 @@ impl AdminTable {
     }
 }
 
-/// The global per-node budget of audit REJECTION records per minute, per gate: failed sign-ins,
-/// throttles, alarms, refusals. A success record (`auth.login_succeeded`) is never budgeted (see
-/// [`budgeted`]).
+/// The per-node budget of login audit REJECTION records a minute, per gate: failed sign-ins, source
+/// throttles, the hosted flow's failure rows, the token-exchange refusals ([`AuditBudget::Shared`]).
 const AUDIT_BUDGET_PER_MINUTE: u32 = 60;
 
-/// Whether a record of `action` spends the per-minute budget. A success is not: it already passed
-/// every limiter (the node's begin and callback ceilings, the per-source and per-account budgets),
-/// which bound how many there can be, and each is a real sign-in the operator must be able to see.
-/// Were successes budgeted at all (with rejections or on their own), a flood could hide one.
-fn budgeted(action: &str) -> bool {
-    action != "auth.login_succeeded"
+/// The per-node budget of per-account throttle records a minute ([`AuditBudget::Account`]): its
+/// own, so sixty anonymous rows never hide an account lockout's row.
+const ACCOUNT_AUDIT_BUDGET_PER_MINUTE: u32 = 30;
+
+/// The subject-less latch an account throttle record its own budget holds back is counted under,
+/// apart from the shared budget's (`""`): no subject a writer names starts with a control byte.
+const ACCOUNT_BUCKET: &str = "\u{1}account";
+
+/// Which per-minute budget a login audit record spends, decided where the record is written (the
+/// writer knows what the row is).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuditBudget {
+    /// None. A success (`auth.login_succeeded`): it already passed every limiter, which bound how
+    /// many there can be, and each is a real sign-in the operator must see. A node-wide row (a
+    /// node ceiling's refusal under `source:node`, the global alarm): its latch alone bounds it to
+    /// one a minute, and it is the one row the operator must get.
+    Exempt,
+    /// The per-account throttles' own budget ([`ACCOUNT_AUDIT_BUDGET_PER_MINUTE`]).
+    Account,
+    /// The shared budget of every other rejection ([`AUDIT_BUDGET_PER_MINUTE`]).
+    Shared,
 }
 
 /// The longest subject a latch owns; a longer one is counted on its action's subject-less latch.
 const MAX_SUBJECT: usize = 256;
 
-/// THE AUDIT GATE: first record per (action, subject) per window, within a per-node budget; every
-/// suppressed record is counted, never dropped: on its key's latch (written with the key's next
-/// record, or taken by a sweep once the key's window has passed) and in the gate's minute summary.
-/// A new subject the budget or a full gate holds back is counted under its action's one
-/// subject-less latch, so neither rows nor latches grow with a flood of distinct subjects; so is a
-/// subject past [`MAX_SUBJECT`] bytes. A spent budget counts without moving a latch's window.
+/// THE AUDIT GATE: first record per (action, subject) per window, within the per-node budget it
+/// spends ([`AuditBudget`]); every suppressed record is counted, never dropped: on its key's latch
+/// (written with the key's next record, or taken by a sweep once the key's window has passed) and
+/// in the gate's minute summary. A new subject the budget or a full gate holds back is counted
+/// under its action's one subject-less latch, so neither rows nor latches grow with a flood of
+/// distinct subjects; so is a subject past [`MAX_SUBJECT`] bytes. A spent budget counts without
+/// moving a latch's window. The first record of a key's window is answered `first` whether or not
+/// its row fits the budget ([`AuditDecision::first`]), so the warn that follows it is never hidden
+/// by the budget and never repeated in the window.
 #[derive(Debug, Default)]
 pub(crate) struct AuditGate {
     /// action -> subject -> its latch.
@@ -423,6 +440,7 @@ pub(crate) struct AuditGate {
     pub(crate) latched: usize,
     minute: u64,
     spent: u32,
+    account_spent: u32,
     suppressed: u64,
 }
 
@@ -440,12 +458,14 @@ pub(crate) struct AuditGates {
 }
 
 /// One (action, subject)'s latch: the window its record was last written in (or its count last
-/// moved to), that window's length, and the records it suppressed since its last record.
+/// moved to), that window's length, the records it suppressed since its last record, and the end
+/// (Unix seconds, exclusive) of the window whose first record it has already answered `first`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Latch {
     pub(crate) window: u64,
     pub(crate) secs: u64,
     pub(crate) owed: u64,
+    pub(crate) first_until: u64,
 }
 
 /// What the gate decided for one record.
@@ -453,6 +473,9 @@ pub(crate) struct Latch {
 pub(crate) struct AuditDecision {
     /// Write it.
     pub(crate) record: bool,
+    /// It is the first record of its (action, subject) in its window, written or (over its
+    /// budget) counted: the warn follows this, not `record`.
+    pub(crate) first: bool,
     /// A summary to write first: how many records the previous minutes suppressed.
     pub(crate) summary: Option<u64>,
     /// With `record`: the records of this key suppressed since its last record (written with it).
@@ -473,17 +496,34 @@ pub(crate) struct Owed {
     pub(crate) keys: Vec<(String, String, u64)>,
 }
 
+/// The end (Unix seconds, exclusive) of `window`, `secs` long.
+fn window_end(window: u64, secs: u64) -> u64 {
+    window.saturating_add(1).saturating_mul(secs)
+}
+
+/// Whether `latch` gives the first record of the window ending at `end`, which it then has.
+fn first_of_window(latch: &mut Latch, now: u64, end: u64) -> bool {
+    let first = now >= latch.first_until;
+    if first {
+        latch.first_until = end;
+    }
+    first
+}
+
 impl AuditGate {
-    /// Judge one record of `action` about `subject` under a latch of `window_secs`.
+    /// Judge one record of `action` about `subject` under a latch of `window_secs`, spending
+    /// `budget`.
     pub(crate) fn admit(
         &mut self,
         action: &str,
         subject: &str,
         window_secs: u64,
+        budget: AuditBudget,
         now: u64,
     ) -> AuditDecision {
         let mut decision = AuditDecision {
             record: false,
+            first: false,
             summary: self.roll(now),
             carried: 0,
             bucketed: false,
@@ -491,6 +531,7 @@ impl AuditGate {
         };
         let secs = window_secs.max(1);
         let window = now / secs;
+        let end = window_end(window, secs);
         let mut subject = subject;
         if subject.len() > MAX_SUBJECT {
             // Never truncated into a key (two long subjects must not share a prefix key).
@@ -508,8 +549,14 @@ impl AuditGate {
                 decision.bucketed = true;
             }
         }
-        let spends = budgeted(action);
-        let spent = spends && self.spent >= AUDIT_BUDGET_PER_MINUTE;
+        let (spent, bucket) = match budget {
+            AuditBudget::Exempt => (false, ""),
+            AuditBudget::Account => (
+                self.account_spent >= ACCOUNT_AUDIT_BUDGET_PER_MINUTE,
+                ACCOUNT_BUCKET,
+            ),
+            AuditBudget::Shared => (self.spent >= AUDIT_BUDGET_PER_MINUTE, ""),
+        };
         match self
             .latches
             .get_mut(action)
@@ -520,37 +567,46 @@ impl AuditGate {
                 // record after the budget returns is not delayed by other subjects.
                 latch.owed = latch.owed.saturating_add(1);
                 self.suppressed = self.suppressed.saturating_add(1);
+                decision.first = first_of_window(latch, now, end);
             }
             Some(latch) => {
+                decision.first = first_of_window(latch, now, end);
                 decision.carried = latch.owed;
                 *latch = Latch {
                     window,
                     secs,
                     owed: 0,
+                    first_until: end,
                 };
-                if spends {
-                    self.spent += 1;
-                }
+                self.spend(budget);
                 decision.record = true;
             }
             None if spent => {
-                // A new subject with no budget left: counted under the action's subject-less latch.
+                // A new subject with no budget left: counted under the action's subject-less latch
+                // of its budget.
                 self.suppressed = self.suppressed.saturating_add(1);
                 decision.bucketed = true;
-                match self.latches.get_mut(action).and_then(|s| s.get_mut("")) {
+                match self.latches.get_mut(action).and_then(|s| s.get_mut(bucket)) {
                     // Counted without moving the latch's window (as for a key).
-                    Some(latch) => latch.owed = latch.owed.saturating_add(1),
+                    Some(latch) => {
+                        latch.owed = latch.owed.saturating_add(1);
+                        decision.first = first_of_window(latch, now, end);
+                    }
                     // No record yet: dated to the window before, so the bucket's first record
                     // after the budget returns is not delayed.
-                    None => self.first_latch(
-                        action,
-                        "",
-                        Latch {
-                            window: window.saturating_sub(1),
-                            secs,
-                            owed: 1,
-                        },
-                    ),
+                    None => {
+                        self.first_latch(
+                            action,
+                            bucket,
+                            Latch {
+                                window: window.saturating_sub(1),
+                                secs,
+                                owed: 1,
+                                first_until: end,
+                            },
+                        );
+                        decision.first = true;
+                    }
                 }
             }
             None => {
@@ -561,15 +617,24 @@ impl AuditGate {
                         window,
                         secs,
                         owed: 0,
+                        first_until: end,
                     },
                 );
-                if spends {
-                    self.spent += 1;
-                }
+                self.spend(budget);
                 decision.record = true;
+                decision.first = true;
             }
         }
         decision
+    }
+
+    /// Spend one record of `budget`'s per-minute count (none for [`AuditBudget::Exempt`]).
+    fn spend(&mut self, budget: AuditBudget) {
+        match budget {
+            AuditBudget::Exempt => {}
+            AuditBudget::Account => self.account_spent += 1,
+            AuditBudget::Shared => self.spent += 1,
+        }
     }
 
     /// Take what the gate owes at `now` with no further record: the summary once its minute has
@@ -590,6 +655,7 @@ impl AuditGate {
         }
         self.minute = minute;
         self.spent = 0;
+        self.account_spent = 0;
         let suppressed = std::mem::take(&mut self.suppressed);
         (suppressed > 0).then_some(suppressed)
     }

@@ -837,9 +837,30 @@ fn capture_summary(action: &str, resource: &str, _: &'static str, principal: &st
 fn a_suppressed_login_count_is_written_without_another_refusal_and_at_shutdown() {
     let now = T0 - T0 % 60;
     let guard = LoginGuard::with_sink(capture_summary);
-    assert!(guard.audit("auth.login_throttled", "m", "fp:owed-a", 900, now));
-    assert!(!guard.audit("auth.login_throttled", "m", "fp:owed-a", 900, now + 1));
-    assert!(!guard.audit("auth.login_throttled", "m", "fp:owed-a", 900, now + 2));
+    assert!(guard.audit(
+        "auth.login_throttled",
+        "m",
+        "fp:owed-a",
+        900,
+        node::AuditBudget::Shared,
+        now
+    ));
+    assert!(!guard.audit(
+        "auth.login_throttled",
+        "m",
+        "fp:owed-a",
+        900,
+        node::AuditBudget::Shared,
+        now + 1
+    ));
+    assert!(!guard.audit(
+        "auth.login_throttled",
+        "m",
+        "fp:owed-a",
+        900,
+        node::AuditBudget::Shared,
+        now + 2
+    ));
     guard.write_owed(now + 59, 0);
     assert!(
         lock(&SUMMARIES).is_empty(),
@@ -855,8 +876,22 @@ fn a_suppressed_login_count_is_written_without_another_refusal_and_at_shutdown()
     assert_eq!(lock(&SUMMARIES).len(), 1, "written once");
 
     let closing = LoginGuard::with_sink(capture_summary);
-    assert!(closing.audit("auth.login_failed", "m", "fp:owed-b", 900, now));
-    assert!(!closing.audit("auth.login_failed", "m", "fp:owed-b", 900, now + 1));
+    assert!(closing.audit(
+        "auth.login_failed",
+        "m",
+        "fp:owed-b",
+        900,
+        node::AuditBudget::Shared,
+        now
+    ));
+    assert!(!closing.audit(
+        "auth.login_failed",
+        "m",
+        "fp:owed-b",
+        900,
+        node::AuditBudget::Shared,
+        now + 1
+    ));
     closing.write_owed(u64::MAX, u64::MAX);
     assert_eq!(
         lock(&SUMMARIES).clone(),
