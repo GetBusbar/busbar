@@ -1502,6 +1502,11 @@ async fn create_key_owned(
         },
     }
 
+    // KC2: the grants this mint states, for every row that records it (the Applied path included).
+    let minted_grants = grant_view(&VirtualKey {
+        allowed_scopes: plane_scopes.clone(),
+        ..Default::default()
+    });
     let spec = NewKeySpec {
         name: req.name,
         plane_scopes,
@@ -1681,12 +1686,15 @@ async fn create_key_owned(
 
     let (key, token, issued_secret) = match minted {
         MintOutcome::Applied { key_id } => {
-            audit::AUDIT.record_by(
-                "key.create",
-                &format!("key:{key_id}"),
-                audit::OUTCOME_APPLIED,
-                &actor,
-            );
+            // KC2: this row grants the privilege too, so it states the grants.
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: "key.create".into(),
+                resource: format!("key:{key_id}"),
+                outcome: audit::OUTCOME_APPLIED.into(),
+                principal: actor.clone(),
+                data: grant_audit_data(&json!({ "after": minted_grants })),
+                ..Default::default()
+            });
             if let Some(r) = idem_reservation.take() {
                 r.clear();
             }
@@ -1731,8 +1739,7 @@ async fn create_key_owned(
         resource: format!("key:{}", key.id),
         outcome: audit::OUTCOME_APPLIED.into(),
         principal: actor.clone(),
-        data: audit::AuditData::from_json(&json!({ "after": grant_view(&key) }).to_string())
-            .unwrap_or_default(),
+        data: grant_audit_data(&json!({ "after": grant_view(&key) })),
         ..Default::default()
     });
     // The mint is committed and its secret is returned once: a failed read of the credential index
@@ -1854,6 +1861,14 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
 
 /// A key's grants (its `allow_caller_credential` list among them), labels and expiry as its view
 /// states them: what a `key.patch` audit row carries before and after, and a `key.create` row after.
+/// KC2: a grant-stating row's data: the change as written, or `{"grants": "unavailable"}` when it cannot be encoded,
+/// never an empty statement that reads as "no grant".
+fn grant_audit_data(change: &Value) -> audit::AuditData {
+    audit::AuditData::from_json(&change.to_string()).unwrap_or_else(|_| {
+        audit::AuditData::from_json(r#"{"grants":"unavailable"}"#).unwrap_or_default()
+    })
+}
+
 fn grant_view(k: &VirtualKey) -> Value {
     let mut view = etag_basis(k);
     fill_grants(&mut view, k);
@@ -1974,6 +1989,11 @@ async fn update_key_owned(
         let app = handle.load();
         caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref())
     };
+    // KC2: the grants this PATCH states, for the row its Applied path writes.
+    let patched_grants = grant_view(&VirtualKey {
+        allowed_scopes: plane_scopes.clone(),
+        ..Default::default()
+    });
     if let Some(Err(msg)) = req.labels.as_ref().map(validate_mint_labels) {
         return key_err(who, &AdminError::Validation(msg), Cond::InvalidLabels);
     }
@@ -2129,7 +2149,15 @@ async fn update_key_owned(
     .await;
     match res {
         Ok(UpdateOutcome::Applied) => {
-            audit::AUDIT.record_by("key.patch", &resource, audit::OUTCOME_APPLIED, &actor);
+            // KC2: this row changes the privilege too, so it states the grants the PATCH asked for.
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: "key.patch".into(),
+                resource: resource.clone(),
+                outcome: audit::OUTCOME_APPLIED.into(),
+                principal: actor.clone(),
+                data: grant_audit_data(&json!({ "stated": patched_grants })),
+                ..Default::default()
+            });
             applied_mutation("key.patch", &resource)
         }
         Ok(UpdateOutcome::Updated(edited)) => {
@@ -2140,7 +2168,7 @@ async fn update_key_owned(
                 resource: resource.clone(),
                 outcome: audit::OUTCOME_APPLIED.into(),
                 principal: actor.clone(),
-                data: audit::AuditData::from_json(&change.to_string()).unwrap_or_default(),
+                data: grant_audit_data(&change),
                 ..Default::default()
             });
             match key_view_of(&handle, &key).await {
