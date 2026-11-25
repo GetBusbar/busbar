@@ -4145,8 +4145,24 @@ async fn installed_unit(
     Arc<busbar_kernel::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
     Arc<busbar_kernel::auth::native_data::NativeDataPending>,
 ) {
+    installed_unit_on(rig, installer, &rig.connection, token, stream).await
+}
+
+/// [`installed_unit`], arriving on `connection` (one whose ingress the case builds itself).
+async fn installed_unit_on(
+    rig: &Rig,
+    installer: &Installer,
+    connection: &PhysicalConnection,
+    token: &str,
+    stream: u64,
+) -> (
+    crate::root::plane_node::NativeNodeHandle,
+    Arc<busbar_kernel::inbound::native::StreamOwner>,
+    Arc<busbar_kernel::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
+    Arc<busbar_kernel::auth::native_data::NativeDataPending>,
+) {
     let (mut request, owner) = Rig::arrive_classed(
-        &rig.connection,
+        connection,
         &rig.budget,
         AdmissionClass::Data,
         stream,
@@ -5875,4 +5891,137 @@ async fn a_call_media_owned_during_a_drain_is_ended_too_and_a_revocation_still_e
         "the revocation is handled once: it is not waited on again"
     );
     drop((ingress, first, second));
+}
+
+// ----------------------------------------------------------------------------------------------
+// MEDIA-OWNED, ITS PLACE (1A REALTIME-CALLS-CORE m1, the place half): a call whose life is its
+// media session's outlives its connection's stop, so its admission place and its book entry are
+// held for that life; when the call ends they are back where they started, once. Acceptance (1A
+// 22:12): places_in_use and native_pending return to their start.
+
+/// One installed, media-owned call on a connection of its own, its session running until its unit
+/// is cut: the connection's ingress holding its slot, its settlement, its session's cut, its
+/// stream owner and its request's binding.
+async fn media_owned_call(
+    rig: &Rig,
+    installer: &Installer,
+    token: &str,
+) -> (
+    NativeIngress,
+    super::data::DataSettlement,
+    tokio_util::sync::CancellationToken,
+    Arc<busbar_kernel::inbound::native::StreamOwner>,
+    Arc<busbar_kernel::inbound::native::RequestBinding>,
+) {
+    let connection = rig.connect();
+    let (handle, owner, ordinary, pending) =
+        installed_unit_on(rig, installer, &connection, token, 1).await;
+    let binding = Arc::clone(pending.binding());
+    // Its answer was checked: the call's life is its media session's.
+    pending.media_owns();
+    assert!(owner.media_owned(), "the call is media-owned");
+    let (cut, work) = session_until_cut();
+    let settlement = super::data::DataSettlement::after_head(
+        pending,
+        installer.billing.clone(),
+        Some(work),
+        cut.clone(),
+        handle,
+        ordinary,
+        Arc::clone(&owner),
+    );
+    let mut ingress = NativeIngress::new(
+        connection,
+        Arc::clone(&rig.budget),
+        AdmissionClass::Data,
+        1024,
+        None,
+        None,
+    );
+    ingress.slots.push(InputSlot {
+        stream: 1,
+        deadline: None,
+        body_started: tokio::time::Instant::now(),
+        body_deadline: Instant::now() + Duration::from_secs(5),
+        pending: None,
+        body: None,
+        owner: Arc::clone(&owner),
+        node: settlement.native_node_handle(),
+        carrier_reported: false,
+        refused: None,
+        answered_at_head: false,
+    });
+    (ingress, settlement, cut, owner, binding)
+}
+
+/// A media-owned call outlives its connection's stop (its caller closed the line, or a sibling's
+/// deadline stopped the connection): its place and entry are held while it lives. It then ends (its
+/// session's own end), its slot is retired: places_in_use and native_pending are back at their
+/// start, its unit settled once.
+#[tokio::test]
+async fn a_media_owned_call_that_ends_after_its_connection_stopped_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-media-owned-stopped").await;
+    let places = rig.budget.places_in_use();
+    let (mut ingress, settlement, cut, owner, binding) =
+        media_owned_call(&rig, &installer, &token).await;
+
+    super::serving::stop_slots(&ingress);
+    assert!(
+        !matches!(
+            binding.check_live(),
+            Err(busbar_kernel::inbound::native::ArrivalRefusal::Cancelled)
+        ),
+        "the connection's stop spares a media-owned call"
+    );
+    held_by_its_carrier(&rig, &installer, places).await;
+
+    cut.cancel();
+    drop(settlement);
+    ingress
+        .retire(&owner)
+        .expect("the supervisor retires the ended call's slot");
+    back_at_start(&rig, &installer, places).await;
+    drop(ingress);
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// A media-owned call ended by a revocation (told END_REVOKED, r3/r4) ends with that: its place and
+/// entry are back at their start once its slot is retired, its unit settled once.
+#[tokio::test]
+async fn a_media_owned_call_ended_by_a_revocation_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-media-owned-revoked").await;
+    let places = rig.budget.places_in_use();
+    let (mut ingress, settlement, cut, owner, binding) =
+        media_owned_call(&rig, &installer, &token).await;
+
+    let mut media = super::serving::MediaCalls::default();
+    media.revoked(&ingress, Duration::from_secs(5));
+    let ending = binding.ending();
+    let told = *ending.borrow();
+    assert_eq!(
+        told.map(|ending| ending.reason),
+        Some(busbar_plugin_abi::plane::END_REVOKED),
+        "the revocation tells the call it is revoked"
+    );
+    held_by_its_carrier(&rig, &installer, places).await;
+
+    // Its held session reads that end and finishes.
+    cut.cancel();
+    drop(settlement);
+    ingress
+        .retire(&owner)
+        .expect("the supervisor retires the ended call's slot");
+    back_at_start(&rig, &installer, places).await;
+    drop(ingress);
+    println!("{TERMINAL_WITNESS}");
 }
