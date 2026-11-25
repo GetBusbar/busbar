@@ -2724,22 +2724,24 @@ mod breaker_across_applies {
     /// N1 (MEMBER-SIGNALS, 1B 11:45): a capped member's remaining lifetime budget reaches the
     /// ordering hooks' candidates (`C_HAS_BUDGET`), read from the in-memory budget the walk spends,
     /// as 1.5.5 fed every candidate `budget_remaining` (v1.5.5 crates/busbar/src/proxy/hooks.rs:1037);
-    /// an unlimited member shows none.
+    /// an unlimited member shows none. Read through `slow`: the fixture's `fast` excludes its only
+    /// member `m` (`failover.exclusions: [m]`), and an excluded member is never a candidate of that
+    /// pool; `slow` holds the same `m`, whose budget the two pools share.
     #[tokio::test]
     async fn a_capped_members_remaining_budget_reaches_the_hooks_candidates() {
         let retained = RetainedBreaker::new();
-        let (capped, fast, _) = catalog_with_cap(false, false, 3).await;
+        let (capped, _, slow) = catalog_with_cap(false, false, 3).await;
         let pool = seat(&upstreams(), Some(&capped));
-        let fast_dest = pool.member_sets[fast.as_str()].members()[0].destination;
+        let dest = pool.member_sets[slow.as_str()].members()[0].destination;
         let egress = generation(&pool, Some(&capped), &retained);
-        assert_eq!(budgets_shown(&egress, &fast)[0], Some(3));
-        assert!((egress.breaker)().spend_budget(fast_dest));
-        assert_eq!(budgets_shown(&egress, &fast)[0], Some(2), "one spent");
+        assert_eq!(budgets_shown(&egress, &slow), [Some(3)]);
+        assert!((egress.breaker)().spend_budget(dest));
+        assert_eq!(budgets_shown(&egress, &slow), [Some(2)], "one spent");
 
-        let (unlimited, fast, _) = catalog().await;
+        let (unlimited, _, slow) = catalog().await;
         let pool = seat(&upstreams(), Some(&unlimited));
         let egress = generation(&pool, Some(&unlimited), &retained);
-        assert_eq!(budgets_shown(&egress, &fast)[0], None, "no cap: no budget");
+        assert_eq!(budgets_shown(&egress, &slow), [None], "no cap: no budget");
     }
 
     fn destination_of(set: &SeatMemberSet, upstream: &str) -> DestinationId {
