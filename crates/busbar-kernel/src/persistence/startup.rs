@@ -400,6 +400,14 @@ pub struct Startup {
     /// The migration owner whose opening or takeover this process confirmed (#319 r4 §6, §8).
     /// Reinspection attaches it only while the manifest still names it.
     owned: Option<WriterAuthority>,
+    /// THE SWITCH, freeze bars 1 + 3 (LEASE): exact predicates the composition root observed
+    /// before the step (every lease row of the node registry), carried by the one-way opening
+    /// beside its own, so a node that writes any of them between that read and the opening fails
+    /// it. Empty: the opening carries only its own (as before).
+    opening: Vec<Predicate>,
+    /// Whether `opening` no longer held when an opening was about to be prepared: the
+    /// step was refused and nothing was written by it ([`Startup::opening_refused`]).
+    opening_moved: bool,
 }
 
 /// The cold record-format chain the composition root supplies (#319 r4 §5): which steps exist
@@ -441,6 +449,8 @@ impl Startup {
             lost: 0,
             chain: None,
             owned: None,
+            opening: Vec::new(),
+            opening_moved: false,
         })
     }
 
@@ -450,6 +460,30 @@ impl Startup {
     pub fn with_format_chain(mut self, chain: Arc<dyn FormatChain>) -> Self {
         self.chain = Some(chain);
         self
+    }
+
+    /// THE SWITCH, freeze bars 1 + 3 (LEASE; BAR13 NEEDS): `predicates` (exact, on rows outside
+    /// the dataset's authority rows) that the one-way record-format opening must carry beside its
+    /// own. The composition root passes every lease row of the node registry it read when it
+    /// found no other node live (`governance::principal_transition::NodeLeases::observed`): a node
+    /// that renews or takes any of those leases between that read and the opening makes the
+    /// opening fail, never apply. Before preparing an opening the rows are read again; if they no
+    /// longer read as observed (or the prepared opening lost to such a write), the step is
+    /// refused with [`Error::Conflict`] and [`Startup::opening_refused`] answers true. Only the
+    /// opening carries them: once it applied, every writer of the older epoch is fenced.
+    #[must_use]
+    pub fn with_opening_predicates(mut self, predicates: Vec<Predicate>) -> Self {
+        self.opening = predicates;
+        self
+    }
+
+    /// Whether the last advance refused the record-format step because a row the opening must
+    /// carry ([`Startup::with_opening_predicates`]) no longer read as observed. Nothing was written
+    /// by the step: the opening never applied (it is prepared only while the manifest still reads
+    /// the older format with no step under way).
+    #[must_use]
+    pub fn opening_refused(&self) -> bool {
+        self.opening_moved
     }
 
     /// Whether the chain converts format `from` all the way to [`RECORD_FORMAT`].
@@ -1020,7 +1054,28 @@ impl Startup {
             registrar: owner,
             format: manifest.format,
         };
-        let predicates = vec![
+        // LEASE (freeze bars 1 + 3): the rows the root observed before the step still read as
+        // observed, or the step is refused here, before any opening is prepared. A first opening
+        // that lost to a write of one of them reinspects to here and is refused the same way.
+        if !self.opening.is_empty() {
+            let current = self
+                .read(self.opening.iter().map(|p| p.address.clone()).collect())
+                .await?;
+            let unchanged = self.opening.iter().zip(&current).all(|(predicate, now)| {
+                match (&predicate.expected, now) {
+                    (ExpectedValue::Absent, None) => true,
+                    (ExpectedValue::Exact(want), Some(now)) => {
+                        want.expose(&seal) == now.expose(&seal)
+                    }
+                    _ => false,
+                }
+            });
+            if !unchanged {
+                self.opening_moved = true;
+                return Err(Error::Conflict);
+            }
+        }
+        let mut predicates = vec![
             exact(root_address(), root_bytes.to_vec()),
             exact(manifest_address(), bytes.to_vec()),
             exact(writer_address(manifest.registrar.writer), registrar_bytes),
@@ -1034,6 +1089,15 @@ impl Startup {
             },
             birth_predicate,
         ];
+        // Exact on every row observed: a node that renews or takes one of them between the
+        // root's read (or the re-read above) and this commit fails it; nothing applies.
+        predicates.extend(self.opening.iter().map(|predicate| Predicate {
+            address: predicate.address.clone(),
+            expected: match &predicate.expected {
+                ExpectedValue::Absent => ExpectedValue::Absent,
+                ExpectedValue::Exact(value) => ExpectedValue::Exact(value.clone()),
+            },
+        }));
         let mut mutations = vec![
             dataset_put(dataset, epoch)?,
             Mutation::Put {

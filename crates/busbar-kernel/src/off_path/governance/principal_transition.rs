@@ -281,6 +281,49 @@ impl NodeLeases {
             )
         })
     }
+
+    /// [`NodeLeases::observed`], copied: the exact predicates a guarded commit carries (freeze bars
+    /// 1 + 3, LEASE). A node that renews or takes any lease row observed between the read and that
+    /// commit fails it, so the commit never applies beside a node that was not stopped.
+    #[must_use]
+    pub fn predicates(&self) -> Vec<busbar_contract::persistence::Predicate> {
+        use busbar_contract::persistence::{ExpectedValue, Predicate};
+        self.observed
+            .iter()
+            .map(|predicate| Predicate {
+                address: predicate.address.clone(),
+                expected: match &predicate.expected {
+                    ExpectedValue::Absent => ExpectedValue::Absent,
+                    ExpectedValue::Exact(value) => ExpectedValue::Exact(value.clone()),
+                },
+            })
+            .collect()
+    }
+
+    /// Whether `later` (a second read of the same registry) observed exactly the rows this read
+    /// did: the same lease rows, byte for byte, none new and none gone. A node that started (even
+    /// on a host never seen, whose rows no exact predicate can name in advance), renewed, or
+    /// started and stopped between the two reads makes them differ (LEASE).
+    #[must_use]
+    pub fn same_rows(&self, later: &NodeLeases) -> bool {
+        use busbar_contract::persistence::ExpectedValue;
+        let seal = crate::seal::lend();
+        self.observed.len() == later.observed.len()
+            && self
+                .observed
+                .iter()
+                .zip(&later.observed)
+                .all(|(before, after)| {
+                    before.address == after.address
+                        && match (&before.expected, &after.expected) {
+                            (ExpectedValue::Absent, ExpectedValue::Absent) => true,
+                            (ExpectedValue::Exact(a), ExpectedValue::Exact(b)) => {
+                                a.expose(&seal) == b.expose(&seal)
+                            }
+                            _ => false,
+                        }
+                })
+    }
 }
 
 /// [`NodeLeases`] of the store `core` is attached to: one generation-checked scan of the node
@@ -1689,8 +1732,20 @@ fn operation(plan_sha256: &str, phase: &str) -> DerivedOp {
 async fn transaction(
     core: &CoreStore,
     op: DerivedOp,
+    request: Request,
+    binding: Option<&WitnessBinding>,
+) -> Result<(), String> {
+    transaction_guarded(core, op, request, binding, Vec::new()).await
+}
+
+/// [`transaction`], also carrying `fleet` (exact native predicates on rows outside the transition's
+/// own records: [`NodeLeases::predicates`]) beside the request's own (LEASE, freeze bars 1 + 3).
+async fn transaction_guarded(
+    core: &CoreStore,
+    op: DerivedOp,
     mut request: Request,
     binding: Option<&WitnessBinding>,
+    fleet: Vec<busbar_contract::persistence::Predicate>,
 ) -> Result<(), String> {
     use crate::persistence::host_records::{HostRecords, Outcome};
     use busbar_contract::persistence::{
@@ -1702,7 +1757,7 @@ async fn transaction(
     request.encode_held().map_err(|e| error_text(&e))?;
     let owner = HostRecords::host_private(core, NATIVE_INSTANCE, [SCHEMA.as_str()])
         .map_err(|e| format!("principal transaction owner: {e:?}"))?;
-    let predicates = std::mem::take(&mut request.predicates)
+    let mut predicates = std::mem::take(&mut request.predicates)
         .into_iter()
         .map(|predicate| {
             let bytes = match &predicate.expected {
@@ -1729,6 +1784,8 @@ async fn transaction(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let guarded = !fleet.is_empty();
+    predicates.extend(fleet);
     let mutations = std::mem::take(&mut request.mutations)
         .into_iter()
         .map(|mutation| match mutation {
@@ -1747,6 +1804,12 @@ async fn transaction(
         .map_err(|e| format!("principal transition transaction: {e:?}"))?
     {
         Outcome::Applied => Ok(()),
+        Outcome::ConditionConflict if guarded => Err(
+            "principal transition conditional state changed (its own records, or a node lease row \
+             the fleet check observed: a node renewed or started after the check; stop every node \
+             and retry with a new attestation)"
+                .into(),
+        ),
         Outcome::ConditionConflict => Err("principal transition conditional state changed".into()),
         other => Err(format!(
             "principal transition transaction unresolved or refused ({other:?}); keep senders stopped and retain the exact transition evidence"
@@ -1920,10 +1983,13 @@ pub async fn apply(
     // one function the record-format step's refusal uses, in place of the three attested flags
     // (`sender_quiesced`, `backend_quiesced`, `recovery_and_corrections_settled`: still parsed,
     // no longer what apply relies on). Refused before anything is written.
-    if let Some(refusal) = node_leases(&core)
-        .await?
-        .refusal("principal transition apply")
-    {
+    // LEASE (freeze bars 1 + 3): the check is a READ; its observed lease rows are exact
+    // predicates of the commit that installs the pending fence and of the one that completes the
+    // transition, so a node that renews or takes a lease after this read fails them. The absolute
+    // puts between the two run under the fence; a node that wrote a lease row meanwhile fails the
+    // completion and the transition stays fenced (resume with a new attestation re-checks).
+    let leases = node_leases(&core).await?;
+    if let Some(refusal) = leases.refusal("principal transition apply") {
         return Err(refusal);
     }
     let rows = native_receipt_snapshot(&core).await?;
@@ -2049,7 +2115,7 @@ pub async fn apply(
         ),
     });
     let op = operation(&plan_sha256, &format!("begin:{}", attestation.epoch));
-    transaction(
+    transaction_guarded(
         &core,
         op,
         Request {
@@ -2077,6 +2143,7 @@ pub async fn apply(
             },
         },
         plan.specification.witness_binding.as_ref(),
+        leases.predicates(),
     )
     .await?;
     // Existing vk revocations retain their IDs; an explicitly mapped direct-principal denial is
@@ -2143,8 +2210,19 @@ pub async fn apply(
         complete: true,
         ..head
     };
+    // LEASE: the registry read again; it must read exactly as at the check (no node renewed, took
+    // a lease, or started, even on a host never seen), and the completion carries those rows.
+    let later = node_leases(&core).await?;
+    if !leases.same_rows(&later) {
+        return Err(
+            "the node registry changed while the transition ran (a node renewed or started after \
+             the fleet check); the transition remains fenced: stop every node, then resume the \
+             SAME plan with a new attestation"
+                .into(),
+        );
+    }
     let op = operation(&plan_sha256, &format!("complete:{}", digest(&complete)?));
-    transaction(
+    transaction_guarded(
         &core,
         op,
         Request {
@@ -2162,6 +2240,7 @@ pub async fn apply(
             }],
         },
         plan.specification.witness_binding.as_ref(),
+        later.predicates(),
     )
     .await
 }
