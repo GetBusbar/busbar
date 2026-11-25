@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::count::Count;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER};
+use busbar_plugin_abi::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER, W_STREAM};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::{FactRef, PortError};
 
@@ -101,6 +101,8 @@ enum Then {
     Restate,
     /// `forward <member>`: the deferred FORWARD, naming `member`.
     Forward(&'static str),
+    /// `forward m stream`: the deferred FORWARD naming `m` again, with W_STREAM 1 the accept did not state.
+    ForwardStream,
 }
 
 impl Then {
@@ -109,6 +111,9 @@ impl Then {
             b"restate" => Self::Restate,
             b"forward m" => Self::Forward("m"),
             b"forward p" => Self::Forward("p"),
+            b"forward m stream" => Self::ForwardStream,
+            // A member text no operator name is: 300 bytes (leaked, a test's one string).
+            b"forward long" => Self::Forward(Box::leak("x".repeat(300).into_boxed_str())),
             _ => panic!("an answer-first fixture body names what follows"),
         }
     }
@@ -238,6 +243,11 @@ impl Calls for Plane {
                 Some(Then::Forward(member)) => {
                     sink(PlaneOut::Forward { stream: false });
                     sink(PlaneOut::Want(W_MEMBER, FactRef::Text(member)));
+                }
+                Some(Then::ForwardStream) => {
+                    sink(PlaneOut::Forward { stream: false });
+                    sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
+                    sink(PlaneOut::Want(W_STREAM, FactRef::U(1)));
                 }
                 // Core's own pieces (the walk exhausted) are answered with nothing: core renders.
                 None => {}
@@ -404,9 +414,14 @@ impl UpSend for Far {
     }
 }
 
-struct Store;
+/// The instance's intents: it holds the instance's refused-FORWARD count and window (MC3), as `KernelIntents` does.
+struct Store<'a>(&'a crate::plane_driver::port_session::WalkRefusals);
 
-impl IntentHost for Store {
+impl IntentHost for Store<'_> {
+    fn walk_refusals(&self) -> Option<&crate::plane_driver::port_session::WalkRefusals> {
+        Some(self.0)
+    }
+
     fn lookup<'a>(
         &'a self,
         _: Scope,
@@ -519,6 +534,8 @@ struct Rig {
     key: Arc<VirtualKey>,
     routes: Arc<RequestRoutes>,
     plane: Plane,
+    /// This instance's refused-FORWARD count and report window (MC3), lent to its intents.
+    refusals: crate::plane_driver::port_session::WalkRefusals,
 }
 
 async fn rig(id: &str, cap: u64) -> Rig {
@@ -547,6 +564,7 @@ async fn rig(id: &str, cap: u64) -> Rig {
             gov: Arc::clone(&gov),
             upstreams: Mutex::new(Vec::new()),
         },
+        refusals: crate::plane_driver::port_session::WalkRefusals::new(),
         gov,
         money,
         cost: budget(cap),
@@ -677,7 +695,7 @@ async fn serve(
     body: &[u8],
     far: &mut Far,
 ) -> Result<Ran, SessionError> {
-    let store = Store;
+    let store = Store(&rig.refusals);
     let resolver = Resolver::new(&store, Some([1; 32]));
     let refusals = CoreRefusals::new();
     let effects = Admitting(&request.pending);
@@ -1147,5 +1165,61 @@ async fn a_deferred_forward_naming_another_walk_than_the_admitted_accept_is_refu
         rig.plane.upstreams().len(),
         1,
         "the restated walk is walked: {ran:?}"
+    );
+}
+
+/// MC2: the deferred FORWARD of an answer-first unit restates the SAME walk its accept was admitted on, every want
+/// equal. One naming the admitted member `m` but stating a want the accept did not (here W_STREAM 1) is another
+/// walk: refused and logged, never walked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deferred_forward_stating_a_want_the_accept_did_not_is_refused() {
+    let rig = rig("vk_row25_forward_stream", 1_000_000).await;
+    let (ran, request, logged) = answer_first(&rig, 854, b"forward m stream").await;
+    assert!(
+        admitted(&request),
+        "the unit was admitted on the accept's walk"
+    );
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        rig.plane.upstreams().is_empty(),
+        "the other walk was never walked"
+    );
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+}
+
+/// MC3: a refused FORWARD walk is counted per plane instance and logged once per instance per window, never once per
+/// session: two sessions of one instance both name another walk; both are counted, only the first is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_forward_walk_is_counted_per_instance_and_logged_once_a_window() {
+    let rig = rig("vk_row25_refusals", 1_000_000).await;
+    let (_, _, first) = answer_first(&rig, 855, b"forward p").await;
+    let (_, _, second) = answer_first(&rig, 856, b"forward p").await;
+    assert_eq!(
+        rig.refusals.count(),
+        2,
+        "both refusals are counted on the instance"
+    );
+    let lines = |logged: &str| logged.matches("forward_walk_refused").count();
+    assert_eq!(lines(&first), 1, "the window's first is logged: {first}");
+    assert_eq!(lines(&second), 0, "the rest are held: {second}");
+}
+
+/// MC3: the refusal line prints no plane-written member text unbounded: a FORWARD naming a 300-byte member is
+/// refused, and the line that says so holds none of that text whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_forward_walk_line_bounds_the_planes_member_text() {
+    let rig = rig("vk_row25_long", 1_000_000).await;
+    let (ran, _, logged) = answer_first(&rig, 857, b"forward long").await;
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+    assert!(
+        !logged.contains(&"x".repeat(100)),
+        "the plane's member text is bounded in the line: {logged}"
     );
 }

@@ -114,6 +114,64 @@ pub enum MediaRule {
     Closed,
 }
 
+/// One plane instance's count of the FORWARDs it had refused for naming another walk than the unit was admitted on
+/// (`forward_walk_refused`, MC3), and its report window: one line per instance per `push::held::REPORT_MS`, carrying
+/// the repeats it held. The same count-and-window shape as the anonymous push refusals (`push::held`), atomics only.
+#[derive(Debug, Default)]
+pub struct WalkRefusals {
+    /// Refused, monotonic.
+    count: std::sync::atomic::AtomicU64,
+    /// Refused since the last reported one.
+    unreported: std::sync::atomic::AtomicU64,
+    /// When the last one was reported (UNIX ms; 0 = never).
+    reported_at: std::sync::atomic::AtomicU64,
+}
+
+impl WalkRefusals {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            count: std::sync::atomic::AtomicU64::new(0),
+            unreported: std::sync::atomic::AtomicU64::new(0),
+            reported_at: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The FORWARDs this instance had refused so far.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One refusal at `now` (UNIX ms): counted; `Some(repeats)` when its line is due (the first of a window, with the
+    /// refusals held since the last line), `None` when it is held for the next one.
+    pub fn refused(&self, now: u64) -> Option<u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.count.fetch_add(1, Relaxed);
+        self.unreported.fetch_add(1, Relaxed);
+        let last = self.reported_at.load(Relaxed);
+        if last != 0 && now.saturating_sub(last) < crate::push::held::REPORT_MS {
+            return None;
+        }
+        self.reported_at
+            .compare_exchange(last, now.max(1), Relaxed, Relaxed)
+            .ok()?;
+        Some(self.unreported.swap(0, Relaxed))
+    }
+}
+
+/// The most bytes of a plane-written member text a log line carries.
+const LOGGED_NAME_MAX: usize = 64;
+
+/// `text` cut to [`LOGGED_NAME_MAX`] bytes (on a character boundary), for a log line: the plane wrote it.
+fn bounded(text: &str) -> &str {
+    let mut end = text.len().min(LOGGED_NAME_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The plane's calls on one session, as a driver sees them. The port implements it; a test implements it over a
 /// script.
 pub trait Calls {
@@ -435,6 +493,18 @@ pub enum ToClient {
 pub struct Forward {
     pub stream: bool,
     pub wants: Vec<(u32, FactVal)>,
+    /// What `wants` say, read once on first ask ([`Self::walk`]): a FORWARD's wants are read once, whoever asks.
+    walk: std::sync::OnceLock<super::port_upstream::Wants>,
+}
+
+impl Forward {
+    /// The walk this FORWARD's wants state ([`super::port_upstream::Wants::from_facts`], once). Asked only of a
+    /// whole answer: its wants are all stated by then.
+    #[must_use]
+    pub fn walk(&self) -> &super::port_upstream::Wants {
+        self.walk
+            .get_or_init(|| super::port_upstream::Wants::from_facts(&self.wants))
+    }
 }
 
 /// One USAGE the plane stated (IF §12.4): its running total for (class, source).
@@ -1550,6 +1620,7 @@ impl Answer {
                 self.forward = Some(Forward {
                     stream,
                     wants: Vec::new(),
+                    walk: std::sync::OnceLock::new(),
                 });
             }
             PlaneOut::Want(key, value) => {
@@ -2083,6 +2154,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     )>,
     invocation: Option<crate::host_services::InvocationContext>,
     calls: &'k K,
+    /// The plane instance's refused-FORWARD count and window (MC3), a field of the instance's own intents
+    /// ([`super::port_intents::IntentHost::walk_refusals`]); `None` for a session run with no such host.
+    walk_refusals: Option<&'k WalkRefusals>,
     session: Option<K::Session>,
     once: Once,
     usage: SessionUsage,
@@ -2117,7 +2191,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, None)
+        Self::begin_in(calls, req, body, effects, None, None)
     }
 
     /// Renders an output gate's refusal with the original request body so the plane can identify
@@ -2135,14 +2209,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
     /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
     /// no session outlives the refusal.
+    /// `walk_refusals`: the plane instance's refused-FORWARD count and window, from its intents.
     pub fn begin_booked(
         calls: &'k K,
         req: &PlaneIn<'_>,
         body: &[u8],
         effects: &dyn Effects,
         books: &dyn super::port_serve::Books,
+        walk_refusals: Option<&'k WalkRefusals>,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, Some(books))
+        Self::begin_in(calls, req, body, effects, Some(books), walk_refusals)
     }
 
     fn begin_in(
@@ -2151,6 +2227,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
         books: Option<&dyn super::port_serve::Books>,
+        walk_refusals: Option<&'k WalkRefusals>,
     ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
@@ -2271,6 +2348,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
+            walk_refusals,
             session: Some(session),
             once,
             usage,
@@ -2334,6 +2412,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
+            walk_refusals: None,
             session: Some(session),
             once,
             usage,
@@ -2504,31 +2583,29 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
 
     /// The walk `answer` states beside its RV_ACCEPT (W_* wants with no FORWARD; a raised need rides an ATTEMPT
-    /// instead), judged as the session's one statement of it: beside the one accept of that answer, the session's
-    /// first (`accepted_before`: its accepts before this answer), before the unit's admission and before any
-    /// FORWARD, each want once ([`super::port_upstream::Wants::stated`]). It is kept for the admission and the
-    /// deferred FORWARD. `Err`: the static why of the plane's fault.
+    /// instead), kept as the session's one statement of it. The plugin loader proved the answer's own grammar (one
+    /// accept, each want once, its shape, the bound on needs and on a sticky key) and core takes those wants as
+    /// proved; what needs the session's state is judged here: the session's first accept (`accepted_before`: its
+    /// accepts before this answer), before the unit's admission and before any FORWARD. The walk is kept for the
+    /// admission and the deferred FORWARD. `Err`: the static why of the plane's fault.
     fn accept_walk(&mut self, answer: &Answer, accepted_before: usize) -> Result<(), &'static str> {
-        let accepts = answer
-            .intents
-            .iter()
-            .filter(|intent| {
-                matches!(intent, Intent::Rendezvous { flags, .. }
+        let accepts = answer.intents.iter().any(|intent| {
+            matches!(intent, Intent::Rendezvous { flags, .. }
                     if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
-            })
-            .count();
-        if accepts == 0
+        });
+        if !accepts
             || answer.forward.is_some()
-            || answer.attempt.is_some()
             || !answer
                 .facts
                 .iter()
-                .any(|(key, _)| super::port_upstream::is_want(*key))
+                .any(|(key, _)| busbar_ports::plane::wants::is_want(*key))
         {
             return Ok(());
         }
-        if accepts != 1 {
-            return Err("the walk's wants stand beside more than one accept");
+        // MC5: an accept's walk never stands beside an ATTEMPT (the adapter places an accept in `request` and
+        // `piece(FROM_CORE)` answers and an ATTEMPT in the others; a double that brings both is the plane's fault).
+        if answer.attempt.is_some() {
+            return Err("the accept's walk stands beside an ATTEMPT");
         }
         if accepted_before != 0 || self.once.accept_walk.is_some() {
             return Err("a later accept states the session's walk again");
@@ -2536,9 +2613,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if self.admitted.is_some() || self.once.forwarded {
             return Err("the walk is stated after the session's admission or its FORWARD");
         }
-        let wants = super::port_upstream::Wants::stated(&answer.facts)
-            .ok_or("the accept's wants are not one statement core reads")?;
-        self.once.accept_walk = Some(wants);
+        self.once.accept_walk = Some(super::port_upstream::Wants::from_facts(&answer.facts));
         Ok(())
     }
 
@@ -3090,7 +3165,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // accept stated (INTERFACE-MOVE row 25): never a second admission. Refused loudly, with the route, the walks
         // admitted and accepted and the one stated (operator names only, never a credential).
         if let Some(forward) = &answer.forward {
-            let wants = super::port_upstream::Wants::from_facts(&forward.wants);
+            let wants = forward.walk();
             let admitted = self.admitted.as_ref().filter(|(admitted, routes)| {
                 !admitted.accepts_forward(
                     routes,
@@ -3099,18 +3174,30 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 )
             });
             let accepted = self.once.accept_walk.as_ref();
-            let restated = accepted.is_none_or(|accepted| {
-                accepted.member == wants.member && accepted.upstream == wants.upstream
-            });
+            // The SAME walk, every want equal (MC2): the grant and the money were judged on the accept's walk alone, so a
+            // capability, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
+            let restated = accepted.is_none_or(|accepted| accepted == wants);
             if admitted.is_some() || !restated {
-                tracing::warn!(
-                    audit = "forward_walk_refused",
-                    route = self.once.media_route,
-                    admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
-                    accepted = ?accepted.and_then(|accepted| accepted.walk_selector()),
-                    stated = ?wants.walk_selector(),
-                    "a FORWARD names another walk than the one its unit was admitted on: the session is refused"
-                );
+                // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the
+                // member texts, so they are held to a bound and escaped.
+                // The count lives on the instance's intents (`IntentHost::walk_refusals`, a field of what the kernel built
+                // for it at config apply); a session run with none names no window and logs each.
+                let due = match self.walk_refusals {
+                    Some(refusals) => refusals.refused(crate::store::now_ms()),
+                    None => Some(0),
+                };
+                if let Some(repeats) = due {
+                    tracing::warn!(
+                        audit = "forward_walk_refused",
+                        route = self.once.media_route,
+                        admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
+                        accepted = ?accepted.and_then(|accepted| accepted.walk_selector()).map(bounded),
+                        stated = ?wants.walk_selector().map(bounded),
+                        refused = self.walk_refusals.map_or(0, WalkRefusals::count),
+                        repeats,
+                        "a FORWARD names another walk than the one its unit was admitted on: the session is refused (one line per plane instance per window)"
+                    );
+                }
                 self.session = None;
                 return Err(SessionError::NotDriven);
             }

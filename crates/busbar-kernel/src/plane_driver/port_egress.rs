@@ -535,7 +535,7 @@ pub(crate) async fn prepare_fixture<
         return Err(SessionError::NotDriven);
     }
     let forward = first.forward.ok_or(SessionError::NotDriven)?;
-    let wants = Wants::from_facts(&forward.wants);
+    let wants = forward.walk().clone();
     let mut members = walk.members();
     pending.admit(
         Some(&mut members),
