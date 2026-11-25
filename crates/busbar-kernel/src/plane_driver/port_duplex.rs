@@ -552,6 +552,10 @@ impl<R: UpChunks> Relay<'_, R> {
         task: &mut Task<'_, K>,
         mut answer: Answer,
     ) -> Result<(), SessionError> {
+        // The relay never applies a write: EMITs held behind one are settled now as not written, so
+        // they drop and the session's later EMITs never wait on them.
+        task.emits
+            .after_writes(answer.emit_ticket(), false, self.effects);
         let mut asked = Asked {
             switched: true,
             ..Asked::default()

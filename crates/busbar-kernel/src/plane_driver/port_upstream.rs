@@ -857,7 +857,7 @@ async fn screen<K: Calls + ?Sized>(
 async fn answered<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     fed: &mut Fed,
-    answer: super::port_session::Answer,
+    mut answer: super::port_session::Answer,
     resolver: Option<&Resolver<'_>>,
     books: &dyn Books,
     effects: &dyn Effects,
@@ -872,7 +872,12 @@ async fn answered<K: Calls + ?Sized>(
             }
             task.hand_back_answers(answers);
         }
-        _ => take(task, fed, answer, books),
+        _ => {
+            // Unresolved (a probe's): EMITs held behind its writes are settled now as not written.
+            task.emits
+                .after_writes(answer.emit_ticket(), false, effects);
+            take(task, fed, answer, books);
+        }
     }
     Ok(())
 }
@@ -1437,9 +1442,12 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
-    let (mut task, answer) = member.with_target(1, wire_format, wire_name, |t| {
+    let (mut task, mut answer) = member.with_target(1, wire_format, wire_name, |t| {
         Task::probe(calls, t, effects)
     })?;
+    // A probe applies no write: EMITs held behind one are settled now as not written.
+    task.emits
+        .after_writes(answer.emit_ticket(), false, effects);
     book(books, &answer);
     if answer
         .attempt
@@ -1453,7 +1461,8 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
         return Ok(ProbeOutcome::Unhealthy);
     };
     let fed = feed(&mut task, reply, None, books, effects).await?;
-    let last = task.end(effects)?;
+    let mut last = task.end(effects)?;
+    task.emits.after_writes(last.emit_ticket(), false, effects);
     book(books, &last);
     if let Some(a) = fed
         .attempt
