@@ -1592,6 +1592,9 @@ impl GovState {
             }
             _ => false,
         };
+        // The others a live lease last measured this bucket-window's cell as holding: `from` as
+        // last merged (this window's), whether or not this cell instance still holds it.
+        let measured_others = from.map(|(from, _)| from);
         let from = match from {
             Some((from, _)) if kept => from,
             _ => &none,
@@ -1624,6 +1627,17 @@ impl GovState {
             }
             for (segment, by) in difference(&before, &held.totals)? {
                 shift_own(&mut shown, &segment, by)?;
+            }
+            // A cell that no longer holds `from` (made again under a live lease after a group
+            // delete and re-create, FX-FLEET CHANGE area 3) takes the whole of `to`, but the lease
+            // already moved `from` into its base when it was merged: it is shown the cell with
+            // `from` in it, as in the no-cell branch, so only the others' change since moves its
+            // base, never `from` a second time. A lease opened on the remade cell, which never
+            // counted `from`, then reads its consumption higher by it (early refusal, never late).
+            if !kept {
+                if let Some(others) = measured_others {
+                    shown = measured(shown, others)?;
+                }
             }
             self.fleet
                 .others_merged(bucket, window, Some(&shown), &cell);

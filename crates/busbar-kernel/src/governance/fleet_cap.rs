@@ -82,6 +82,7 @@ struct Lease {
     /// or more than [`MERGES_HELD`] were held and every one lowered a figure): it can no longer
     /// tell this node's consumption from the others', so for the rest of its window it refuses
     /// every admission, asks for nothing and returns nothing (fails closed, SW-FLEET BLOCKER 1).
+    /// A restart in the same window keeps it ([`Lease::reopened`]); only the window's roll clears it.
     blind: bool,
     /// What the leases this one replaced in the same window judged and this one does not, by
     /// metric key ([`CarriedMetric`]): kept in memory until the window rolls, so a cap removed and
@@ -511,8 +512,9 @@ impl GovState {
     /// Run INSIDE the publication ([`crate::state::AppHandle`]'s `swap_with_commit`, before the
     /// App is stored), synchronously: no caller can drop it between the store and the restart. A
     /// top-up's claim in flight across a restart, and a tick's renewal answer, are adopted only by
-    /// the generation of the lease they were asked for. Lock order as on the request path: a
-    /// bucket's cells are read before the leases are locked, never under them. No clock read, no
+    /// the generation of the lease they were asked for. Lock order as on the request path and
+    /// the cold read's merge: a bucket's shard lock, then the leases, held together while the cell
+    /// is read and the lease restarted; never a shard lock under the leases. No clock read, no
     /// await and no store call.
     pub(crate) fn apply_fleet_cap_lists(&self, cost: &crate::cost::CostBasis) {
         if !self.fleet.enabled() || self.fleet.leases().is_empty() {
@@ -544,20 +546,20 @@ impl GovState {
                 else {
                     continue;
                 };
-                let current = {
-                    let cells = self.budget.read(bucket.bucket_id);
-                    figures_with(
-                        &caps,
-                        unit,
-                        &extras,
-                        cells.get(bucket.bucket_id),
-                        window,
-                        cost,
-                    )
-                };
+                // The cell read and the restart are ONE section, the shard lock then the leases, as
+                // the cold read's merge takes them (FX-FLEET, BLOCKER 3; see
+                // [`Self::prepare_fleet_admission`]).
+                let cells = self.budget.read(bucket.bucket_id);
                 // A spend that cannot be derived is refused at admission; the next top-up restarts
                 // the lease as it does today.
-                let Some(current) = current else {
+                let Some(current) = figures_with(
+                    &caps,
+                    unit,
+                    &extras,
+                    cells.get(bucket.bucket_id),
+                    window,
+                    cost,
+                ) else {
                     continue;
                 };
                 let mut leases = self.fleet.leases();
@@ -640,17 +642,21 @@ impl GovState {
             let extras = extras_of(bucket);
             let bucket_id = bucket.bucket_id;
             let window = budget_window(bucket.window, now);
-            let current = {
+            // THE CELL READ AND THE LEASE OPEN ARE ONE SECTION (FX-FLEET, BLOCKER 3): the shard
+            // lock, then the leases, the order the cold read's merge takes them
+            // ([`FleetCaps::others_merged`]). A merge lands before the read, or after the lease is
+            // there to record it; never between, where it would find no lease and leave `base` at
+            // figures the merge lowered. No await inside: the guards drop at the section's end.
+            let (current, base, granted, floored, generation) = {
                 let cells = self.budget.read(bucket_id);
-                figures_with(&caps, unit, &extras, cells.get(bucket_id), window, cost)
-            };
-            // A spend that cannot be derived is refused at admission; there is nothing to claim.
-            let Some(current) = current else {
-                continue;
-            };
-            #[cfg(test)]
-            self.fleet.in_the_gap();
-            let (base, granted, floored, generation) = {
+                // A spend that cannot be derived is refused at admission; there is nothing to claim.
+                let Some(current) =
+                    figures_with(&caps, unit, &extras, cells.get(bucket_id), window, cost)
+                else {
+                    continue;
+                };
+                #[cfg(test)]
+                self.fleet.in_the_gap();
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
@@ -709,7 +715,7 @@ impl GovState {
                 if exhausted || refused {
                     continue;
                 }
-                (base, granted, floored, generation)
+                (current, base, granted, floored, generation)
             };
             let used = mask(&caps, &extras, &current.less(&base));
             let need_total = demand(&caps, &extras, &used, fee);
@@ -985,18 +991,18 @@ impl GovState {
             let unit = unit_of(bucket);
             let extras = extras_of(bucket);
             let window = budget_window(bucket.window, now);
-            let current = {
-                let cells = self.budget.read(bucket.bucket_id);
-                figures_with(
-                    &caps,
-                    unit,
-                    &extras,
-                    cells.get(bucket.bucket_id),
-                    window,
-                    cost,
-                )
-            };
-            let Some(current) = current else {
+            // The cell read and the lease open are ONE section, the shard lock then the leases, as
+            // the cold read's merge takes them (FX-FLEET, BLOCKER 3; see
+            // [`Self::prepare_fleet_admission`]).
+            let cells = self.budget.read(bucket.bucket_id);
+            let Some(current) = figures_with(
+                &caps,
+                unit,
+                &extras,
+                cells.get(bucket.bucket_id),
+                window,
+                cost,
+            ) else {
                 continue;
             };
             #[cfg(test)]
@@ -1425,6 +1431,10 @@ impl Lease {
         if self.window != window || self.kind != kind {
             return lease;
         }
+        // A blind lease stays blind for the rest of its window (FX-FLEET, BLOCKER 4): the bases it
+        // carries are the ones the blind event proved it can no longer correct, so a restart in the
+        // same window (a cap change at config apply or at admission) must not judge on them again.
+        lease.blind = self.blind;
         lease.owed = self.owed.clone();
         // This lease's own metrics first: a key found here is newer than one it dropped. Each
         // metric kept answers its base, its grant and what it now owes the fleet.
