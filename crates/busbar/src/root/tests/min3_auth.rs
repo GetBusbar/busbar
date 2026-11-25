@@ -1776,6 +1776,11 @@ async fn queued_effect_context(
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     let process = ProcessAdmission::new(2);
     let lease = process.try_enter(AdmissionClass::Operator).unwrap();
+    let pairs: Vec<(&str, &[u8])> = if authorization.is_empty() {
+        Vec::new()
+    } else {
+        vec![("authorization", authorization.as_bytes())]
+    };
     let request = ChargedRequestSnapshot::capture(
         SnapshotInput {
             method: "PUT",
@@ -1783,8 +1788,7 @@ async fn queued_effect_context(
             query: "",
             query_present: false,
             authority: "",
-            headers: std::iter::once(("authorization", authorization.as_bytes()))
-                .filter(|(_, value)| !value.is_empty()),
+            headers: pairs.iter().copied(),
             peer: "",
             tls_peer_cert: &[],
             body: b"admin-body",
