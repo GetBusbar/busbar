@@ -20,8 +20,12 @@ crate::kind! {
             pub index: u32,
             pub flags: u32,
             pub context_max: u64,
+            /// Never set in 1.6.0 (C_HAS_COST stays clear): core holds no per-member price; a member's price
+            /// reaches a hook only as its C_COST_TERM* recipe.
             pub cost_per_mtok_micros: u64,
             pub latency_ms: u64,
+            /// Under C_HAS_BUDGET: the REQUESTS left of the member's lifetime request budget, a count and
+            /// not money despite the name (kept: the record is pinned). Clear for a member with no cap.
             pub budget_remaining_micros: i64,
             pub error_rate_ppm: u32,
             pub breaker: u32,
@@ -152,6 +156,7 @@ crate::kind! {
             C_HAS_BUDGET: u32 = 2;
             C_HAS_RATE_HEADROOM: u32 = 4;
             C_HAS_CONTEXT_MAX: u32 = 8;
+        /// C_HAS_COST is never set in 1.6.0: core holds no per-member price (see cost_per_mtok_micros).
             C_HAS_COST: u32 = 16;
         /// The three opt-in candidate signals (DES-NATIVE-HOOKS-PARITY §E, #459): set only for a call whose hook
         /// declared the signal, and only when a sample exists. C_HAS_ERROR_RATE: error_rate_ppm holds the
