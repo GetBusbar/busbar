@@ -14,7 +14,7 @@ use busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL;
 
 fn mint_body(body: Value) -> Option<(CreateKeyReq, Option<Vec<ScopeRef>>)> {
     lift_plane_grants(body).and_then(|(rest, plane)| {
-        serde_json::from_value::<CreateKeyReq>(rest)
+        <CreateKeyReq as serde::Deserialize>::deserialize(rest)
             .ok()
             .map(|req| (req, plane))
     })
@@ -23,7 +23,7 @@ fn mint_body(body: Value) -> Option<(CreateKeyReq, Option<Vec<ScopeRef>>)> {
 fn patch_body(body: Value) -> Option<(UpdateKeyReq, Option<Vec<ScopeRef>>, Vec<String>)> {
     let stated = stated_grant_kinds(&body);
     lift_plane_grants(body).and_then(|(rest, plane)| {
-        serde_json::from_value::<UpdateKeyReq>(rest)
+        <UpdateKeyReq as serde::Deserialize>::deserialize(rest)
             .ok()
             .map(|req| (req, plane, stated))
     })
