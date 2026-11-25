@@ -502,6 +502,22 @@ pub struct ProtocolCallerCarrier {
     pub carrier: crate::auth::DeclaredCarrier,
 }
 
+/// THE ONE rule of what a caller carrier may be (D_PROTOCOL_CALLER_CARRIER; designer 2A-sec-B TC3): a head field with no
+/// proof flag; on `authorization` with the `Bearer` scheme stated, spelled as kinds/plane.rs D_PROTOCOL_CALLER_CARRIER
+/// spells it (the move's row-15 text; core's carrier parser reads that field's bearer
+/// token), on any other field with no scheme (it reads the whole value). The plugin loader refuses a describe
+/// stating any other carrier, and assembly reads the same answer: the fact is judged once, never two ways.
+#[must_use]
+pub fn caller_carrier_readable(carrier: &crate::auth::DeclaredCarrier) -> bool {
+    let bearer_field = carrier.field.eq_ignore_ascii_case("authorization");
+    carrier.place == crate::auth::CarrierPlace::Header
+        && !carrier.proof
+        && match carrier.scheme.as_deref() {
+            Some(scheme) => bearer_field && scheme == "Bearer",
+            None => !bearer_field,
+        }
+}
+
 pub trait PlanePort: Send + Sync + 'static {
     fn routes(&self) -> &[RouteInfo];
     /// The admission `route` states (plane 1.0's D_ROUTE_ADMISSION), if it states one: the scope, money

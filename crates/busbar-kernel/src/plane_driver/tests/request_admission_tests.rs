@@ -216,6 +216,7 @@ fn catalog_plan() -> Arc<CatalogPlan> {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap();
@@ -646,7 +647,368 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         .is_err());
 }
 
+/// BYOK-MODEL rule 3 at REQUEST level (designer 2A-sec T3): on a seat whose walk `p` is a Caller-source member
+/// set (its members' carrier fixed at assembly, so `caller_grant_kinds` gives it the caller-credential kind) a
+/// caller WITHOUT `allow_caller_credential` is refused (Scope, 403) by the one reach check at admission, the call
+/// the plane door makes before any unit or far end exists, so no admitted head is captured or read (the work
+/// counter stays still). An `allowed_<root term>` grant (`allowed_pools`, kind `pool`), even `["*"]` or naming
+/// the set, never reaches it; the caller-credential grant naming it, or `["*"]`, does, and reaches no Operator set.
+#[test]
+fn rule3_a_caller_source_set_is_reached_by_the_caller_credential_grant_only() {
+    use crate::auth_bindings::caller_source::{
+        caller_work, choose_carrier, CALLER_CREDENTIAL_KIND,
+    };
+    use crate::plane_grants::grant::ALL_ITEMS;
+    use busbar_contract::records::ScopeRef;
+    let mut plan = (*catalog_plan()).clone();
+    let walk = plan.select("p").expect("`p` routes").to_owned();
+    let carrier = choose_carrier(
+        &[busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: "x-api-key".into(),
+            scheme: None,
+            proof: false,
+        }],
+        &[],
+    )
+    .expect("one readable carrier");
+    for ((at, _), target) in plan.targets.iter_mut() {
+        if *at == walk {
+            target.credential_mode = busbar_contract::config::UpstreamCreds::Passthrough;
+            target.caller_carrier = Some(carrier.clone());
+        }
+    }
+    let routes =
+        RequestRoutes::new("seat", Some(Arc::from("pool")), Some(Arc::new(plan)), None).unwrap();
+    let key = |scopes: Vec<ScopeRef>| {
+        Arc::new(VirtualKey {
+            id: "caller".into(),
+            enabled: true,
+            allowed_scopes: Some(scopes),
+            ..Default::default()
+        })
+    };
+    let pools = |item: &str| ScopeRef::of("pool", item);
+    let granted = |item: &str| ScopeRef::of(CALLER_CREDENTIAL_KIND, item);
+    let table: Vec<(&str, Vec<ScopeRef>, &str, bool)> = vec![
+        ("no grant at all", Vec::new(), "p", false),
+        ("allowed_pools: [*]", vec![pools(ALL_ITEMS)], "p", false),
+        ("allowed_pools naming the set", vec![pools("p")], "p", false),
+        (
+            "allow_caller_credential naming the set",
+            vec![granted("p")],
+            "p",
+            true,
+        ),
+        (
+            "allow_caller_credential: [*]",
+            vec![granted(ALL_ITEMS)],
+            "p",
+            true,
+        ),
+        (
+            "allow_caller_credential naming another set",
+            vec![granted("q")],
+            "p",
+            false,
+        ),
+        (
+            "allow_caller_credential reaches no Operator set",
+            vec![granted(ALL_ITEMS)],
+            "q",
+            false,
+        ),
+        (
+            "control: allowed_pools still reaches the Operator set",
+            vec![pools(ALL_ITEMS)],
+            "q",
+            true,
+        ),
+    ];
+    for (unit, (case, scopes, selector, admitted)) in (70..).zip(table) {
+        let (ctx, _lease) = context_with_key(unit, key(scopes));
+        let walk = RequestWalk::new(&ctx).unwrap();
+        let before = caller_work();
+        let resolved = allocation(ctx).forward(&routes, &walk, Some(selector));
+        assert_eq!(resolved.is_ok(), admitted, "{case}");
+        if !admitted {
+            assert!(matches!(resolved, Err(AdmissionError::Scope)), "{case}");
+        }
+        assert_eq!(
+            caller_work(),
+            before,
+            "{case}: no head is read at admission"
+        );
+    }
+}
+
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// [`catalog_routes`] with the set `p` a Caller-source set (BYOK-MODEL: its member's carrier fixed at
+/// assembly); `q` and the member `m` walked on its own stay Operator-source.
+fn caller_source_routes() -> RequestRoutes {
+    let mut plan = (*catalog_plan()).clone();
+    let walk = plan.select("p").expect("the set `p` is held").to_owned();
+    let carrier = crate::auth_bindings::caller_source::choose_carrier(
+        &[busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: "x-upstream-key".into(),
+            scheme: None,
+            proof: false,
+        }],
+        &[],
+    )
+    .expect("a header carrier no chain position reads");
+    for ((at, _), target) in plan.targets.iter_mut() {
+        if *at == walk {
+            target.caller_carrier = Some(carrier.clone());
+        }
+    }
+    RequestRoutes::new("seat", Some(Arc::from("pool")), Some(Arc::new(plan)), None).unwrap()
+}
+
+fn scoped_key(
+    id: &str,
+    scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
+) -> Arc<VirtualKey> {
+    Arc::new(VirtualKey {
+        id: id.into(),
+        enabled: true,
+        allowed_scopes: scopes,
+        ..Default::default()
+    })
+}
+
+fn caller_scope(set: &str) -> busbar_contract::records::ScopeRef {
+    busbar_contract::records::ScopeRef::of(
+        crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
+        set,
+    )
+}
+
+/// BYOK K2: a 1.5.5 key that stated no grant is carried by the upgrade as `[\"*\"]` of the legacy
+/// kind only (`records::self_keys::keep_group_reach`), and a key still stating no list reaches nothing:
+/// neither reaches a Caller-source set (1.5.5 refused keys beside passthrough, so no upgraded key held
+/// this reach). The Operator-source set beside it is still reached by the upgraded key.
+#[test]
+fn an_unscoped_1_5_5_key_does_not_reach_a_caller_source_set() {
+    let routes = caller_source_routes();
+    let upgraded = || {
+        scoped_key(
+            "vk_155",
+            Some(vec![busbar_contract::records::ScopeRef::of(
+                "pool",
+                crate::plane_grants::grant::ALL_ITEMS,
+            )]),
+        )
+    };
+    for (unit, case, key) in [
+        (70, "a key stating no list", scoped_key("vk_155_none", None)),
+        (71, "the upgraded 1.5.5 key", upgraded()),
+    ] {
+        let (ctx, _lease) = context_with_key(unit, key);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert!(
+            matches!(
+                allocation(ctx).forward(&routes, &walk, Some("p")),
+                Err(AdmissionError::Scope)
+            ),
+            "{case}"
+        );
+    }
+    let (ctx, _lease) = context_with_key(72, upgraded());
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert!(
+        allocation(ctx).forward(&routes, &walk, Some("q")).is_ok(),
+        "the Operator-source set stays reached"
+    );
+}
+
+/// BYOK K2/rule 3: a verified caller WITHOUT `allow_caller_credential` of the set is refused by the walk
+/// (Scope, 403) when it names the Caller-source set, before any credential is resolved (the head is
+/// read only at the resolution point of an admitted unit): `["*"]` of the seat's own kind does not reach
+/// it, nor a caller-credential grant of another set, nor no grant at all.
+#[test]
+fn a_keys_verified_caller_without_the_grant_is_refused_before_the_head_is_read() {
+    let routes = caller_source_routes();
+    for (unit, case, key) in [
+        (
+            73,
+            "every item of the seat's kind",
+            scoped_key(
+                "vk_pools",
+                Some(vec![busbar_contract::records::ScopeRef::of(
+                    "pool",
+                    crate::plane_grants::grant::ALL_ITEMS,
+                )]),
+            ),
+        ),
+        (
+            74,
+            "the grant of another set",
+            scoped_key("vk_other", Some(vec![caller_scope("q")])),
+        ),
+        (75, "no grant", scoped_key("vk_none", Some(Vec::new()))),
+    ] {
+        let (ctx, _lease) = context_with_key(unit, key);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert!(
+            matches!(
+                allocation(ctx).forward(&routes, &walk, Some("p")),
+                Err(AdmissionError::Scope)
+            ),
+            "{case}"
+        );
+    }
+}
+
+/// BYOK K1: the key's `allow_caller_credential: [p]` (stored as kind `caller_credential`) reaches the
+/// Caller-source set `p` and nothing else, and the unit is the key's own: attributed (and so limited
+/// and audited) as that key, never as another principal.
+#[test]
+fn a_caller_source_walk_is_reached_by_the_grant_alone_and_attributed_to_the_key() {
+    let routes = caller_source_routes();
+    let key = || scoped_key("vk_byok", Some(vec![caller_scope("p")]));
+    let (ctx, _lease) = context_with_key(76, key());
+    let walk = RequestWalk::new(&ctx).unwrap();
+    let receipt = allocation(ctx)
+        .forward(&routes, &walk, Some("p"))
+        .expect("the grant reaches `p`");
+    assert_eq!(receipt.domain(), &RequestDomain::Named("p".into()));
+    assert_eq!(
+        **receipt
+            .member_grants()
+            .get(receipt.walk_key().unwrap())
+            .unwrap(),
+        ["seat\u{1f}m"]
+    );
+    let committing = receipt.begin().unwrap();
+    assert_eq!(committing.key().id, "vk_byok", "served as itself");
+    drop(committing);
+    for (unit, selector) in [(77, "q"), (78, "m")] {
+        let (ctx, _lease) = context_with_key(unit, key());
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert!(
+            matches!(
+                allocation(ctx).forward(&routes, &walk, Some(selector)),
+                Err(AdmissionError::Scope)
+            ),
+            "{selector}: the caller grant reaches no Operator-source walk"
+        );
+    }
+}
+
+/// Outside finding (byok-tests): a member listing shows a key exactly the names admission would let it call, so a
+/// Caller-source set is listed only under the grant that reaches it (`allow_caller_credential`), never under
+/// `["*"]` of the seat's own kind, which cannot reach it (rule 3).
+#[test]
+fn a_caller_source_set_is_listed_only_to_a_key_whose_grant_reaches_it() {
+    let routes = caller_source_routes();
+    let pools = scoped_key(
+        "vk_pools",
+        Some(vec![busbar_contract::records::ScopeRef::of(
+            "pool",
+            crate::plane_grants::grant::ALL_ITEMS,
+        )]),
+    );
+    let listed: Vec<String> = routes.listed_for(&pools).collect();
+    assert!(
+        !listed.iter().any(|name| name == "p"),
+        "`[\"*\"]` of the seat's kind does not reach the Caller-source set `p`: {listed:?}"
+    );
+    assert!(listed.iter().any(|name| name == "q"), "{listed:?}");
+    let granted = scoped_key("vk_byok", Some(vec![caller_scope("p")]));
+    let listed: Vec<String> = routes.listed_for(&granted).collect();
+    assert!(listed.iter().any(|name| name == "p"), "{listed:?}");
+    assert!(!listed.iter().any(|name| name == "q"), "{listed:?}");
+}
+
+/// BYOK-MODEL B1 (designer 2A-sec 15:40), the grant half: a spill is reached only under the grant a direct
+/// call of its target needs. Caller-source set `a` falls back to Caller-source set `b` (one provider, one
+/// carrier: the one fallback assembly admits); a key granted `allow_caller_credential: [a]` alone is admitted
+/// on `a` and its grants hold `a`'s walk only, so the walk never spills into `b` for it; a key granted both
+/// holds both walks.
+#[test]
+fn a_spill_is_judged_by_the_targets_own_grant() {
+    use crate::config::{self, providers};
+    use crate::plane_driver::provider_catalog::ProviderPlane;
+    let grammar = crate::tests::pools_grammar("seat");
+    let definitions = providers::catalog_from_str(
+        "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
+        &grammar,
+    )
+    .unwrap();
+    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  a: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: b}}\n  b: {members: [m], upstream_credentials: passthrough}\n", &grammar).unwrap();
+    let mut resolved = config::resolve_with_provider_planes(
+        &deployment,
+        &definitions,
+        &[ProviderPlane {
+            instance: "seat".into(),
+            image: "image".into(),
+            protocols: ["wire".into()].into(),
+            schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: vec![busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: "wire".into(),
+                carrier: busbar_ports::auth::DeclaredCarrier {
+                    place: busbar_ports::auth::CarrierPlace::Header,
+                    field: "x-api-key".into(),
+                    scheme: None,
+                    proof: false,
+                },
+            }],
+        }],
+    )
+    .unwrap();
+    let routes = RequestRoutes::new(
+        "seat",
+        Some(Arc::from("pool")),
+        Some(Arc::new(resolved.catalogs.remove("seat").unwrap())),
+        None,
+    )
+    .unwrap();
+    let granted = |sets: &[&str]| {
+        Arc::new(VirtualKey {
+            id: "byok".into(),
+            enabled: true,
+            allowed_scopes: Some(
+                sets.iter()
+                    .map(|set| {
+                        busbar_contract::records::ScopeRef::of(
+                            crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
+                            *set,
+                        )
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        })
+    };
+    for (unit, sets, walks) in [(90, &["a"][..], 1), (91, &["a", "b"][..], 2)] {
+        let (ctx, _lease) = context_with_key(unit, granted(sets));
+        let walk = RequestWalk::new(&ctx).unwrap();
+        let receipt = allocation(ctx)
+            .forward(&routes, &walk, Some("a"))
+            .expect("the grant of `a` admits a call of `a`");
+        assert_eq!(receipt.member_grants().len(), walks, "{sets:?}");
+        assert!(receipt
+            .member_grants()
+            .contains_key(receipt.walk_key().unwrap()));
+    }
+    // A key granted `b` alone is not admitted on `a`.
+    let (ctx, _lease) = context_with_key(92, granted(&["b"]));
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert!(allocation(ctx).forward(&routes, &walk, Some("a")).is_err());
+}

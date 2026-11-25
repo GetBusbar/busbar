@@ -784,8 +784,10 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
                 return Err(format!("records.labels names `{name}` twice"));
             }
             // A request header that carries a credential is never a label, since a label is sealed
-            // into the audit chain and published with it: core's own withheld fields and the
-            // owner's proof field, the one test the plane port withholds by, never a copy.
+            // into the audit chain and published with it: core's own withheld fields, the client
+            // credential fields the distribution stated before any configuration is read, and the
+            // owner's proof field, the one test the plane port withholds by, never a copy. Nothing
+            // an image declares is read here, so `--validate`, boot and apply answer alike.
             if crate::plane_driver::port::is_withheld_by_core(name) {
                 return Err(format!(
                     "records.labels: `{name}` carries a credential and is never sealed into a record"

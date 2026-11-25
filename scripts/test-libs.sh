@@ -57,6 +57,12 @@ test_lib() { # test_lib <name> <variable> <repository>
   package=$(jq -er '.package' <<<"$pin") || return 1
   image=$(jq -er '.image' <<<"$pin") || return 1
   sdk=$(jq -er '.sdk | select(test("^[0-9a-f]{40}$"))' "$pins") || return 1
+  # A row re-pinned onto a later engine interface than the vector's cohort (an interface move's fan-out, each
+  # plugin rebuilt on the moved engine commit) states that commit as its own `sdk`; it is checked exactly as
+  # the cohort is, and every other row keeps the vector's cohort.
+  if jq -e 'has("sdk")' <<<"$pin" >/dev/null; then
+    sdk=$(jq -er '.sdk | select(test("^[0-9a-f]{40}$"))' <<<"$pin") || { echo "test-libs: $repo states an sdk that is not a full commit"; return 1; }
+  fi
   source=${TEST_LIBS_SRC:-$root/target/test-libs/src}/$repo
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/$name
   if [ "$(git -C "$source" rev-parse -q --verify HEAD 2>/dev/null)" != "$revision" ]; then

@@ -18,7 +18,6 @@
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use busbar_contract::config::UpstreamCreds;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
@@ -205,7 +204,7 @@ fn spec() -> NativeBindingSpec {
         auth_instance: 21,
         credential_namespace: 1,
         style_flags: 0,
-        mode: UpstreamCreds::Own,
+        source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
         cache_max_s: None,
     }
 }
@@ -400,12 +399,12 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
         mono_ns: 0,
     };
     assert!(
-        binding.credential(cx(), &input).await.is_err(),
+        binding.credential(cx(), &input, None).await.is_err(),
         "the outage"
     );
     tokio::time::advance(Duration::from_millis(1)).await;
     let credential = binding
-        .credential(cx(), &input)
+        .credential(cx(), &input, None)
         .await
         .expect("the value after the outage");
     assert_eq!(port.calls.load(Ordering::SeqCst), 2);

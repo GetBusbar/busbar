@@ -2028,9 +2028,18 @@ async fn a_full_gates_unlatched_subject_rows_never_pass_the_credential_submissio
         "{rows} unlatched success rows in one minute, past the node's credential submission \
          ceiling of {ceiling}"
     );
+    // The 25 submissions past the ceiling write its refusal row, a node-wide (`Exempt`) row that
+    // always latches on a full gate (2B-features 19:02 R1, `AuditBudget::Exempt`): the one latch
+    // the table may gain. The success rows add none.
+    let gates = guard.audit_gates();
     assert_eq!(
-        guard.audit_gates().login.latched,
+        gates.login.latches["auth.login_succeeded"].len(),
         node::MAX_TRACKED,
         "the success rows were written unlatched: the table did not grow"
+    );
+    assert_eq!(
+        gates.login.latched,
+        node::MAX_TRACKED + 1,
+        "beside the success latches, only the credential submission ceiling's exempt row latched"
     );
 }
