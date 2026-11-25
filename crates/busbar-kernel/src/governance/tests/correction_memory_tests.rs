@@ -468,3 +468,34 @@ async fn a_debit_leaning_on_uncommitted_counts_is_refused_past_the_stall_limit_a
     }
     drop(capture);
 }
+
+/// SW-ADMIN NEEDS-1 (money doctor, round 2): the admin adjustments list
+/// (`usage_adjustments_exact_async`) answers the cold correction's audit rows. They are this
+/// node's NODE_ADJUSTMENT rows (`adjust:usage-`), never the frozen shared rows, so a list that
+/// reads the shared rows alone is empty after the flip.
+#[tokio::test]
+async fn the_admin_adjustments_list_answers_a_cold_correction() {
+    let r = rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    let now = crate::store::now();
+    let era = era_now();
+    r.g.try_admit(&r.cost, &r.key, "", now).expect("admitted");
+    accrue(&r, 100, now, era);
+    meter(&r, 100, now, era).await;
+    let delta = widgets_by(-60);
+    let outcome =
+        r.g.adjust_usage_exact_async(&r.cost, &adjustment(&delta, now, era))
+            .await
+            .expect("the correction reads");
+    assert_eq!(outcome, Ok(()), "the correction is applied");
+    let listed =
+        r.g.usage_adjustments_exact_async(metering_bucket(now))
+            .await
+            .expect("the adjustments read");
+    assert!(
+        listed.iter().any(|adjustment| adjustment.key_id == KEY
+            && adjustment.lane == LANE
+            && adjustment.delta.get("widgets") == Some(&Count::from_micros(-60_000_000))),
+        "the day's adjustments list the -60 widgets correction: {listed:?}"
+    );
+}
