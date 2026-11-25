@@ -2155,7 +2155,8 @@ impl PlaneAuditLog {
         // One live read of the audit history, bounded as one snapshot (`list_appended`): an
         // append landing during it (the boot's own queued rows drained by the serve tick as the
         // first admin read arrives, or another node appending its own chain) is read whole or not
-        // at all, never a refusal. Any error it answers is the Store's, so the read is unavailable.
+        // at all, never a refusal. A removal (`purge`) racing it is answered `Corrupt`, never a gap;
+        // any error it answers makes the read unavailable.
         let records = native
             .storage
             .history
