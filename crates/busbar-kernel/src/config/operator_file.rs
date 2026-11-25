@@ -80,28 +80,47 @@ pub fn operator_file_difference<'a>(
         .find(|name| backed(name) != reference.get(name))
 }
 
-/// THE RELOAD CHANGE (owner's rule Q4-RELOAD-CRED, 25 Nov 2026): a rebuild that changes the
-/// operator credential is applied, and its one `auth.operator.accepted` row names the change.
-/// `candidate`'s operator-backed definitions are compared with `running`'s (the generation the
-/// candidate would replace) by name and by the whole definition, as [`operator_file_policy`]
-/// compares them. The first that differs is returned by name with what the candidate does to it:
-/// `changed`, `removed` (deleted or re-pointed away) or `added` (including a name re-pointed to the
-/// operator module). Only a disk read can get here with a difference: every other config source is
-/// held to config.yaml's definitions by the file policy first. Neither name nor word carries the
-/// definition's settings.
-pub fn operator_credential_change(
+/// THE RELOAD CHANGES (owner's rule Q4-RELOAD-CRED, 25 Nov 2026; one row per definition by PM
+/// DECIDED-UNATTENDED Q4-ROW-PER-DEFINITION): a rebuild that changes the operator credential is
+/// applied, and each operator definition it changes gets one `auth.operator.accepted` row, as boot
+/// writes one per definition. `candidate`'s operator-backed definitions are compared with
+/// `running`'s (the generation the candidate would replace) by name and by the whole definition,
+/// as [`operator_file_policy`] compares them. Every one that differs is returned, by name in name
+/// order, with what the candidate does to it: `changed`, `removed` (deleted or re-pointed away) or
+/// `added` (including a name re-pointed to the operator module). Only a disk read can get here
+/// with a difference: every other config source is held to config.yaml's definitions by the file
+/// policy first. Neither name nor word carries a definition's settings.
+pub fn operator_credential_changes(
     candidate: &IdentityProviders,
     running: &IdentityProviders,
-) -> Option<(String, &'static str)> {
+) -> Vec<(String, &'static str)> {
     let reference = OperatorFileDefs::of(running);
-    let name = operator_file_difference(candidate, &reference)?;
-    let backed = |providers: &IdentityProviders| providers.get(name).is_some_and(operator_backed);
-    let what = match (backed(running), backed(candidate)) {
-        (true, true) => "changed",
-        (true, false) => "removed",
-        _ => "added",
+    let backed = |providers: &IdentityProviders, name: &str| {
+        providers.get(name).is_some_and(|def| operator_backed(def))
     };
-    Some((name.to_owned(), what))
+    let names: std::collections::BTreeSet<&str> = reference
+        .names()
+        .chain(
+            candidate
+                .iter()
+                .filter(|(_, def)| operator_backed(def))
+                .map(|(name, _)| name.as_str()),
+        )
+        .collect();
+    names
+        .into_iter()
+        .filter(|name| {
+            candidate.get(*name).filter(|def| operator_backed(def)) != reference.get(name)
+        })
+        .map(|name| {
+            let what = match (backed(running, name), backed(candidate, name)) {
+                (true, true) => "changed",
+                (true, false) => "removed",
+                _ => "added",
+            };
+            (name.to_owned(), what)
+        })
+        .collect()
 }
 
 /// THE PROVENANCE RULE (§3.5 "File policy"): the first operator-backed definition `cfg` holds from
