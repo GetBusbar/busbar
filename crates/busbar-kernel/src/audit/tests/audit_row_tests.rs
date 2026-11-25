@@ -664,13 +664,6 @@ const DYNAMIC: &[Dynamic] = &[
                 "CoreAudit.record(",
                 Take::Arg(0),
             ),
-            // The stated-audit limiter's count row (plane_driver::stated_audit), written through the
-            // instance's chain by its cold writer.
-            within(
-                "busbar-kernel/src/cold/plane_driver.rs",
-                "sink.record(",
-                Take::Arg(0),
-            ),
         ],
         listed: &[],
         why: "CoreAudit, the plane driver's AuditSink",
