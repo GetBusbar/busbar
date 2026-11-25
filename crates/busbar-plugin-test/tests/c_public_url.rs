@@ -211,7 +211,7 @@ mod echo {
     use busbar_contract::json::{self, JsonValueTrait};
     use busbar_plugin_abi::plane::{PlaneReq, Target};
     use busbar_plugin_abi::plugin::Describe;
-    use busbar_plugin_abi::records::settled;
+    use busbar_plugin_abi::records::{settled, Writer};
     use busbar_plugin_abi::types::Bytes;
 
     /// The other value the fixture settles at `/public_url` when its bag asks it to.
