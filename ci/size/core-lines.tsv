@@ -2,32 +2,34 @@
 # Product code lines per shipped core crate under crates/<crate>/src, excluding busbar-plugin-test and
 # busbar-plugin-bench. The counter matches count2.sh (size-cmp/auth-growth): only *.rs; no tests/ (or
 # target/benches/examples) directory, no tests.rs, *_tests.rs, *_test.rs, build.rs; no blank lines, no lines
-# starting `//`; each #[cfg(test)] item skipped. Taken from dev 1d60c46404 by running count2.sh per crate src.
+# starting `//`; each #[cfg(test)] item skipped. Re-taken by the ci-checks counter (core_lines.rs count_tree) at
+# the openapi-out re-hand tip (dev 4da10ff257 + ratchets-keep + migrator-flat + openapi-out): total 421777 -> 417415;
+# the crate rows are informational (only the total gates) and read that tip's counts.
 # Lower a row when the check says so; never raise one without justifying it in CORE-SIZE-PLAN.md.
 # crate	lines
-busbar	54426
+busbar	54494
 busbar-artifact-metadata	701
 busbar-artifact-verifier	3769
-busbar-contract	25078
-busbar-core-admin	28346
-busbar-core-connector	25295
+busbar-contract	24752
+busbar-core-admin	22086
+busbar-core-connector	25659
 busbar-core-oauth2	8718
 busbar-count	935
 busbar-crypto	2653
 busbar-crypto-backend	1354
-busbar-ffi	4014
-busbar-json	517
-busbar-kernel	197892
+busbar-ffi	4193
+busbar-json	638
+busbar-kernel	198941
 busbar-kernel-audit	8568
-busbar-kernel-breaker	1534
-busbar-kernel-egress	2232
+busbar-kernel-breaker	1633
+busbar-kernel-egress	2240
 busbar-kernel-identity	505
 busbar-kernel-ledger	2424
 busbar-kernel-wal	713
-busbar-migrate	11276
-busbar-plugin-abi	15758
-busbar-ports	4387
+busbar-migrate	10734
+busbar-plugin-abi	15881
+busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
-plugin-loader	20294
-total	421777
+plugin-loader	21030
+total	417415

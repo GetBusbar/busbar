@@ -42,6 +42,9 @@ busbar-migrate = { path = "../../crates/busbar-migrate" }
 # `main` registers its mount seam unconditionally. Feature-neutral defaults off — the binary's own
 # feature forwards below turn on `busbar-admin`'s features in lock-step with busbar-core's.
 busbar-core-admin = { path = "../../crates/busbar-core-admin", default-features = false }
+# The admin OpenAPI generator (build-time tool): only the `openapi-schema` build links it, for the drift test and the
+# artifact that regenerates openapi.json. Never in a shipped build.
+busbar-openapi-gen = { path = "../../tools/openapi-gen", optional = true }
 # The core-side connection-security seam (DECISIONS #40): builds the opaque `ConnectionSecurity`
 # wrap (identity for a plaintext binding, TLS for a TLS one) the composition root hands
 # to `busbar::root::listener`. A mandatory sibling, like `busbar-admin`/`busbar-core-oauth2` above —
@@ -209,7 +212,7 @@ default = ["dtls"]
 dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-kernel/store-kit"]
-openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema"]
+openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema", "dep:busbar-openapi-gen"]
 loom = ["busbar-kernel/loom"]
 # The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
 crossing-witness = ["busbar-plugin-loader/crossing-witness"]
