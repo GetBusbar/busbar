@@ -489,49 +489,81 @@ impl SegmentedUsage {
     /// Capacity is consumed as it is used, so each unit of capacity holds at most one unit of
     /// refund: in total, held = min(negatives, eligible capacity), with no double use. The held
     /// amounts keep their own segments, so the deferred debt keeps its day.
+    ///
+    /// Order: own-segment holds first (order-free, each segment has its own capacity); then the
+    /// undated fallback serves dated negatives OLDEST DAY FIRST, by the numeric UTC day parsed
+    /// from the era tag, never by the tag's text (":172800:" sorts before ":86400:"). An era with
+    /// no day (a legacy rate-card tag) predates every dated day and is served first; equal days
+    /// keep key order.
     pub(crate) fn take_negatives_with_undated_cover(&mut self, capacity: &Self) -> Self {
         let mut left = capacity.clone().positive();
         let mut taken = Self::default();
-        for fallback in [false, true] {
-            for (segment, count) in &mut self.0 {
-                if *count >= 0 {
-                    continue;
-                }
-                let source = if fallback {
-                    match segment {
-                        UsageSegment::Fee(Some(_)) => UsageSegment::Fee(None),
-                        UsageSegment::Unit {
-                            lane,
-                            unit,
-                            era: Some(_),
-                        } => UsageSegment::Unit {
-                            lane: lane.clone(),
-                            unit: unit.clone(),
-                            era: None,
-                        },
-                        _ => continue,
-                    }
-                } else {
-                    segment.clone()
-                };
-                let Some(available) = left.0.get_mut(&source) else {
-                    continue;
-                };
-                // `left` holds only positive segments, and each is only ever reduced to zero.
-                let amount = i128::try_from(count.unsigned_abs().min(available.unsigned_abs()))
-                    .expect("raw segment capacity fits signed Count");
-                if amount == 0 {
-                    continue;
-                }
-                *available -= amount;
-                *count = count
-                    .checked_add(amount)
-                    .expect("bounded raw segment refund");
-                let held = taken.0.entry(segment.clone()).or_default();
-                *held = held.checked_sub(amount).expect("bounded raw segment hold");
+        let mut hold = |segment: &UsageSegment, count: &mut i128, source: &UsageSegment| {
+            let Some(available) = left.0.get_mut(source) else {
+                return;
+            };
+            // `left` holds only positive segments, and each is only ever reduced to zero.
+            let amount = i128::try_from(count.unsigned_abs().min(available.unsigned_abs()))
+                .expect("raw segment capacity fits signed Count");
+            if amount == 0 {
+                return;
+            }
+            *available -= amount;
+            *count = count
+                .checked_add(amount)
+                .expect("bounded raw segment refund");
+            let held = taken.0.entry(segment.clone()).or_default();
+            *held = held.checked_sub(amount).expect("bounded raw segment hold");
+        };
+        for (segment, count) in &mut self.0 {
+            if *count < 0 {
+                hold(segment, count, segment);
             }
         }
+        // Only the keys of the still-negative dated segments, ordered oldest day first.
+        let mut dated: Vec<(Option<u64>, UsageSegment)> = self
+            .0
+            .iter()
+            .filter(|(segment, count)| **count < 0 && Self::undated_cover(segment).is_some())
+            .map(|(segment, _)| (Self::day(segment), segment.clone()))
+            .collect();
+        // Stable: equal days keep the map's key order.
+        dated.sort_by_key(|(day, _)| *day);
+        for (_, segment) in dated {
+            let source = Self::undated_cover(&segment).expect("collected as dated");
+            let count = self.0.get_mut(&segment).expect("collected from this map");
+            hold(&segment, count, &source);
+        }
         taken
+    }
+    /// The undated segment of the same kind (the fee, or the same lane and unit) that may cover
+    /// a dated segment; `None` for an undated segment or requests.
+    fn undated_cover(segment: &UsageSegment) -> Option<UsageSegment> {
+        match segment {
+            UsageSegment::Fee(Some(_)) => Some(UsageSegment::Fee(None)),
+            UsageSegment::Unit {
+                lane,
+                unit,
+                era: Some(_),
+            } => Some(UsageSegment::Unit {
+                lane: lane.clone(),
+                unit: unit.clone(),
+                era: None,
+            }),
+            _ => None,
+        }
+    }
+    /// The numeric UTC day of a dated segment's era tag; `None` when the tag carries no day.
+    fn day(segment: &UsageSegment) -> Option<u64> {
+        match segment {
+            UsageSegment::Fee(Some(era)) | UsageSegment::Unit { era: Some(era), .. } => {
+                parse_cohort_tag(era)
+                    .ok()
+                    .flatten()
+                    .and_then(|cohort| cohort.day)
+            }
+            _ => None,
+        }
     }
     pub(crate) fn is_zero(&self) -> bool {
         crate::off_path::governance::runtime::exact_debt_all_zero(&self.0)
