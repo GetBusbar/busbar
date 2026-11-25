@@ -115,6 +115,28 @@ pub(crate) enum ResponseRecord {
     Staged(Box<AuditInputs>),
 }
 
+/// THE OUTCOME OF A STAGED LINE RELEASED WITH `status` (Q7 CHANGE c1): `None` for an answer
+/// (below 400), else the refusal core names for that status, coded as core's own refusals are
+/// (`native_refusals::client`, read backwards). A status no row names, and every 5xx, is sealed
+/// failed, never as a refusal the caller earned, as `refused_outcome` seals a code no row names.
+fn refused_at_release(status: u16) -> Option<busbar_contract::caps::Outcome> {
+    use busbar_contract::caps::Outcome;
+    let (step, reason) = match status {
+        0..=399 => return None,
+        400 | 422 => (StepName::Decode, ReasonCode::DecodeFailed),
+        401 => (StepName::Authenticate, ReasonCode::Unauthenticated),
+        402 => (StepName::Admit, ReasonCode::OverBudget),
+        403 => (StepName::Approve, ReasonCode::ScopeDenied),
+        404 => (StepName::Route, ReasonCode::NoDestination),
+        405 => (StepName::Decode, ReasonCode::MethodNotAllowed),
+        409 => (StepName::Authenticate, ReasonCode::Replayed),
+        413 => (StepName::Decode, ReasonCode::BodyTooLarge),
+        429 => (StepName::Admit, ReasonCode::RateLimited),
+        _ => return Some(Outcome::Failed(StepName::Admit, ReasonCode::Internal)),
+    };
+    Some(Outcome::Refused(step, reason))
+}
+
 /// One root service for this actual journal incarnation: response identities only.
 pub(crate) struct ResponseIntentService {
     journal: Arc<RuntimeJournal>,
@@ -485,6 +507,12 @@ impl ResponseFinalizer {
                 | ResponseDisposition::Refuse { status, .. } = intent.disposition
                 {
                     line.unit.status = status;
+                }
+                // Staged as served; an answer released as a refusal is sealed as that refusal.
+                if let Some(refused) = refused_at_release(line.unit.status) {
+                    line.outcome.step = refused.step();
+                    line.outcome.unit_end = refused;
+                    line.outcome.finish = busbar_kernel_audit::FinishClass::Error;
                 }
                 self.scope.core.records().append(*line);
             }
