@@ -59,14 +59,9 @@ fn ring_audit(action: &str, resource: &str, outcome: &'static str, principal: &s
 /// policy is re-published by each generation's build.
 pub struct LoginGuard {
     policy: RwLock<Arc<LoginLimitsPolicy>>,
-    sources: Mutex<node::SourceTable>,
-    begins: Mutex<node::BeginCeiling>,
-    /// The node ceiling of redirect callbacks: its own count, so a begin flood never refuses one.
-    callbacks: Mutex<node::BeginCeiling>,
-    /// The node ceiling of credential sign-in begins: its own count, apart from the redirect ones.
-    credential_begins: Mutex<node::BeginCeiling>,
-    /// The node ceiling of credential form submissions: its own count, apart from every other.
-    credential_submits: Mutex<node::BeginCeiling>,
+    /// The per-source table and the node ceilings of begins, callbacks, credential begins and
+    /// credential submissions, under one lock: one take per sign-in step.
+    limits: Mutex<node::SignInLimits>,
     alarm: Mutex<node::GlobalAlarm>,
     breakers: Mutex<HashMap<String, node::Breaker>>,
     admin: Mutex<node::AdminTable>,
@@ -112,11 +107,7 @@ impl LoginGuard {
     pub fn with_sink(sink: AuditSink) -> Self {
         Self {
             policy: RwLock::new(Arc::new(LoginLimitsPolicy::default())),
-            sources: Mutex::default(),
-            begins: Mutex::default(),
-            callbacks: Mutex::default(),
-            credential_begins: Mutex::default(),
-            credential_submits: Mutex::default(),
+            limits: Mutex::default(),
             alarm: Mutex::default(),
             breakers: Mutex::default(),
             admin: Mutex::default(),
@@ -403,29 +394,31 @@ impl LoginGuard {
     pub fn begin_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
         let ceiling = policy.begin_ceiling_per_minute();
-        // Held to the count, so concurrent begins never pass the ceiling together.
-        let mut begins = lock(&self.begins);
-        if begins.full(ceiling, now) {
-            drop(begins);
+        // One lock held to the count, so concurrent begins never pass the ceiling together.
+        let mut limits = lock(&self.limits);
+        if limits.begins.full(ceiling, now) {
+            drop(limits);
             return Some(self.throttled_begin(&policy, method, "node", "ceiling", now));
         }
         let ip = match source {
             ClientSource::Known(ip) => Some(ip),
             ClientSource::Unknown(_) => None,
         };
-        if let Some(label) = self.source_spent(&policy, ip, now) {
-            drop(begins);
+        if let Some(label) = self.source_spent(&mut limits.sources, &policy, ip, now) {
+            drop(limits);
             return Some(self.throttled_begin(&policy, method, &label, "begin", now));
         }
-        begins.count(now);
+        limits.begins.count(now);
         None
     }
 
     /// The per-source budget (shared by begins, callbacks and credential submissions) of `ip`, or
     /// of the shared bucket for `None`: `Some(label of the bucket)` when it is spent, else `None`
-    /// and this step is counted. A disabled per-source limiter spends nothing.
+    /// and this step is counted. A disabled per-source limiter spends nothing. `sources` is the
+    /// table under the caller's one lock.
     fn source_spent(
         &self,
+        sources: &mut node::SourceTable,
         policy: &LoginLimitsPolicy,
         ip: Option<std::net::IpAddr>,
         now: u64,
@@ -434,14 +427,12 @@ impl LoginGuard {
             return None;
         }
         let tightened = self.tightened(policy, now);
-        let mut sources = lock(&self.sources);
         if !sources.begin(ip, policy, tightened, now) {
             return None;
         }
         let own = ip
             .map(source::SourceBucket::base)
             .filter(|b| sources.buckets.contains_key(b));
-        drop(sources);
         Some(own.unwrap_or(source::SourceBucket::Shared).label())
     }
 
@@ -465,21 +456,21 @@ impl LoginGuard {
     pub fn callback_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
         let ceiling = policy.begin_ceiling_per_minute();
-        // Held to the count, so concurrent callbacks never pass the ceiling together.
-        let mut callbacks = lock(&self.callbacks);
-        if callbacks.full(ceiling, now) {
-            drop(callbacks);
+        // One lock held to the count, so concurrent callbacks never pass the ceiling together.
+        let mut limits = lock(&self.limits);
+        if limits.callbacks.full(ceiling, now) {
+            drop(limits);
             return Some(self.throttled_begin(&policy, method, "node", "callback_ceiling", now));
         }
         let ip = match source {
             ClientSource::Known(ip) => Some(ip),
             ClientSource::Unknown(_) => None,
         };
-        if let Some(label) = self.source_spent(&policy, ip, now) {
-            drop(callbacks);
+        if let Some(label) = self.source_spent(&mut limits.sources, &policy, ip, now) {
+            drop(limits);
             return Some(self.throttled_begin(&policy, method, &label, "callback", now));
         }
-        callbacks.count(now);
+        limits.callbacks.count(now);
         None
     }
 
@@ -505,10 +496,10 @@ impl LoginGuard {
     ) -> Option<u64> {
         let policy = self.policy();
         let ceiling = policy.begin_ceiling_per_minute();
-        // Held to the count, so concurrent begins never pass the ceiling together.
-        let mut begins = lock(&self.credential_begins);
-        if begins.full(ceiling, now) {
-            drop(begins);
+        // One lock held to the count, so concurrent begins never pass the ceiling together.
+        let mut limits = lock(&self.limits);
+        if limits.credential_begins.full(ceiling, now) {
+            drop(limits);
             return Some(self.throttled_begin(
                 &policy,
                 method,
@@ -521,11 +512,11 @@ impl LoginGuard {
             Some(ClientSource::Known(ip)) => Some(ip),
             Some(ClientSource::Unknown(_)) | None => None,
         };
-        if let Some(label) = self.source_spent(&policy, ip, now) {
-            drop(begins);
+        if let Some(label) = self.source_spent(&mut limits.sources, &policy, ip, now) {
+            drop(limits);
             return Some(self.throttled_begin(&policy, method, &label, "credential_begin", now));
         }
-        begins.count(now);
+        limits.credential_begins.count(now);
         None
     }
 
@@ -552,10 +543,10 @@ impl LoginGuard {
     ) -> Result<SourceAdmission, u64> {
         let policy = self.policy();
         let ceiling = policy.begin_ceiling_per_minute();
-        // Held to the count, so concurrent submissions never pass the ceiling together.
-        let mut submits = lock(&self.credential_submits);
-        if submits.full(ceiling, now) {
-            drop(submits);
+        // One lock held to the count, so concurrent submissions never pass the ceiling together.
+        let mut limits = lock(&self.limits);
+        if limits.credential_submits.full(ceiling, now) {
+            drop(limits);
             return Err(self.throttled_begin(
                 &policy,
                 method,
@@ -564,13 +555,13 @@ impl LoginGuard {
                 now,
             ));
         }
-        match self.source_admitted(&policy, source, now) {
+        match self.source_admitted(&mut limits.sources, &policy, source, now) {
             Ok(admitted) => {
-                submits.count(now);
+                limits.credential_submits.count(now);
                 Ok(admitted)
             }
             Err(label) => {
-                drop(submits);
+                drop(limits);
                 Err(self.source_refused(&policy, method, &label, now))
             }
         }
@@ -580,9 +571,11 @@ impl LoginGuard {
     /// (none with the per-source limiter disabled), or `Err(label of the bucket)` when the source
     /// spent its failure or submission budget. A source busbar cannot tell is charged to the one
     /// shared bucket's submission rate, as its begin and callback are (2B-features 19:10 C6: one
-    /// rule for the three doors), and reserves no failure. Writes nothing.
+    /// rule for the three doors), and reserves no failure. Writes nothing. `sources` is the table
+    /// under the caller's one lock.
     fn source_admitted(
         &self,
+        sources: &mut node::SourceTable,
         policy: &LoginLimitsPolicy,
         source: ClientSource,
         now: u64,
@@ -591,14 +584,13 @@ impl LoginGuard {
             return Ok(SourceAdmission(None));
         }
         let ClientSource::Known(ip) = source else {
-            return match self.source_spent(policy, None, now) {
+            return match self.source_spent(sources, policy, None, now) {
                 Some(label) => Err(label),
                 None => Ok(SourceAdmission(None)),
             };
         };
         let tightened = self.tightened(policy, now);
-        let reserved = lock(&self.sources).reserve(ip, policy, tightened, now);
-        match reserved {
+        match sources.reserve(ip, policy, tightened, now) {
             Ok(ticket) => Ok(SourceAdmission(Some(ticket))),
             Err(node::SourceRefusal::Failures(b) | node::SourceRefusal::Submissions(b)) => {
                 Err(b.label())
@@ -646,7 +638,7 @@ impl LoginGuard {
     /// answer, which is no failure of the sender's.
     pub fn refund_admission(&self, admitted: &SourceAdmission) {
         if let Some(ticket) = &admitted.0 {
-            lock(&self.sources).refund(ticket);
+            lock(&self.limits).sources.refund(ticket);
         }
     }
 
