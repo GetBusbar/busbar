@@ -621,6 +621,9 @@ pub struct ExMsgItem {
 pub struct Answer {
     pub(super) command_channel: bool,
     emitted: bool,
+    /// The EMITs of an answer that states a write, kept until its session applied that write
+    /// ([`Buffered::release_for`], [`HeldEmits::after_writes`]).
+    emits: HeldEmits,
     /// The answer stated an attempt's usage (ATTEMPT_USAGE): no admitted attempt takes it.
     attempt_usage: bool,
     attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
@@ -807,6 +810,43 @@ impl<'a> Buffered<'a> {
     pub(crate) fn release(&self) {
         for (carrier, bytes) in self.emits.take() {
             self.inner.emit(carrier, &bytes);
+        }
+    }
+
+    /// The one rule of an answer's EMITs (DESIGN-RULING EMIT-AFTER-WRITES, 2A-move + 2A-sec): core
+    /// never lets an EMIT of an answer go before that answer's STORE, DELETE and COMMIT are applied
+    /// (visible to the next LOOKUP), and a failed write keeps them from ever leaving. An answer that
+    /// states such a write keeps its EMITs until its session applied it ([`HeldEmits::after_writes`],
+    /// `Task::resolve`); any other answer's leave now.
+    pub(crate) fn release_for(&self, answer: &mut Answer) {
+        if answer.intents.iter().any(writes) {
+            answer.emits = HeldEmits(self.emits.take());
+        } else {
+            self.release();
+        }
+    }
+}
+
+/// A STORE, DELETE or COMMIT: a write an answer's EMITs wait for ([`Buffered::release_for`]).
+fn writes(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Store { .. } | Intent::Delete { .. } | Intent::Commit { .. }
+    )
+}
+
+/// The EMITs an answer kept for its writes ([`Buffered::release_for`]).
+#[derive(Debug, Default)]
+pub(crate) struct HeldEmits(Vec<(u64, busbar_contract::secure::SecureVec)>);
+
+impl HeldEmits {
+    /// The answer's writes were resolved: its EMITs leave, in order, when every one of them was
+    /// applied (`written`); a failed write drops them unsent.
+    pub(crate) fn after_writes(self, written: bool, effects: &dyn Effects) {
+        if written {
+            for (carrier, bytes) in self.0 {
+                effects.emit(carrier, &bytes);
+            }
         }
     }
 }
@@ -1435,6 +1475,11 @@ impl Answer {
             default_exchange: exchange,
             ..Self::default()
         }
+    }
+
+    /// The EMITs this answer kept for its writes, taken once, for its session to let go after them.
+    pub(crate) fn held_emits(&mut self) -> HeldEmits {
+        std::mem::take(&mut self.emits)
     }
 
     fn begin_exchange(&mut self, id: u32) -> usize {
@@ -2347,7 +2392,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             reads: super::port_intents::Reads::default(),
             labels,
         };
-        let answer = match task.checked(answer) {
+        let mut answer = match task.checked(answer) {
             Ok(answer) => answer,
             Err(error) => {
                 if let (SessionError::Violation(Violation::Usage(why)), Some(books)) =
@@ -2362,7 +2407,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 return Err(error);
             }
         };
-        buffered.release();
+        buffered.release_for(&mut answer);
         Ok((task, answer))
     }
 
@@ -2409,8 +2454,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             reads: super::port_intents::Reads::default(),
             labels: super::port_serve::Labels::new(),
         };
-        let answer = task.checked(answer)?;
-        buffered.release();
+        let mut answer = task.checked(answer)?;
+        buffered.release_for(&mut answer);
         Ok((task, answer))
     }
 
@@ -2510,8 +2555,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if answer.intents.len() != 1 {
             answer.violation.get_or_insert(Violation::BadRecords);
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer);
         Ok(answer)
     }
 
@@ -2766,8 +2811,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .violation
                 .get_or_insert(Violation::ForwardBesideIntent);
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer);
         Ok(answer)
     }
 
@@ -2796,8 +2841,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         {
             return Err(SessionError::Port(error));
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer);
         Ok(answer)
     }
 
@@ -2812,8 +2857,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.take(&out, Origin::End, once, &buffered);
             })
             .map_err(SessionError::Port)?;
-        let answer = self.checked(answer)?;
-        buffered.release();
+        let mut answer = self.checked(answer)?;
+        buffered.release_for(&mut answer);
         Ok(answer.seal())
     }
 
@@ -2852,8 +2897,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if !declined && answer.resource_echo.as_ref().map(ResourceEcho::borrowed) != expected {
             answer.violation.get_or_insert(Violation::BadRecords);
         }
-        let answer = self.settle(called, answer)?;
-        buffered.release();
+        let mut answer = self.settle(called, answer)?;
+        buffered.release_for(&mut answer);
         Ok(answer)
     }
 

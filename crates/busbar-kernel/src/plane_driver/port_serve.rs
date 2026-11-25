@@ -575,6 +575,8 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     pending: &super::port_admission::Pending,
 ) -> Result<Ran, SessionError> {
     use super::port_hooks::stage::{self, Buffered, Observed, When};
+    // Holds the EMITs of answers that state no write: an answer's own STORE, DELETE and COMMIT keep
+    // its EMITs with it until `drive_answers` applied them (`Buffered::release_for`).
     let buffered = Buffered::new(drive.effects);
     // Which step of the pending admission a failure ended in: the request is then answered as
     // failed (`port::drive_session`), and this line says where.
@@ -754,6 +756,8 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         .invocation()
         .ok_or(SessionError::HookPrerequisite)?
         .opens_no_unit();
+    // Holds the EMITs of answers that state no write: an answer's own STORE, DELETE and COMMIT keep
+    // its EMITs with it until the allowed stage applied them (`Buffered::release_for`).
     let buffered = Buffered::new(drive.effects);
     let (mut task, first) = Task::begin_booked(
         calls,
@@ -1162,10 +1166,12 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     // STORE, COMMIT and PUSH of the end answer apply; a session that has ended can be told no result.
     let end_intents = std::mem::take(&mut last.intents);
     if !end_intents.is_empty() {
-        let _ = drive
+        let (_, written) = drive
             .resolver
             .resolve(&end_intents, &last.lent, &mut task.held, &mut task.reads)
             .await;
+        // Its EMITs leave once those writes are applied, never after a failed one.
+        last.held_emits().after_writes(written, drive.effects);
     }
     absorb(&mut ran, &mut None, [last], drive.books);
     ran.usage = task.usage().clone();
