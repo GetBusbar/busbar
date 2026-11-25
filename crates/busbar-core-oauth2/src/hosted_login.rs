@@ -144,6 +144,11 @@ async fn begin(
     source: Option<busbar_kernel::auth::login_limits::ClientSource>,
 ) -> Response {
     let Some(view) = login_method(app, method).filter(|m| m.has_button) else {
+        // A configured login the bind left unserved answers the code it warned (2B-features
+        // 19:02 J3), so the user's page and the operator's log name the same published fix.
+        if busbar_kernel::auth::login::login_unserved(app, method) {
+            return unserved_login();
+        }
         return error_page(
             StatusCode::NOT_FOUND,
             "Sign-in method not found",
@@ -424,15 +429,10 @@ fn allowed_location(url: &str) -> Option<header::HeaderValue> {
     if url.contains('\\') || !url.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
         return None;
     }
-    let parts = busbar_contract::net::parse_url(url).ok()?;
-    if parts.userinfo || parts.host.is_empty() {
-        return None;
-    }
-    // The one loopback rule the `public_url` check reads.
-    let loopback = busbar_kernel::auth::login::loopback_http_host(&parts.host);
-    if !(https || loopback) {
-        return None;
-    }
+    // The one origin function the kernel pinned the login's origins with and read the plugin's URL
+    // through (2B-features 19:02 J2): `https`, or `http` on the one loopback rule's hosts, with no
+    // user info.
+    busbar_kernel::auth::login::redirect_origin(url)?;
     header::HeaderValue::try_from(url).ok()
 }
 
@@ -1475,6 +1475,20 @@ fn error_page(status: StatusCode, heading: &str, message: &str) -> Response {
         );
     }
     resp
+}
+
+/// The begin of a login this generation left unserved (BUSBAR-3177: its provider's settings name
+/// no authorization endpoint): 404, naming the published code the bind warned under.
+fn unserved_login() -> Response {
+    error_page(
+        StatusCode::NOT_FOUND,
+        "Sign-in method unavailable",
+        &busbar_kernel::diagnostics::coded(
+            &busbar_kernel::diagnostics::CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN,
+            "this sign-in method is not served on this server; head back and choose one of the \
+             listed options, or ask the operator",
+        ),
+    )
 }
 
 fn signed_out() -> Response {

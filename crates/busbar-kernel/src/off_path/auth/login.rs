@@ -114,23 +114,11 @@ pub(crate) fn declared_origins(
         let serde_json::Value::String(text) = value else {
             continue;
         };
-        let Ok(parsed) = url::Url::parse(text) else {
+        // The one origin function the begin's `Location` check reads (2B-features 19:02 J2).
+        let Some(origin) = crate::auth::login::redirect_origin(text) else {
             continue;
         };
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            continue;
-        }
-        let allowed = match (parsed.scheme(), parsed.host()) {
-            ("https", Some(_)) => true,
-            ("http", Some(_)) => parsed
-                .host_str()
-                .is_some_and(crate::auth::login::loopback_http_host),
-            _ => false,
-        };
-        if !allowed {
-            continue;
-        }
-        let origin: Box<str> = parsed.origin().ascii_serialization().into();
+        let origin: Box<str> = origin.into();
         if !origins.contains(&origin) {
             origins.push(origin);
         }
@@ -180,7 +168,13 @@ fn pinned_redirect_origins(
 /// origin ([`pinned_redirect_origins`]) is left unserved, warned once under BUSBAR-3177 naming it,
 /// and the others bind. A method already bound to the same port stays bound; one bound to another
 /// port refuses. A credential (form) login refuses unless `offer_credential`
-/// ([`crate::auth::login::CREDENTIAL_LOGIN_OFFERED`], `true`).
+/// ([`crate::auth::login::CREDENTIAL_LOGIN_OFFERED`], `true`). An unserved login is marked so
+/// (`LoginMethod::unserved`): its begin answers BUSBAR-3177 (2B-features 19:02 J3).
+///
+/// ORDER (J3, intended): the `public_url` check (BUSBAR-3179) comes first, for every login, an
+/// unservable one included. `public_url` is one node-wide setting every hosted login's redirect
+/// and page is built on, so a bad one is a configuration error of the deployment (1.5.5 refused it
+/// beside any `browser_login` too), not a fact about one provider: it refuses the generation.
 pub(crate) fn bind<'a>(
     methods: &LoginMethods,
     public_url: Option<&str>,
@@ -192,6 +186,7 @@ pub(crate) fn bind<'a>(
     let opened: BTreeMap<&str, &crate::auth::native_chain::OpenedAuth> = opened.collect();
     let mut doors = Vec::with_capacity(methods.methods.len());
     let mut unserved = Vec::new();
+    let mut unserved_methods = Vec::new();
     for (name, method) in &methods.methods {
         let checked = checked_public_url(name, public_url)?;
         let Some(instance) = opened.get(name.as_str()) else {
@@ -246,6 +241,7 @@ pub(crate) fn bind<'a>(
         let redirect_origins = pinned_redirect_origins(method, instance);
         if kind == busbar_contract::auth::LoginKind::Redirect && redirect_origins.is_empty() {
             unserved.push((name.clone(), no_authorization_origin(name)));
+            unserved_methods.push(method);
             continue;
         }
         if let Some(bound) = method.door.get() {
@@ -272,6 +268,10 @@ pub(crate) fn bind<'a>(
             public_url: Arc::from(public_url),
             redirect_origins,
         });
+    }
+    // Marked only once nothing refused the generation, as the doors are set.
+    for method in unserved_methods {
+        let _ = method.unserved.set(());
     }
     for (name, line) in &unserved {
         crate::diag_warn!(
