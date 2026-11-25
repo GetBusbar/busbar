@@ -216,12 +216,25 @@ impl RunPut {
 
     /// A put that answered `error`: an error raised BEFORE anything was submitted (the row's
     /// framing, the scope's authority) is provably not applied; any other may still apply (IX-C
-    /// REVIEW 15:30 CHANGE 3).
+    /// REVIEW 15:30 CHANGE 3). It speaks of THIS put only: on a resend see [`Self::resent`].
     fn of_error(error: &crate::persistence::scoped::Error) -> Self {
         use crate::persistence::scoped::Error;
         match error {
             Error::Invalid | Error::Unauthorized => Self::NotApplied,
             Error::Corrupt | Error::Access(_) | Error::Backend(_) => Self::Undecided,
+        }
+    }
+
+    /// What a put's answer says of the RUN (IX-J REVIEW 17:17). On the first put it is the put's
+    /// own answer. On a RESEND (the run's row was already attempted, its earlier put undecided),
+    /// "not applied" (an error before submission, a refusal before any effect, another operation
+    /// id) proves only that this put did not apply: the earlier one may still, so the run stays
+    /// undecided (its slot held, the row sent again, bounded by the run's close time). A live
+    /// count overshoot at worst; no money.
+    fn resent(self, resend: bool) -> Self {
+        match self {
+            Self::NotApplied if resend => Self::Undecided,
+            put => put,
         }
     }
 }
@@ -740,6 +753,9 @@ impl StoreWork {
                     }
                     Waiting::Go => {}
                 }
+                // Read before `before_put` marks this put attempted: whether an earlier put of
+                // this row was sent (IX-J REVIEW 17:17, [`RunPut::resent`]).
+                let resend = run.slot.state().attempted;
                 match Self::before_put(&run, bound) {
                     BeforePut::Abandoned => {
                         flush.abandoned += 1;
@@ -757,7 +773,7 @@ impl StoreWork {
                     run: Some(run),
                 };
                 let put = match taken.run.as_ref() {
-                    Some(run) => Self::put_run(&rows, run).await,
+                    Some(run) => Self::put_run(&rows, run).await.resent(resend),
                     None => continue,
                 };
                 // IX-C REVIEW 15:30 CHANGE 1: what is there is this run's row; it wakes the
