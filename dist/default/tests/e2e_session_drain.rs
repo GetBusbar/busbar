@@ -9,7 +9,7 @@
 //! is refused, the request in flight is answered in full, and the process exits 0: the writer
 //! retired with every unit's spend settled: the held session's unit sealed its 101 before the exit,
 //! and started again on the same store, the node serves the spend of the request answered during
-//! the drain.
+//! the drain; each unit settled exactly the tokens its provider reported.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, realtime, realtime_section, Deployment, Node, ADMIN_TOKEN, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,
@@ -54,14 +54,24 @@ const DEREGISTER: Duration = Duration::from_secs(3);
 /// listeners' sockets are closed, so nothing waits in a backlog nobody accepts from.
 const REFUSED_WITHIN: Duration = Duration::from_secs(2);
 
+/// The usage the Realtime provider reports in its turn's end ([`response_done`]), by the class the
+/// streaming plane settles it under: what the held session's unit must settle, exactly.
+const SESSION_TOKENS: [(&str, u64); 2] = [("text_tokens_in", 1), ("text_tokens_out", 2)];
+
+/// The usage the chat provider reports in its held answer (`prompt_tokens`, `completion_tokens`),
+/// by the class the llm plane settles it under: what the in-flight request's unit must settle,
+/// exactly.
+const CHAT_TOKENS: [(&str, u64); 2] = [("input", 3), ("output", 4)];
+
 /// The turn's end the Realtime provider sends as soon as a session opens.
 fn response_done() -> String {
+    let [(_, text_in), (_, text_out)] = SESSION_TOKENS;
     json!({
         "type": "response.done",
         "response": {"id": "resp_drain", "status": "completed", "usage": {
-            "total_tokens": 3, "input_tokens": 1, "output_tokens": 2,
-            "input_token_details": {"text_tokens": 1, "audio_tokens": 0},
-            "output_token_details": {"text_tokens": 2, "audio_tokens": 0}
+            "total_tokens": text_in + text_out, "input_tokens": text_in, "output_tokens": text_out,
+            "input_token_details": {"text_tokens": text_in, "audio_tokens": 0},
+            "output_token_details": {"text_tokens": text_out, "audio_tokens": 0}
         }}
     })
     .to_string()
@@ -141,7 +151,8 @@ fn held_chat_provider() -> (u16, std_mpsc::Receiver<()>, std_mpsc::Sender<()>) {
                 .lock()
                 .expect("the release")
                 .recv_timeout(Duration::from_secs(120));
-            common::upstream::respond(&mut conn, 200, &chat_answer(3, 4));
+            let [(_, prompt), (_, completion)] = CHAT_TOKENS;
+            common::upstream::respond(&mut conn, 200, &chat_answer(prompt, completion));
         }
     });
     (port, arrived, release)
@@ -397,7 +408,7 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
     );
     assert_eq!(
         reply.json()["usage"]["completion_tokens"].as_u64(),
-        Some(4),
+        Some(CHAT_TOKENS[1].1),
         "the in-flight answer is the provider's: {}",
         reply.text()
     );
@@ -412,18 +423,29 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         "a graceful stop with a held session and a request in flight exits clean: {status:?}"
     );
 
-    // The stopped node sealed the held session's unit (its 101) before it exited.
-    match session_record.join() {
-        Ok(Ok(_record)) => {}
+    // The stopped node sealed the held session's unit (its 101) before it exited, with exactly the
+    // usage its provider reported in the turn's end (`response_done`: 1 text token in, 2 out).
+    let record = match session_record.join() {
+        Ok(Ok(record)) => busbar_contract::json::parse_value(record.as_bytes())
+            .unwrap_or_else(|_| panic!("the held session's record is JSON: {record}")),
         Ok(Err(why)) => panic!("the held session's unit was never sealed: {why}"),
         Err(_) => panic!(
             "the held session's unit was never sealed: the admin listener closed before its record \
              was read"
         ),
+    };
+    for (class, reported) in SESSION_TOKENS {
+        assert_eq!(
+            record["usage"]["classes"][class].as_str(),
+            Some(reported.to_string().as_str()),
+            "the held session's unit settled the {class} its provider reported: {record}"
+        );
     }
 
     // Started again on the same store, the node serves the spend the stopped one settled: the
-    // request answered during the drain is filed under its model, once. Its record is not read on
+    // request answered during the drain is filed under its model, once, with exactly the tokens its
+    // provider reported (a request is counted at admission, so the count alone would pass a drain
+    // that lost the answer's usage), and the key carries both units' tokens. Its record is not read on
     // `/records`: it is sealed after the drain edge, when the admin listener takes no new request,
     // and `/records` serves one node's own sealed chain while a restarted process is a new node
     // that opens a new chain (docs/operations.md, docs/admin-api.md `GET /records`), so no
@@ -434,23 +456,68 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         let reply = node.operator("GET", "/api/v1/admin/usage", None);
         assert_eq!(reply.status, 200, "the usage read: {}", reply.text());
         let usage = reply.json();
-        let filed = usage["by_member"].as_array().and_then(|rows| {
-            rows.iter()
-                .find(|row| row["member"] == "chat-model")
-                .and_then(|row| row["requests"].as_u64())
-        });
-        if filed.is_some() {
-            assert_eq!(
-                filed,
-                Some(1),
-                "the request answered during the drain is filed once, read back after the restart: {usage}"
+        let row_of = |list: &str, field: &str, name: &str| {
+            usage[list]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|candidate| candidate[field].as_str() == Some(name))
+                        .cloned()
+                })
+                .unwrap_or_default()
+        };
+        let chat_row = row_of("by_member", "member", "chat-model");
+        let key_row = row_of("by_key", "id", key.id.as_str());
+        // Each figure the restarted node must serve: (what, served, settled exactly).
+        let mut figures = vec![(
+            "the chat-model requests".to_owned(),
+            chat_row["requests"].as_u64(),
+            1,
+        )];
+        for (class, reported) in CHAT_TOKENS {
+            figures.push((
+                format!("the chat-model {class}"),
+                whole(&chat_row["classes"][class]["count"]),
+                reported,
+            ));
+        }
+        for (class, reported) in CHAT_TOKENS.into_iter().chain(SESSION_TOKENS) {
+            figures.push((
+                format!("the key's {class}"),
+                whole(&key_row["classes"][class]["count"]),
+                reported,
+            ));
+        }
+        // More than was reported is counted twice: that fails at once.
+        for (what, served, reported) in &figures {
+            assert!(
+                served.is_none_or(|served| served <= *reported),
+                "{what} is {served:?}, more than the {reported} the drained units settled: {usage}"
             );
+        }
+        if figures
+            .iter()
+            .all(|(_, served, reported)| *served == Some(*reported))
+        {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the spend of the request answered during the drain was not served after the restart: {usage}"
+            "after the restart the node does not serve exactly the tokens the providers reported \
+             for the request answered during the drain and the held session ((what, served, \
+             reported): {figures:?}): {usage}"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// A usage count as a whole number: `/usage` writes a class count as a JSON number of up to six
+/// decimals, so a whole count may arrive as an integer or as a float with no fraction.
+fn whole(count: &Value) -> Option<u64> {
+    count.as_u64().or_else(|| {
+        count
+            .as_f64()
+            .filter(|f| f.fract() == 0.0 && *f >= 0.0)
+            .map(|f| f as u64)
+    })
 }
