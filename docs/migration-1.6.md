@@ -207,13 +207,11 @@ investigate the conflict; do not overwrite it to force the upgrade through.
 
 #### Shared datasets with a changing core record format
 
-Core record format 2 adds UTC accrual days to new budget measurements. The 1→2 step
-advances the dataset manifest and preserves existing ledger and recovery records byte for
-byte. Historical budget aggregates retain their recorded time precision. A binary that
-writes format 1 refuses to open a dataset once conversion to format 2 begins.
+1.6.0 writes core record format 1 and has no record-format step: 1.5.5 data enters by import.
 A dataset written by one of the 1.6.0 pre-release builds is refused at startup before any
 write (store format admission refused); recreate it and import the 1.5.5 data, or run the
-development build that wrote it.
+development build that wrote it. A dataset at a format newer than the executable supports is
+refused (NEWER) before any write.
 
 The maintenance procedure for a core record-format change requires a full stop, including
 readers. A configuration stamp and a plugin's physical database migration are separate from core record-format admission.
@@ -266,12 +264,10 @@ newer release wrote, and upgrading the node clears it; when every node runs the 
 treat it as tampering.
 
 Fleet cap records are new in 1.6.0: 1.5.5 writes none and reads none. 1.6.0 keeps each unit's
-granted count in the record under the unit's name. A fleet cap record that a development build of
-1.6.0 wrote before this release (its first count sits with no unit name) is not read: its bucket is
-refused until its window rolls, reported once per bucket and window as
-[BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new record. A lifetime
-(`total`) window never rolls, so a store holding any fleet cap record from a development build is
-refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
+granted count in the record under the unit's name (record version 1). Development builds of 1.6.0
+kept their fleet cap records elsewhere and in other formats; this release never reads one as its
+own, and a store holding any fleet cap record from a development build is refused at boot as
+[BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
 
 ### Configuration and persistence
 

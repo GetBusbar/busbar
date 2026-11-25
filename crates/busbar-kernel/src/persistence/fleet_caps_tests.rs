@@ -215,6 +215,57 @@ async fn a_named_unit_entry_opens_at_its_floor_and_returned_credit_is_granted_ag
     );
 }
 
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): fleet caps are born in 1.6.0, so the record a claim writes
+/// is version 1, kept in a namespace no pre-release build wrote (`busbar.fleetcaps`); nothing is
+/// written where the pre-release builds kept theirs (`busbar.fleetcap1`).
+#[tokio::test]
+async fn a_claim_writes_a_version_one_record_in_a_namespace_no_pre_release_build_wrote() {
+    let store = FleetCapStore::new(crate::real_store::core().await);
+    let (claimed, _) = store
+        .claim_units(
+            "group:bf-fresh@day",
+            1,
+            NO_CAPS,
+            &UNITS,
+            &unit_ask(1, 1),
+            &Figures::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claimed, Claimed::Granted(unit_figures(1)));
+    let key = address("group:bf-fresh@day", 1).key;
+    let mut read = store
+        .read_values(vec![
+            Address {
+                namespace: *b"busbar.fleetcaps",
+                key: key.clone(),
+            },
+            Address {
+                namespace: *b"busbar.fleetcap1",
+                key,
+            },
+        ])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|value| value.map(|bytes| bytes.expose(&crate::seal::lend()).clone()));
+    let (fresh, retired) = (read.next().flatten(), read.next().flatten());
+    assert!(
+        fresh.is_some(),
+        "the record is in the namespace no pre-release build wrote"
+    );
+    assert_eq!(
+        retired, None,
+        "nothing is written where the pre-release builds kept their records"
+    );
+    assert_eq!(
+        busbar_contract::json::parse::<RecordIn>(&fresh.unwrap_or_default())
+            .map(|record| record.version)
+            .ok(),
+        Some(1)
+    );
+}
+
 /// 2B-UNITS U2: the two pre-release (1.6.0-dev) formats held the first count cap's figure in a
 /// slot no unit name is attached to. Such a record cannot be attributed, so it grants and returns
 /// nothing and is left as it was: its bucket is refused for the rest of its window (the ruling on
@@ -300,7 +351,7 @@ async fn a_stored_pre_release_record_refuses_its_bucket_for_the_window() {
 #[tokio::test]
 async fn a_record_of_an_unknown_version_grants_nothing() {
     let store = FleetCapStore::new(crate::real_store::core().await);
-    let future = br#"{"version":3,"requests":0,"count":0,"spend":0,"units":[]}"#.to_vec();
+    let future = br#"{"version":4,"requests":0,"count":0,"spend":0,"units":[]}"#.to_vec();
     assert!(store
         .put_bytes(address("group:bf-new@day", 1), None, future)
         .await

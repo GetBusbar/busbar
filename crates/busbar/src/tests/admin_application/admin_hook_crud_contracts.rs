@@ -1151,7 +1151,7 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     // resumes strictly after that key). What the assertion proved, that `limit=0` never yields a
     // cursor that points back at the page it came from, is proved here on the k1 cursor: its shape
     // is the k1 one, and following it returns none of the rows the limit=0 page already served.
-    // `/audit` is the one list whose cursor is not k1: every `/audit` cursor is the tagged v4 key in
+    // `/audit` is the one list whose cursor is not k1: every `/audit` cursor is the tagged v1 key in
     // the opaque `k2.audit.<filter-digest>.<base64url>` form (M6-audit-late-fork, Designer 2 ruling:
     // one format, k1 on `/audit` is refused; docs/admin-api.md "The feed cursor").
     async fn assert_not_self_referential(

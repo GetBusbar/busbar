@@ -31,7 +31,7 @@ use crate::persistence::facade::CoreStore;
 use crate::real_store::memory_backend::MemoryBackend;
 
 /// The fleet cap records' namespace (`persistence::fleet_caps`), restated: the wrapper arms it.
-const FLEET: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
+const FLEET: NamespaceId = NamespaceId(*b"busbar.fleetcaps");
 /// The plane that declares the fixture sum: unique to these cases.
 const PLANE: &str = "bfleet-renewal-retry";
 /// Gadgets only.

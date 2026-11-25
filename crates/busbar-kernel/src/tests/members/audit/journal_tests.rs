@@ -6,7 +6,7 @@ use busbar_contract::caps::{Audit as AuditStep, MeterClassId};
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 
-use busbar_kernel_audit::journal::{from_journal_body, journal_body, JOURNAL_TAG};
+use busbar_kernel_audit::journal::{from_journal_body, journal_body};
 use busbar_kernel_audit::record::{AuditBreakKind, AuditChain};
 use busbar_kernel_audit::sign::AuditSigningKey;
 
@@ -61,81 +61,10 @@ fn a_signed_record_round_trips_through_its_journal_body() {
 }
 
 #[test]
-fn whole_fractional_whole_chain_keeps_v5_bytes_and_verifies_v6() {
-    use busbar_kernel_audit::{Audit, AuditVerifyingKey, Recipe};
-    let signer = AuditSigningKey::from_seed(&[73; 32]);
-    let verify = AuditVerifyingKey::from_hex(&signer.public_key_hex()).unwrap();
-    let mut chain = AuditChain::new()
-        .signing_with(signer)
-        .sealing_as(SEALING_NODE);
-    let counts = ["120", "27.5", "121"];
-    // V5 and V6 are verify-only since v7 (ADMIN-API-1.6 §3.2): this build seals v7, so the chain a
-    // previous build left is rebuilt here as it was sealed, each record under the recipe that
-    // build chose (v5 whole, v6 fractional), linked and signed again.
-    let legacy = AuditSigningKey::from_seed(&[73; 32]);
-    let mut previous = String::new();
-    let records: Vec<_> = counts
-        .iter()
-        .enumerate()
-        .map(|(index, count)| {
-            let mut inputs = super::sign_tests::rich_inputs(index as u64 + 1);
-            inputs.usage.lines[0].quantity = busbar_contract::Count::parse(count).unwrap();
-            let mut record = Audit::seal(
-                &mut chain,
-                inputs,
-                &Pass::<AuditStep>::mint(&crate::seal::acquire()),
-            );
-            record.recipe = if index == 1 { Recipe::V6 } else { Recipe::V5 };
-            record.unit = busbar_kernel_audit::UnitFacts::default();
-            // A v5/v6 line carries no link date: since SF-4 part 2 (4bc8cfec86) `seal` makes a link line,
-            // whose `linked_ms` the legacy recipe neither frames nor journals.
-            record.chained_ms = 0;
-            record.prev_hash = std::mem::take(&mut previous);
-            record.hash = AuditChain::digest_of(&record);
-            record.signature = Some(legacy.sign_digest(&record.hash));
-            previous.clone_from(&record.hash);
-            record
-        })
-        .collect();
-    assert_eq!(
-        records.iter().map(|r| r.recipe.clone()).collect::<Vec<_>>(),
-        vec![Recipe::V5, Recipe::V6, Recipe::V5]
-    );
-    let mut decoded = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        let bytes = journal_body(record).unwrap();
-        if index != 1 {
-            let whole = record.usage.lines[0]
-                .quantity
-                .whole_u64()
-                .unwrap()
-                .to_be_bytes();
-            assert!(bytes.windows(8).any(|window| window == whole));
-            assert!(bytes
-                .windows(JOURNAL_TAG.len())
-                .any(|window| window == JOURNAL_TAG.as_bytes()));
-        }
-        let back = from_journal_body(&bytes, &declared).unwrap().unwrap();
-        assert_eq!(&back, record);
-        assert_eq!(journal_body(&back).unwrap(), bytes);
-        AuditChain::verify_signature(&back, &verify).unwrap();
-        decoded.push(back);
-    }
-    AuditChain::verify_chain(&decoded).unwrap();
-    let mut forged = journal_body(&records[1]).unwrap();
-    let at = forged.windows(8).position(|b| b == b"audit.v6").unwrap();
-    forged[at + 7] = b'5';
-    assert!(
-        from_journal_body(&forged, &declared).is_err(),
-        "a tag never selects another recipe's quantity framing"
-    );
-}
-
-#[test]
 fn a_body_that_is_not_an_audit_record_is_none_and_a_torn_one_is_an_error() {
     assert_eq!(from_journal_body(b"posting/counts", &declared), Ok(None));
     let body = journal_body(&sealed(1)[0]).expect("the body fits");
-    assert!(body.starts_with(&(JOURNAL_TAG.len() as u32).to_be_bytes()));
+    assert!(body.starts_with(&("audit.link_line.v1".len() as u32).to_be_bytes()));
     assert!(from_journal_body(&body[..body.len() - 1], &declared).is_err());
     let mut longer = body.clone();
     longer.push(0);
@@ -759,8 +688,6 @@ fn unit_id_null_without_boot_nonce() {
             record.what.unit_key.get()
         ))
     );
-    record.recipe = busbar_kernel_audit::Recipe::V6;
-    assert_eq!(record.unit_id(), None, "a record sealed before v7");
 }
 
 /// RED (A2 v2 section 9, tests 10): a unit admitted on a delegated token seals the delegate tail
@@ -965,4 +892,183 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
         sc_digest_hex(&sc).as_str(),
         "the record's scope digest is the mint row's sc_digest: {record}"
     );
+}
+
+/// `body` with its first `skip` framed texts replaced by `texts`.
+pub(super) fn reframed(body: &[u8], skip: usize, texts: &[&str]) -> Vec<u8> {
+    let mut at = 0;
+    for _ in 0..skip {
+        let len = u32::from_be_bytes(body[at..at + 4].try_into().expect("a length")) as usize;
+        at += 4 + len;
+    }
+    let mut out = Vec::new();
+    for text in texts {
+        out.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        out.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(&body[at..]);
+    out
+}
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES: unreachable read arms go): no
+/// 1.6.0 store holds a record under the dev builds' recipes `busbar.audit.digest.v2`, `.v4`,
+/// `.v5`, `.v6` (journal tags `audit.v4`, `audit.v5`, `audit.v6`; 1.5.5 named no recipe), so a
+/// body under one is never read: neither its head nor its record.
+#[test]
+fn a_body_under_a_retired_recipe_is_never_read() {
+    use busbar_kernel_audit::journal::head_from_journal_body;
+    let mut chain = AuditChain::new().sealing_as(SEALING_NODE);
+    let (record, ()) = chain
+        .seal_for_journal(
+            super::sign_tests::rich_inputs(1),
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+            |_| Ok::<(), ()>(()),
+        )
+        .expect("the stage accepts");
+    let body = journal_body(&record).expect("the body fits");
+    assert!(
+        matches!(head_from_journal_body(&body), Ok(Some(_))),
+        "this build's own body reads"
+    );
+    for retired in [
+        &["audit.v5", "busbar.audit.digest.v5"][..],
+        &["audit.v6", "busbar.audit.digest.v6"],
+        &["audit.v4", "busbar.audit.digest.v4"],
+        &["audit.v4", "busbar.audit.digest.v2", "USD"],
+    ] {
+        let forged = reframed(&body, 2, retired);
+        assert!(
+            !matches!(head_from_journal_body(&forged), Ok(Some(_))),
+            "{retired:?}: a head was read under a retired recipe"
+        );
+        assert!(
+            !matches!(from_journal_body(&forged, &declared), Ok(Some(_))),
+            "{retired:?}: a record was read under a retired recipe"
+        );
+    }
+}
+
+/// FORMATS-R1 (designer 1A-switch r1/f1): `audit.v7` / `busbar.audit.digest.v7` keep their names in
+/// 1.6.0 only because their bytes are the bytes development builds wrote. This pins the `audit.v7`
+/// journal body of one per-record-signed `v7` record field by field, framed here by hand (a text or
+/// blob is its big-endian u32 length then its bytes, a number its big-endian u64, an optional value
+/// a u64 0, or a u64 1 then the value), independently of the crate's writer. The digest preimage is
+/// pinned against the published page by
+/// `published_recipe_tests::the_published_table_still_describes_what_this_build_seals`. If this
+/// goes red, the `v7` layout moved: restore it, or give the layout a fresh name (f1); do not
+/// re-capture the expected bytes.
+#[test]
+fn the_audit_v7_journal_body_is_the_layout_development_builds_wrote() {
+    fn text(out: &mut Vec<u8>, s: &[u8]) {
+        out.extend_from_slice(&u32::try_from(s.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(s);
+    }
+    fn num(out: &mut Vec<u8>, n: u64) {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    fn some_text(out: &mut Vec<u8>, s: &[u8]) {
+        num(out, 1);
+        text(out, s);
+    }
+
+    let mut chain = AuditChain::new();
+    let (record, ()) = chain
+        .seal_for_journal(
+            super::sign_tests::rich_inputs(1),
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+            |_| Ok::<(), ()>(()),
+        )
+        .expect("the test builder seals one v7 record");
+    assert_eq!(record.recipe, busbar_kernel_audit::Recipe::V7);
+    assert!(record.signature.is_none() && record.key_id.is_none());
+    let correlation = record
+        .correlation_hash
+        .clone()
+        .expect("the fixture names a correlation label");
+
+    let mut expected = Vec::new();
+    // The tag, the recipe, the position and the per-record-signed head.
+    text(&mut expected, b"audit.v7");
+    text(&mut expected, b"busbar.audit.digest.v7");
+    num(&mut expected, record.seq);
+    text(&mut expected, record.prev_hash.as_bytes());
+    text(&mut expected, record.hash.as_bytes());
+    num(&mut expected, 0); // no signature
+    num(&mut expected, 0); // no key id
+                           // What and when.
+    text(&mut expected, b"principal");
+    text(&mut expected, b"pseudonym-1");
+    num(&mut expected, 1); // unit_key
+    num(&mut expected, 0); // incarnation
+    text(&mut expected, b"chat.completion");
+    some_text(&mut expected, b"upstream-a");
+    num(&mut expected, 1);
+    num(&mut expected, 501); // parent
+    some_text(&mut expected, b"hook-head-before");
+    some_text(&mut expected, b"hook-head-after");
+    num(&mut expected, 1_700_000_001); // wall
+    num(&mut expected, 1_000); // mono
+    num(&mut expected, record.node);
+    text(&mut expected, b"client");
+    // The outcome.
+    text(&mut expected, b"Refused(Admit, OverBudget)");
+    some_text(&mut expected, b"Admit");
+    text(&mut expected, b"Error");
+    num(&mut expected, 1); // hook_failed
+    text(&mut expected, b"-7");
+    num(&mut expected, 1); // stale_policy
+                           // Usage: every quantity as exact decimal text (never a whole-count u64).
+    num(&mut expected, 2);
+    text(&mut expected, b"tokens_out");
+    text(&mut expected, b"120");
+    num(&mut expected, 5); // a locator source
+    text(&mut expected, b"Response");
+    text(&mut expected, b"/usage/output_tokens");
+    num(&mut expected, 0);
+    text(&mut expected, b"tokens_in");
+    text(&mut expected, b"44");
+    num(&mut expected, 0); // a count source
+    num(&mut expected, 1);
+    num(&mut expected, 9_000); // tier_bp
+    num(&mut expected, 1); // fee_count
+    num(&mut expected, 1); // the rate-card key is present (never a legacy ordinal)
+    text(&mut expected, &[3; 20]);
+    text(&mut expected, b"chain:free>paid");
+    // Controls.
+    some_text(&mut expected, b"hold-1");
+    some_text(&mut expected, b"settle-1");
+    some_text(&mut expected, b"slice-1");
+    some_text(&mut expected, b"lease-1");
+    num(&mut expected, 4); // lease_epoch
+    num(&mut expected, 7); // policy_epoch
+    num(&mut expected, 1);
+    text(&mut expected, b"compress");
+    text(&mut expected, b"modify");
+    num(&mut expected, 0);
+    num(&mut expected, 1); // replayed
+    num(&mut expected, 2);
+    num(&mut expected, 1_001);
+    num(&mut expected, 1_002);
+    some_text(&mut expected, correlation.as_bytes());
+    // The v7 unit facts (all default here), and no records, delivery, minted-via or delegate tail.
+    num(&mut expected, 0); // wall_ms
+    text(&mut expected, b""); // attribution
+    text(&mut expected, &[0; 16]); // boot_nonce
+    num(&mut expected, 0); // status
+    num(&mut expected, 0); // ttft_us
+    num(&mut expected, 0); // total_us
+    num(&mut expected, 0); // attempts used
+    num(&mut expected, 0); // attempts_total
+
+    let body = journal_body(&record).expect("the body fits");
+    assert_eq!(
+        body, expected,
+        "the audit.v7 journal body MOVED from the layout development builds wrote. Restore it, or \
+         give the layout a fresh name (FORMATS-R1 / f1); do not re-capture these bytes."
+    );
+    let back = from_journal_body(&body, &declared)
+        .expect("the body decodes")
+        .expect("the body is an audit record");
+    assert_eq!(back, record);
+    assert_eq!(AuditChain::digest_of(&back), record.hash);
 }

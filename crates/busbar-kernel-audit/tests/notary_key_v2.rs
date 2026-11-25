@@ -55,7 +55,7 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
     let (record, bootstrap) = fixture();
     let body = notary_key_body(&record).unwrap();
     // Once the complete recognized tag is present, every truncated body is malformed.
-    let tag_end = 4 + "audit.notary_key.v2".len();
+    let tag_end = 4 + "audit.notary_delegation.v1".len();
     for end in tag_end..body.len() {
         assert!(
             notary_key_from_journal_body(&body[..end]).is_err(),
@@ -66,10 +66,10 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
     trailing.push(0);
     assert!(notary_key_from_journal_body(&trailing).is_err());
     let mut unsupported = notary_key_body(&record).unwrap();
-    unsupported[tag_end - 1] = b'1';
+    unsupported[tag_end - 1] = b'2';
     assert!(
         notary_key_from_journal_body(&unsupported).is_err(),
-        "v1 certificate must not silently disappear"
+        "a certificate of another version must not silently disappear"
     );
     let mut changed = record.clone();
     changed.chained_ms += 1;
@@ -88,7 +88,7 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
 fn signature_preimage_has_literal_v2_framing() {
     let (record, _) = fixture();
     // Independent literal framing rather than calling a production frame helper.
-    let mut expected = b"busbar.audit.notary_key.v2\0".to_vec();
+    let mut expected = b"busbar.audit.notary_delegation.v1\0".to_vec();
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 8]);
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 11]);
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 8]);
@@ -198,4 +198,39 @@ fn certified_stamp_checks_exact_original_wal_identity_and_kind() {
     assert!(record
         .verify_stamp_signature(record.node, 7, 10, &wrong, bootstrap.public_key())
         .is_err());
+}
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES; 2A-sec co-reviews): the notary
+/// certificate line, its signature domain and its record domain take names no build wrote before
+/// (a dev build wrote `audit.notary_key.v2`, `busbar.audit.notary_key.v2` and
+/// `busbar.audit.notary_key.record.v2`, and `.v1` before them); a line under the dev tag is never
+/// read as a certificate.
+#[test]
+fn a_certificate_line_uses_names_no_build_wrote_before() {
+    let (record, _) = fixture();
+    let body = notary_key_body(&record).unwrap();
+    let tag = b"audit.notary_delegation.v1";
+    assert_eq!(&body[..4], &(tag.len() as u32).to_be_bytes());
+    assert_eq!(&body[4..4 + tag.len()], tag);
+    let domain = b"busbar.audit.notary_delegation.v1\0";
+    let preimage = record
+        .certificate
+        .preimage(record.node, record.seq, record.prev_link);
+    assert_eq!(&preimage[..domain.len()], domain);
+    assert_eq!(
+        busbar_kernel_audit::NOTARY_KEY_DOMAIN,
+        "busbar.audit.notary_delegation.v1"
+    );
+    assert_eq!(
+        busbar_kernel_audit::NOTARY_KEY_RECORD_DOMAIN,
+        "busbar.audit.notary_delegation.record.v1"
+    );
+    let old = b"audit.notary_key.v2";
+    let mut dev = (old.len() as u32).to_be_bytes().to_vec();
+    dev.extend_from_slice(old);
+    dev.extend_from_slice(&body[4 + tag.len()..]);
+    assert!(
+        !matches!(notary_key_from_journal_body(&dev), Ok(Some(_))),
+        "a certificate line under the dev tag is read"
+    );
 }
