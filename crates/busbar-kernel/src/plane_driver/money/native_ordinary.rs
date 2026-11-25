@@ -184,7 +184,7 @@ impl PlaneMoney {
             super::usage_only(&money, usage.counts().iter().copied()),
         )
         .ok_or(NativeAdmissionError::Declaration)?;
-        let delivered = (200..=299).contains(&end.caller_status);
+        let delivered = super::delivered(end.caller_status);
         // The original's last participant (no child left) gives the admission's hold on capped
         // windows back in the step that publishes its counts, under the same shard guards
         // (design d). The money shard stays locked, so no child can join meanwhile.

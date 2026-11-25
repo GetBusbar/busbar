@@ -1198,6 +1198,17 @@ impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
     fn record_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
         self.keep_unit_row(unit, row);
     }
+
+    /// A row about unit `unit` the chain takes at once (a held media session's open): never kept
+    /// in the unit's custody, handed to the queue now (queued or held in order, never dropped),
+    /// carrying the unit's id as its `request_id` as a kept row does.
+    fn record_unit_now(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        let request_id = self
+            .node()
+            .and_then(|node| node.unit_id(unit))
+            .map(|id| id.to_string());
+        row.of_unit(request_id).hold();
+    }
 }
 
 impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
