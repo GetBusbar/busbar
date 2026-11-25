@@ -7,7 +7,7 @@
 //! After the deployment identity is established and rechecked, serving opens receive complete shared
 //! record and directory owners and the immutable prefix of successfully opened secret instances.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -345,6 +345,8 @@ pub(crate) struct Booted {
     pub(crate) deployment: [u8; 16],
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
+    /// This generation's run work is attached to the node's money tick ([`attach_run_work`]).
+    runs_attached: AtomicBool,
     /// A later generation's trust admissions, not yet in the shared book (TRUST-RELOAD-STAGE): the candidate
     /// hands them to its App ([`busbar_kernel::state::App::stage_trust`]), whose publication commits them. `None`
     /// for the initial boot, which committed its own.
@@ -371,6 +373,13 @@ impl Booted {
     #[cfg(test)]
     pub(crate) fn hard_down_every_lane(&self, now: u64) {
         self.channel_accounts.hard_down_every_route(now);
+    }
+
+    /// Whether this generation's run work (its StoreWork with the node's governance) is attached
+    /// to the node's money tick ([`attach_run_work`]).
+    #[cfg(test)]
+    pub(crate) fn runs_attached(&self) -> bool {
+        self.runs_attached.load(Ordering::Acquire)
     }
 
     /// Commit this generation's capped members once, immediately before request admission switches.
@@ -464,6 +473,7 @@ pub(crate) fn attach_run_work(booted: &Booted, app: &busbar_kernel::state::App) 
         super::plane_node::node()
             .tails
             .attach_runs(Arc::clone(&booted.work), Arc::clone(gov));
+        booted.runs_attached.store(true, Ordering::Release);
     }
 }
 
@@ -4361,6 +4371,7 @@ pub(super) async fn finish_with_store(
         core,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
+        runs_attached: AtomicBool::new(false),
         staged_trust,
         metrics: Mutex::new(Some(
             staged_metrics.configured(instances.iter().map(|i| (i.kind, i.name.as_str()))),
