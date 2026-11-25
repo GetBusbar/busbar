@@ -3485,6 +3485,51 @@ pub fn stream_holds(
     )
 }
 
+/// DIAG-XD-STREAM-END: how a failing run's caller stream that check 5 faulted ended on the wire, so
+/// the next loop can name who ended it whole (XD-GEMINI-MIDSTREAM-2, the Gemini SSE caller's
+/// `end: {"close": true}` / `failed: {"cut": true}`). The framing head fields say how the body was
+/// delimited: `transfer-encoding: chunked` with `complete` means the last chunk (`0\r\n\r\n`) came
+/// (an orderly end: the plane wrote END or core ended the body); neither a chunked encoding nor a
+/// length means a close-delimited body, which reads complete at any close. The last events and the
+/// body's tail show whether the caller's in-band failure frame was written before that end.
+/// Diagnostic only: it prints and judges nothing.
+fn stream_end_diagnostic(label: &str, expect: &StreamExpect, read: &Answered) {
+    let field = |name: &str| {
+        read.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("-", |(_, value)| value.as_str())
+    };
+    let decoded = expect.framing.decode(&read.body);
+    println!(
+        "DIAG-XD-STREAM-END {label}: status {} complete {} | content-type {} | transfer-encoding {} \
+         | content-length {} | connection {} | body {} byte(s), {} event(s), cut {:?}",
+        read.status,
+        read.complete,
+        field("content-type"),
+        field("transfer-encoding"),
+        field("content-length"),
+        field("connection"),
+        read.body.len(),
+        decoded.frames.len(),
+        decoded.cut,
+    );
+    let shown = decoded.frames.len().saturating_sub(3);
+    for (at, frame) in decoded.frames.iter().enumerate().skip(shown) {
+        let data = String::from_utf8_lossy(&frame.data);
+        let data: String = data.chars().take(400).collect();
+        println!(
+            "DIAG-XD-STREAM-END {label}: event {at} name {:?} data {data:?}",
+            frame.name
+        );
+    }
+    let tail = &read.body[read.body.len().saturating_sub(400)..];
+    println!(
+        "DIAG-XD-STREAM-END {label}: body tail {:?}",
+        String::from_utf8_lossy(tail)
+    );
+}
+
 fn stream_decoded_holds(
     failing: bool,
     expect: &StreamExpect,
@@ -5985,7 +6030,17 @@ impl<'t> Matrix<'t> {
                             whole,
                         ),
                         None => {
-                            stream_holds(run == Run::Failing, expect_stream, &read, sent, whole)
+                            let held = stream_holds(
+                                run == Run::Failing,
+                                expect_stream,
+                                &read,
+                                sent,
+                                whole,
+                            );
+                            if run == Run::Failing && held.iter().any(|fault| fault.check == 5) {
+                                stream_end_diagnostic(&cell.label(), expect_stream, &read);
+                            }
+                            held
                         }
                     });
                 }
