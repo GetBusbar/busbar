@@ -979,6 +979,9 @@ impl BootIdentity {
                                 assignment_key: key,
                                 primary: true,
                                 released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                                claim: self.stable.get().map(|stable| {
+                                    (stable.clone(), bytes.expose(&crate::seal::lend()).clone())
+                                }),
                             }),
                         });
                     }
@@ -1088,7 +1091,7 @@ impl BootIdentity {
             } else {
                 predicates.push(predicate(NODE_SCHEMA, target.clone(), None));
             }
-            mutations.push(put(NODE_SCHEMA, target.clone(), assignment));
+            mutations.push(put(NODE_SCHEMA, target.clone(), assignment.clone()));
             if self.records.decide(predicates, mutations).await? {
                 return Ok(TakenNode {
                     id,
@@ -1101,6 +1104,7 @@ impl BootIdentity {
                         assignment_key: target,
                         primary,
                         released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        claim: self.stable.get().map(|stable| (stable.clone(), assignment)),
                     }),
                 });
             }
@@ -1797,6 +1801,10 @@ pub struct NodeLease {
     assignment_key: Vec<u8>,
     primary: bool,
     released: Arc<std::sync::atomic::AtomicBool>,
+    /// The stable identity's claim this incarnation holds, as `(claim key, its own assignment)`:
+    /// every renewal predicates the claim on still being its own (N3: a fork is refused, not
+    /// detected later). `None` when the boot declared no stable identity.
+    claim: Option<(super::node_identity::StableNodeId, Vec<u8>)>,
 }
 impl NodeLease {
     pub async fn refresh(&self) -> Result<bool, String> {
@@ -1885,6 +1893,37 @@ impl NodeLease {
                 return Ok(false);
             };
             let writer_row = LeaseRow::parse(writer_bytes.expose(&crate::seal::lend()))?;
+            // N3 (NODE-IDENTITY-STABLE point 3): every renewal holds the stable identity's claim.
+            // A claim another incarnation took while this one could not renew fences this node:
+            // two live incarnations of one identity never both renew. A clean stop needs no claim.
+            let claim = match (&self.claim, release) {
+                (Some((stable, own)), false) => {
+                    let claim = claim_key(stable);
+                    let held = owner
+                        .records
+                        .records
+                        .get(NODE_SCHEMA, &claim)
+                        .await
+                        .map_err(error)?;
+                    if held
+                        .as_ref()
+                        .map(|value| value.expose(&crate::seal::lend()))
+                        != Some(own)
+                    {
+                        return Err(crate::diagnostics::coded(
+                            &crate::diagnostics::NODE_IDENTITY_FORKED,
+                            format_args!(
+                                "incarnation node_{:016x} no longer holds node identity {stable}: \
+                                 another incarnation claimed it while this one could not renew; \
+                                 this node stops as fenced",
+                                self.id
+                            ),
+                        ));
+                    }
+                    Some((claim, held))
+                }
+                _ => None,
+            };
             // Every renewal and the clean stop advance the restore witness in the same commit, so
             // the witness is never more than one renewal behind the Store it watches.
             let witness = match owner.witness.get() {
@@ -1905,6 +1944,9 @@ impl NodeLease {
                 predicate(NODE_SCHEMA, host, assignment),
                 predicate(NODE_SCHEMA, writer_key.clone(), writer_lease),
             ];
+            if let Some((claim, held)) = claim {
+                predicates.push(predicate(NODE_SCHEMA, claim, held));
+            }
             let mut mutations = Vec::new();
             if self.primary {
                 predicates.push(predicate(NODE_SCHEMA, key.clone(), lease));
