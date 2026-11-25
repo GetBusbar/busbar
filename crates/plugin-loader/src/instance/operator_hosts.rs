@@ -10,7 +10,8 @@
 //! default the plugin fills in when the operator wrote nothing names nothing.
 //!
 //! A value at a `fetch` position is read as an IP literal, a `host:port`, or an absolute URL (its host, at its
-//! explicit port or else, for an http, https, ws or wss URL only, its scheme's default port). It must state its
+//! explicit port or else, for an http, https, ws or wss URL only, its scheme's default port; a URL's comma host
+//! list names each listed host so, as 1.5.5's postgres store dialled each). It must state its
 //! port: when the instance declares a private-reach endpoint, a value at a `fetch` position that names a host with
 //! no port refuses the check with the remedy, "state the port" (point 2). DNS names compare without case and
 //! without one trailing dot, stripped once on each side (the frozen dest is read as frozen); IP literals compare
@@ -335,20 +336,27 @@ fn plain(
 
 /// THE ONE READING of which host a bag names under the declared endpoint positions, used by the CHECK judgement
 /// ([`plain`]) and by the settle check ([`settled_unwritten_host`]): every plain string at a `fetch` position
-/// (outside a secret position) that names a host, as (concrete pointer, host, port as stated).
+/// (outside a secret position) that names a host, as (concrete pointer, host, port as stated): one entry per host
+/// a URL's comma host list names ([`authority_of`]), each at the same pointer.
 fn fetch_values(
     doc: &Value,
     paths: &[EndpointPath],
     secret: &[Vec<String>],
 ) -> Vec<(String, Host, Option<u16>)> {
-    at_fetch_positions(doc, paths)
-        .into_iter()
-        .filter(|(at, _)| !secret.iter().any(|p| names(p, at)))
-        .filter_map(|(at, node)| {
-            let (host, port) = written_authority(node.as_str()?)?;
-            Some((pointer_of(&at), host, port))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (at, node) in at_fetch_positions(doc, paths) {
+        if secret.iter().any(|p| names(p, &at)) {
+            continue;
+        }
+        let Some(listed) = node.as_str().and_then(written_authority) else {
+            continue;
+        };
+        let pointer = pointer_of(&at);
+        for (host, port) in listed {
+            out.push((pointer.clone(), host, port));
+        }
+    }
+    out
 }
 
 /// R1-CHECK-ENDPOINTS 3a in the row-17 form: an open's settled CONFIG answer is written back to config.yaml and
@@ -423,7 +431,7 @@ fn shown(host: &Host, port: u16) -> String {
 /// setting ([`authority_of`]): the authority is cut out in place and its userinfo dropped before any helper sees
 /// it. The host is read only in the canonical form the freeze dials ([`canonical_host`]): nothing of a resolved
 /// value is percent-decoded or IDNA-mapped, so no unwiped copy of it is made.
-fn resolved_authority(value: &[u8]) -> Option<(Host, Option<u16>)> {
+fn resolved_authority(value: &[u8]) -> Option<Vec<(Host, Option<u16>)>> {
     authority_of(core::str::from_utf8(value).ok()?, canonical_host)
 }
 
@@ -593,14 +601,16 @@ impl Registry {
                     }
                 }
             };
-            match resolved_authority(value.as_slice()) {
-                Some((_, None)) => return Err(refused_reach(s.name, module, Some(&pointer))),
-                Some((host, Some(port))) => {
+            let listed = resolved_authority(value.as_slice()).unwrap_or_default();
+            if listed.iter().any(|(_, port)| port.is_none()) {
+                return Err(refused_reach(s.name, module, Some(&pointer)));
+            }
+            for (host, port) in &listed {
+                if let Some(port) = *port {
                     // A host learned from a reference is never shown: `--validate` resolves none, so it notes
                     // nothing for it.
-                    strike(&host, port, &mut open);
+                    strike(host, port, &mut open);
                 }
-                None => {}
             }
         }
         if open.is_empty() {
@@ -665,7 +675,7 @@ fn declared_authority(ep: &DeclaredEndpoint) -> Option<(Host, u16)> {
 }
 
 /// What one plain settings string names ([`authority_of`], the host normalised by [`host_of`]).
-fn written_authority(raw: &str) -> Option<(Host, Option<u16>)> {
+fn written_authority(raw: &str) -> Option<Vec<(Host, Option<u16>)>> {
     authority_of(raw, host_of)
 }
 
@@ -674,13 +684,18 @@ fn written_authority(raw: &str) -> Option<(Host, Option<u16>)> {
 /// scheme's default port (a web scheme only, [`default_port`]), else with no port. A schemeless `host:port` names
 /// the host at that port. `user@host` with no scheme, and anything that is not an address, names nothing.
 /// (Host, None) is the point 2 case: refused by the caller.
-fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Option<u16>)> {
+///
+/// PT1 MULTIHOST (reviewer 2A-sec 21:53): a URL whose authority lists hosts separated by commas after its last
+/// `@` (`postgres://u@a:5432,b:5433/db`, as 1.5.5's postgres store dialled it) names each listed host, each read
+/// exactly as a single host is; when any one of them is not a `host[:port]`, the whole value names nothing. A
+/// comma in the userinfo is no list. One host is a list of one.
+fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<Vec<(Host, Option<u16>)>> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 2048 {
         return None;
     }
     if let Some(ip) = ip_literal(raw) {
-        return Some((Host::Ip(ip), None));
+        return Some(vec![(Host::Ip(ip), None)]);
     }
     match raw.split_once("://") {
         Some((scheme, rest)) => {
@@ -689,11 +704,16 @@ fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Opti
             }
             let authority = rest.split(['/', '\\', '?', '#']).next()?;
             let host_port_text = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-            let (host, port) = host_port(host_port_text, read)?;
-            Some((host, port.or_else(|| default_port(scheme))))
+            host_port_text
+                .split(',')
+                .map(|one| {
+                    let (host, port) = host_port(one, read)?;
+                    Some((host, port.or_else(|| default_port(scheme))))
+                })
+                .collect()
         }
         None if raw.contains('@') => None,
-        None => host_port(raw, read),
+        None => Some(vec![host_port(raw, read)?]),
     }
 }
 
