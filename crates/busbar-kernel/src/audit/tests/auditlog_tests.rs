@@ -1206,6 +1206,148 @@ async fn a_failed_boot_restore_does_not_fork_the_chain_at_seq_one() {
     );
 }
 
+/// The admin_authorization_origin_reload flake (503 "the audit Store is unavailable" on the first
+/// `/admin/audit` read after boot, loops 40767, 40776, 40782 and 40789): a Store-path audit list
+/// read the history as several generation-pinned reads (the owner descriptor, the chain index, then
+/// each chain page by page), and this node's own drain (the boot's queued rows, drained by the
+/// serve tick) appended between them, so the list answered `Conflict`/`Corrupt`/`StaleScan` and the
+/// read 503. Forced here: the Store answers one row per page, and before each read the list makes
+/// a row is appended to this node's chain (up to [`APPENDS`]). The list answers, and what it
+/// serves is a whole prefix of the chain: every row the history held when the list began, and
+/// rows appended during it only whole.
+#[tokio::test]
+async fn a_store_audit_list_answers_a_whole_chain_prefix_while_this_node_appends_between_its_reads()
+{
+    use busbar_contract::persistence::*;
+    /// The appends forced between the list's reads.
+    const APPENDS: u64 = 24;
+    type Paused = tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>;
+    struct Interleaving {
+        inner: Arc<dyn PersistenceBackend>,
+        /// Set while the list reads: every read pauses for one append first, one row per page.
+        listing: Arc<AtomicBool>,
+        paused: Paused,
+    }
+    impl Interleaving {
+        fn pause(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+            if !self.listing.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (appended, wait) = tokio::sync::oneshot::channel();
+            self.paused.send(appended).ok()?;
+            Some(wait)
+        }
+    }
+    impl PersistenceBackend for Interleaving {
+        fn info(&self) -> BackendInfo {
+            self.inner.info()
+        }
+        fn read(&self, r: Arc<Read>) -> Call<'_, ReadResult> {
+            let wait = self.pause();
+            Box::pin(async move {
+                if let Some(wait) = wait {
+                    let _ = wait.await;
+                }
+                self.inner.read(r).await
+            })
+        }
+        fn scan(&self, r: Arc<Scan>) -> Call<'_, Page> {
+            let wait = self.pause();
+            let r = if wait.is_some() {
+                Arc::new(Scan {
+                    dataset: r.dataset,
+                    namespace: r.namespace,
+                    prefix: r.prefix.clone(),
+                    after: r.after.clone(),
+                    generation: r.generation,
+                    allow_change: r.allow_change,
+                    max_items: 1,
+                    max_bytes: r.max_bytes,
+                })
+            } else {
+                r
+            };
+            Box::pin(async move {
+                if let Some(wait) = wait {
+                    let _ = wait.await;
+                }
+                self.inner.scan(r).await
+            })
+        }
+        fn clock(&self, d: DatasetId) -> Call<'_, ClockObservation> {
+            self.inner.clock(d)
+        }
+        fn commit(
+            &self,
+            c: PreparedCandidate,
+            key: busbar_contract::persistence::CommitKey,
+        ) -> Call<'_, Decision> {
+            self.inner.commit(c, key)
+        }
+    }
+    let listing = Arc::new(AtomicBool::new(false));
+    let (paused, mut pauses) = tokio::sync::mpsc::unbounded_channel();
+    let store = crate::real_store::core_over(Arc::new(Interleaving {
+        inner: crate::real_store::native_backend().await,
+        listing: listing.clone(),
+        paused,
+    }))
+    .await;
+    let h = Arc::new(native_over(store).await);
+    let row = |ts: u64| audit_suffix(ts, "hook.register", "hook:listed", "applied", "admin");
+    for ts in [100, 101] {
+        h.emit(ADMIN_LOG, row(ts)).await;
+    }
+
+    listing.store(true, Ordering::SeqCst);
+    let mut list = tokio::spawn({
+        let h = h.clone();
+        async move {
+            h.log
+                .list_after_store(&AuditQuery {
+                    limit: 1000,
+                    ..Default::default()
+                })
+                .await
+        }
+    });
+    let mut appended = 0u64;
+    let page = loop {
+        tokio::select! {
+            done = &mut list => break done.expect("the list task completes"),
+            Some(resume) = pauses.recv() => {
+                if appended < APPENDS {
+                    // The list's own reads are held while this node's drain appends.
+                    listing.store(false, Ordering::SeqCst);
+                    h.emit(ADMIN_LOG, row(102 + appended)).await;
+                    appended += 1;
+                    listing.store(true, Ordering::SeqCst);
+                }
+                let _ = resume.send(());
+            }
+        }
+    };
+    listing.store(false, Ordering::SeqCst);
+
+    let page = page.expect("the Store list answers while this node appends between its reads");
+    assert!(
+        appended > 1,
+        "appends landed between the list's reads ({appended})"
+    );
+    let seqs: Vec<u64> = page.items.iter().map(|e| e.seq).collect();
+    assert!(
+        seqs.len() >= 2,
+        "every row the history held when the list began is served: {seqs:?}"
+    );
+    let mut ascending = seqs.clone();
+    ascending.sort_unstable();
+    assert_eq!(
+        ascending,
+        (1..).take(seqs.len()).collect::<Vec<u64>>(),
+        "a whole prefix of the chain, no row torn or skipped"
+    );
+}
+
 use crate::audit::boot_verify_golden::{AD_1 as LEGACY_1, AD_2 as LEGACY_2};
 
 #[tokio::test]
