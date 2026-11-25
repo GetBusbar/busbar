@@ -936,6 +936,157 @@ mod tests {
         assert_eq!(s.lock().version, built + 2);
     }
 
+    /// SA-10 (rule 4): the matcher holds no copy of any secret. Every other owner of the needles is dropped,
+    /// the snapshot's needles (the only copies) are wiped in place, and the snapshot is put back: a matcher that
+    /// reads the needles no longer finds the secret; one that kept its own copy (an automaton) still masks it.
+    #[test]
+    fn c_scrub_matcher_holds_no_copy_of_a_secret() {
+        use zeroize::Zeroize as _;
+        let secret = "wiped-secret-value-0123";
+        let probe = format!("before {secret} after");
+        let s = Scrub::from_needles([secret.as_bytes()]);
+        assert_eq!(s.text(&probe), "before *** after");
+        assert!(s.holds(&probe));
+
+        let Scrub { live, state } = s;
+        let mut state = state.into_inner().unwrap_or_else(PoisonError::into_inner);
+        state.slots.clear();
+        state.retired.clear();
+        let Ok(mut snap) = Arc::try_unwrap(live.into_inner()) else {
+            panic!("the snapshot has another owner");
+        };
+        assert!(!snap.needles.is_empty());
+        for needle in snap.needles.iter_mut() {
+            let needle = Arc::get_mut(needle).expect("the snapshot is the needle's only owner");
+            needle.0.zeroize();
+        }
+        let s = Scrub {
+            live: ArcSwap::from_pointee(snap),
+            state: Mutex::new(state),
+        };
+        assert_eq!(
+            s.text(&probe),
+            probe,
+            "the matcher masked a secret whose every needle is wiped: it holds its own copy"
+        );
+        assert!(!s.holds(&probe), "the matcher holds its own copy");
+    }
+
+    /// The leftmost-longest contract the matcher keeps (the semantics of every scrub output above).
+    #[test]
+    fn c_scrub_matcher_is_leftmost_longest() {
+        // A needle that is a prefix of another: the longer wins where both start; the shorter alone elsewhere.
+        let s = Scrub::from_needles([b"abcd".as_slice(), b"abcdefgh".as_slice()]);
+        assert_eq!(
+            s.text("xx abcdefgh yy abcd zz abcdefg"),
+            "xx *** yy *** zz ***efg"
+        );
+        // Leftmost beats longer: the match that starts first is taken, even when a longer one starts inside it.
+        let s = Scrub::from_needles([b"abcdef".as_slice(), b"cdefghijkl".as_slice()]);
+        assert_eq!(s.text("abcdefghijkl"), "***ghijkl");
+        assert_eq!(s.text("zcdefghijkl"), "z***");
+        // Overlapping needles: the first is masked, the overlap is consumed, the rest of the second stays.
+        let s = Scrub::from_needles([b"1234abcd".as_slice(), b"abcd5678".as_slice()]);
+        assert_eq!(s.text("1234abcd5678"), "***5678");
+        assert_eq!(s.text("1234abc abcd5678"), "1234abc ***");
+        // Adjacent and repeated matches are masked each; matches are non-overlapping, left to right.
+        let s = Scrub::from_needles([b"abcd".as_slice()]);
+        assert_eq!(s.text("abcdabcd"), "******");
+        assert_eq!(s.text("aabcdabcdd"), "a******d");
+        // Empty, shorter-than-a-needle, whole-text and at either edge of the buffer.
+        assert!(matches!(s.text(""), Cow::Borrowed("")));
+        assert!(!s.holds(""));
+        assert_eq!(s.text("abc"), "abc");
+        assert_eq!(s.text("abcd"), "***");
+        assert_eq!(s.text("abcd tail"), "*** tail");
+        assert_eq!(s.text("head abcd"), "head ***");
+        assert_eq!(s.text("head abc"), "head abc");
+        assert!(s.holds("head abcd"));
+        assert!(!s.holds("head abc"));
+        // A needle that ends inside a char is widened to the char's end; one that starts inside a char, to its start.
+        let s = Scrub::from_needles([b"abcd\xC3".as_slice(), b"\xA9wxyz".as_slice()]);
+        assert_eq!(s.text("xabcd\u{e9}y"), "x***y");
+        assert_eq!(s.text("q\u{e9}wxyz!"), "q***!");
+        // Many needles sharing their first bytes: each is found, the longest at each start.
+        let values: Vec<String> = (0..64).map(|i| format!("same-prefix-{i:03}")).collect();
+        let s = Scrub::from_needles(values.iter().map(|v| v.as_bytes()));
+        let text = values.join(" ");
+        assert_eq!(s.text(&text), vec!["***"; 64].join(" "));
+        let s = Scrub::from_needles([
+            b"same".as_slice(),
+            b"same-prefix".as_slice(),
+            b"same-p".as_slice(),
+        ]);
+        assert_eq!(s.text("same-prefix-9 same-pr same-"), "***-9 ***r ***-");
+    }
+
+    /// The matcher against a naive leftmost-longest reference over random needles and texts on a small alphabet
+    /// (many shared prefixes and overlaps). Deterministic: a fixed xorshift seed.
+    #[test]
+    fn c_scrub_matcher_equals_a_naive_leftmost_longest_reference() {
+        fn reference(needles: &[Vec<u8>], text: &str) -> String {
+            let hay = text.as_bytes();
+            let mut out = String::new();
+            let (mut copied, mut at) = (0, 0);
+            while at < hay.len() {
+                let longest = needles
+                    .iter()
+                    .filter(|n| hay[at..].starts_with(n))
+                    .map(Vec::len)
+                    .max();
+                match longest {
+                    Some(len) => {
+                        let end = ceil_boundary(text, at + len);
+                        if end > copied {
+                            let start = floor_boundary(text, at).max(copied);
+                            out.push_str(&text[copied..start]);
+                            out.push_str(MASK);
+                            copied = end;
+                        }
+                        at += len;
+                    }
+                    None => at += 1,
+                }
+            }
+            out.push_str(&text[copied..]);
+            out
+        }
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        const ALPHABET: [char; 4] = ['a', 'b', '\u{e9}', 'c'];
+        for _ in 0..400 {
+            let count = 1 + next(12);
+            let needles: Vec<Vec<u8>> = (0..count)
+                .map(|_| {
+                    let len = 1 + next(8);
+                    let word: String = (0..len).map(|_| ALPHABET[next(4)]).collect();
+                    word.into_bytes()
+                })
+                .filter(|n| n.len() >= MIN_NEEDLE)
+                .collect();
+            if needles.is_empty() {
+                continue;
+            }
+            let s = Scrub::from_needles(needles.iter().map(Vec::as_slice));
+            for _ in 0..8 {
+                let len = next(40);
+                let text: String = (0..len).map(|_| ALPHABET[next(4)]).collect();
+                let want = reference(&needles, &text);
+                assert_eq!(s.text(&text), want, "needles {needles:?} text {text:?}");
+                assert_eq!(
+                    s.holds(&text),
+                    want != text,
+                    "needles {needles:?} text {text:?}"
+                );
+            }
+        }
+    }
+
     std::thread_local! {
         static READER: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
