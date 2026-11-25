@@ -88,8 +88,9 @@ impl LeaseTick {
             None;
         // PERF-1 A: the retained process pulse drives the terminal book's retirement pipeline
         // (`Node::drive_retire`): it touches a held unit only when one of its joins changed, so a
-        // pass costs what changed, never the units held. A tick's pass also re-examines the units
-        // money held at their join (`drive_retire_tick`); a journal pulse's pass does not. The
+        // pass costs what changed, never the units held. A tick's pass, and a money commit's
+        // (LOADSMOKE-2: the join those units wait on changed), also re-examines the units money
+        // held at their join (`drive_retire_tick`); a journal pulse's pass does not. The
         // whole-book sweep is the shutdown drain's alone.
         type NativeDrive = std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send>>;
         let drive = |node: &Arc<crate::root::plane_node::Node>, tick: bool| -> NativeDrive {
@@ -150,6 +151,19 @@ impl LeaseTick {
                         again = true;
                     } else {
                         driving = Some(drive(&this.node, false));
+                    }
+                }
+                // LOADSMOKE-2: the money writer committed: the units money held at their join are
+                // re-examined now (a tick's pass), so a finished unit leaves the book once its
+                // money commits, never a second later on the next tick.
+                () = crate::root::durability::money_pulse().notified(),
+                    if driving.is_some() || this.node.native_pending() != 0 =>
+                {
+                    if driving.is_some() {
+                        again = true;
+                        again_tick = true;
+                    } else {
+                        driving = Some(drive(&this.node, true));
                     }
                 }
                 result = async {
