@@ -22,6 +22,7 @@ use busbar_kernel_ledger::cost::RawRateEra;
 use tokio::time::Instant;
 
 use crate::governance::batch::fold;
+use crate::governance::batch::run_tail::RUN_RIDER_IDS;
 use crate::governance::persistence::node_cells::read_bucket;
 use crate::governance::{cohort_tag, BudgetEra};
 use crate::persistence::facade::Limits;
@@ -2174,4 +2175,60 @@ async fn a_rider_check_alone_not_stamped_is_retried_and_one_denied_authority_is_
         "the fenced writer's held tail once: {lines:?}"
     );
     assert_eq!(naming(&lines, tagged_later[0].0), 1, "{lines:?}");
+}
+
+/// IX-D CHANGE 5b: a rider whose id and kind disagree (an id at or above `RUN_RIDER_IDS` that is
+/// not a Receipt, or a Receipt below it) is refused ALONE as `Invalid` and counted; the honest
+/// rider and the tail beside it commit. Driven through `ride_release_path`, the release behaviour
+/// of `ride` (the `debug_assert` is skipped), because a debug test build would panic at the assert.
+#[tokio::test]
+async fn a_rider_whose_id_and_kind_disagree_is_refused_alone_and_the_others_commit() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 341).await;
+    let (honest, honest_receipt) = run_rider(RUN_RIDER_IDS | 1, b"run-honest", 40);
+    let (low_receipt, low_address) = run_rider(5, b"run-low-id", 60);
+    let (mut high_correction, high_address) = run_rider(RUN_RIDER_IDS | 2, b"run-high-id", 70);
+    high_correction.kind = RiderKind::Correction;
+    money.ride(honest);
+    money.ride_release_path(low_receipt);
+    money.ride_release_path(high_correction);
+    let held = vec![unit(7)];
+    let tagged = ids(&held);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    let ends = rider_ends(&outcomes);
+    let why = Refusal::Invalid("rider id outside its owner's range".into());
+    assert!(
+        ends.contains(&RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 1))),
+        "{ends:?}"
+    );
+    assert!(
+        ends.contains(&RiderEnd::Refused {
+            id: RiderId(5),
+            refusal: why.clone()
+        }),
+        "{ends:?}"
+    );
+    assert!(
+        ends.contains(&RiderEnd::Refused {
+            id: RiderId(RUN_RIDER_IDS | 2),
+            refusal: why
+        }),
+        "{ends:?}"
+    );
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    assert_eq!(committed(&outcomes), vec![tagged[0].0]);
+    assert_eq!(money.stats().refused_riders, 2);
+    assert_eq!(
+        read_rows(&store, vec![honest_receipt, low_address, high_address])
+            .await
+            .unwrap(),
+        vec![Some(b"run-done".to_vec()), None, None],
+        "only the honest rider's rows are written"
+    );
+    assert_eq!(
+        stored(&store).await,
+        expected([unit(7), only("run-widgets", 40)].iter()),
+        "a refused rider's money is not written"
+    );
 }
