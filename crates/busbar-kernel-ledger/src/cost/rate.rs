@@ -225,6 +225,18 @@ impl FeeUnits {
             .map(|(unit, _)| unit)
     }
 
+    /// The units in both sets.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// The units of this set that are not in `other`.
+    #[must_use]
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// Whether this set charges `unit`.
     pub fn charges(self, unit: &str) -> bool {
         Self::of([unit]).0 & self.0 != 0

@@ -1516,7 +1516,9 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
         cold.commit().await;
-        let old_spend = if answered { 43 + 40 } else { 40 };
+        // Charged both fee units (3 + 40), the answered session reports per_session alone: its
+        // per_request 3 is given back (per leg, reviewer 1 r1).
+        let old_spend = if answered { 40 + 40 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
             ("group:g@month", "month", arrived, old_spend),

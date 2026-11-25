@@ -69,7 +69,7 @@ pub fn admitted(tail: &mut MoneyTail, charge: &FeeCharge) -> Result<(), TailErro
         tail.add_cell(key(bucket.as_str(), *window, Segment::Requests), 1)?;
         // The flat base counts whole requests; a plane fee is one unit (micro-units) of each fee
         // unit the route charged.
-        for leg in charge.fee_legs() {
+        for leg in charge.fee_legs(charge.fee_units()) {
             let fee = match leg {
                 None => 1,
                 Some(_) => Count::ONE.micros(),
