@@ -1298,7 +1298,8 @@ pub struct UsageView {
     pub rate_card_version: Option<String>,
     pub total: UsageBreakdown,
     /// Per-(member, provider) aggregation: cost attribution by the member of the plane's walk
-    /// kind that served (the FinOps unit).
+    /// kind that served (the FinOps unit). A row whose `member` is empty (`""`) is the plane's fee
+    /// row (the fees kept per admission: `per_request`, `per_session`, ...), not a member.
     pub by_member: Vec<MemberUsageView>,
     /// Per-key aggregation (same class shape). CAPPED at the top 1000 rows by spend (the
     /// FinOps-relevant ordering); `by_key_truncated` says the cap fired, never a silent cut.

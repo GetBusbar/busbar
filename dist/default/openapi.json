@@ -12573,7 +12573,7 @@
             "type": "boolean"
           },
           "by_member": {
-            "description": "Per-(member, provider) aggregation: cost attribution by the member of the plane's walk\nkind that served (the FinOps unit).",
+            "description": "Per-(member, provider) aggregation: cost attribution by the member of the plane's walk\nkind that served (the FinOps unit). A row whose `member` is empty (`\"\"`) is the plane's fee\nrow (the fees kept per admission: `per_request`, `per_session`, ...), not a member.",
             "items": {
               "$ref": "#/components/schemas/MemberUsageView"
             },
