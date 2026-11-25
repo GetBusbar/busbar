@@ -1971,7 +1971,7 @@ async fn queued_effect_refused_when_its_role_binding_is_lowered() {
         &handle,
         &context,
         publish(&handle, |next| {
-            next.role_bindings
+            next.role_bindings_mut()
                 .get_mut("provider-42")
                 .unwrap()
                 .get_mut("reader")
@@ -2121,7 +2121,7 @@ async fn revocation_published_between_judge_and_commit_refuses_the_write() {
     let (handle, app) = rejudge_fixture().await;
     let (context, principal) = queued_effect_context(&handle, &app, "").await;
     publish(&handle, |next| {
-        next.role_bindings
+        next.role_bindings_mut()
             .get_mut("provider-42")
             .unwrap()
             .get_mut("reader")
