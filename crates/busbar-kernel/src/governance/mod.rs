@@ -799,11 +799,17 @@ pub struct FeeCharge {
     lane: Option<String>,
     era: BudgetEra,
     /// Each bucket by the budget map's own key (shared, never copied) and the window it landed on.
-    pub(crate) cells: Vec<(Text, u64)>,
+    cells: Vec<(Text, u64)>,
     chain: Option<crate::cost::ChainPlan>,
 }
 
 impl FeeCharge {
+    /// Test-only view of the cells the charge reached (the field stays private to governance).
+    #[cfg(test)]
+    pub(crate) fn cells_for_test(&self) -> &[(Text, u64)] {
+        &self.cells
+    }
+
     /// The exact fee lane charged by the original admission; `None` is the flat base.
     pub(crate) fn fee_lane(&self) -> Option<&str> {
         self.lane.as_deref()
