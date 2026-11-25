@@ -2877,7 +2877,17 @@ fn validate_accepts_a_well_formed_oauth_client_credential() {
         "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
     );
     assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("credential"), "no credential refusal: {out}");
+    // Exact (designer 2A, YAML-3.0-MOVE r3 ruling 4): no refusal of the lane's credential (the
+    // sibling refusals' sentence), and the fixture's 1.5.5 `auth: { chain: [] }` is upgraded to the
+    // open chain, which the upgrade says in its BUSBAR-8014 line.
+    assert!(
+        !out.contains("credential (from ") && !out.contains(") is invalid: "),
+        "no credential refusal: {out}"
+    );
+    assert!(
+        out.contains("BUSBAR-8014"),
+        "the 1.5.5 empty chain is upgraded to the open chain and says so: {out}"
+    );
 }
 
 #[cfg(linked_section_pools)]

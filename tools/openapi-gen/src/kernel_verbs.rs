@@ -1,36 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-#[cfg(feature = "openapi-schema")]
-use crate::admin_codec::verbs::ResolvedVerb;
-#[cfg(feature = "openapi-schema")]
-use crate::verb::{verb_name, KernelVerb, AUDIT_VERBS, LEDGER_VERBS, NEW_VERBS};
-#[cfg(feature = "openapi-schema")]
+use busbar_core_admin::admin_codec::verbs::ResolvedVerb;
+use busbar_core_admin::verb::{verb_name, KernelVerb, AUDIT_VERBS, LEDGER_VERBS, NEW_VERBS};
 use schemars::JsonSchema;
-#[cfg(feature = "openapi-schema")]
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "openapi-schema")]
 use serde_json::{json, Value};
-#[cfg(feature = "openapi-schema")]
 use std::collections::BTreeMap;
 
-#[cfg(feature = "openapi-schema")]
 pub(crate) const SINCE: &str = "1.6.0";
 
 /// A money figure: a decimal integer carried as TEXT. The ledger keeps money in 128-bit integers and
 /// JSON's number is a double, exact only to 2^53; a nano-unit total passes that on a busy day, and a
 /// figure that silently lost its last digits would still look like money.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Amount(#[schemars(regex(pattern = r"^-?[0-9]+$"))] String);
 
 /// A 32-byte digest as 64 lower-case hex characters.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Hash(#[schemars(regex(pattern = r"^[0-9a-f]{64}$"))] String);
 
 /// `GET /ledger/totals`: what the ledger's lines come to, per bucket, day, lane and provider.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerTotals {
     /// The rows, in bucket, day, lane and provider order. A row a `refused` entry names is absent.
@@ -44,7 +34,6 @@ pub(crate) struct LedgerTotals {
 /// A balance with no figure: a unit's counts on it that the rate card in force refused to price
 /// (a present rate card silent about the lane or a class). The row the balance folds into — the
 /// same `bucket` and `day` — is withheld from the view that names this.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerRefusedBalance {
     /// The balance's bucket.
@@ -63,7 +52,6 @@ pub(crate) struct LedgerRefusedBalance {
 
 /// One row of `GET /ledger/totals`. The row width is the reconciliation's, so a discrepancy found
 /// on one endpoint is looked up on the other by the same four-part name.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerTotalsRow {
     /// Whose budget the usage was attributed to.
@@ -87,7 +75,6 @@ pub(crate) struct LedgerTotalsRow {
 }
 
 /// `GET /ledger/checkpoints`: the sealed checkpoint figures, oldest first.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerCheckpoints {
     checkpoints: Vec<LedgerCheckpoint>,
@@ -96,7 +83,6 @@ pub(crate) struct LedgerCheckpoints {
 /// One sealed checkpoint. `body_hash` is what an auditor re-derives independently;
 /// `body_hash_verifies` is this node's own answer to the same question. A signature's presence is
 /// reported and its bytes are not.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerCheckpoint {
     checkpoint_seq: u64,
@@ -115,7 +101,6 @@ pub(crate) struct LedgerCheckpoint {
 }
 
 /// One node's journal head, as a checkpoint sealed it.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerChainHead {
     node: u64,
@@ -127,7 +112,6 @@ pub(crate) struct LedgerChainHead {
 /// integer string, in the unit the cell's `dimension` names (`nano-units`, 1e-9 of the cost unit,
 /// is the only money dimension this node names). This node never serves a checkpoint:
 /// `GET /ledger/checkpoints` always answers an empty list.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerTotalsCell {
     bucket: String,
@@ -166,7 +150,6 @@ pub(crate) struct LedgerTotalsCell {
 
 /// `GET /ledger/reconciliation`: whether the ledger's postings reconcile with the previous
 /// release's rows, and every row on which they do not.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerReconciliation {
     /// True when every row reconciles. `discrepancies` and `refused` are then empty.
@@ -179,7 +162,6 @@ pub(crate) struct LedgerReconciliation {
 
 /// One row on which the identity does not hold. Spend and fee count are checked separately
 /// because they fail separately.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerDiscrepancy {
     bucket: String,
@@ -194,7 +176,6 @@ pub(crate) struct LedgerDiscrepancy {
 }
 
 /// The spend residual of one row.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerResidual {
     /// Where the value the ledger drew is now, in nano-units of the cost unit, as a decimal
@@ -210,7 +191,6 @@ pub(crate) struct LedgerResidual {
 
 /// `GET /ledger/migration`: whether this deployment has migrated, and the marker if it has.
 /// `migrated` is a field of its own rather than inferred from a null marker.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerMigration {
     migrated: bool,
@@ -218,7 +198,6 @@ pub(crate) struct LedgerMigration {
 }
 
 /// The marker the first boot after the upgrade sealed.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerMigrationMarker {
     /// The checkpoint the migration sealed.
@@ -237,7 +216,6 @@ pub(crate) struct LedgerMigrationMarker {
 }
 
 /// One signed head of the audit record chain.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditChainSignedHead {
     /// The chain position this head seals.
@@ -253,7 +231,6 @@ pub(crate) struct AuditChainSignedHead {
 }
 
 /// `GET /audit/head`: where the audit record chain is now, and the recipe a verifier applies.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditChainHeadView {
     /// The name of the published digest recipe.
@@ -271,7 +248,6 @@ pub(crate) struct AuditChainHeadView {
 /// `GET /audit/range`: records by position, `from` through `to` inclusive, each carrying every
 /// field its fingerprint was taken over, under the link recipe (`busbar.audit.link.v1`), with the
 /// evidence that authenticates them (SEALING-FIX r20 §3.5 "Reads").
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditChainRangeView {
     recipe: String,
@@ -314,7 +290,6 @@ pub(crate) struct AuditChainRangeView {
 }
 
 /// One page stamp (`audit.stamp.v1`): every signed field, and the WAL position it was read at.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 struct AuditStampView {
     /// The WAL `node_seq` the stamp was read at; absent for a stamp read from a seal row.
@@ -343,7 +318,6 @@ struct AuditStampView {
 }
 
 /// One break notice (`audit.break.v1`, `kind` `break`): it vouches for no line.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 struct AuditBreakView {
     /// The WAL `node_seq` the notice was read at; absent for a notice read from a seal row.
@@ -369,7 +343,6 @@ struct AuditBreakView {
 }
 
 /// A page stamp or a break notice.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 enum AuditEvidenceView {
@@ -378,7 +351,6 @@ enum AuditEvidenceView {
 }
 
 /// A node's seal row: who sealed it and how (`clean`, `stamp`, `break`, or `undecodable`).
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 struct AuditSealRowView {
     /// The successor node that wrote it; absent when the row does not decode.
@@ -396,14 +368,12 @@ struct AuditSealRowView {
     break_notice: Option<AuditBreakView>,
 }
 
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 struct AuditRangeGapView {
     from: String,
     to: String,
 }
 
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 struct AuditRetentionView {
     ring_from: Option<String>,
@@ -416,7 +386,6 @@ struct AuditRetentionView {
 /// One sealed record: the digest recipe's fields, in the recipe's order (every value a string: a
 /// text as its text, a number as its decimal text; each repeated group as an array under its own
 /// name), then the record's digest and signature.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditChainRecordView {
     #[serde(flatten)]
@@ -427,7 +396,6 @@ pub(crate) struct AuditChainRecordView {
 }
 
 /// One digest-recipe value: a scalar, or a repeated group published as an array under its own name.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 pub(crate) enum AuditRecipeValue {
@@ -439,12 +407,10 @@ pub(crate) enum AuditRecipeValue {
 /// unsigned 64-bit integer) is its canonical decimal text, because a JSON number above 2^53 is not
 /// exact through a reader that maps numbers to doubles. Which framing a field takes is the
 /// published recipe page's kind column, not the JSON type.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditRecipeScalar(String);
 
 /// One element of a repeated group: a single value, or an object of the group's members.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 pub(crate) enum AuditRecipeElement {
@@ -453,7 +419,6 @@ pub(crate) enum AuditRecipeElement {
 }
 
 /// `GET /operations/{key}`: one idempotent operation record.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct OperationView {
     idempotency_key: String,
@@ -475,7 +440,6 @@ pub(crate) struct OperationView {
 }
 
 /// A completed operation's outcome, so a client never re-reads `GET /info` to learn completion.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct OperationResult {
     /// The incarnation a restart's new process serves as (the reply's `incarnation_before` is
@@ -490,7 +454,6 @@ pub(crate) struct OperationResult {
 // The variants are never built (the reply is written by hand), so their names start with an
 // underscore; each says its wire name itself, because a `rename_all` would carry the underscore
 // into the document.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) enum OperationState {
     #[serde(rename = "applied")]
@@ -502,7 +465,6 @@ pub(crate) enum OperationState {
 }
 
 /// `GET /audit/keys`: the public keys the chain is signed with.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditChainKeysView {
     recipe: String,
@@ -515,7 +477,6 @@ pub(crate) struct AuditChainKeysView {
 }
 
 /// One published verifying key. Public halves only.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AuditChainKeyView {
     key_id: String,
@@ -527,7 +488,6 @@ pub(crate) struct AuditChainKeyView {
 /// `POST /adjust`: a SIGNED correction to a key's COUNTS on the one ledger, never to a money
 /// figure. It names the key, the lane the counts were earned on, the rate-card history entry they
 /// were priced with, and the member set the unit was dispatched through.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AdjustReq {
     /// The key whose counts are corrected.
@@ -562,7 +522,6 @@ pub(crate) struct AdjustReq {
 }
 
 /// `POST /adjust`'s answer: the correction as applied.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AdjustView {
     /// Always true: a refused correction is a `400`, and nothing of it is applied.
@@ -587,7 +546,6 @@ pub(crate) struct AdjustView {
 
 /// `POST /ledger/amend-rate-history`: a back-dated correction to the dated rate-card
 /// history. It out-ranks the entry it corrects and rewrites nothing.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AmendRateHistoryReq {
     /// The start of the corrected window, in the history's instant scale (milliseconds).
@@ -617,7 +575,6 @@ pub(crate) struct AmendRateHistoryReq {
 }
 
 /// One corrected rate.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AmendRateRow {
     /// The lane the rate is written against.
@@ -633,7 +590,6 @@ pub(crate) struct AmendRateRow {
 
 /// `POST /ledger/amend-rate-history`'s answer: the history entry an invoice will cite. It names no
 /// figure — the corrected rates go into the rate card, never into the answer.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AmendRateHistoryView {
     /// The history sequence number the correction was appended at.
@@ -648,7 +604,6 @@ pub(crate) struct AmendRateHistoryView {
 
 /// `GET /verify`: everything that has to be true of this node's ledger, checked. A failed
 /// verification is still a `200`; `ok` is the answer.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct VerifyView {
     /// How many sealed checkpoints the node holds.
@@ -671,7 +626,6 @@ pub(crate) struct VerifyView {
 }
 
 /// The checkpoint `verify` measured against.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct VerifySince {
     checkpoint_seq: u64,
@@ -681,7 +635,6 @@ pub(crate) struct VerifySince {
 }
 
 /// `POST /plane-record-write`: one plane record, upserted by `(kind, id)`.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct PlaneRecordWriteReq {
     /// The key of a plane this node serves.
@@ -705,7 +658,6 @@ pub(crate) struct PlaneRecordWriteReq {
 }
 
 /// `POST /plane-record-write`'s answer: what was written, and when.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct PlaneRecordWriteView {
     plane: String,
@@ -718,7 +670,6 @@ pub(crate) struct PlaneRecordWriteView {
 }
 
 /// One trust key of the kernel's trust book and its state.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct TrustKeyView {
     /// The key, `<instance>/<counterparty>[/<item>]`: what `POST /trust/approve` and `/revoke` name.
@@ -741,7 +692,6 @@ pub(crate) struct TrustKeyView {
 }
 
 /// `GET /trust`: one page of the trust keys and their states.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct TrustListView {
     /// Ordered by instance, counterparty and item, each counterparty before its items.
@@ -751,7 +701,6 @@ pub(crate) struct TrustListView {
 }
 
 /// `POST /trust/approve` and `/trust/revoke`: the trust key decided.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct TrustKeyReq {
     /// `<instance>/<counterparty>[/<item>]`, as `GET /trust` lists it.
@@ -770,7 +719,6 @@ pub(crate) struct TrustKeyReq {
 }
 
 /// `POST /{term}/{name}/approve`: the item fingerprint the operator reviewed.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct MemberApproveReq {
     /// The fingerprint the member's sighting reported: 64 lowercase hex digits.
@@ -780,7 +728,6 @@ pub(crate) struct MemberApproveReq {
 }
 
 /// `POST /{term}/{name}/approve`'s answer: the member's item, approved.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct MemberApproveView {
     /// The member, as its registration names it.
@@ -795,7 +742,6 @@ pub(crate) struct MemberApproveView {
 }
 
 /// `POST /commit-upgrade`: the release the fleet commits to.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct CommitUpgradeReq {
     /// The release this node runs. Any other is refused.
@@ -804,7 +750,6 @@ pub(crate) struct CommitUpgradeReq {
 }
 
 /// `POST /commit-upgrade`'s answer: the committed release and the journal record that seals it.
-#[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct CommitUpgradeView {
     committed: String,
@@ -817,7 +762,6 @@ pub(crate) struct CommitUpgradeView {
 }
 
 /// `POST /store-restore`: the backup to restore. There is no default and no empty one.
-#[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct StoreRestoreReq {
     /// The backup the operator names. A request that names none is refused before the ceremony.
@@ -825,14 +769,12 @@ pub(crate) struct StoreRestoreReq {
     _backup_ref: String,
 }
 
-#[cfg(feature = "openapi-schema")]
 enum Success {
     Json(Value, &'static str),
 
     NoContent(&'static str),
 }
 
-#[cfg(feature = "openapi-schema")]
 struct VerbDoc {
     summary: &'static str,
     description: String,
@@ -842,7 +784,6 @@ struct VerbDoc {
     errors: Vec<(&'static str, String)>,
 }
 
-#[cfg(feature = "openapi-schema")]
 fn instance_parameters(path: &[&str], query: &[&str]) -> Vec<Value> {
     let mut parameters: Vec<_> = path
         .iter()
@@ -852,11 +793,10 @@ fn instance_parameters(path: &[&str], query: &[&str]) -> Vec<Value> {
             })
         })
         .collect();
-    parameters.extend(super::kinds::doc::query(query));
+    parameters.extend(crate::kinds_doc::query(query));
     parameters
 }
 
-#[cfg(feature = "openapi-schema")]
 fn gated_403() -> (&'static str, String) {
     (
         "403",
@@ -866,7 +806,6 @@ fn gated_403() -> (&'static str, String) {
     )
 }
 
-#[cfg(feature = "openapi-schema")]
 fn unavailable_503(what: &str) -> (&'static str, String) {
     (
         "503",
@@ -877,10 +816,8 @@ fn unavailable_503(what: &str) -> (&'static str, String) {
     )
 }
 
-#[cfg(feature = "openapi-schema")]
 const BODY_UNREADABLE: &str = "a request body that could not be read to the operator's size cap";
 
-#[cfg(feature = "openapi-schema")]
 fn doc_for(
     verb: KernelVerb,
     gen: &mut schemars::SchemaGenerator,
@@ -928,7 +865,7 @@ fn doc_for(
                 `rate.read.limit` is `0`: reads are not metered."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<super::whoami::WhoamiView>()),
+                schema_of(gen.subschema_for::<busbar_core_admin::v1::json::whoami::WhoamiView>()),
                 "The caller's identity and authority",
             ),
             request: None,
@@ -1022,11 +959,11 @@ fn doc_for(
                 is added, removed or reconfigured. Pages with `cursor` and `limit`."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<super::kinds::doc::KindsPage>()),
+                schema_of(gen.subschema_for::<crate::kinds_doc::KindsPage>()),
                 "A page of kinds",
             ),
             request: None,
-            query: super::kinds::doc::query(&["category", "cursor", "limit"]),
+            query: crate::kinds_doc::query(&["category", "cursor", "limit"]),
             errors: vec![unavailable_503("the node could not take the read")],
         },
         KernelVerb::GetKindInstances => VerbDoc {
@@ -1037,7 +974,7 @@ fn doc_for(
                 `cursor` and `limit`."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<super::kinds::doc::InstancesPage>()),
+                schema_of(gen.subschema_for::<crate::kinds_doc::InstancesPage>()),
                 "A page of instances",
             ),
             request: None,
@@ -1057,7 +994,7 @@ fn doc_for(
                 serves it in `provider_schema`."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<super::kinds::doc::Describe>()),
+                schema_of(gen.subschema_for::<crate::kinds_doc::Describe>()),
                 "The instance",
             ),
             request: None,
@@ -1073,7 +1010,7 @@ fn doc_for(
                 The cursor is valid while the ordered filtered rows and fields are unchanged. On 410, restart without a cursor."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<super::kinds::doc::ViewPage>()),
+                schema_of(gen.subschema_for::<crate::kinds_doc::ViewPage>()),
                 "A page of rows",
             ),
             request: None,
@@ -1092,10 +1029,10 @@ fn doc_for(
             description: "An observation-only POST requiring full scope and the ordinary CRUD budget. The opaque cursor belongs to this list; default limit 200, maximum 1000. Rows contain immutable operation identities and recovery versions, never raw bodies or mutable dollar balances. Listing does not grant resolution authority; can_resolve describes only this node's current authority."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<crate::recovery::ListView>()),
+                schema_of(gen.subschema_for::<busbar_core_admin::recovery::ListView>()),
                 "A bounded page of retained operations and an opaque continuation cursor",
             ),
-            request: Some(schema_of(req_gen.subschema_for::<crate::recovery::ListRequest>())),
+            request: Some(schema_of(req_gen.subschema_for::<busbar_core_admin::recovery::ListRequest>())),
             query: Vec::new(),
             errors: vec![
                 ("400", "`invalid_request`: malformed body, unknown fields, invalid limit or a malformed or foreign cursor".into()),
@@ -1108,10 +1045,10 @@ fn doc_for(
             description: "Requires full scope, the original operation id and immutable body fingerprint, the inspected recovery version and nonempty evidence (at most 1024 bytes). The instance-bound recovery facade checks current authority and confirms a durable, attributed verdict before reposting or releasing dependent negative work. An expired receipt never proves not-landed. The same verdict, version, actor and reason replays its durable outcome; a conflicting retry is refused. The Store operation survives cancellation of the HTTP waiter. No raw payload, credential or mutable dollar balance is returned."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<crate::recovery::ItemView>()),
+                schema_of(gen.subschema_for::<busbar_core_admin::recovery::ItemView>()),
                 "The retained operation after the durable verdict was confirmed",
             ),
-            request: Some(schema_of(req_gen.subschema_for::<crate::recovery::ResolveRequest>())),
+            request: Some(schema_of(req_gen.subschema_for::<busbar_core_admin::recovery::ResolveRequest>())),
             query: Vec::new(),
             errors: vec![
                 ("400", "`invalid_request`: malformed body, unknown fields, noncanonical operation id or fingerprint, missing verdict or invalid evidence".into()),
@@ -1136,7 +1073,7 @@ fn doc_for(
                 "A page of the trust keys and their states",
             ),
             request: None,
-            query: super::kinds::doc::query(&["cursor", "limit"]),
+            query: crate::kinds_doc::query(&["cursor", "limit"]),
             errors: vec![unavailable_503(
                 "`service_unavailable`: native trust custody is not installed on this node \
                  (never an empty list), or the node could not take the unit",
@@ -1516,10 +1453,10 @@ fn doc_for(
                  exclusive. Every node answers the same rows for the same store state; \
                  `generation` names the state a page was read at. Pages with `cursor` and \
                  `limit`.",
-                schema_of(gen.subschema_for::<crate::v1::rate_history::RateHistoryPage>()),
+                schema_of(gen.subschema_for::<busbar_core_admin::v1::rate_history::RateHistoryPage>()),
                 "A page of the history, in key order",
             );
-            doc.query = super::kinds::doc::query(&["cursor", "limit"]);
+            doc.query = crate::kinds_doc::query(&["cursor", "limit"]);
             doc.errors = vec![
                 (
                     "400",
@@ -1587,7 +1524,7 @@ fn doc_for(
                 schema_of(gen.subschema_for::<AuditChainKeysView>()),
                 "The published verifying keys (empty when the node signs nothing)",
             );
-            doc.query = super::kinds::doc::query(&["cursor", "limit"]);
+            doc.query = crate::kinds_doc::query(&["cursor", "limit"]);
             doc.errors.insert(0, (
                 "400",
                 "`invalid_request`: malformed or mismatched pagination cursor".to_string(),
@@ -1649,11 +1586,11 @@ fn doc_for(
                 config ETag."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<super::config_tree::ConfigTreeView>()),
+                schema_of(gen.subschema_for::<crate::product_docs::ConfigTreeView>()),
                 "The configuration tree",
             ),
             request: None,
-            query: super::config_tree::QUERY_DOC
+            query: crate::product_docs::QUERY_DOC
                 .iter()
                 .filter_map(|param| busbar_contract::json::parse_foreign(param.as_bytes()).ok())
                 .collect(),
@@ -1677,11 +1614,11 @@ fn doc_for(
                     (`base_defined`). Audited as `hook.attach` and `hook.detach`; config budget."
                     .to_string(),
                 success: Success::Json(
-                    schema_of(gen.subschema_for::<crate::v1::contract::HookView>()),
+                    schema_of(gen.subschema_for::<busbar_core_admin::v1::contract::HookView>()),
                     "The hook, with its attachments after the change",
                 ),
                 request: attach.then(|| {
-                    schema_of(req_gen.subschema_for::<crate::v1::contract::HookAttachRequest>())
+                    schema_of(req_gen.subschema_for::<busbar_core_admin::v1::contract::HookAttachRequest>())
                 }),
                 query: vec![
                     json!({"name": "name", "in": "path", "required": true,
@@ -1711,16 +1648,15 @@ fn doc_for(
             }
         }
         KernelVerb::GetRecords => records_doc(schema_of(
-            gen.subschema_for::<crate::v1::records::RecordsPage>(),
+            gen.subschema_for::<busbar_core_admin::v1::records::RecordsPage>(),
         )),
         _ => return None,
     })
 }
 
 /// `GET /records` (ADMIN-API-1.6 §3.3): the per-unit records feed of this node.
-#[cfg(feature = "openapi-schema")]
 fn records_doc(schema: Value) -> VerbDoc {
-    use crate::v1::records::{
+    use busbar_core_admin::v1::records::{
         RECORDS_LIMIT_DEFAULT, RECORDS_LIMIT_MAX, RECORDS_SCAN_BOUND, RECORDS_WAIT_MAX_SECS,
     };
     let text = |name: &str, description: &str| {
@@ -1808,13 +1744,12 @@ fn records_doc(schema: Value) -> VerbDoc {
     }
 }
 
-#[cfg(feature = "openapi-schema")]
 pub(crate) fn operations(
     gen: &mut schemars::SchemaGenerator,
     req_gen: &mut schemars::SchemaGenerator,
 ) -> Vec<(String, String, Value)> {
-    use super::RESPONSES_KEY;
-    let table: Vec<ResolvedVerb> = crate::admin_codec::verbs::table();
+    use crate::RESPONSES_KEY;
+    let table: Vec<ResolvedVerb> = busbar_core_admin::admin_codec::verbs::table();
     let mut out = Vec::new();
     for &verb in NEW_VERBS.iter().chain(LEDGER_VERBS).chain(AUDIT_VERBS) {
         let Some(name) = verb_name(verb) else {
@@ -1851,11 +1786,12 @@ pub(crate) fn operations(
         }
 
         let rel = path
-            .strip_prefix(crate::v1::contract::ADMIN_PREFIX)
+            .strip_prefix(busbar_core_admin::v1::contract::ADMIN_PREFIX)
             .unwrap_or(&path);
-        if let Some(tag) = crate::v1::contract::taxonomy::MethodTag::from_op_key(&method) {
-            for (status, description) in crate::v1::contract::taxonomy::declared_responses(tag, rel)
-            {
+        if let Some(tag) =
+            busbar_core_admin::v1::contract::taxonomy::MethodTag::from_op_key(&method)
+        {
+            for (status, description) in crate::taxonomy_doc::declared_responses(tag, rel) {
                 by_status.insert(status, json!({ "description": description }));
             }
         }
@@ -1867,7 +1803,7 @@ pub(crate) fn operations(
             "delete" => axum::http::Method::DELETE,
             _ => continue,
         };
-        let scope = crate::v1::contract::required_scope(&http_method, &path);
+        let scope = busbar_core_admin::v1::contract::required_scope(&http_method, &path);
         let mut op = json!({
             "summary": doc.summary,
             "description": doc.description,
@@ -1876,11 +1812,13 @@ pub(crate) fn operations(
             "x-busbar-since": SINCE,
             RESPONSES_KEY: by_status,
         });
-        if let Some(verb) = crate::admin_codec::verbs::name_at(http_method.as_str(), &path) {
+        if let Some(verb) =
+            busbar_core_admin::admin_codec::verbs::name_at(http_method.as_str(), &path)
+        {
             op["x-busbar-verb"] = json!(verb);
         }
         if let Some(action) =
-            crate::admin_codec::verbs::audit_action_at(http_method.as_str(), &path)
+            busbar_core_admin::admin_codec::verbs::audit_action_at(http_method.as_str(), &path)
         {
             op["x-busbar-audit-action"] = json!(action);
         }
@@ -1945,7 +1883,7 @@ pub(crate) fn operations(
     out
 }
 
-#[cfg(all(test, feature = "openapi-schema"))]
+#[cfg(test)]
 #[test]
 fn trust_request_schema_requires_a_reviewed_digest_or_null() {
     // TRUST-ADMIN-PRODUCER-DESIGN r3 §4.1: both members are required; `null` is a review.
@@ -1961,12 +1899,12 @@ fn trust_request_schema_requires_a_reviewed_digest_or_null() {
     assert_eq!(schema["properties"]["expected_digest"]["pattern"], r"\S");
 }
 
-#[cfg(all(test, feature = "openapi-schema"))]
+#[cfg(test)]
 #[test]
 fn trust_key_state_is_the_frozen_enum() {
     let schema = serde_json::to_value(schemars::schema_for!(TrustKeyView)).unwrap();
     assert_eq!(
         schema["properties"]["state"]["enum"],
-        serde_json::json!(crate::trust_inventory::KEY_STATES)
+        serde_json::json!(busbar_core_admin::trust_inventory::KEY_STATES)
     );
 }

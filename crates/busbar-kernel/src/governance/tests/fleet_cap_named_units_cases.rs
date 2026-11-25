@@ -93,6 +93,11 @@ fn limit(metric: LimitMetric, amount: u64, of: Option<&'static str>) -> LimitCfg
 
 /// Group `fleet` with `limits`, resolved as the rates are.
 fn rates(limits: Vec<LimitCfg>) -> CostBasis {
+    rates_with_fee(limits, 0)
+}
+
+/// [`rates`] charging `fee` cents a request.
+fn rates_with_fee(limits: Vec<LimitCfg>, fee: i64) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         String::from("fleet"),
@@ -103,7 +108,7 @@ fn rates(limits: Vec<LimitCfg>) -> CostBasis {
             ..Default::default()
         },
     );
-    CostBasis::resolve_parts(None, 0, &groups)
+    CostBasis::resolve_parts(None, fee, &groups)
 }
 
 fn key(id: &str) -> VirtualKey {
@@ -611,6 +616,104 @@ async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
     );
 }
 
+/// FC-r1: [`a_count_cap_added_mid_window_counts_what_the_window_already_holds`] on a node that
+/// ALREADY HOLDS a grant when the count cap appears. Node A works five units under a requests cap
+/// alone, node B one (B now holds requests credit); both flush, so the store holds the window's six
+/// points. Then the bucket gains a points cap of seven. B's lease restarts keeping its requests
+/// grant, so it does not hold nothing: a top-up that read the fleet's floor only for a lease
+/// holding nothing would open the points entry at B's OWN count (one), and B would be granted six
+/// more points under a cap the window has all but spent.
+#[tokio::test]
+async fn a_count_cap_added_mid_window_on_a_node_holding_a_grant_counts_the_fleets_window() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_cap_appears_held");
+    const ON_A: u64 = 5;
+    const BEFORE: u64 = ON_A + 1;
+    const LATER_CAP: u64 = BEFORE + 1;
+    let uncapped = rates(vec![limit(LimitMetric::Requests, 1_000_000, None)]);
+    for n in 1..=ON_A {
+        assert!(
+            work_on(&a, &uncapped, &k).await,
+            "unit of work {n} on node A is admitted with no count cap"
+        );
+    }
+    assert!(
+        work_on(&b, &uncapped, &k).await,
+        "node B's unit of work is admitted with no count cap: B now holds requests credit"
+    );
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+
+    let capped = rates(vec![
+        limit(LimitMetric::Requests, 1_000_000, None),
+        limit(LimitMetric::Unit(POINTS), LATER_CAP, None),
+    ]);
+    let mut admitted = 0;
+    for _ in 0..3 * LATER_CAP {
+        if work_on(&b, &capped, &k).await {
+            admitted += 1;
+        }
+    }
+    assert!(
+        admitted <= LATER_CAP - BEFORE + 1,
+        "the window held {BEFORE} {POINTS} before the cap of {LATER_CAP} appeared, yet node B, \
+         already holding requests credit, admitted {admitted} more units of work"
+    );
+    assert!(
+        admitted >= 1,
+        "what is left under the cap is still admitted"
+    );
+}
+
+/// FC-r2: a money BUDGET capped for the first time mid-window counts the spend the window already
+/// holds, as a count cap added mid-window counts its unit. One cent a unit of work: node A spends
+/// three cents under a requests cap alone (the fleet record is written then, its spend at zero, as
+/// spend was not capped), and flushes. Then the bucket gains a five-cent budget, and node B, which
+/// holds nothing, works. The fleet has two cents left; a ledger that raised only the count figure
+/// to the floor would read the record's zero spend and grant B the whole five.
+#[tokio::test]
+async fn a_budget_added_mid_window_counts_the_spend_the_window_already_holds() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_budget_appears");
+    const BEFORE_CENTS: u64 = 3;
+    const BUDGET_CENTS: u64 = BEFORE_CENTS + 2;
+    let unbudgeted = rates_with_fee(vec![limit(LimitMetric::Requests, 1_000_000, None)], 1);
+    for n in 1..=BEFORE_CENTS {
+        assert!(
+            work_on(&a, &unbudgeted, &k).await,
+            "unit of work {n} on node A is admitted with no budget"
+        );
+    }
+    a.flush_budgets().await;
+
+    let budgeted = rates_with_fee(
+        vec![
+            limit(LimitMetric::Requests, 1_000_000, None),
+            limit(LimitMetric::Budget, BUDGET_CENTS, None),
+        ],
+        1,
+    );
+    let mut admitted = 0;
+    for _ in 0..3 * BUDGET_CENTS {
+        if work_on(&b, &budgeted, &k).await {
+            admitted += 1;
+        }
+    }
+    assert!(
+        admitted <= BUDGET_CENTS - BEFORE_CENTS,
+        "the window spent {BEFORE_CENTS} cents before the budget of {BUDGET_CENTS} appeared, yet \
+         node B admitted {admitted} more one-cent units of work"
+    );
+    assert!(
+        admitted >= 1,
+        "what is left under the budget is still admitted"
+    );
+}
+
 /// One unit of work on `node` settling one `class` (a made-up unit), as [`work_on`] makes it.
 async fn work_of(node: &GovState, cm: &CostBasis, key: &VirtualKey, class: &str) -> bool {
     node.prepare_fleet_caps(cm, key, "", NOW).await;
@@ -772,6 +875,14 @@ async fn a_cap_lowered_in_the_window_never_admits_past_the_new_cap() {
         "the fleet spent 7 widgets before the cap was lowered to {LOWERED}, yet admitted {after} \
          more units of widgets work in the window"
     );
+    for n in [&a, &b] {
+        n.prepare_fleet_caps(&lowered, &k, "", NOW).await;
+        assert_eq!(
+            metric_of(&n.try_admit(&lowered, &k, "", NOW).unwrap_err()),
+            WIDGET_POINTS,
+            "the refusal names widgets, the unit whose lowered cap the fleet is past"
+        );
+    }
 }
 
 /// FC (designer 1A, answer): a cap REMOVED and RESTORED inside one window keeps the carry. Two
@@ -810,10 +921,12 @@ async fn a_cap_removed_and_restored_in_one_window_keeps_its_carry() {
 
     // Then the widgets cap is restored, as it was.
     widgets += split_work_of([&a, &b], &widgets_first, &k, "widgets", 4 * CAP).await;
-    assert!(
-        widgets <= CAP + 1,
-        "the widgets cap of {CAP} was spent before it was removed, yet once restored the fleet \
-         admitted {widgets} units of widgets work in the window"
+    assert_eq!(
+        widgets,
+        CAP + 1,
+        "the fleet admitted {} units of widgets work under the cap of {CAP} before it was \
+         removed; once restored it admits no more widgets work in the window",
+        CAP + 1
     );
     for n in [&a, &b] {
         n.prepare_fleet_caps(&widgets_first, &k, "", NOW).await;
@@ -823,6 +936,69 @@ async fn a_cap_removed_and_restored_in_one_window_keeps_its_carry() {
             "the refusal names widgets, the unit the fleet spent"
         );
     }
+}
+
+/// FC-r3: while a cap is REMOVED, another node's work of the unit reaches no ledger entry; once
+/// the cap is restored, the window's whole count of the unit is charged to it, as to a cap added
+/// mid-window. Under a widgets cap of ten node A works four units (its lease renews ahead: it holds
+/// credit it has not spent). The operator lists gadgets alone: A works one gadget (its lease drops
+/// widgets into its carry), and node B, which never judged widgets, works four widgets uncapped.
+/// Both flush: the window holds eight widgets. The cap is restored as it was, so two units of
+/// widgets work are left. A node keeping its whole pre-removal grant spends credit B's uncapped
+/// work has already used, and a claim that reads the record without the store's count grants B's
+/// work over again: the fleet goes past the restored cap.
+#[tokio::test]
+async fn a_cap_removed_and_restored_charges_the_work_done_while_it_was_removed() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_removed_charged");
+    const RESTORED: u64 = 10;
+    const ON_A: u64 = 4;
+    const UNCAPPED_ON_B: u64 = 4;
+    let widgets_capped = rates(vec![
+        limit(LimitMetric::Unit(WIDGET_POINTS), RESTORED, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+    ]);
+    for n in 1..=ON_A {
+        assert!(
+            work_of(&a, &widgets_capped, &k, "widgets").await,
+            "unit of widgets work {n} on node A is admitted under the cap of {RESTORED}"
+        );
+    }
+
+    // Mid-window the widgets cap is removed.
+    let gadgets_only = rates(vec![limit(
+        LimitMetric::Unit(GADGET_POINTS),
+        1_000_000,
+        None,
+    )]);
+    assert!(
+        work_of(&a, &gadgets_only, &k, "gadgets").await,
+        "node A's gadgets work is admitted while widgets are uncapped"
+    );
+    for n in 1..=UNCAPPED_ON_B {
+        assert!(
+            work_of(&b, &gadgets_only, &k, "widgets").await,
+            "unit of widgets work {n} on node B is admitted while widgets are uncapped"
+        );
+    }
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+
+    // Then the widgets cap is restored, as it was.
+    let after = split_work_of([&a, &b], &widgets_capped, &k, "widgets", 4 * RESTORED).await;
+    let window = ON_A + UNCAPPED_ON_B + after;
+    assert!(
+        window <= RESTORED + 1,
+        "the window held {} widgets when their cap of {RESTORED} was restored, yet the fleet \
+         admitted {after} more units of widgets work: {window} in the window",
+        ON_A + UNCAPPED_ON_B
+    );
+    assert!(
+        after >= 1,
+        "what is left under the restored cap is still admitted"
+    );
 }
 
 /// The log lines emitted on this thread while `future` runs, as the fmt layer prints them.

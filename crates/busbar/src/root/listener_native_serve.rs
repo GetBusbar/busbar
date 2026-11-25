@@ -167,13 +167,33 @@ fn clock_passed(clock: Pin<&mut Option<Sleep>>, cx: &mut Context<'_>) -> Poll<()
 }
 
 /// Observation of this original carrier's completed driver and retired actual writer.
-/// Only the supervisor below constructs this; a dropped waiter or stream number cannot.
+/// The supervisor below constructs this for every slot holding a unit's node handle once its
+/// driver is done; the two other makers are [`Self::never_handed`] (a handle never handed to a
+/// slot) and [`Self::of_dropped_slot`] (a slot let go before the supervisor sent it).
 pub(crate) struct NativeCarrierRetired {
     owner: Arc<StreamOwner>,
 }
 impl NativeCarrierRetired {
+    /// SETTLE-ON-DROP-2: the carrier of an answer whose unit's node handle never reached its
+    /// connection's slot (its preparation ended before the supervisor was handed it, a panic
+    /// included). Nothing of that answer was fed to a writer, and the supervisor, which sends a
+    /// receipt only for a slot holding a node handle, never sends one for it: this is its only
+    /// receipt. Made only by the unit's settlement when it is dropped un-handed
+    /// (`listener_native_data::DataSettlement`).
+    pub(super) fn never_handed(owner: Arc<StreamOwner>) -> Self {
+        Self { owner }
+    }
     pub(crate) fn owner(&self) -> &Arc<StreamOwner> {
         &self.owner
+    }
+
+    /// PLACE: the receipt of a connection slot let go (`InputSlot`'s drop) before this supervisor
+    /// sent it: the slot was retired after its writer and input lifecycle retired
+    /// (`NativeIngress::retire`), or the supervisor itself was dropped (a panic outside its
+    /// in-place catch, its task aborted or dropped at a runtime's end), and its driver and writer
+    /// went with it. Either way nothing more of that answer reaches a writer. Made only there.
+    pub(super) fn of_dropped_slot(owner: Arc<StreamOwner>) -> Self {
+        Self { owner }
     }
 }
 
