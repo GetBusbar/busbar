@@ -508,6 +508,8 @@ struct Book {
     spent: AtomicU64,
     refunded: AtomicU64,
     on_refund: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Each destination's head time, as the production breaker keeps it.
+    heads: Mutex<HashMap<DestinationId, Arc<busbar_kernel_egress::ports::HeadTime>>>,
 }
 
 impl Breaker for Book {
@@ -630,6 +632,13 @@ impl Breaker for Book {
         if let Some(callback) = callback {
             callback();
         }
+    }
+    fn record_head_time(&self, d: DestinationId, micros: u64) {
+        let head = Arc::clone(self.heads.lock().unwrap().entry(d).or_default());
+        head.record(micros);
+    }
+    fn head_time_ms(&self, d: DestinationId) -> Option<f64> {
+        self.heads.lock().unwrap().get(&d)?.average_ms()
     }
 }
 

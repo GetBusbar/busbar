@@ -50,7 +50,8 @@ use busbar_kernel_breaker::{
     ReportedHardDown,
 };
 use busbar_kernel_egress::ports::{
-    Admit, AttemptOutcome, Breaker, Classified, MemberSlots, Outcome, Unavailable, UpstreamStatus,
+    Admit, AttemptOutcome, Breaker, Classified, HeadTime, MemberSlots, Outcome, Unavailable,
+    UpstreamStatus,
 };
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -271,6 +272,9 @@ struct RetainedRoute {
     registry: Arc<Mutex<RetainedRoutes>>,
     unit: Arc<BreakerUnit>,
     trips: Arc<Trips>,
+    /// The route's time to its answer head, as every generation that dials it records it: one copy,
+    /// kept across applies with the route's breaker and gone with it.
+    head: HeadTime,
 }
 
 impl Drop for RetainedRoute {
@@ -297,6 +301,8 @@ struct NamedLanes {
     /// Each lane's capped members' slots, the ones the walk takes (each once, however many of the
     /// lane's destinations dial its member).
     slots: HashMap<Box<str>, Vec<Arc<MemberSlots>>>,
+    /// Each lane's routes, whose head times its row averages (each route once).
+    heads: HashMap<Box<str>, Vec<Arc<RetainedRoute>>>,
     // The stats reader may outlive the serving adapter between generations.
     _routes: Option<Arc<GenerationRoutes>>,
 }
@@ -358,6 +364,7 @@ impl RetainedBreaker {
             registry: Arc::clone(&self.routes),
             unit: Arc::clone(&self.unit),
             trips: Arc::clone(&self.trips),
+            head: HeadTime::default(),
         });
         registry
             .by_identity
@@ -387,6 +394,7 @@ impl RetainedBreaker {
     ) {
         let mut lanes: HashMap<Box<str>, Vec<DestinationId>> = HashMap::default();
         let mut slots: HashMap<Box<str>, Vec<Arc<MemberSlots>>> = HashMap::default();
+        let mut heads: HashMap<Box<str>, Vec<Arc<RetainedRoute>>> = HashMap::default();
         for (destination, name) in members {
             let Some(at) = breaker.at(destination) else {
                 continue;
@@ -403,6 +411,16 @@ impl RetainedBreaker {
                     lane.push(Arc::clone(held));
                 }
             }
+            if let Some(route) = breaker
+                .retained
+                .as_ref()
+                .and_then(|routes| routes.get(&destination))
+            {
+                let lane = heads.entry(registration.into()).or_default();
+                if !lane.iter().any(|known| Arc::ptr_eq(known, route)) {
+                    lane.push(Arc::clone(route));
+                }
+            }
         }
         for destinations in lanes.values_mut() {
             destinations.sort_unstable();
@@ -411,8 +429,20 @@ impl RetainedBreaker {
         *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = NamedLanes {
             by_name: lanes,
             slots,
+            heads,
             _routes: breaker.retained.clone(),
         };
+    }
+
+    /// The head times of the lane keyed `key`'s routes that hold one, added to `(sum, count)`.
+    fn lane_head_times(&self, key: &str, into: &mut (f64, u32)) {
+        let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        for route in lanes.heads.get(key).into_iter().flatten() {
+            if let Some(ms) = route.head.average_ms() {
+                into.0 += ms;
+                into.1 += 1;
+            }
+        }
     }
 
     /// The lane keyed `key` as this instance's unit holds it: counts summed, the worst state and
@@ -512,10 +542,13 @@ impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
             .filter_map(|retained| retained.read_lane(key))
             .reduce(HeldLane::and)?;
         let mut slots = Vec::new();
+        let mut heads = (0.0, 0u32);
         for retained in seats {
             retained.lane_slots(key, &mut slots);
+            retained.lane_head_times(key, &mut heads);
         }
         Some(busbar_kernel::breaker_readout::LaneReading {
+            latency_ms: (heads.1 > 0).then(|| heads.0 / f64::from(heads.1)),
             ok: held.ok,
             err: held.err,
             state: kernel_state(held.state),
@@ -873,6 +906,22 @@ impl Breaker for BreakerAdapter {
         } else if self.retained.is_none() {
             self.unit.refund_budget(destination);
         }
+    }
+
+    /// Kept on the retained route, so a member's head time follows it across applies as its
+    /// breaker does, and goes with it.
+    fn record_head_time(&self, destination: DestinationId, micros: u64) {
+        if let Some(route) = self
+            .retained
+            .as_ref()
+            .and_then(|routes| routes.get(&destination))
+        {
+            route.head.record(micros);
+        }
+    }
+
+    fn head_time_ms(&self, destination: DestinationId) -> Option<f64> {
+        self.retained.as_ref()?.get(&destination)?.head.average_ms()
     }
 }
 

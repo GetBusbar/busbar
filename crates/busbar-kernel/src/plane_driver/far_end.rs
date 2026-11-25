@@ -869,6 +869,9 @@ struct Live {
 
     anchor_ms: u128,
     attempt_start_ms: u128,
+    /// The dial step's monotonic reading, in microseconds (0 = not dialled): what the answer head's
+    /// own reading measures the member's head time from ([`Breaker::record_head_time`]).
+    attempt_start_us: u128,
     journaled: bool,
 
     answered: bool,
@@ -1967,6 +1970,7 @@ impl EgressFarEnd<'_> {
             owner,
             anchor_ms: 0,
             attempt_start_ms: 0,
+            attempt_start_us: 0,
             journaled: false,
             answered: false,
             plane_fault: false,
@@ -2740,6 +2744,7 @@ impl EgressFarEnd<'_> {
                 return false;
             };
             live.attempt_start_ms = now.millis;
+            live.attempt_start_us = u128::from(now.mono_ns / 1_000);
         }
         let head_ms = self.attempt_cap(now.millis);
         if head_ms == 0 {
@@ -4032,13 +4037,17 @@ impl EgressFarEnd<'_> {
         let e = self.egress;
         let far_status = Some((piece.status_code.unwrap_or(0), class_code(piece.status)));
         let success = self.successful_head(piece);
-        let (target, owner) = {
+        let (target, owner, dialled_us) = {
             let mut w = self.lock();
             let Some(live) = w.live.as_mut() else {
                 return fail_over();
             };
             live.answered = true;
-            ((live.record.attempt, live.member.destination), live.owner)
+            (
+                (live.record.attempt, live.member.destination),
+                live.owner,
+                live.attempt_start_us,
+            )
         };
         // The transport's reading, through the breaker table's owner column (CALLER-KEY rule 6): the upstream
         // refusing the caller's own credential is the caller's fault, never the member's.
@@ -4121,6 +4130,13 @@ impl EgressFarEnd<'_> {
                 token,
             );
             reading.probe = None;
+            // The member's time to this answer head: the head's own reading less the dial's, the
+            // signal the ordering hooks rank on (1.5.5 folded it in at the same point).
+            if dialled_us != 0 {
+                let micros = at.micros.saturating_sub(dialled_us);
+                self.breaker()
+                    .record_head_time(target.1, u64::try_from(micros).unwrap_or(u64::MAX));
+            }
             let spent = self.breaker().spend_budget(target.1);
             let committed = {
                 let mut w = self.lock();
@@ -4584,7 +4600,7 @@ impl FarEnd for EgressFarEnd<'_> {
                     cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
                     route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
-                    latency_ms: None,
+                    latency_ms: self.breaker.head_time_ms(m.destination),
                     available_concurrency: 0,
                     budget_remaining: None,
                     breaker_state: None,

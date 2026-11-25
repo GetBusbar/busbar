@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -250,6 +251,54 @@ pub trait Breaker: Send + Sync {
 
     /// Give back one unit spent by a delivery that then failed to complete. Refund only a previously debited unit.
     fn refund_budget(&self, destination: DestinationId);
+
+    /// Fold one answered attempt's time to its answer head (microseconds) into `destination`'s
+    /// [`HeadTime`]. A breaker that keeps no head times records nothing.
+    fn record_head_time(&self, destination: DestinationId, micros: u64) {
+        let _ = (destination, micros);
+    }
+
+    /// Side-effect-free: `destination`'s average time to its answer head, in milliseconds (what the
+    /// ordering hooks read as `latency_ms`). `None` before its first answer, or from a breaker that
+    /// keeps no head times.
+    fn head_time_ms(&self, destination: DestinationId) -> Option<f64> {
+        let _ = destination;
+        None
+    }
+}
+
+/// The weight of the newest sample in a [`HeadTime`]: 1.5.5's lane latency weight (v1.5.5
+/// crates/busbar/src/store/in_memory/mod.rs:213).
+const HEAD_TIME_WEIGHT: f64 = 0.2;
+
+/// ONE MEMBER'S TIME TO ITS ANSWER HEAD: a moving average in ONE atomic (an `f64`'s bits; 0 = no
+/// sample), folded on each answered attempt as 1.5.5 folded its lane's (v1.5.5
+/// crates/busbar/src/proxy/engine/mod.rs:2158). No lock and no allocation on either side.
+#[derive(Debug, Default)]
+pub struct HeadTime(AtomicU64);
+
+impl HeadTime {
+    /// Fold one sample, in microseconds. A zero reading counts as one: an answer took some time.
+    pub fn record(&self, micros: u64) {
+        let sample = micros.max(1) as f64 / 1000.0;
+        let _ = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                let next = if bits == 0 {
+                    sample
+                } else {
+                    HEAD_TIME_WEIGHT * sample + (1.0 - HEAD_TIME_WEIGHT) * f64::from_bits(bits)
+                };
+                Some(next.to_bits())
+            });
+    }
+
+    /// The average in milliseconds; `None` before the first sample.
+    #[must_use]
+    pub fn average_ms(&self) -> Option<f64> {
+        let bits = self.0.load(Ordering::Relaxed);
+        (bits != 0).then(|| f64::from_bits(bits))
+    }
 }
 
 /// Concurrency shared by every serving generation of one configured catalog member.
