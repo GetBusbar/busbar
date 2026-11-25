@@ -52,6 +52,13 @@ fn filling_a_bounded_list_to_capacity_takes_one_allocation() {
 /// The two measurements, one after another on one thread: no other test's allocations can
 #[test]
 fn bounded_lists_allocate_exactly_what_their_capacity_says() {
+    // The counts are process-wide: they hold only on the main thread of a binary with no test
+    // harness thread beside it (libtest's main thread allocates while its test thread runs).
+    assert_eq!(
+        std::thread::current().name(),
+        Some("main"),
+        "measured beside a test harness thread"
+    );
     an_untouched_bounded_list_allocates_nothing();
     filling_a_bounded_list_to_capacity_takes_one_allocation();
 }
