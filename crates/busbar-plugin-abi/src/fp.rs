@@ -26,6 +26,28 @@ pub const fn fp_parts(parts: &[&[u8]]) -> u64 {
     }
     hash
 }
+/// Folds lists of layout numbers (sizes, alignments, field offsets) into `hash` (designer 2A-move Z3b): each
+/// list after a separator, each number as its eight little-endian bytes, every byte folded. Text skips
+/// whitespace; a number does not, so a size of 32 (a space byte) is never lost.
+pub const fn fold_words(mut hash: u64, lists: &[&[u64]]) -> u64 {
+    let mut l = 0;
+    while l < lists.len() {
+        hash = separate(hash);
+        let words = lists[l];
+        let mut w = 0;
+        while w < words.len() {
+            let bytes = words[w].to_le_bytes();
+            let mut b = 0;
+            while b < 8 {
+                hash = (hash ^ bytes[b] as u64).wrapping_mul(PRIME);
+                b += 1;
+            }
+            w += 1;
+        }
+        l += 1;
+    }
+    hash
+}
 /// The core contract's wire fingerprint: this crate's three core blocks (records, host, need), then
 /// busbar-ffi's three (raw types, header, the call record and entry aliases). It contains no kind's items:
 /// single-kind tags, steps and host services live in their kind's own fingerprint, and the vocabularies two
@@ -221,6 +243,18 @@ mod tests {
         );
         assert_ne!(fp(b"[1, 2,]"), fp(b"[1, 2]"));
         assert_ne!(fp(b"(u32,)"), fp(b"(u32)"));
+    }
+
+    /// Z3b: every byte of a layout number is folded (a whitespace byte included), list boundaries count, and
+    /// an empty list of lists leaves the hash as it was.
+    #[test]
+    fn a_layout_number_folds_every_byte() {
+        let h = fp(b"x");
+        assert_eq!(fold_words(h, &[]), h);
+        assert_ne!(fold_words(h, &[&[32]]), fold_words(h, &[&[0]]));
+        assert_ne!(fold_words(h, &[&[10]]), fold_words(h, &[&[9]]));
+        assert_ne!(fold_words(h, &[&[1, 2]]), fold_words(h, &[&[1], &[2]]));
+        assert_ne!(fold_words(h, &[&[]]), h);
     }
 
     #[test]
