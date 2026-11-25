@@ -24,7 +24,7 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 
 [policy.dimpl]
 audit-as-crates-io = true
-notes = "In-tree at third_party/dimpl ([patch.crates-io] at each root): the exact dimpl 0.7.6 crates.io source plus one change, every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng, which Busbar never enables (core #288, DATAGRAM-CARRIER D3). The diff against 0.7.6 is commit-reviewable in this repository."
+notes = "In-tree at third_party/dimpl ([patch.crates-io] at each root): the exact dimpl 0.7.6 crates.io source plus one change, every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng, which Busbar never enables (core #288, DATAGRAM-CARRIER D3). The upstream GitHub workflow files (.github/, upstream CI that never runs here) are removed. The diff against 0.7.6 is commit-reviewable in this repository."
 
 [policy.granit-parser]
 audit-as-crates-io = true
