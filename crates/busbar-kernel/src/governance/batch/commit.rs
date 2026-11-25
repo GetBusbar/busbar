@@ -9,10 +9,10 @@
 //! [`fold`](super::super::fold)) into its OWN signed per-node rows (PN `node_cell_puts`, usage and
 //! metering) plus ONE per-node money watermark row `W` (key = the node id; value = sequence +
 //! digest of the batch). Beside them ride the node's RIDERS ([`Rider`]): caller-id receipt rows
-//! (RUN-ONCE run bindings and receipts, IX-D, `Absent`) and correction rows (C2X), each with its
-//! own predicates and Puts. The money predicate is `W`: `Exact(previous W)`. A node only ever
-//! writes its own rows and its own `W`, so no other node can make that predicate false (designer
-//! review: per-node rows, no cross-node predicate). The store's WRITER FENCE (dataset root at the
+//! (RUN-ONCE run bindings and receipts, IX-D, `Absent`), each with its own predicates and Puts.
+//! The money predicate is `W`: `Exact(previous W)`. A node only ever writes its own rows and its
+//! own `W`, so no other node can make that predicate false (designer review: per-node rows, no
+//! cross-node predicate). The store's WRITER FENCE (dataset root at the
 //! writer epoch and the writer's epoch row at its execution epoch,
 //! `busbar_contract::persistence::control::fences`) is carried by the candidate's `AttemptId`
 //! (`CoreStore::next_id`): a zombie or a taken-over writer is fenced by the store.
@@ -517,9 +517,6 @@ pub enum RiderKind {
     /// A caller-id receipt row: a RUN-ONCE run binding or run receipt (IX-D `RunEntry::row`),
     /// written `Absent`; its run tail's money rides in [`Rider::money`].
     Receipt,
-    /// A correction's rows (C2X `NodeCorrectionCells`: receipt `Absent`, the reads it judged
-    /// `Exact`, its own NODE_CORRECTION rows).
-    Correction,
 }
 
 /// ONE RIDER of the money candidate: rows that must commit in the same batch as the node's money,
@@ -926,13 +923,12 @@ impl MoneyWriter {
         }
     }
 
-    /// A rider for the next batch (receipt rows, correction rows), after those already held.
+    /// A rider for the next batch (receipt rows), after those already held.
     ///
-    /// IX-D 5b: the id range names the owner (an id at or above `RUN_RIDER_IDS` is a
-    /// run book's receipt rider, below it another owner's), so an id and a kind that disagree is
-    /// a bug at the issuer: `debug_assert`, and in release the rider alone is refused
-    /// ([`Refusal::Invalid`], counted in `refused_riders`) and handed to its owner at the next
-    /// tick. Nothing of it is written.
+    /// IX-D 5b: every rider is a run book's receipt rider and takes an id at or above
+    /// `RUN_RIDER_IDS`, so an id below it (an id and a kind that disagree) is a bug at the issuer:
+    /// `debug_assert`, and in release the rider alone is refused ([`Refusal::Invalid`], counted in
+    /// `refused_riders`) and handed to its owner at the next tick. Nothing of it is written.
     pub fn ride(&mut self, rider: Rider) {
         debug_assert!(
             !rider_misfiled(&rider),
@@ -1780,10 +1776,13 @@ fn addressed(cause: InvalidCandidate) -> bool {
     )
 }
 
-/// IX-D 5b: the rider's id and kind disagree (an id at or above `RUN_RIDER_IDS` is a run receipt
-/// rider; one below it is another owner's).
+/// IX-D 5b: the rider's id and kind disagree. A run receipt rider (the only kind; designer ruling
+/// 16:09 deleted `Correction`, which had no producer) takes an id at or above `RUN_RIDER_IDS`, so
+/// one below it is misfiled. A new kind must name its own id range here.
 fn rider_misfiled(rider: &Rider) -> bool {
-    (rider.id.0 >= super::run_tail::RUN_RIDER_IDS) != matches!(rider.kind, RiderKind::Receipt)
+    match rider.kind {
+        RiderKind::Receipt => rider.id.0 < super::run_tail::RUN_RIDER_IDS,
+    }
 }
 
 /// Every address a rider names: its predicates', then its Puts'.
