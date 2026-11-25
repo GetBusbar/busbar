@@ -500,6 +500,64 @@ fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));
 }
 
+/// The core fingerprint a plane image of the d72b7282 line carries, built before the interface move.
+const PRE_MOVE_CORE_FP: u64 = 0x4e55_7875_4a73_faf0;
+/// The plane fingerprint the same image carries, built before the interface move.
+const PRE_MOVE_PLANE_FP: u64 = 0x2f23_1dfb_d518_ed11;
+
+/// A plane stamp as an image of the d72b7282 line, built before the interface move, writes it: the plane
+/// kind at 1.0 over core 2.0, with the pre-move fingerprints.
+fn pre_move_plane(stamp: &mut Stamp) {
+    stamp.kind = KindCode::Plane as u32;
+    stamp.core_abi = 2;
+    stamp.core_minor = 0;
+    stamp.core_layout = PRE_MOVE_CORE_FP;
+    stamp.kind_abi = 1;
+    stamp.kind_minor = 0;
+    stamp.layout = PRE_MOVE_PLANE_FP;
+}
+
+/// Z7 (designer 2A-move 15:52): an image built before the move is refused by fingerprint, for the core and
+/// for the plane kind, the versions being equal. The whole pre-move stamp is refused at the core (judged
+/// first); with the core rebuilt, the pre-move plane fingerprint alone is refused at the kind.
+#[test]
+fn a_plane_image_built_before_the_move_is_refused_by_fingerprint() {
+    assert_ne!(
+        PRE_MOVE_CORE_FP, CORE_CONTRACT.wire,
+        "the move moved the core fingerprint"
+    );
+    assert_ne!(
+        PRE_MOVE_PLANE_FP,
+        busbar_plugin_abi::plane::FP,
+        "the move moved the plane fingerprint"
+    );
+    let refusal = refused(pre_move_plane);
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "core_layout")
+    );
+    assert!(refusal.have.starts_with("core "), "{}", refusal.have);
+    assert!(
+        refusal.want.ends_with("unreleased or altered contract"),
+        "{}",
+        refusal.want
+    );
+    let refusal = refused(|stamp| {
+        pre_move_plane(stamp);
+        stamp.core_layout = CORE_CONTRACT.wire;
+    });
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "layout")
+    );
+    assert!(refusal.have.starts_with("plane "), "{}", refusal.have);
+    assert!(
+        refusal.want.ends_with("unreleased or altered contract"),
+        "{}",
+        refusal.want
+    );
+}
+
 #[test]
 fn a_kind_second_number_above_the_engines_is_refused_naming_both() {
     let speaks = secret_contract().speaks;
