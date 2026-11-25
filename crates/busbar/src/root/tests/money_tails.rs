@@ -408,3 +408,137 @@ async fn a_money_flusher_that_stops_at_shutdown_is_not_dead() {
         .await;
     assert!(!dead.load(Ordering::SeqCst), "a stop is not a death");
 }
+
+// THE RUN-ONCE WIRING through TailBook::commit (designer 1A-switch 17:17 on SWITCH-2's wiring,
+// CHANGE 2 + CHANGE 4): the run book's one store call (the binding read of a stated final) never
+// holds the money tick, and a tick with no run makes no store call for the run book.
+mod run_book_commit {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use busbar_contract::persistence::{Failure, Read};
+    use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
+    use busbar_kernel::governance::batch::final_flush::Pass;
+    use busbar_kernel::governance::batch::run_tail::{
+        binding_address, RunId, RunReading, RunUsage,
+    };
+    use busbar_kernel::governance::batch::seam::{Built, TailEvent};
+    use busbar_kernel::governance::GovState;
+    use busbar_kernel::persistence::facade::CoreStore;
+    use busbar_kernel::plane_driver::port_work::{governed_binder, StoreWork};
+
+    use super::{tail, TailBook, NOW};
+    use crate::root::store_double::NativeFaults;
+
+    type ReadAnswer = Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>;
+
+    /// A bound book over the store double, its core shared with the run work and the governance
+    /// attached to it (one CoreStore: the writer, the work rows and the binding read).
+    async fn run_book(node_id: u64) -> (Arc<NativeFaults>, Arc<CoreStore>, TailBook) {
+        let faults = NativeFaults::open().await;
+        let core = crate::root::real_store::core_over(faults.clone()).await;
+        let latch = super::super::new_latch();
+        let writer = MoneyWriter::open(Arc::clone(&core), node_id, Arc::clone(&latch))
+            .await
+            .expect("a fresh money node");
+        let book = TailBook::default();
+        book.bind(writer, latch).expect("bound once");
+        (faults, core, book)
+    }
+
+    async fn attach(book: &TailBook, core: &Arc<CoreStore>) {
+        let gov = GovState::new_with_core(Arc::clone(core), None, None)
+            .await
+            .expect("governance over the store");
+        let work = Arc::new(StoreWork::new(
+            Arc::clone(core),
+            governed_binder(None, Default::default()),
+            Arc::new(|| NOW * 1_000),
+        ));
+        book.attach_runs(work, Arc::new(gov));
+    }
+
+    fn hand_one(book: &TailBook) {
+        book.hand(Built {
+            event: TailEvent::Alone,
+            tail: Ok(tail("widgets", 1)),
+        });
+    }
+
+    #[tokio::test]
+    async fn a_stated_final_whose_binding_read_hangs_never_holds_the_money_tick() {
+        let (faults, core, book) = run_book(9_401).await;
+        attach(&book, &core).await;
+        let run = RunId::new("widget-plane", *b"run-of-widgets-1").expect("a run id");
+        let target = binding_address(&run).expect("its binding address");
+        *faults.on_read.lock().unwrap() = Some(Arc::new(move |read: Arc<Read>| -> ReadAnswer {
+            if read.addresses.contains(&target) {
+                Box::pin(std::future::pending())
+            } else {
+                Box::pin(async { Ok(()) })
+            }
+        }));
+        {
+            let mut ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert!(ticker.runs.state(
+                RunUsage {
+                    run,
+                    evidence: [7; 32],
+                    units: [(
+                        "widgets".to_string(),
+                        busbar_contract::count::Count::from_micros(1_000_000),
+                    )]
+                    .into_iter()
+                    .collect(),
+                },
+                RunReading::default(),
+            ));
+        }
+        hand_one(&book);
+        let limit = book.latch().expect("bound").limit();
+        let pass = tokio::time::timeout(limit, book.commit()).await;
+        assert!(
+            matches!(pass, Ok(Pass::Applied)),
+            "a hung binding read must not hold the money tick past the stall limit ({limit:?})"
+        );
+        assert!(!book.holds(), "the handed tail committed");
+        let ticker = book.bound.get().expect("bound").writer.lock().await;
+        assert_eq!(
+            ticker.runs.stated(),
+            1,
+            "the final whose binding read did not answer is kept for the next tick"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tick_with_no_run_makes_no_store_call_for_the_run_book() {
+        let reads = |faults: &Arc<NativeFaults>| {
+            let count = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&count);
+            *faults.on_read.lock().unwrap() = Some(Arc::new(move |_: Arc<Read>| -> ReadAnswer {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }));
+            count
+        };
+        let (bare_faults, _bare_core, bare) = run_book(9_402).await;
+        let (run_faults, run_core, with_runs) = run_book(9_403).await;
+        attach(&with_runs, &run_core).await;
+        let bare_reads = reads(&bare_faults);
+        let run_reads = reads(&run_faults);
+        for book in [&bare, &with_runs] {
+            hand_one(book);
+            assert!(matches!(book.commit().await, Pass::Applied));
+        }
+        // The lane beside the writer is woken with nothing queued: give it its turn.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            run_reads.load(Ordering::SeqCst),
+            bare_reads.load(Ordering::SeqCst),
+            "an attached run book with no run reads nothing on the money tick or its lane"
+        );
+    }
+}
