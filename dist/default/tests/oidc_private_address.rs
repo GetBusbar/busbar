@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! AN OIDC PROVIDER ON A PRIVATE ADDRESS IS REFUSED AT THE NATIVE OPEN UNLESS THE DEPLOYMENT ALLOWS IT (PROOF-078,
-//! LEDGER S-R23 and F-5: the port of the deleted `the_linked_oidc_plugins_needs_refuse_a_private_idp_unless_allowlisted`).
+//! AN OIDC PROVIDER ON A PRIVATE ADDRESS IS REACHED ONLY WHERE THE OPERATOR WROTE IT (G4-PRIVATE-IDP, designer 2A-move
+//! 24 Nov 15:38, the shipped 1.5.5 capability; it REPLACES PROOF-078 / LEDGER S-R23 and F-5, designer 2A-sec 02:09).
 //!
 //! The OIDC product's MIN-3 image (`busbar-auth-oidc`, a separate plugin the default distribution does not link) is
 //! dropped in exactly as production admits it (the signed image through the loader's `admit`, from the library
 //! `scripts/test-libs.sh` builds at the product pin and names in `BUSBAR_TEST_AUTH_OIDC_CDYLIB`) and opened through
 //! the real registry and the real Need handlers (`HostNeeds` over the production network owner, `ServingConnector`).
-//! Its `open` fetches the issuer's discovery document and its key set as FETCH Needs in the open-web class; the
-//! plugin holds no address rule of its own, so only the deployment's one destination guard decides.
+//! The image declares `/issuer`, `/jwks_url` and `/token_endpoint` as `fetch` endpoint positions, and every URL the
+//! operator wrote there that it dials (the discovery document at the issuer, the key set, the token endpoint) is a
+//! FETCH Need in the operator-infrastructure class. A URL only the discovery document names keeps the ordinary
+//! class (open-web for discovery and the key set), where the deployment's private-address refusal applies.
 //!
-//! 1. Under the owner default (`outbound.block_private_addresses: true`) an issuer or key set on a private address
-//!    (RFC 1918, loopback, CGNAT, IPv6 unique-local; written as an address or a name that answers one) is refused
-//!    with `DEST_INTERNAL` in the open-web class: an issuer the open must discover fails the open, a configured key
-//!    set's refusal leaves the instance with no keys, and no connection reaches the far end.
-//! 2. The allowance: 1.6.0 has no global allow-list (`advanced.allow_destinations` is removed, and a registration's
-//!    `allow_private` never applies to the open-web class), so the one operator statement that admits a private
-//!    identity provider is `outbound.block_private_addresses: false`. Under it the same private issuer is dialed:
-//!    the far end is reached and the guard records no refusal.
-//! 3. Cloud metadata is refused under either posture, so no allowance turns an identity provider into a metadata
+//! 1. Under the owner default (`outbound.block_private_addresses: true`) a private issuer the operator wrote is
+//!    reached: the far end is dialled and the guard records no refusal.
+//! 2. A discovered endpoint on a private host (RFC 1918, loopback, CGNAT, IPv6 unique-local; written as an address
+//!    or a name that answers one) is refused with `DEST_INTERNAL` in the open-web class unless its host AND port
+//!    equal an authority the operator wrote, and a private host nobody wrote never gets a dial.
+//! 3. `outbound.block_private_addresses: false` still lets the deployment dial a private issuer.
+//! 4. Cloud metadata is refused under either posture, so no allowance turns an identity provider into a metadata
 //!    reader.
 
 #![cfg(unix)]
@@ -45,7 +45,7 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller, InstanceLimits};
+use busbar_plugin_abi::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
@@ -99,6 +99,102 @@ impl Canary {
 
     fn reached(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
+    }
+}
+
+/// A loopback issuer the operator writes as `http://127.0.0.1:<port>`: it serves its discovery document, naming the
+/// key set `jwks_uri` holds, and an empty key set at `/keys`, and records the path of every request it answers.
+struct Issuer {
+    addr: SocketAddr,
+    jwks_uri: Arc<std::sync::Mutex<String>>,
+    paths: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Issuer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the issuer");
+        let addr = listener.local_addr().expect("its address");
+        let jwks_uri = Arc::new(std::sync::Mutex::new(String::new()));
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (served, named) = (Arc::clone(&paths), Arc::clone(&jwks_uri));
+        let issuer = format!("http://{addr}");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+                    match std::io::Read::read(&mut stream, &mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&head);
+                let path = text.split(' ').nth(1).unwrap_or_default().to_owned();
+                served
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(path.clone());
+                let body = if path.ends_with("/.well-known/openid-configuration") {
+                    let jwks = named
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    busbar_contract::json::to_vec(&busbar_contract::json::json!({
+                        "issuer": issuer.as_str(),
+                        "jwks_uri": jwks.as_str()
+                    }))
+                    .expect("json")
+                } else {
+                    b"{\"keys\":[]}".to_vec()
+                };
+                let mut answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                answer.extend_from_slice(&body);
+                let _ = std::io::Write::write_all(&mut stream, &answer);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        Self {
+            addr,
+            jwks_uri,
+            paths,
+        }
+    }
+
+    /// The issuer as the operator writes it.
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// The key set the next discovery document names.
+    fn name_jwks(&self, uri: &str) {
+        *self
+            .jwks_uri
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = uri.to_owned();
+    }
+
+    /// How many requests for `path` it answered.
+    fn served(&self, path: &str) -> usize {
+        self.paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|p| p.as_str() == path)
+            .count()
+    }
+}
+
+/// The instance limits of an operator who wrote `insecure_transport.accept: plaintext` for its loopback issuer.
+fn plaintext_accepted() -> InstanceLimits {
+    InstanceLimits {
+        accept: Accept(Accept::PLAINTEXT),
+        ..InstanceLimits::default()
     }
 }
 
@@ -414,6 +510,15 @@ impl OidcRig {
         &self,
         settings: &busbar_contract::json::Value,
     ) -> (Result<(), String>, Vec<Fact>) {
+        self.open_with(settings, InstanceLimits::default())
+    }
+
+    /// As `open_result`, under the instance limits `limits` (the operator's transport acceptance).
+    fn open_with(
+        &self,
+        settings: &busbar_contract::json::Value,
+        limits: InstanceLimits,
+    ) -> (Result<(), String>, Vec<Fact>) {
         let _ = self.observations.drain();
         let bytes = busbar_contract::json::to_vec(settings).expect("json");
         let name = format!("oidc-{}", self.opened.fetch_add(1, Ordering::SeqCst));
@@ -422,7 +527,7 @@ impl OidcRig {
             identity: OIDC,
             name: &name,
             config_json: &bytes,
-            limits: InstanceLimits::default(),
+            limits,
             public_url: None,
             caller_upstreams: &[],
             token_exchange_upstreams: &[],
@@ -497,71 +602,155 @@ fn private_issuers(port: u16) -> Vec<String> {
 mod oidc_private_address {
     use super::*;
 
-    /// The image's own declaration: discovery and the key set are FETCH Needs in the open-web class, never operator
-    /// infrastructure (the only class a registration's private reach rides), so no OIDC setting carries a private
-    /// reach of its own.
+    /// G4-PRIVATE-IDP (designer 2A-move 24 Nov 15:38; replaces PROOF-078 / S-R23, designer 2A-sec 02:09): the
+    /// image's own declaration. Every URL the operator wrote that the instance dials (the discovery document at the
+    /// issuer while an endpoint is left to it, the key set at `jwks_url`, the token endpoint at `token_endpoint`) is
+    /// a FETCH Need in the operator-infrastructure class, the one class core admits only at an authority written at
+    /// a declared `fetch` position.
     #[test]
-    fn the_oidc_images_discovery_and_key_set_are_open_web_fetches() {
+    fn the_oidc_images_operator_written_issuer_jwks_url_and_token_endpoint_are_operator_infrastructure_fetches(
+    ) {
         let rig = OidcRig::new(&owner_default());
-        let declared = rig.declared(&configured_keys(
-            "https://idp.example",
-            "https://idp.example/keys",
-        ));
-        assert_eq!(declared.len(), 2, "discovery and the key set: {declared:?}");
-        for (op, class, dest) in declared {
-            assert_eq!(op, busbar_plugin_abi::need::op::FETCH, "{dest}");
-            assert_eq!(class, EGRESS_OPEN_WEB, "{dest}");
-            assert_ne!(
-                class, EGRESS_OPERATOR_INFRASTRUCTURE,
-                "{dest}: an identity provider's document never carries a private reach"
+        let declared = rig.declared(&busbar_contract::json::json!({
+            "issuer": "https://idp.example",
+            "audience": AUDIENCE,
+            "jwks_url": "https://keys.example/keys",
+            "token_endpoint": "https://login.example/token"
+        }));
+        let dests: Vec<&str> = declared.iter().map(|(_, _, dest)| dest.as_str()).collect();
+        assert_eq!(
+            dests,
+            [
+                "https://idp.example/.well-known/openid-configuration",
+                "https://keys.example/keys",
+                "https://login.example/token",
+            ],
+            "the issuer's discovery document, the key set and the token endpoint: {declared:?}"
+        );
+        for (op, class, dest) in &declared {
+            assert_eq!(*op, busbar_plugin_abi::need::op::FETCH, "{dest}");
+            assert_eq!(
+                *class, EGRESS_OPERATOR_INFRASTRUCTURE,
+                "{dest}: an operator-written URL is an operator-infrastructure fetch"
             );
         }
+        // The issuer alone: its discovery document is the one operator-written fetch.
+        let declared = rig.declared(&discovering("https://idp.example"));
+        assert_eq!(
+            declared,
+            [(
+                busbar_plugin_abi::need::op::FETCH,
+                EGRESS_OPERATOR_INFRASTRUCTURE,
+                "https://idp.example/.well-known/openid-configuration".to_owned()
+            )],
+            "the issuer's discovery document is an operator-infrastructure fetch"
+        );
     }
 
-    /// Row 1: under the owner default, every private issuer fails the open of an instance that must discover it,
-    /// with the guard's `DEST_INTERNAL` in the open-web class, and no connection reaches the far end. A configured
-    /// key set on a private address is refused the same way at the key-set fetch.
+    /// G4-PRIVATE-IDP (designer 2A-move 24 Nov 15:38; replaces PROOF-078 / S-R23, designer 2A-sec 02:09), under the
+    /// owner default (`outbound.block_private_addresses: true`):
+    /// 1. a private issuer the operator wrote is reached (its discovery fetch is dialled, no refusal), and so is a
+    ///    private key set the operator wrote at `jwks_url`;
+    /// 2. a discovered key set on a private host is refused with `DEST_INTERNAL` in the open-web class unless its
+    ///    host AND port equal an authority the operator wrote (the issuer's own host at another port is not one);
+    /// 3. a private host nobody wrote never gets a dial (its far end counts 0 connections).
     #[test]
-    fn a_private_idp_is_refused_at_the_native_open_under_the_owner_default() {
+    fn a_private_issuer_the_operator_wrote_is_reached_and_an_unwritten_private_host_is_refused_with_no_dial(
+    ) {
         let canary = Canary::start();
+        let port = canary.port();
         let rig = OidcRig::new(&owner_default());
-        for issuer in private_issuers(canary.port()) {
+
+        // 1. The operator-written private issuer, as an address and as a name that answers loopback.
+        for issuer in [
+            format!("https://127.0.0.1:{port}"),
+            format!("https://rebound.test:{port}"),
+        ] {
+            let before = canary.reached();
             let (opened, facts) = rig.open(&discovering(&issuer));
             assert!(
-                !opened,
-                "`{issuer}`: an issuer the open cannot discover fails the open"
+                !facts
+                    .iter()
+                    .any(|fact| matches!(fact.outcome, Outcome::Denied(_))),
+                "`{issuer}`: the private issuer the operator wrote is not refused by the guard: {facts:?}"
             );
             assert!(
-                denied_open_web(&facts, DEST_INTERNAL),
-                "`{issuer}`: the guard refused the discovery fetch as internal in the open-web class: {facts:?}"
+                canary.reached() > before,
+                "`{issuer}`: the discovery fetch reached the private issuer the operator wrote"
             );
-            assert_eq!(
-                canary.reached(),
-                0,
-                "`{issuer}`: no dial reached the far end"
-            );
+            // The far end speaks no TLS and serves no document: the open fails at the far end, not the guard.
+            assert!(!opened, "`{issuer}`: no discovery document was served");
         }
-
-        let port = canary.port();
+        // A private key set the operator wrote at `jwks_url` is reached beside the issuer.
+        let before = canary.reached();
         let (_, facts) = rig.open(&configured_keys(
             &format!("https://rebound.test:{port}"),
             &format!("https://127.0.0.1:{port}/keys"),
         ));
         assert!(
-            facts
+            !facts
                 .iter()
-                .filter(|fact| fact.outcome == Outcome::Denied(DEST_INTERNAL)
-                    && fact.class == Some(EGRESS_OPEN_WEB))
-                .count()
-                >= 2,
-            "both the discovery and the key-set fetch are refused as internal: {facts:?}"
+                .any(|fact| matches!(fact.outcome, Outcome::Denied(_))),
+            "the operator-written issuer and key set are not refused by the guard: {facts:?}"
         );
-        assert_eq!(canary.reached(), 0, "no key-set fetch reached the far end");
+        assert!(
+            canary.reached() >= before + 2,
+            "the discovery and the key-set fetch both reached the far end the operator wrote"
+        );
+
+        // 2 and 3. A discovered key set: the operator wrote only the issuer, a loopback far end that serves its
+        // discovery document (in plaintext, which the operator accepts for it).
+        let unwritten = Canary::start();
+        let issuer = Issuer::start();
+        // Its host AND port equal the issuer's, an authority the operator wrote: fetched, no refusal.
+        issuer.name_jwks(&format!("{}/keys", issuer.url()));
+        let (_, facts) = rig.open_with(&discovering(&issuer.url()), plaintext_accepted());
+        assert!(
+            issuer.served("/.well-known/openid-configuration") > 0,
+            "the private issuer the operator wrote served its discovery document: {facts:?}"
+        );
+        assert!(
+            issuer.served("/keys") > 0,
+            "a discovered key set at the operator-written authority is fetched: {facts:?}"
+        );
+        assert!(
+            !facts
+                .iter()
+                .any(|fact| matches!(fact.outcome, Outcome::Denied(_))),
+            "a discovered key set at the operator-written authority is not refused: {facts:?}"
+        );
+        // A private host and port nobody wrote, in every private form: the first is the issuer's own host at
+        // another port.
+        let keys_fetched = issuer.served("/keys");
+        for issuer_form in private_issuers(unwritten.port()) {
+            let jwks = format!("{issuer_form}/keys");
+            issuer.name_jwks(&jwks);
+            let documents = issuer.served("/.well-known/openid-configuration");
+            let (_, facts) = rig.open_with(&discovering(&issuer.url()), plaintext_accepted());
+            assert!(
+                issuer.served("/.well-known/openid-configuration") > documents,
+                "`{jwks}`: the operator-written issuer served the document naming it: {facts:?}"
+            );
+            assert!(
+                denied_open_web(&facts, DEST_INTERNAL),
+                "`{jwks}`: the guard refused the discovered key set on a private host nobody wrote as internal in \
+                 the open-web class: {facts:?}"
+            );
+            assert_eq!(
+                unwritten.reached(),
+                0,
+                "`{jwks}`: no dial reached the private host nobody wrote"
+            );
+        }
+        assert_eq!(
+            issuer.served("/keys"),
+            keys_fetched,
+            "no refused key set was fetched from the issuer instead"
+        );
     }
 
-    /// Row 2: the deployment's allowance (`outbound.block_private_addresses: false`) admits the same private
-    /// issuer: the discovery fetch is dialed and reaches the far end, and the guard records no refusal. This is the
-    /// positive control of row 1: there, only the guard stopped the dial.
+    /// Row 3: the deployment's allowance (`outbound.block_private_addresses: false`) admits a private issuer too:
+    /// the discovery fetch is dialed and reaches the far end, and the guard records no refusal.
     #[test]
     fn a_private_idp_is_dialed_when_the_deployment_allows_private_addresses() {
         let canary = Canary::start();
@@ -588,7 +777,7 @@ mod oidc_private_address {
         }
     }
 
-    /// Row 3: cloud metadata is refused as an issuer under both postures, so no allowance makes an identity provider
+    /// Row 4: cloud metadata is refused as an issuer under both postures, so no allowance makes an identity provider
     /// a metadata reader.
     #[test]
     fn a_metadata_idp_is_refused_whatever_the_posture() {
