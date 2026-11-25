@@ -623,26 +623,84 @@ impl LogLines {
     }
 }
 
-/// Designer 2A-sec T7: the dialled head of a Caller-source member never holds the lane key. The member's
-/// provider has a configured credential (the rig's `Bearer`, `sk-test`): a Caller attempt never asks it and no
-/// line the far end is sent carries it; nor the Busbar key the gate consumed.
+/// Designer 2A-sec T7, made able to fail (designer 2A-sec-B TC4): the dialled head of a Caller-source member never
+/// holds the lane key. Beside the Caller set's member stands an Operator member of another set with its configured
+/// credential (the rig's `Bearer`, `sk-test`), and the control proves that key is reachable in this rig (the
+/// Operator unit is sent with it); the Caller unit never asks for it and no line it dials carries it, nor the
+/// Busbar key the gate consumed.
 #[tokio::test]
 async fn t7_the_dialled_head_of_a_caller_member_never_holds_the_lane_key() {
     const LANE_KEY: &str = "sk-test";
-    let (rig, _) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+    const LANE: &str = "lane";
+    let mut rig = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    rig.table.secured.store(true, Ordering::SeqCst);
+    let source = caller_source();
+    rig.egress.caller_fields = crate::plane_driver::CallerRoutes::of([(POOL, &source)]);
+    rig.egress
+        .routes
+        .get_mut(&DestinationId::new(1))
+        .unwrap()
+        .auth = Some(caller_binding(0).0);
+    let failover = || Failover {
+        timeout_secs: 30,
+        max_hops: 3,
+        exclusions: Vec::new(),
+    };
+    let mut caller_set = MemberSet::new(POOL, vec![Member::new(DestinationId::new(1), "m0", 1)]);
+    caller_set.set_failover(failover());
+    let mut lane = MemberSet::new(LANE, vec![Member::new(DestinationId::new(2), "m1", 1)]);
+    lane.set_failover(failover());
+    rig.egress.member_sets.insert(POOL.into(), caller_set);
+    rig.egress.member_sets.insert(LANE.into(), lane);
     let t = token();
+    // The control: the Operator member beside the Caller one is sent with the lane key.
+    let operator = rig.egress.unit(UnitRoute {
+        member_set: LANE.into(),
+        ..UnitRoute::default()
+    });
+    assert!(matches!(operator.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        operator.send(&t, request()).await,
+        "the Operator attempt is sent"
+    );
+    let _ = drain(&operator, &t).await;
+    {
+        let opened = rig.table.opened.lock().unwrap();
+        assert_eq!(opened.len(), 1, "the Operator member dialled once");
+        assert!(
+            opened[0]
+                .1
+                .iter()
+                .any(|(_, value)| contains(value, LANE_KEY)),
+            "control: the lane key is reachable in this rig"
+        );
+    }
+    let asked = rig.auth.calls.load(Ordering::SeqCst);
+    assert!(
+        asked > 0,
+        "control: the Operator attempt asked its credential"
+    );
+    // The Caller unit.
     let far = rig.egress.unit(admitted_route(route()));
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(far.send(&t, request()).await, "the Caller attempt is sent");
     let _ = drain(&far, &t).await;
     assert_eq!(
         rig.auth.calls.load(Ordering::SeqCst),
-        0,
+        asked,
         "the lane's configured credential is never asked for a Caller attempt"
     );
     let opened = rig.table.opened.lock().unwrap().clone();
-    assert_eq!(opened.len(), 1, "dialled once");
-    let (target, head, body, _) = &opened[0];
+    assert_eq!(opened.len(), 2, "the Caller member dialled once");
+    let (target, head, body, _) = &opened[1];
+    assert!(target.contains("a.test"), "the Caller member's own dial");
     assert!(!target.contains(LANE_KEY) && !contains(body, LANE_KEY));
     for (name, value) in head {
         assert!(
