@@ -174,7 +174,8 @@ fn others_requests(cell: &mut BudgetCell, by: i64) {
     shift(&mut cell.flushed_billable_requests);
 }
 
-/// BLOCKER 1 (b): an exhausted lease (no tick renews it) idle through 17 merges, the FIRST a
+/// BLOCKER 1 (b): an exhausted lease idle (no admission and no tick: FLEET-FIRST-LEASE asks an
+/// exhausted lease again on every tick, so none runs here) through 17 merges, the FIRST a
 /// refund of other nodes' spend. Past the bound of merges held, the refund must not be the one
 /// dropped: dropped, `base` stays above the cell by the refund and the node admits past its grant.
 /// RED at money/SWITCH-3 75664e9379: the oldest merge (the refund) is dropped and the node admits
@@ -191,7 +192,8 @@ async fn a_dropped_merge_never_lowers_this_nodes_consumption() {
     // Other nodes' 5 requests merged and moved into base.
     a.merge_others_for_test(&bucket(), window, NOW, |cell| others_requests(cell, 5));
     on_lease(&a, |lease| lease.settle(&cm));
-    // The fleet answered "no more room": the tick no longer renews this lease.
+    // The fleet answered "no more room". FLEET-FIRST-LEASE: a tick would ask it again; none runs
+    // before the merges below, so the lease stays idle through them.
     on_lease(&a, |lease| lease.exhausted = true);
 
     // 17 merges with no admission in between: first another node's refund of 3, then 16 raises.
@@ -210,7 +212,8 @@ async fn a_dropped_merge_never_lowers_this_nodes_consumption() {
 }
 
 /// BLOCKER 1 (a): the governance tick's renewal settles EVERY lease of the current window, an
-/// exhausted one too (it is never renewed, so nothing else would settle it while idle). RED at
+/// exhausted one too (FLEET-FIRST-LEASE: it is asked again on every tick, and its merges must be
+/// settled whatever that ask answers, so none stays held while it is idle). RED at
 /// money/SWITCH-3 75664e9379: the renewal skips an exhausted lease, its merges stay held.
 #[tokio::test]
 async fn the_governance_tick_settles_an_exhausted_lease() {
