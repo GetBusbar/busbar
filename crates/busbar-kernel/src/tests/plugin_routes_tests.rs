@@ -1058,3 +1058,153 @@ fn path_claim_issuer_paths_are_refused() {
     )
     .is_ok());
 }
+
+/// B1 (moved from `plane_driver::port_routes`'s tests: `plan` judges only a plane's admin routes,
+/// its data and upgrade routes are claims judged at assembly). One plane instance's routes the
+/// router cannot both mount (a parameter beside a catch-all, two patterns that are one route but
+/// for a parameter's name, two catch-alls at one level, one path and method twice) are refused
+/// under BUSBAR-3175 naming BOTH patterns, never left to a panic at mount. Routes that differ by a
+/// literal segment, or share a path on disjoint methods, mount and are admitted.
+#[test]
+fn path_claim_one_plane_instance_routes_the_router_cannot_mount_are_refused_naming_both_patterns() {
+    let conflicting: [(&str, &str); 5] = [
+        ("/model/{model}/converse", "/model/{*rest}"),
+        ("/foo/{name}", "/foo/{names}"),
+        ("/src/{file}", "/src/{*filepath}"),
+        ("/src/{*a}", "/src/{*b}"),
+        ("/same/path", "/same/path"),
+    ];
+    for (first, second) in conflicting {
+        let err = expect_err(build_route_table_beside(
+            Vec::new(),
+            &[
+                plane("chat", first, GET_BIT),
+                plane("chat", second, GET_BIT),
+            ],
+        ));
+        assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+        assert!(
+            err.contains(first) && err.contains(second),
+            "the refusal names both patterns: {err}"
+        );
+    }
+
+    let post = busbar_contract::route::method_bit("POST");
+    for routes in [
+        vec![
+            plane("chat", "/model/{model}/converse", GET_BIT),
+            plane("chat", "/model/list", GET_BIT),
+            plane("chat", "/model/{model}/invoke", GET_BIT),
+        ],
+        vec![
+            plane("chat", "/same/path", GET_BIT),
+            plane("chat", "/same/path", post),
+        ],
+        vec![
+            plane("chat", "/src/{*filepath}", GET_BIT),
+            plane("chat", "/src/static", GET_BIT),
+        ],
+    ] {
+        assert!(
+            build_route_table_beside(Vec::new(), &routes).is_ok(),
+            "a mountable route set is admitted: {routes:?}"
+        );
+    }
+}
+
+/// B2: a plane route inside the prefix a hook or export instance owns alone (`/hooks/<instance>`,
+/// `/exports/<instance>`, named by the plane pattern's leading literal segments, letter case
+/// folded) is one instance taking a path in another's namespace (the router prefers the literal):
+/// refused at assembly under BUSBAR-3175 naming both, whatever the methods. A plane pattern beside
+/// the namespace (another instance's name that only starts alike) is not inside it.
+#[test]
+fn path_claim_plane_route_inside_a_plugin_namespace_is_refused_at_assembly() {
+    let export = || {
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{*rest}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        )
+    };
+    for pattern in [
+        "/exports/obs/x",
+        "/Exports/OBS/x",
+        "/exports/obs/x/{id}",
+        "/exports/obs",
+    ] {
+        let err = expect_err(build_route_table_beside(
+            vec![export()],
+            &[plane("chat", pattern, GET_BIT)],
+        ));
+        assert_overlap(&err, "chat", "obs", pattern);
+        assert!(err.contains("/exports/obs/{*rest}"), "{err}");
+    }
+    let hook = RouteDecl {
+        source_instance: "gate".into(),
+        ..decl(
+            "gate",
+            RouteKind::Hook,
+            "/hooks/gate/{id}",
+            RouteMethod::Post,
+            RouteAuth::Key,
+            "x",
+        )
+    };
+    let err = expect_err(build_route_table_beside(
+        vec![hook],
+        &[plane("chat", "/hooks/gate/status", GET_BIT)],
+    ));
+    assert_overlap(&err, "chat", "gate", "/hooks/gate/status");
+    assert!(build_route_table_beside(
+        vec![export()],
+        &[plane("chat", "/exports/observer/x", GET_BIT)],
+    )
+    .is_ok());
+}
+
+/// B1: the configuration check judges the plane routes the boot judges. The claims of a plane
+/// image's describe are its data and upgrade routes (never its admin, line or recovery routes, as
+/// `plan` sorts them), and the table the check builds ([`build_route_table_beside_described`])
+/// judges the published ones beside the plugin routes, so a configuration the boot refuses is
+/// refused by the check too.
+#[test]
+fn path_claim_described_plane_routes_are_judged_by_the_configuration_check() {
+    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE};
+    let info = |route: u32, flags: u32, pattern: &str| busbar_ports::plane::RouteInfo {
+        route,
+        methods: GET_BIT,
+        flags,
+        auth: 0,
+        pattern: pattern.into(),
+        cred_header: None,
+        resource_kinds: Default::default(),
+    };
+    let routes = [
+        info(1, 0, "/v1/{model}"),
+        info(2, ROUTE_UPGRADE, "/v1/{*rest}"),
+        info(3, ROUTE_ADMIN, "/stats/{*rest}"),
+        info(4, ROUTE_LINE, "/line"),
+        info(5, ROUTE_RECOVERY, "/recover/{*rest}"),
+    ];
+    let claims = described_plane_routes("chat", &routes);
+    assert_eq!(
+        claims.iter().map(|claim| claim.pattern).collect::<Vec<_>>(),
+        ["/v1/{model}", "/v1/{*rest}"]
+    );
+    assert!(claims
+        .iter()
+        .all(|claim| claim.instance == "chat" && claim.methods == GET_BIT));
+    let err = expect_err(build_route_table_beside(Vec::new(), &claims));
+    assert_overlap(&err, "chat", "chat", "/v1/{*rest}");
+
+    // The published describes are what the check judges (a path no other test claims).
+    publish_described_plane_routes(&[plane("probe-b1", "/zz-path-claims-b1/{*rest}", GET_BIT)]);
+    let err = expect_err(build_route_table_beside_described(vec![data_free(
+        "prom",
+        "/zz-path-claims-b1/metrics",
+    )]));
+    assert_overlap(&err, "probe-b1", "prom", "/zz-path-claims-b1/metrics");
+}
