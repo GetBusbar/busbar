@@ -9,13 +9,15 @@
 # audience and no `agent:` grant. Those FAILs are the harness's, never the plane's.
 #
 # grpc-v10 is an agent whose card declares GRPC only: its far end serves HTTP/2 protobuf calls and HTTP/1.1 card
-# discovery at the same agent URL (the harness's grpc far end).
+# discovery at the same agent URL (the harness's grpc far end). Its `carrier` is the outbound carrier it is dialled on, core's
+# word in the boot line `outbound carriers (assigned by the build)` (framed-messages: gRPC frames messages riding
+# HTTP/2 streams): the harness admits its `unheld` rows (cells.tsv) only while the build assigns that carrier nothing.
 far_ends:
   jsonrpc-v03: {transport: http}
   jsonrpc-v10: {transport: http}
   http_json-v03: {transport: http}
   http_json-v10: {transport: http}
-  grpc-v10: {transport: grpc}
+  grpc-v10: {transport: grpc, carrier: framed-messages}
 
 # Each far end serves this card at /.well-known/agent-card.json (and the 0.3 path /.well-known/agent.json) beside the
 # cell's scripted route. `{far_end:<dialect>}` is the far end's base URL. 1.0 cards name supportedInterfaces
