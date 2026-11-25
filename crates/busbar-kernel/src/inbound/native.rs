@@ -578,7 +578,8 @@ impl PhysicalConnection {
     /// before any bare cut: its media sessions close with that reason, its plane is told why and
     /// its last answer is driven. Nothing is cancelled here: the caller bounds what follows.
     /// A call is told once (r4): one already told keeps its end, so a caller may ask again on
-    /// every pass and only a call media-owned since is told.
+    /// every pass and only a call media-owned since is told; save that a revocation outranks a
+    /// drain (r5): END_DRAINING is replaced by END_REVOKED, never the reverse.
     /// `true`: the stream is this connection's and media-owned, and was told now.
     pub fn end_media_owned(
         &self,
@@ -590,7 +591,12 @@ impl PhysicalConnection {
             return false;
         }
         owner.state.ending.send_if_modified(|ending| {
-            if ending.is_some() {
+            // r5 (2A-sec): a revocation outranks a drain per call: a call told END_DRAINING is told
+            // END_REVOKED (with the time given, zero) when its key is revoked; never the reverse.
+            let upgrade = reason == busbar_plugin_abi::plane::END_REVOKED
+                && (*ending)
+                    .is_some_and(|told| told.reason == busbar_plugin_abi::plane::END_DRAINING);
+            if ending.is_some() && !upgrade {
                 return false;
             }
             *ending = Some(crate::plane_driver::port_session::SessionEnding { reason, remaining });

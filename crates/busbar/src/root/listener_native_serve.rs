@@ -586,11 +586,14 @@ impl MediaCalls {
     }
 
     /// A credential or grant the connection's requests were admitted on no longer stands. Per slot:
-    /// a media-owned call is told it is revoked (one a drain already told keeps that end, bounded by
-    /// its grace), any other request is cancelled, so no slot is skipped by an answer checked between
-    /// the two (a cancel stays: a request media-owned after it is still cut). The bound is the drain
-    /// grace from now.
+    /// a media-owned call is told it is revoked, one a drain already told included (r5: a revocation
+    /// outranks a drain per call, `PhysicalConnection::end_media_owned`); any other request is
+    /// cancelled, so no slot is skipped by an answer checked between the two (a cancel stays: a
+    /// request media-owned after it is still cut). The bound is the drain grace from now; after a
+    /// drain it is now (r5): those calls' held sessions read the drain's end and are driving their
+    /// last answers within its grace, and a revoked key's call keeps none of it.
     pub(super) fn revoked(&mut self, ingress: &super::NativeIngress, grace: std::time::Duration) {
+        let drained = self.ended == Some(busbar_plugin_abi::plane::END_DRAINING);
         self.ended = Some(busbar_plugin_abi::plane::END_REVOKED);
         for slot in &ingress.slots {
             if slot.owner.media_owned() {
@@ -603,7 +606,8 @@ impl MediaCalls {
                 ingress.connection.cancel(&slot.owner);
             }
         }
-        let due = std::time::Instant::now() + grace;
+        let now = std::time::Instant::now();
+        let due = if drained { now } else { now + grace };
         self.due = Some(self.due.map_or(due, |at| at.min(due)));
     }
 
