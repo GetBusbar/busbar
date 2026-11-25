@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::*;
+use crate::auth::login_limits::node::AuditGate;
 use crate::trust::book::{Effect, Ruling, Sight, TrustBook};
 use crate::trust::reverify::Policy;
 use crate::trust::section::{DeclaredPin, TrustEntry};
@@ -241,13 +242,16 @@ fn rows() -> Vec<String> {
 #[test]
 fn verify_step_only_a_subject_the_book_holds_gets_a_durable_refusal_row() {
     use crate::off_path::plane_verify_step::unverified_into;
+    let gate = std::sync::Mutex::new(AuditGate::default());
     rows();
     for n in 0..100 {
         unverified_into(
+            &gate,
             row,
             "alpha",
             &format!("caller-text-{n}"),
             Unverified::Unregistered,
+            1000,
         );
     }
     assert_eq!(
@@ -256,14 +260,96 @@ fn verify_step_only_a_subject_the_book_holds_gets_a_durable_refusal_row() {
         "an unregistered subject is caller text: no durable row"
     );
     unverified_into(
+        &gate,
         row,
         "alpha",
         "cp",
         Unverified::Distrusted(Distrust::Unsighted),
+        1000,
     );
     assert_eq!(
         rows(),
         vec!["plane=alpha destination=cp why=unsighted".to_owned()],
         "a subject the trust book holds and distrusts is written"
     );
+}
+
+/// The held-back repeats a row of `resource` carries (`;suppressed=<n>`), 0 when none.
+fn suppressed(resource: &str) -> u64 {
+    resource
+        .rsplit_once(";suppressed=")
+        .map_or(0, |(_, n)| n.parse().expect("a count"))
+}
+
+/// 2A-sec a2: the row is latched as the login audit gate latches its rows: one row per
+/// (plane, destination, why) per window, and the repeats it held back ride on the key's next row.
+#[test]
+fn verify_step_a_repeated_refusal_is_one_row_per_window_with_its_repeat_count() {
+    use crate::off_path::plane_verify_step::unverified_into;
+    let gate = std::sync::Mutex::new(AuditGate::default());
+    rows();
+    let unsighted = Unverified::Distrusted(Distrust::Unsighted);
+    for now in 1000..1005 {
+        unverified_into(&gate, row, "alpha", "cp", unsighted, now);
+    }
+    let quarantined = Unverified::Distrusted(Distrust::Quarantined);
+    unverified_into(&gate, row, "alpha", "cp", quarantined, 1001);
+    unverified_into(&gate, row, "beta", "cp", unsighted, 1001);
+    unverified_into(&gate, row, "alpha", "other", unsighted, 1002);
+    assert_eq!(
+        rows(),
+        vec![
+            "plane=alpha destination=cp why=unsighted".to_owned(),
+            "plane=alpha destination=cp why=quarantined".to_owned(),
+            "plane=beta destination=cp why=unsighted".to_owned(),
+            "plane=alpha destination=other why=unsighted".to_owned(),
+        ],
+        "one row per (plane, destination, why) per window: the four repeats are held back"
+    );
+    unverified_into(&gate, row, "alpha", "cp", unsighted, 1080);
+    assert_eq!(
+        rows(),
+        vec!["plane=alpha destination=cp why=unsighted;suppressed=4".to_owned()],
+        "the key's next window writes its row with the repeats it held back"
+    );
+}
+
+/// 2A-sec a2: a flood of refusals is bounded by the gate's per-minute budget, and nothing goes
+/// silent: the sweep (and the shutdown write) writes every held-back repeat as a count, so the
+/// rows and the counts add up to the refusals.
+#[test]
+fn verify_step_a_refusal_flood_is_bounded_and_every_held_back_refusal_is_counted() {
+    use crate::off_path::plane_verify_step::{unverified_into, write_owed_into};
+    let gate = std::sync::Mutex::new(AuditGate::default());
+    rows();
+    let not_approved = Unverified::Distrusted(Distrust::NotApproved);
+    for n in 0..1000 {
+        let subject = format!("held-{}", n % 100);
+        unverified_into(&gate, row, "alpha", &subject, not_approved, 1000);
+    }
+    let written = rows();
+    assert!(
+        written.len() <= 60,
+        "a flood writes at most the gate's per-minute budget of rows, not {}",
+        written.len()
+    );
+    write_owed_into(&gate, row, u64::MAX);
+    let owed = rows();
+    let refusals = written.len() as u64
+        + written.iter().map(|r| suppressed(r)).sum::<u64>()
+        + owed.iter().map(|r| suppressed(r)).sum::<u64>();
+    assert_eq!(
+        refusals, 1000,
+        "rows written and the counts add up to the refusals: {written:?} {owed:?}"
+    );
+    assert!(
+        owed.contains(&"plane=alpha destination=held-0 why=not_approved;suppressed=9".to_owned()),
+        "a latched destination's repeats are written as its count: {owed:?}"
+    );
+    assert!(
+        owed.contains(&"plane=alpha why=not_approved;suppressed=400".to_owned()),
+        "destinations past the budget are counted under their (plane, why): {owed:?}"
+    );
+    write_owed_into(&gate, row, u64::MAX);
+    assert_eq!(rows(), Vec::<String>::new(), "a count is written once");
 }
