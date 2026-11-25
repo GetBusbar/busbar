@@ -5,12 +5,12 @@
 //!
 //! Layout. One host-private scope per (stamp name, configured instance name), schema `PUSHES`; one row per
 //! queued push, keyed by a CoreStore operation id (unique, never the runtime instance id). A row's stored
-//! value is `2 ‖ expires_at (u64 BE, UNIX s) ‖ next_at (u64 BE, UNIX ms) ‖ attempt (u32 BE) ‖ roots ‖ recs`,
+//! value is `1 ‖ expires_at (u64 BE, UNIX s) ‖ next_at (u64 BE, UNIX ms) ‖ attempt (u32 BE) ‖ roots ‖ recs`,
 //! `roots` = `0` (the public roots) or `1 ‖ sha256 (32) ‖ count (u16 BE) ‖ (len (u32 BE) ‖ DER)*` (the operator CA
 //! the push was pinned to, [`trust::pinned`], resolved when it was queued), `recs` the PUSH tail as the plane wrote
-//! it (nested H_METHOD, PUSH_URL, PAIR*, BODY) without its `PUSH_TRUST`, copied and owned by core. A version-1 row
-//! (`1 ‖ expires_at ‖ next_at (UNIX s) ‖ attempt ‖ recs`, written before the millisecond schedule) still reads:
-//! its `next_at` is taken as that second's first millisecond and it trusts the public roots.
+//! it (nested H_METHOD, PUSH_URL, PAIR*, BODY) without its `PUSH_TRUST`, copied and owned by core. Version 1
+//! (VERSIONS-ARE-155-PLUS-ONE: push rows are born in 1.6.0) is the only version read: the development builds'
+//! rows never reach this build (a store such a build wrote is refused at boot by its manifest namespace).
 //!
 //! Delivery. [`StorePushQueue::deliver_due`] runs from the instance's delivery worker ([`worker::run`]) with the
 //! live instance of that name as Caller and hands each due row to the [`ConnectorPushSink`]: the connector's
@@ -59,9 +59,9 @@ pub(crate) const MAX_PUSH_TTL_S: u64 = crate::plugin_records::MAX_TTL_S;
 /// The most rows one [`StorePushQueue::deliver_due`] round attempts.
 pub const ROUND: usize = 64;
 
-/// The stored row version this build writes (module docs).
-const VERSION: u8 = 2;
-/// The fixed head of a version-2 row: version, expires_at, next_at, attempt.
+/// The stored row version this build writes, the only one it reads (module docs).
+const VERSION: u8 = 1;
+/// The fixed head of a row: version, expires_at, next_at, attempt.
 const HEAD: usize = 1 + 8 + 8 + 4;
 
 /// Why a row left the queue undelivered (the caller audits `plane_push_dropped` with it).
@@ -307,7 +307,7 @@ fn take<'b>(bytes: &mut &'b [u8], n: usize) -> Option<&'b [u8]> {
     Some(head)
 }
 
-/// A version-2 row's roots field, consumed from the front of `rest`.
+/// A row's roots field, consumed from the front of `rest`.
 fn roots(rest: &mut &[u8]) -> Option<Option<TrustAnchor>> {
     match take(rest, 1)? {
         [0] => Some(None),
@@ -335,7 +335,6 @@ fn decode(key: Vec<u8>, raw: Secret<Vec<u8>>) -> Option<Row> {
         let next_at = u64::from_be_bytes(take(&mut rest, 8)?.try_into().ok()?);
         let attempt = u32::from_be_bytes(take(&mut rest, 4)?.try_into().ok()?);
         let (next_at, pinned) = match version {
-            1 => (next_at.saturating_mul(1000), None),
             VERSION => (next_at, roots(&mut rest)?),
             _ => return None,
         };
