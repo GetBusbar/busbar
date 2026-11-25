@@ -724,7 +724,7 @@ fn audit_rows_keep_their_hashes_and_breaks_are_counted() {
     );
 }
 
-const MANIFEST_NS: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
+const MANIFEST_NS: NamespaceId = busbar_contract::persistence::witness::FORMAT_NAMESPACE;
 const DATA_NS: NamespaceId = NamespaceId(*b"test.records.v1\0");
 
 fn manifest_bytes(format: u32, tail: u32) -> Vec<u8> {
