@@ -838,6 +838,41 @@ pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'st
     })
 }
 
+/// Every class an unqualified rate card lane prices under `units:`: the classes the linked plane
+/// image owning the unqualified (1.5.5) lanes declares at describe (`D_USAGE_CLASS`, less core's
+/// fee units), read from the image once, never listed here.
+pub(crate) fn declared_lane_classes() -> &'static [String] {
+    static CLASSES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CLASSES.get_or_init(|| {
+        let planes = crate::root::migrate::declared_units(None)
+            .expect("the linked plane images describe the classes they bill");
+        planes
+            .iter()
+            .find(|plane| plane.legacy)
+            .expect("a linked plane image owns the unqualified rate card lanes")
+            .priced_classes()
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// `entry` as a whole entry of an unqualified lane, as production accepts it: the classes it
+/// prices keep their rates and every other class [`declared_lane_classes`] names is stated
+/// explicitly free (0). A present card prices every price-required class its plane declares or
+/// is refused at config apply (BUSBAR-3118, INTERFACE-MOVE row 10), so a test that bills only its
+/// own classes states the rest free through this call.
+pub(crate) fn the_rest_free(
+    entry: busbar_kernel::config::RateEntryCfg,
+) -> busbar_kernel::config::RateEntryCfg {
+    let mut whole = busbar_kernel::config::RateEntryCfg::of(
+        declared_lane_classes()
+            .iter()
+            .map(|class| (class.as_str(), 0)),
+    );
+    whole.units.extend(entry.units);
+    whole
+}
+
 /// The admin door the served generation answers one `method path` request presenting `bearer`
 /// with, judged as the admin listener judges a request: the request's charged snapshot handed to
 /// the published generation's native admin authority (`admin_verdict_for`). A header-only verdict
@@ -1782,12 +1817,12 @@ pub(crate) mod graceful_stop_tests {
             }))
             .expect("the provider definition parses"),
         )]);
-        let rate = busbar_kernel::config::RateEntryCfg::of([
+        let rate = super::the_rest_free(busbar_kernel::config::RateEntryCfg::of([
             (busbar_contract::test_units::UNIT_INPUT, 1_000),
             (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
             (busbar_contract::test_units::UNIT_CACHE_READ, 0),
             (busbar_contract::test_units::UNIT_CACHE_WRITE, 1_000),
-        ]);
+        ]));
         let mut document = json::json!({
             "providers": { "test-provider": { "api_key": { "file": provider_key } } },
             "auth": operator_auth(operator, &signing_key),
