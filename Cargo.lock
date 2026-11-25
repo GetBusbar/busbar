@@ -1612,7 +1612,8 @@ dependencies = [
 [[package]]
 name = "hyper-util"
 version = "0.1.21"
-source = "git+https://github.com/MattJackson/hyper-util?rev=6008c6a4a06490b18a8c057d3944739d4a51424e#6008c6a4a06490b18a8c057d3944739d4a51424e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
 dependencies = [
  "base64 0.23.1",
  "bytes",
