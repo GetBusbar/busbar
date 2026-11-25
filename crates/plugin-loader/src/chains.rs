@@ -388,31 +388,35 @@ pub(crate) fn decode_described(
              token, with purpose fetch (1) or browser-redirect (2) and a zero reserved field",
         )
     })?;
-    // Designer 2A-move E6 + 17:19 RC1 (row 26 R10): core writes its own values into a plane's bag at
-    // D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH and D_ROUTE_AUTH_PATH before `check` and `open`, so no declared
-    // endpoint position may overlap one (the one overlap function): a core-written value is never read as an
-    // operator host or pin, and settle exempts nothing. A core pointer that is not UTF-8 or not an RFC 6901 member
-    // pointer is refused here, never dropped from the comparison.
-    if kind == KindCode::Plane {
-        use busbar_plugin_abi::plane::tag as plane_tag;
-        for (t, body) in &items {
-            let field = match *t {
-                plane_tag::D_PUBLIC_URL_PATH => "describe.public_url_path",
-                plane_tag::D_CALLER_UPSTREAMS_PATH => "describe.caller_upstreams_path",
-                plane_tag::D_ROUTE_AUTH_PATH => "describe.route_auth_path",
-                _ => continue,
-            };
+    // Designer 2A-move E6 + 17:19 RC1 (row 26 R10) + 20:28 j1: core writes its own values into a bag before `check`
+    // and `open` at every `instance::CORE_WRITTEN` position of the image's kind (an export's D_SCOPES_PATH; a
+    // plane's D_PUBLIC_URL_PATH and D_ROUTE_AUTH_PATH) and at a plane's D_CALLER_UPSTREAMS_PATH (its own write and
+    // restore), so no declared endpoint position may overlap one (the one overlap function): a core-written value
+    // is never read as an operator host or pin, and settle exempts nothing. The walk is that one list, never a
+    // second copy of it here. A core pointer that is not UTF-8 or not an RFC 6901 member pointer is refused here,
+    // never dropped from the comparison.
+    for (_, core_tag, what) in crate::instance::CORE_WRITTEN
+        .iter()
+        .map(|&(core_kind, core_tag, what, _)| (core_kind, core_tag, what))
+        .chain([(
+            KindCode::Plane,
+            busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
+            "caller upstreams",
+        )])
+        .filter(|(core_kind, ..)| *core_kind == kind)
+    {
+        for (_, body) in items.iter().filter(|(t, _)| *t == core_tag) {
             let Ok(pointer) = core::str::from_utf8(body) else {
                 return Err(invalid(
-                    field,
-                    "a pointer that is not UTF-8",
+                    "describe.core_written_path",
+                    format!("a {what} pointer that is not UTF-8"),
                     "an RFC 6901 pointer to a member",
                 ));
             };
             if busbar_ports::codec::endpoint_paths::pointer_tokens(pointer).is_none() {
                 return Err(invalid(
-                    field,
-                    "not an RFC 6901 pointer to a member",
+                    "describe.core_written_path",
+                    format!("a {what} pointer that is not an RFC 6901 pointer to a member"),
                     "an RFC 6901 pointer to a member",
                 ));
             }
@@ -420,9 +424,9 @@ pub(crate) fn decode_described(
             {
                 return Err(invalid(
                     "describe.endpoint_path",
-                    format!("an endpoint path overlapping the position of {field}"),
-                    "no endpoint position at, above or under a position core writes (D_PUBLIC_URL_PATH, \
-                     D_CALLER_UPSTREAMS_PATH, D_ROUTE_AUTH_PATH)",
+                    format!("an endpoint path overlapping the position core writes its {what} at"),
+                    "no endpoint position at, above or under a position core writes (an export's \
+                     D_SCOPES_PATH; a plane's D_PUBLIC_URL_PATH, D_ROUTE_AUTH_PATH, D_CALLER_UPSTREAMS_PATH)",
                 ));
             }
         }
