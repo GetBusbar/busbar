@@ -49,14 +49,12 @@ mod current_credential_tests;
 #[path = "tests/delegate_use_tests.rs"]
 mod delegate_use_tests;
 pub(crate) mod exact_debt;
-pub mod fee_debt;
 // Fleet-exact hard caps on a shared store (BUDGET-FLEET-CAP).
 pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
 pub mod recovery;
-use exact_debt::{BudgetFlushFlight, BudgetFlushRunner, ExactUsageDelta};
-mod metering_flush;
+use exact_debt::{BudgetFlushRunner, ExactUsageDelta};
 pub(crate) mod raw_recovery;
 pub mod unit_checkpoint;
 mod unit_checkpoint_counts;
@@ -214,11 +212,8 @@ pub(crate) struct BudgetCell {
     /// derives from this, never from `requests`. Charged with `requests` at admission; a non-2xx
     /// outcome decrements ONLY this via `refund_bucket`.
     pub(crate) billable_requests: u64,
-    /// The additive-flush watermark: durably acknowledged counts, or counts whose exact outbound
-    /// debt has transferred to `budget_flushes`. That owner retains every unconfirmed chunk. Each
-    /// flush transfers only the delta (current - flushed) into an owned native ledger request.
-    /// Unknown outcomes retain the original operation, body and first-send custody; retries
-    /// resolve that same logical receipt before publishing acknowledgement.
+    /// The additive-flush watermark: the counts already carried (since THE SWITCH: committed in a
+    /// money tail, `acknowledge_tailed`).
     pub(crate) flushed_requests: u64,
     /// The billable-request flush watermark (twin of `flushed_requests` for the fee-base counter).
     pub(crate) flushed_billable_requests: u64,
@@ -257,18 +252,6 @@ pub(crate) struct BudgetCell {
     /// `dirty` alone cannot substitute: the flusher clears it every 100ms, so a busy cell is
     /// legitimately clean and would be swept mid-use.
     pub(crate) last_touch: u64,
-    /// FEE-DEBT r1: this cell's identity within its GovState, assigned only when an observed
-    /// original charge first reaches it (0: none). Rollover keeps it; a recreated cell gets another.
-    pub(crate) fee_incarnation: u64,
-    /// Checked monotonic sequence of observed original fee mutations on this cell.
-    pub(crate) fee_sequence: u64,
-    /// The sequence frozen by this cell's latest flush capture.
-    pub(crate) fee_captured: u64,
-    /// Live native fee observer targets on this cell; eviction keeps the cell while nonzero.
-    pub(crate) fee_obligations: usize,
-    /// Per window, the capture whose deferred residual is parked in `rolled` here: the next
-    /// original capture that unparks that window consumes its witness ([`fee_debt::FeeCapture`]).
-    pub(crate) fee_deferred: std::collections::BTreeMap<u64, std::sync::Weak<fee_debt::FeeCapture>>,
 }
 
 /// THE SWITCH: a cell's live admissions and the generation the last one ended in.
@@ -369,27 +352,13 @@ impl BudgetCell {
             let owners = std::mem::take(&mut cell.group_owners);
             let flushing = cell.flushing;
             let flushing_windows = std::mem::take(&mut cell.flushing_windows);
-            let fee_deferred = std::mem::take(&mut cell.fee_deferred);
             // THE SWITCH: a roll keeps the live admissions and the last change's stamp.
             let (live, dirtied) = (std::sync::Arc::clone(&cell.live), cell.dirtied);
-            let fee = (
-                cell.fee_incarnation,
-                cell.fee_sequence,
-                cell.fee_captured,
-                cell.fee_obligations,
-            );
             *cell = Self::fresh(window);
             (cell.live, cell.dirtied) = (live, dirtied);
             cell.group_owners = owners;
             cell.flushing = flushing;
-            (
-                cell.fee_incarnation,
-                cell.fee_sequence,
-                cell.fee_captured,
-                cell.fee_obligations,
-            ) = fee;
             cell.flushing_windows = flushing_windows;
-            cell.fee_deferred = fee_deferred;
             cell.rolled = rolled;
             cell.rolled_eras = rolled_eras;
             park_window(&mut cell.rolled, old, unacked);
@@ -942,7 +911,7 @@ impl AdmitGrant {
 
     /// M10 net at end (designer ruling M10-RT-FINDINGS B): report the admission's charge NOW, into
     /// the tail open on this thread (the end of the admission's LAST unit), once; the drop then
-    /// reports nothing. Admission reports nothing (`GovState::try_admit_observed_as`: the charge is
+    /// reports nothing. Admission reports nothing (`GovState::admit_checked`: the charge is
     /// in memory only), so this call, or the drop of a grant no end reported (a rollback, an
     /// abandoned admission), is the ONE place the charge enters a tail.
     pub fn end_charge_in_tail(&self) {
@@ -1062,13 +1031,7 @@ pub struct GovState {
         std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
     ticket_operations: tickets::TicketOperations,
 
-    pub(crate) budget_flushes:
-        std::sync::Mutex<std::collections::BTreeMap<(Text, u64), Arc<BudgetFlushFlight>>>,
-
     pub(crate) budget_flush_runner: BudgetFlushRunner,
-
-    /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
-    fee_debt: fee_debt::FeeDebtProducer,
 
     /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
     /// would keep a record past the process answers its refusal naming `store:`.
@@ -1975,7 +1938,6 @@ pub struct PendingMetering {
     /// pass takes this lock; the accrual never does.
     coalesce_reported: std::sync::Mutex<Option<u64>>,
 
-    pub(crate) flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
     pub(crate) flush_runner: BudgetFlushRunner,
 }
 
@@ -1993,7 +1955,6 @@ impl PendingMetering {
             })),
             coalesced: Coalesced::default(),
             coalesce_reported: std::sync::Mutex::new(None),
-            flight: std::sync::Mutex::new(std::collections::VecDeque::new()),
             flush_runner: BudgetFlushRunner::default(),
         }
     }
@@ -2142,14 +2103,6 @@ impl PendingMetering {
         })
     }
 
-    /// Whether any overflow coalesce awaits a report (the flusher reads its clock only then).
-    fn coalesced_unreported(&self) -> bool {
-        self.coalesced
-            .count
-            .load(std::sync::atomic::Ordering::Relaxed)
-            != 0
-    }
-
     /// The flusher's report of the coalesces counted since its last one, judged at `now_ns` (the
     /// pass's monotonic reading): one warning carrying the count, at most once per
     /// [`COALESCE_WARN_WINDOW`]; the final (shutdown) pass reports whatever is left. Returns the
@@ -2195,11 +2148,6 @@ impl PendingMetering {
             for counts in map.values() {
                 sum.merge(counts.clone());
             }
-        }
-        let flight = self.flight.lock().unwrap_or_else(|p| p.into_inner());
-        len += flight.len();
-        for write in flight.iter() {
-            sum.merge(write.counts());
         }
         (len, sum)
     }
@@ -2510,10 +2458,6 @@ pub(crate) async fn purge_usage_windows(gov: &GovState) {
 #[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "tests/metering_flush_custody.rs"]
-mod metering_flush_custody_tests;
 
 #[cfg(test)]
 #[path = "tests/native_ledger_fixture.rs"]

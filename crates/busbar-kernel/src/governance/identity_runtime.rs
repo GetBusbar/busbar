@@ -444,15 +444,12 @@ impl GovState {
         self.denylist.cut_lapsed(id);
         // Pending money custody was settled before the confirmed tombstone.
         // Only the local memo/cell is retired; historical ledgers stay durable. A cell a
-        // correction or a native fee observer still owns stays until the sweep retires it.
+        // correction still owns stays until the sweep retires it.
         let mut cells = self.budget.write(id);
         if !cells.get(id).is_some_and(|cell| {
             // THE SWITCH: a cell changed after the flusher's committed watermark stays until
             // the release pass lets it go (RT F3).
-            cell.correction.is_some()
-                || cell.fee_obligations != 0
-                || cell.dirty
-                || !cell.live.idle()
+            cell.correction.is_some() || cell.dirty || !cell.live.idle()
         }) {
             cells.remove(id);
         }

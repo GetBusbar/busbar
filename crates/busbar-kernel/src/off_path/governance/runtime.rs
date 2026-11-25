@@ -159,7 +159,7 @@ pub(crate) fn raw_recovery_stamp_origin<E>(
 }
 
 use crate::governance::exact_debt::{
-    BudgetFlushFlight, ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
+    ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
 };
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
@@ -283,8 +283,8 @@ impl ExactUsageDelta {
 
 impl SegmentedUsage {
     /// `exact_debt`: the next wire chunk of this debt, plain and dated, each field clamped to what
-    /// the signed wire delta carries. Off the request path: its callers are the background budget
-    /// flusher (`drive_budget_flush_flight`) and raw recovery custody (`usage_recovery_child`).
+    /// the signed wire delta carries. Off the request path: its caller is raw recovery custody
+    /// (`usage_recovery_child`).
     pub(crate) fn chunk(&self) -> (UsageDelta, UsageDelta) {
         let mut plain = ExactUsageDelta::default();
         let mut dated = ExactUsageDelta::default();
@@ -331,91 +331,6 @@ pub(crate) fn exact_debt_keep_positive<K: Ord>(segments: &mut std::collections::
 /// `exact_debt`: whether every segment of a custody's raw usage is zero (custody capture).
 pub(crate) fn exact_debt_all_zero<K>(segments: &std::collections::BTreeMap<K, i128>) -> bool {
     segments.values().all(|count| *count == 0)
-}
-
-/// `exact_debt`: the windows a cell has debt in, ascending: its current window and every parked
-/// one (the flusher, once per cell).
-pub(crate) fn exact_debt_flush_windows(
-    current: u64,
-    rolled: impl Iterator<Item = u64>,
-    rolled_eras: impl Iterator<Item = u64>,
-) -> std::collections::BTreeSet<u64> {
-    let mut windows = std::collections::BTreeSet::from([current]);
-    windows.extend(rolled);
-    windows.extend(rolled_eras);
-    windows
-}
-
-/// `exact_debt`: drop a window's parked debt once its flight captured it (the flusher).
-pub(crate) fn exact_debt_unpark<T>(parked: &mut Vec<(u64, T)>, window: u64) {
-    parked.retain(|(at, _)| *at != window);
-}
-
-/// `exact_debt`: the budget flush flights, keyed by (bucket, window).
-pub(crate) type ExactDebtFlights = std::sync::Mutex<
-    std::collections::BTreeMap<
-        (busbar_contract::kept::Text, u64),
-        std::sync::Arc<BudgetFlushFlight>,
-    >,
->;
-
-/// `exact_debt`: drive each flush flight in turn (the flusher's resume pass): `flights`, or every
-/// in-flight flight when `None`; answers the receipts it confirmed and one rendered error per
-/// flight that failed. Off the request path: the background budget flusher and its final flush
-/// at shutdown.
-pub(crate) async fn exact_debt_resume_flights(
-    state: &crate::governance::GovState,
-    flushes: &ExactDebtFlights,
-    flights: Option<Vec<std::sync::Arc<BudgetFlushFlight>>>,
-    final_flush: bool,
-) -> (usize, Vec<String>) {
-    let flights = match flights {
-        Some(flights) => flights,
-        None => flushes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect(),
-    };
-    let mut confirmed = 0;
-    let mut errors = Vec::new();
-    for flight in flights {
-        let (done, error) = state.drive_budget_flush_flight(&flight, final_flush).await;
-        confirmed += done;
-        if let Some(error) = error {
-            errors.push(format!("{}@{}: {error}", flight.bucket, flight.window));
-        }
-    }
-    (confirmed, errors)
-}
-
-/// `exact_debt`: a deleted bucket's in-flight flush flights, each driven to its outcome, then its
-/// raw usage custody confirmed. Off the request path: once per key or group deletion (control
-/// plane).
-pub(crate) async fn exact_debt_settle_bucket_flights(
-    state: &crate::governance::GovState,
-    flushes: &ExactDebtFlights,
-    bucket: &str,
-) -> RecordStoreResult<()> {
-    let flights: Vec<std::sync::Arc<BudgetFlushFlight>> = flushes
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .iter()
-        .filter(|((id, _), _)| id == bucket)
-        .map(|(_, flight)| flight.clone())
-        .collect();
-    for flight in flights {
-        if let (_, Some(error)) = state.drive_budget_flush_flight(&flight, false).await {
-            return Err(error);
-        }
-    }
-    if state.has_unsettled_raw_bucket(bucket)? {
-        return Err(RecordStoreError(
-            "deletion requires confirmed raw usage custody".into(),
-        ));
-    }
-    Ok(())
 }
 
 use crate::governance::unit_checkpoint::UnitCheckpoint;

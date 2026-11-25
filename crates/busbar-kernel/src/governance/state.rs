@@ -218,9 +218,7 @@ impl GovState {
             correction_claims: claims::AsyncClaimSet::new(),
             corrections: std::sync::Mutex::default(),
             ticket_operations: tickets::TicketOperations::default(),
-            budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
-            fee_debt: super::fee_debt::FeeDebtProducer::default(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
@@ -827,7 +825,7 @@ impl GovState {
 
     /// THE SWITCH (C3, one-way): the shared metering rows have no writer. Every pending count left
     /// in a money tail when it was accrued; a write here would sit beside the node rows every
-    /// reader sums (a double count). Kept as a no-op for its callers until D3 deletes the flight.
+    /// reader sums (a double count). No flight exists (D3); kept as a no-op for its callers.
     pub async fn flush_metering(&self) -> usize {
         0
     }
@@ -1503,7 +1501,7 @@ impl GovState {
         member_set: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, None, None, true, &[])
+        self.admit_checked(cost, key, member_set, now, None, true, &[])
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1516,7 +1514,7 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, true, &[])
+        self.admit_checked(cost, key, member_set, now, chain, true, &[])
     }
 
     /// [`Self::try_admit_planned`] for a unit of work that states its estimates before the call:
@@ -1537,7 +1535,7 @@ impl GovState {
         chain: Option<&crate::cost::ChainPlan>,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, true, estimates)
+        self.admit_checked(cost, key, member_set, now, chain, true, estimates)
     }
 
     /// [`Self::try_admit_estimated`]; `money` false admits a counted unit
@@ -1553,7 +1551,7 @@ impl GovState {
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, money, estimates)
+        self.admit_checked(cost, key, member_set, now, chain, money, estimates)
     }
 
     /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
@@ -1569,72 +1567,7 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, false, &[])
-    }
-
-    /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
-    /// original bucket leg before any mutation, then receives each charge marker under the same
-    /// shard lock as that charge. Target refusal leaves the admission gate closed.
-    #[cfg(test)]
-    pub(crate) fn try_admit_observed(
-        &self,
-        cost: &crate::cost::CostBasis,
-        key: &VirtualKey,
-        member_set: &str,
-        now: u64,
-        chain: Option<&crate::cost::ChainPlan>,
-        observer: &super::fee_debt::FeeDebtObserver,
-    ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        self.try_admit_observed_as(cost, key, member_set, now, chain, observer, true, &[])
-    }
-
-    /// [`Self::try_admit_observed`]; `money` false admits a counted unit
-    /// ([`Self::try_admit_counted`]): no budget is judged. `estimates`: the unit of work's
-    /// expected count per class, reserved as [`Self::try_admit_estimated`] reserves them (empty
-    /// = none, which admits exactly as before).
-    pub(crate) fn try_admit_observed_as(
-        &self,
-        cost: &crate::cost::CostBasis,
-        key: &VirtualKey,
-        member_set: &str,
-        now: u64,
-        chain: Option<&crate::cost::ChainPlan>,
-        observer: &super::fee_debt::FeeDebtObserver,
-        money: bool,
-        estimates: &[(&str, Count)],
-    ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        let (plane, set) = split_plane_lane(member_set);
-        let resolved = cost
-            .chain_carried(key, chain)
-            .map_err(crate::cold::governance::state::state_missing_group)
-            .map_err(super::fee_debt::ObservedAdmission::Blocked)?;
-        // The observer may walk the applicable buckets more than once; `prepare` takes a
-        // cloneable iterator, which the carried chain's own iterator is not.
-        // Each leg is named by the cost scheme's shared name for its bucket; the key's own bucket
-        // by the key's id, made shared text once, here.
-        let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
-        for bucket in resolved.iter() {
-            if bucket.applies_to(plane, set) {
-                applicable.push(match bucket.bucket_text {
-                    Some(name) => name.clone(),
-                    None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
-                });
-            }
-        }
-        observer
-            .prepare(self, applicable.iter().cloned())
-            .map_err(super::fee_debt::ObservedAdmission::Observer)?;
-        self.admit_checked(
-            cost,
-            key,
-            member_set,
-            now,
-            chain,
-            Some(observer),
-            money,
-            estimates,
-        )
-        .map_err(super::fee_debt::ObservedAdmission::Blocked)
+        self.admit_checked(cost, key, member_set, now, chain, false, &[])
     }
 
     /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
@@ -1648,7 +1581,6 @@ impl GovState {
         member_set: &str,
         now: u64,
         carried: Option<&crate::cost::ChainPlan>,
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
@@ -1902,9 +1834,6 @@ impl GovState {
                 cell.mark_dirty();
                 cell.last_touch = now;
             });
-            if let Some(observer) = observer {
-                Self::fee_marker(&self.fee_debt, observer, bi, bucket.bucket_id, cell, true);
-            }
             // THE SWITCH: the charge is in no tail until the unit ends; the cell stays while this
             // admission lives (`LiveAdmissions`).
             cell.live.enter();
@@ -2204,44 +2133,18 @@ impl GovState {
         None
     }
 
+    /// The refund mutations of `charge`'s cells, each with its money tail.
     pub fn refund_charge(&self, charge: &FeeCharge) {
-        self.refund_charge_observed(charge, None);
-    }
-
-    /// The actual refund mutations; each publishes its original marker under the same lock.
-    pub(crate) fn refund_charge_observed(
-        &self,
-        charge: &FeeCharge,
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
-    ) {
         // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
         // off until SW).
         let _tail = super::batch::seam::grouped();
         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
-        for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
+        for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
-                if let Some(observer) = observer {
-                    observer.unresolved();
-                }
                 release_without_cell(bucket_id);
                 continue;
             };
-            if let Some(observer) = observer {
-                let charged = observer.charged_leg(leg);
-                if charged
-                    .as_ref()
-                    .is_none_or(|(bucket, paid_window, incarnation)| {
-                        bucket != bucket_id
-                            || *paid_window != Some(*window)
-                            || *incarnation != cell.fee_incarnation
-                            || cell.window_start < *window
-                    })
-                {
-                    observer.unresolved();
-                    continue;
-                }
-            }
             // M10 seam: the refund as applied (a clamp adds nothing).
             let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
             cell.mutate(|cell| {
@@ -2267,28 +2170,16 @@ impl GovState {
                     Ok(())
                 }
             });
-            Self::fee_refund_marker(observer, bucket_id, *window, cell);
         }
     }
 
     pub fn release_request(&self, charge: &FeeCharge) {
-        self.release_request_observed(charge, None);
-    }
-
-    pub(crate) fn release_request_observed(
-        &self,
-        charge: &FeeCharge,
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
-    ) {
         // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
         // off until SW).
         let _tail = super::batch::seam::grouped();
         for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
-                if let Some(observer) = observer {
-                    observer.unresolved();
-                }
                 release_without_cell(bucket_id);
                 continue; // swept: nothing in memory holds the count any more
             };
@@ -2317,91 +2208,9 @@ impl GovState {
                     super::batch::build::released(tail, bucket, at, before, after, start > at)
                 });
             }
-            Self::fee_refund_marker(observer, bucket_id, *window, cell);
         }
     }
 
-    /// Publish one original marker for an observed mutation, under the caller's shard lock.
-    /// The incarnation is minted here for the actual installed cell; the sequence is checked.
-    /// Correction mirroring receives the same fields through `mutate`, so one logical mutation
-    /// publishes exactly one marker.
-    fn fee_marker(
-        producer: &super::fee_debt::FeeDebtProducer,
-        observer: &super::fee_debt::FeeDebtObserver,
-        leg: usize,
-        bucket: &str,
-        cell: &mut BudgetCell,
-        obligate: bool,
-    ) {
-        let incarnation = match cell.fee_incarnation {
-            0 => producer.next_incarnation(),
-            held => Some(held),
-        };
-        let sequence = cell.fee_sequence.checked_add(1);
-        let obligations = if obligate {
-            cell.fee_obligations.checked_add(1)
-        } else {
-            Some(cell.fee_obligations)
-        };
-        let (Some(incarnation), Some(sequence), Some(obligations)) =
-            (incarnation, sequence, obligations)
-        else {
-            observer.unresolved();
-            return;
-        };
-        cell.mutate(|cell| {
-            cell.fee_incarnation = incarnation;
-            cell.fee_sequence = sequence;
-            cell.fee_obligations = obligations;
-        });
-        observer.mark(leg, bucket, incarnation, cell.window_start, sequence);
-    }
-
-    /// A refund or release marker on the exact original (bucket, window) target. A cell that is
-    /// no longer the charged incarnation, or a target this observer never charged, is unresolved.
-    fn fee_refund_marker(
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
-        bucket: &str,
-        window: u64,
-        cell: &mut BudgetCell,
-    ) {
-        let Some(observer) = observer else {
-            return;
-        };
-        let Some(leg) = observer.leg(bucket, window) else {
-            observer.unresolved();
-            return;
-        };
-        let Some(sequence) = cell.fee_sequence.checked_add(1) else {
-            observer.unresolved();
-            return;
-        };
-        let incarnation = cell.fee_incarnation;
-        if incarnation == 0 {
-            observer.unresolved();
-            return;
-        }
-        cell.mutate(|cell| cell.fee_sequence = sequence);
-        // The marker keeps the original target window even when the debt parked as rolled.
-        observer.mark(leg, bucket, incarnation, window, sequence);
-    }
-
-    /// Release one observer target's eviction obligation on the exact original cell.
-    pub(crate) fn release_fee_obligation(&self, bucket: &str, incarnation: u64) {
-        let mut map = self.budget.write(bucket);
-        let Some(cell) = map.get_mut(bucket) else {
-            return;
-        };
-        if cell.fee_incarnation != incarnation {
-            return;
-        }
-        let obligations = cell.fee_obligations.saturating_sub(1);
-        cell.mutate(|cell| cell.fee_obligations = obligations);
-    }
-
-    /// This GovState with its trusted native fee-debt observer owner (the Node book), held
-    /// weakly. Given by value while the state is built, before it is shared, so every capture
-    /// it ever offers has the owner; there is no later bind.
     #[must_use]
     /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
     pub fn names_no_store(mut self) -> Self {
@@ -2412,14 +2221,6 @@ impl GovState {
     /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
     pub fn is_storeless(&self) -> bool {
         self.storeless
-    }
-
-    pub fn with_fee_debt_owner(
-        mut self,
-        owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,
-    ) -> Self {
-        self.fee_debt.association = Some(owner);
-        self
     }
 
     pub fn refund_fee_unit(
@@ -2450,7 +2251,7 @@ impl GovState {
         let (plane, set) = split_plane_lane(member_set);
         let lane = (fee_lane, fee_unit);
         // M10 seam (FEEREF): every leg's change is ONE tail (the open unit end's, else one of its
-        // own), as `refund_charge_observed` reports; a clamp on every leg hands nothing.
+        // own), as `refund_charge` does; a clamp on every leg hands nothing.
         let _tail = super::batch::seam::grouped();
         let Ok(chain) = cost.chain_for(key) else {
             self.refund_bucket(&key.id, super::WINDOW_TOTAL, now, lane, era);
@@ -2506,8 +2307,8 @@ impl GovState {
     }
 
     /// THE SWITCH (C3, one-way): the shared budget cells have no writer (their counts left in
-    /// money tails, committed in this node's rows). Kept as a no-op for its callers until D3
-    /// deletes the flight.
+    /// money tails, committed in this node's rows). No flight exists (D3); kept as
+    /// a no-op for its callers.
     pub async fn flush_budgets(&self) -> usize {
         0
     }

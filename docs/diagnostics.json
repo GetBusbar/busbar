@@ -3316,12 +3316,12 @@
     "number": 8008,
     "class": "governance",
     "slug": "metering-flush-partial-failure",
-    "title": "Metering flush: some keys failed to persist this tick (retained for retry)",
+    "title": "Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED",
     "severity": "actionable",
-    "summary": "A metering flush tick could not persist one or more keys' usage deltas to the store. busbar retains the failed deltas and retries them on the next tick, so no usage is lost. This is already collapsed to ONE aggregate warning per tick (per-key detail is at debug), so it fires at a human cadence, not per key.",
-    "action": "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.",
+    "summary": "RETIRED. Nothing emits this code: metering rows are committed by the cold-path batch, in the same candidate as the audit lines that carry them; there is no separate metering flush that can partly fail.",
+    "action": "Nothing emits this code. See BUSBAR-2060.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8009",
@@ -3352,12 +3352,12 @@
     "number": 8011,
     "class": "governance",
     "slug": "budget-flush-partial-failure",
-    "title": "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)",
+    "title": "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED",
     "severity": "actionable",
-    "summary": "A budget flush tick could not persist one or more group-budget buckets to the store. busbar re-marks those buckets dirty and retries them on the next tick, so no spend is lost. This is already collapsed to ONE aggregate warning per tick (per-bucket detail is at debug), so it fires at a human cadence, not per bucket.",
-    "action": "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.",
+    "summary": "RETIRED. Nothing emits this code: budget counts are committed by the cold-path batch as each node's own rows, in the same candidate as the audit lines that carry them; there is no separate budget flush that can partly fail.",
+    "action": "Nothing emits this code. See BUSBAR-2060.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8012",
