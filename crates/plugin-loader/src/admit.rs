@@ -25,7 +25,7 @@ use busbar_plugin_abi::host_side::driver::Image;
 use busbar_plugin_abi::host_side::driver::LoadedImage;
 use busbar_plugin_abi::stamp::{Stamp, STAMP_OUT_OF_PROCESS};
 use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{contract_of, Additions, EngineVersion, Version, CORE_CONTRACT};
+use busbar_plugin_abi::versions::{Additions, EngineVersion, Version};
 
 use crate::agree::{Agreed, Claim, Claims};
 use crate::refusal::{Refusal, RefusalCode};
@@ -288,7 +288,7 @@ pub fn crypto_gate(crypto: &str, out_of_process: bool, facts: &CryptoFacts) -> R
 pub use busbar_artifact_verifier::kind_word;
 
 /// The fingerprint this engine's source computes for a kind's contract (`<kind>::FP`).
-fn kind_fp(kind: KindCode) -> u64 {
+pub(crate) const fn kind_fp(kind: KindCode) -> u64 {
     match kind {
         KindCode::Store => busbar_plugin_abi::kinds::store::store::FP,
         KindCode::Secret => busbar_plugin_abi::secret::FP,
@@ -357,12 +357,13 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
         );
     };
     // Core first, then the kind: first number equal, second number not above this engine's,
-    // fingerprint equal to this engine's record of exactly that version (`agree`).
+    // fingerprint equal to this engine's record of exactly that version (`agree`). The records are the
+    // released lines compiled in from pins/ (`released`), plus, on a dev engine, the version at the label.
     let agreed = crate::agree::agree(
         crate::agree::build(),
         &claims(stamp, kind),
-        &CORE_CONTRACT,
-        &contract_of(kind, kind_fp(kind)),
+        &crate::released::core(),
+        &crate::released::kind(kind, kind_fp(kind)),
     )
     .map_err(|no| no.refusal().named(name))?;
     // Row 24 B: the kind fingerprint is equal (above); the image's kind revision must not be above this
