@@ -139,6 +139,11 @@ enum It {
         class: u32,
         flags: u32,
     },
+    /// EMIT: `bytes` for line carrier `carrier` (§12.23).
+    Emit {
+        carrier: u64,
+        bytes: &'static [u8],
+    },
     /// PUSH_TARGET (check 6, ttl 60): `flags` 0 = SET, PT_DELETE = DELETE; `recs` = its nested records.
     PushTarget {
         flags: u32,
@@ -259,6 +264,10 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 class: *class,
                 flags: *flags,
                 dest,
+            }),
+            It::Emit { carrier, bytes } => sink(PlaneOut::Emit {
+                carrier: *carrier,
+                bytes,
             }),
             It::PushTarget { flags, recs } => sink(PlaneOut::PushTarget {
                 check: 6,
@@ -3733,3 +3742,6 @@ fn j1b_n_refused_run_statements_from_one_instance_in_one_window_log_one_line_and
 
 #[path = "accept_read_screen_tests.rs"]
 mod accept_read_screen_tests;
+
+#[path = "emit_after_writes_tests.rs"]
+mod emit_after_writes_tests;
