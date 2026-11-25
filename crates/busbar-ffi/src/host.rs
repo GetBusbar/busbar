@@ -502,8 +502,12 @@ impl OutLease<'static> {
     /// writes through the raw pointer past its stated length leaves those bytes for the next entry lent the
     /// block on that thread; such a plugin shares the process's memory anyway, so a wipe of the whole block
     /// would not stop a hostile one (IF decision 60, confirmed 18 Nov 2026; C-LEND-CUSTODY is the gate).
+    ///
+    /// The window the entry may write is min(cap, max_out): a pooled block larger than `max_out` (a class above
+    /// it) is lent with `cap = max_out`, so a write past `max_out` asks `grow`, which refuses it.
     pub fn clean(mut buf: Vec<u8>, max_out: usize) -> Option<Self> {
-        let raw = RawOut::over(&mut buf);
+        let window = buf.len().min(max_out);
+        let raw = RawOut::over(buf.get_mut(..window).unwrap_or(&mut []));
         let serial = NEXT_LEASE.get().checked_add(1)?;
         NEXT_LEASE.set(serial);
         let pushed = ACTIVE.with_borrow_mut(|stack| {
