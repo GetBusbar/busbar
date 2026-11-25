@@ -1337,3 +1337,7 @@ mod class_rates_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/audit_docs_truth.rs"]
+mod audit_docs_truth;
