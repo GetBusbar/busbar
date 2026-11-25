@@ -808,14 +808,6 @@ impl CarrierSession {
                 .and_then(|sink| sink.cut());
             let event = tokio::select! {
                 biased;
-                () = async {
-                    match &cut {
-                        Some(cut) => cut.cancelled().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    return Ok(Some(MediaEnd::ClientGone));
-                }
                 ending = super::port_session::core_ending(effects) => {
                     // Core ends the request (revoked, draining, a deadline): its media sessions close first.
                     let_all_go(&mut task.held, books, route, MediaEnd::of_core_end(ending.reason));
@@ -824,6 +816,14 @@ impl CarrierSession {
                         Self::write_last(ran, effects).await;
                     }
                     return Ok(None);
+                }
+                () = async {
+                    match &cut {
+                        Some(cut) => cut.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    return Ok(Some(MediaEnd::ClientGone));
                 }
                 event = self.wait(
                     &mut task.held,
