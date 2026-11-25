@@ -1246,3 +1246,22 @@ fn path_claim_an_unseated_admitted_plane_route_never_refuses_the_check() {
         "/zz-path-claims-c1/metrics",
     );
 }
+
+/// P1: a plugin's GET route is served for HEAD too (`route_method_of` maps HEAD to GET), so its claim
+/// carries the HEAD bit: a plane route stating HEAD alone on that path is judged against it.
+#[test]
+fn path_claim_a_plugin_get_claim_claims_head_as_served() {
+    let head = busbar_contract::route::method_bit("HEAD");
+    let err = expect_err(build_route_table_beside(
+        vec![data_free("prom", "/zz-path-claims-p1")],
+        &[plane("chat", "/zz-path-claims-p1", head)],
+    ));
+    assert_overlap(&err, "chat", "prom", "/zz-path-claims-p1");
+    // A method the plugin route is not served for still meets nothing.
+    let post = busbar_contract::route::method_bit("POST");
+    assert!(build_route_table_beside(
+        vec![data_free("prom", "/zz-path-claims-p1")],
+        &[plane("chat", "/zz-path-claims-p1", post)],
+    )
+    .is_ok());
+}
