@@ -393,6 +393,49 @@ pub struct CallerRefusals {
     pub(crate) repeats: std::sync::atomic::AtomicU64,
 }
 
+/// A seat's Caller-source routes (BYOK-MODEL rules 5 and 8), fixed at assembly. RED STUB: the seat's carriers and one
+/// latch, whatever set is asked (today's per-seat shape).
+#[derive(Debug, Default)]
+pub struct CallerRoutes {
+    fields: Box<[Box<str>]>,
+    refusals: CallerRefusals,
+}
+
+impl CallerRoutes {
+    /// The routes of `members` (member set, source). `None` when no member is a Caller source.
+    #[must_use]
+    pub fn of<'s>(
+        members: impl IntoIterator<
+            Item = (
+                &'s str,
+                &'s crate::auth_bindings::caller_source::UpstreamCredentialSource,
+            ),
+        >,
+    ) -> Option<Arc<Self>> {
+        let fields = crate::auth_bindings::caller_source::caller_fields(
+            members.into_iter().map(|(_, source)| source),
+        )?;
+        Some(Arc::new(Self {
+            fields: fields.iter().cloned().collect(),
+            refusals: CallerRefusals::default(),
+        }))
+    }
+
+    /// The carriers a walk of `member_set` captures of the admitted head.
+    #[must_use]
+    pub fn fields(&self, member_set: &str) -> Option<&[Box<str>]> {
+        let _ = member_set;
+        Some(&self.fields[..])
+    }
+
+    /// The refusal latch of `member_set`'s route.
+    #[must_use]
+    pub fn refusals(&self, member_set: &str) -> Option<&CallerRefusals> {
+        let _ = member_set;
+        Some(&self.refusals)
+    }
+}
+
 /// What one unit's walk is told at its start.
 #[derive(Debug, Clone)]
 pub struct UnitRoute {

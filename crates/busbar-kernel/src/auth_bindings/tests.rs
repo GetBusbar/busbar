@@ -683,3 +683,30 @@ fn a_stated_style_nobody_declares_refuses_and_a_keyless_provider_binds_nothing()
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     assert!(got.implicit.is_empty() && got.by_attempt.is_empty());
 }
+
+/// BYOK-MODEL rule 7 (designer 2A-sec P2): a refusal the member's outbound auth raises against the key the caller
+/// presented is never read as "no key on the carrier" (which only the resolution point knows, before any call):
+/// an auth refusal of that key is the key refused; anything else is no fact about the caller's key.
+#[test]
+fn an_outbound_auth_refusal_of_the_callers_key_is_never_read_as_no_key() {
+    use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_POLICY};
+    use native::{caller_outbound_refusal, CredentialRefusal};
+    let refused = |code| busbar_ports::PortError::Refused {
+        code,
+        text: "refused".into(),
+        error: None,
+    };
+    for code in [R_AUTH_REQUIRED, R_BAD_CREDENTIAL] {
+        assert!(
+            matches!(
+                caller_outbound_refusal(refused(code)),
+                CredentialRefusal::CallerKeyRefused
+            ),
+            "code {code}: the outbound auth refused the caller's key"
+        );
+    }
+    assert!(matches!(
+        caller_outbound_refusal(refused(R_POLICY)),
+        CredentialRefusal::Port(_)
+    ));
+}

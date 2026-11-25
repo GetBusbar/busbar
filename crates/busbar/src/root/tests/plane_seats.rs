@@ -547,6 +547,54 @@ async fn a_caller_source_member_is_not_assembled_into_the_probe_set() {
     );
 }
 
+/// BYOK-MODEL rule 6 (designer 2A-sec P8): the probe set leaves out the Caller-source MEMBER, not every member at
+/// its destination. An Operator member whose destination a Caller-source association also names keeps its probe;
+/// the Caller-source member is never probed, whichever destination it names.
+#[tokio::test]
+async fn probes_leave_out_the_caller_source_member_not_its_destination() {
+    let (mut catalog, _, _) = catalog().await;
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    let pairs: Vec<(String, String)> = catalog.sealed.associations.keys().cloned().collect();
+    assert!(pairs.len() >= 2, "the catalog has two members: {pairs:?}");
+    let (caller, operator) = (pairs[0].clone(), pairs[1].clone());
+    let shared = catalog.sealed.associations[&operator].destination;
+    let probed = |probes: &[ProbeTarget], pair: &(String, String)| {
+        probes
+            .iter()
+            .any(|probe| probe.member_set == pair.0 && probe.qualified_member == pair.1)
+    };
+    assert!(
+        probed(probe_targets(&set, Some(&catalog)).as_slice(), &operator),
+        "control: the Operator member is probed"
+    );
+    let association = catalog.sealed.associations.get_mut(&caller).unwrap();
+    association.source =
+        busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+            busbar_kernel::auth_bindings::caller_source::choose_carrier(
+                &[busbar_ports::auth::DeclaredCarrier {
+                    place: busbar_ports::auth::CarrierPlace::Header,
+                    field: "x-api-key".into(),
+                    scheme: None,
+                    proof: false,
+                }],
+                &[],
+            )
+            .unwrap(),
+        );
+    // The Caller-source association names the Operator member's destination.
+    association.destination = shared;
+    let probes = probe_targets(&set, Some(&catalog));
+    assert!(
+        probed(probes.as_slice(), &operator),
+        "{operator:?}: an Operator member sharing a destination with a Caller association is still probed"
+    );
+    assert!(
+        !probed(probes.as_slice(), &caller),
+        "{caller:?}: the Caller-source member is never assembled into the probe set"
+    );
+}
+
 #[tokio::test]
 async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() {
     let (catalog, fast, slow) = catalog().await;

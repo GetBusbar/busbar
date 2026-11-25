@@ -449,6 +449,39 @@ impl NativeBinding {
 /// A Caller-source attempt's carrier held no key (absent or empty), or the unit holds no admitted head (BYOK-MODEL
 /// rule 7): `R_AUTH_REQUIRED`, the one refusal the far end ends 401 naming the carrier. Fixed text: never a
 /// value, a header line or caller data.
+/// Why the one resolution point gave an attempt no credential (BYOK-MODEL rule 7: the cause is stated where it is
+/// known, never read back from a refusal code).
+#[derive(Debug)]
+pub enum CredentialRefusal {
+    /// A Caller source's carrier held no key (absent or empty), or the unit holds no admitted head: nothing was
+    /// asked of the member's outbound auth.
+    NoCallerKey,
+    /// The member's outbound auth refused the key the caller presented on its carrier.
+    CallerKeyRefused,
+    /// Any other refusal or failure, the caller's key not in question.
+    Port(PortError),
+}
+
+impl From<PortError> for CredentialRefusal {
+    fn from(error: PortError) -> Self {
+        Self::Port(error)
+    }
+}
+
+/// What a Caller source's outbound auth answering `error` to the caller's key means. RED STUB: the code alone
+/// (today's reading).
+#[must_use]
+pub fn caller_outbound_refusal(error: PortError) -> CredentialRefusal {
+    match &error {
+        PortError::Refused { code, .. }
+            if *code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED =>
+        {
+            CredentialRefusal::NoCallerKey
+        }
+        _ => CredentialRefusal::Port(error),
+    }
+}
+
 fn no_caller_key() -> PortError {
     PortError::Refused {
         code: busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
