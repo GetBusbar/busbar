@@ -266,8 +266,9 @@ pub(crate) struct RowsSeen {
 ///
 /// THE SWITCH (SW-CORR): with the node's in-memory budget cells ([`Self::with_memory`]) a row
 /// reads as the committed rows PLUS this node's counts of that bucket-window still in memory and
-/// not yet in its committed rows (`unsaved`), taken once under the cell's shard lock, after the
-/// Store read, as one reading with it; a plain row and its dated row come from that one reading.
+/// not yet in its committed rows (`unsaved`), taken once under the cell's shard lock just before
+/// the Store read, as one reading with it; a plain row and its dated row come from that one
+/// reading.
 /// No request path reads or waits on any of it: only the admin correction does.
 pub(crate) struct NodeCorrectionCells<'a> {
     store: Arc<CoreStore>,
@@ -831,12 +832,15 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
             }
         };
         let window = *window_start;
+        // THE SWITCH (SW-CORR): this node's counts of the bucket-window still in memory, read once
+        // under the cell's shard lock BEFORE the Store read (FL-C1). A commit landing between the
+        // two is in the rows read and still in the snapshot's debt, so `unsaved` (memory beyond
+        // the rows) counts it once; read after, an acknowledged commit would leave neither the
+        // stale rows nor the memory holding it, and a valid correction would be refused. Counts
+        // accrued after the snapshot are in neither or in the rows only: never counted twice.
+        let memory = self.memory(&bucket, window);
         let cell = read_ledger_cell(&self.store, &bucket, window).await?;
         let reading = cell.reading()?;
-        // THE SWITCH (SW-CORR): this node's counts of the bucket-window still in memory, read once
-        // under the cell's shard lock AFTER the Store read (a commit landing in between moves a
-        // row the candidate predicates, or one its read did not hold: either way counted once).
-        let memory = self.memory(&bucket, window);
         // A cell that rolled past this window still holds its unacknowledged counts, which no
         // reading here shows (designer 1A-switch 16:09 CHANGE 3): the plan waits once, in this
         // call, for the money commit past this snapshot, then judges a fresh read.
