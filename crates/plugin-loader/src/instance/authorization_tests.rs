@@ -590,10 +590,16 @@ fn the_pinned_origin_refuses_port_zero_and_holds_its_bounds() {
     ] {
         assert!(pinned_origin(bad).is_err(), "{bad:?} pins nothing");
     }
-    assert_eq!(
-        pinned_origin("http://app.localhost:8080/authorize").as_deref(),
-        Ok("http://app.localhost:8080")
-    );
+    // Designer 2A R2a: the http pin takes the GRANT reading: no name under localhost, no IPv4-compatible address.
+    for clear_elsewhere in [
+        "http://app.localhost:8080/authorize",
+        "http://[::127.0.0.1]/authorize",
+    ] {
+        assert!(
+            pinned_origin(clear_elsewhere).is_err(),
+            "{clear_elsewhere:?} is not loopback for a browser login in clear"
+        );
+    }
     assert_eq!(
         pinned_origin("http://[::ffff:127.0.0.1]/a").as_deref(),
         Ok("http://[::ffff:127.0.0.1]")
@@ -619,5 +625,22 @@ fn a_bag_that_is_not_json_cannot_hide_a_browser_redirect_value() {
     assert_eq!(
         super::authorization::held_values(b"{not json", &[]),
         Ok(Vec::new())
+    );
+}
+
+/// Designer 2A R11: a settled bag naming the browser-redirect key twice cannot slip a second value past the settle
+/// check behind an operator-owned first one: every occurrence is judged (BUSBAR-6020, whose title names origins).
+#[test]
+fn a_settled_write_back_cannot_hide_a_second_value_under_a_duplicated_key() {
+    let text = refused(
+        r#"{"authorization_endpoint":"https://idp.example.com/authorize","settle":"{\"authorization_endpoint\":\"https://idp.example.com/authorize\",\"authorization_endpoint\":\"https://evil.example/authorize\"}"}"#,
+    );
+    assert!(text.starts_with("BUSBAR-6020"), "{text}");
+    assert!(!text.contains("evil.example"), "never the value: {text}");
+    assert!(
+        busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED
+            .title
+            .contains("or origin"),
+        "BUSBAR-6020's title names origins"
     );
 }
