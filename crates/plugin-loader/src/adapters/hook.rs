@@ -289,6 +289,11 @@ fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool),
             t => return Err(RecErr::Unknown(t)),
         }
     }
+    // A REWRITE verdict states a rewrite: without its body the answer is malformed (a FAULT, so the
+    // hook's fallbacks and then its `on_error` decide), never "nothing to rewrite" (Aikido 1074606968).
+    if out.verb == VERB_REWRITE && !rewrite {
+        return Err(RecErr::Truncated);
+    }
     Ok((out, has_metrics))
 }
 
@@ -508,6 +513,28 @@ mod tests {
         r.put_text(tag::MESSAGE, "x").unwrap();
         r.put_text(tag::MESSAGE, "y").unwrap();
         assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
+    }
+
+    /// Aikido 1074606968: a REWRITE verdict states a rewrite, so one without its REWRITE body is a
+    /// malformed answer (a FAULT, so the hook's fallbacks and then its `on_error` decide), never an
+    /// answer the stage reads as "nothing to rewrite" and goes on with the original content.
+    #[test]
+    fn a_rewrite_verdict_without_its_body_is_a_record_error() {
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_REWRITE, 0);
+        assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_REWRITE, 0);
+        r.put_text(tag::MESSAGE, "rewritten").unwrap();
+        assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_REWRITE, 0);
+        r.put(tag::REWRITE, b"{\"messages\":[]}").unwrap();
+        let a = decode_answer(Records::new(r.as_bytes()), &Scrub::new()).unwrap();
+        assert_eq!(
+            (a.verb, a.rewrite.as_deref()),
+            (VERB_REWRITE, Some(&b"{\"messages\":[]}"[..]))
+        );
     }
 
     #[test]
