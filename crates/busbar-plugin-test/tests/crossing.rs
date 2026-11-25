@@ -580,7 +580,14 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         None,
     ));
     assert!(
-        matches!(refused, Err(PortError::Refused { .. })),
+        matches!(
+            refused,
+            Err(
+                busbar_kernel::auth_bindings::native::CredentialRefusal::Port(
+                    PortError::Refused { .. }
+                )
+            )
+        ),
         "the engine never hands a caller credential to an own-credential binding"
     );
 
