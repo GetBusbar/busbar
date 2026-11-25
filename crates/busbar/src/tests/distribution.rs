@@ -405,9 +405,6 @@ mod kernel_application_central2_config_export;
 #[path = "admin_application/admin_custody_outcomes.rs"]
 mod admin_application_admin_custody_outcomes;
 
-#[path = "kernel_application/recovery_flusher_actual.rs"]
-mod kernel_application_recovery_flusher_actual;
-
 #[path = "kernel_application/auth_governance_routes.rs"]
 mod kernel_application_auth_governance_routes;
 

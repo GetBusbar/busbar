@@ -237,7 +237,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     .await;
     assert_eq!(malformed["error"]["code"], "invalid_request");
     assert!(!malformed.to_string().contains("PRIVATE_REQUEST_SENTINEL"));
-    // Existing and new operations share the current typed body-limit contract.
+    // An operation answers the current typed body-limit contract.
     let existing_large = checked(
         client
             .post(format!("{root}/groups"))
@@ -250,18 +250,6 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     )
     .await;
     assert_eq!(existing_large["error"]["code"], "request_too_large");
-    let too_large = checked(
-        client
-            .post(format!("{root}/ledger/recovery/list"))
-            .bearer_auth("admintok")
-            .body("x".repeat(busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR + 1))
-            .send()
-            .await
-            .unwrap(),
-        413,
-    )
-    .await;
-    assert_eq!(too_large["error"]["code"], "request_too_large");
     let denied = checked(
         client
             .get(format!("{root}/config"))

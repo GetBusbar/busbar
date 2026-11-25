@@ -26,23 +26,6 @@ mod native_audit_group_atomic;
 mod native_audit_group_lane;
 
 pub(crate) mod boot_jobs;
-// UNWIRE: no custody sink is attached at boot; the sinks remain for their tests until D1 deletes them.
-#[cfg(test)]
-mod unit_checkpoint;
-#[cfg(test)]
-mod unit_checkpoint_audit;
-#[cfg(test)]
-mod usage_recovery;
-#[cfg(test)]
-pub(crate) use unit_checkpoint::unit_checkpoint_sink;
-#[cfg(test)]
-pub(crate) use unit_checkpoint_audit::RunningAudit;
-// The capture side borrows its own mirror (`plane_node::SelectedIdentityFacts`); outside this
-// module only the tests name the owned record, as they do `RunningAudit`.
-#[cfg(test)]
-pub(crate) use unit_checkpoint_audit::{CapturedDelegate, SelectedAuditIdentity};
-#[cfg(test)]
-pub(crate) use usage_recovery::usage_recovery_sink;
 
 mod store_identity;
 pub(crate) use store_identity::{host_identity, take_node};

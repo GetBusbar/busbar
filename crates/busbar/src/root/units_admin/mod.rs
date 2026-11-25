@@ -2933,10 +2933,6 @@ mod admin_unit_records;
 mod records_tests;
 
 #[cfg(test)]
-#[path = "tests/ledger_recovery_actual.rs"]
-mod ledger_recovery_actual;
-
-#[cfg(test)]
 #[path = "tests/member_approve.rs"]
 mod member_approve_tests;
 
