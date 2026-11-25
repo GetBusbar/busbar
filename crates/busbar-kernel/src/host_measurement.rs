@@ -545,10 +545,10 @@ impl MeasurementOperation {
         // UNWIRE: no running custody; a non-terminal report is carried by the terminal accrual.
         if terminal {
             // The terminal counts and their metering row accrue in memory and their tail rides the
-            // batch (SW-B3, SW-HOST); a refused accrual is logged, never dropped silently.
+            // batch (SW-B3, SW-HOST). A refused accrual (refused whole: no cell, no meter) is
+            // coded and counted, never silent (HOST2).
             if let Err(error) = self.gov.accrue_measured_terminal(&snapshot) {
-                tracing::error!(unit = snapshot.unit, operation = %hex::encode(self.id), %error,
-                    "host-measured terminal accrual refused; its counts are not billed");
+                refused_terminal(self.id, &snapshot, &error);
             }
             state.released = true;
             state.snapshot = None;
@@ -559,6 +559,49 @@ impl MeasurementOperation {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.released
     }
+}
+
+/// The site a refused host-measurement terminal accrual is coded and counted under.
+const SITE_TERMINAL: &str = "host_measurement_terminal";
+
+/// A host measurement's terminal accrual was REFUSED (designer 1A-switch SW-HOST NOTE, HOST2):
+/// refused whole, so none of its cells and not its metering row is posted, and the measurement is
+/// released: its counts are NOT billed and nothing retries them. Coded once (BUSBAR-8034, site
+/// `host_measurement_terminal`) with what a correction needs (the unit, the operation, the
+/// principal, its group, lane, arrival and era, every target and every counted class), and counted
+/// in `busbar_money_results_refused_total{site}`.
+#[cold]
+fn refused_terminal(id: [u8; 16], snapshot: &UnitCheckpoint, error: &impl std::fmt::Display) {
+    metrics::counter!(crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL, "site" => SITE_TERMINAL)
+        .increment(1);
+    let targets = snapshot
+        .targets
+        .iter()
+        .map(|target| format!("{}@{}", target.bucket, target.window))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let units = snapshot
+        .units
+        .iter()
+        .map(|(class, count)| format!("{class}={count}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::diag_error!(
+        crate::diagnostics::MONEY_RESULT_REFUSED,
+        site = SITE_TERMINAL,
+        unit = snapshot.unit,
+        operation = %hex::encode(id),
+        principal = %snapshot.principal,
+        group = %snapshot.group,
+        lane = %snapshot.lane,
+        arrived = snapshot.arrived,
+        era_at = snapshot.era_at,
+        targets = %targets,
+        units = %units,
+        %error,
+        "a host-measured terminal accrual was refused whole: its counts and metering row are NOT \
+         billed and it is not retried (correct the bill from this line)"
+    );
 }
 
 #[cfg(test)]
