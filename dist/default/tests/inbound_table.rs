@@ -1285,7 +1285,16 @@ fn dialect_upstream() -> String {
                     return;
                 };
                 let line = head.lines().next().unwrap_or("");
-                let path = line.split(' ').nth(1).unwrap_or("");
+                // The llm plane writes a Gemini method's `:` percent-encoded on the wire
+                // (`/v1beta/models/gem-model%3AstreamGenerateContent`, RFC 3986 path bytes): the
+                // far end reads its method decoded, as Google's does.
+                let path = line
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or("")
+                    .replace("%3A", ":")
+                    .replace("%3a", ":");
+                let path = path.as_str();
                 let streams = path.contains(":streamGenerateContent")
                     || String::from_utf8_lossy(&body).contains(r#""stream":true"#);
                 let (content_type, answer) = dialect_answer(path, streams);
