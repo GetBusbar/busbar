@@ -15,6 +15,7 @@ mod metric_labels;
 mod mount;
 mod origin_path;
 mod protocol_caller_carrier;
+mod provider_want;
 mod pull_scopes;
 mod requires_section;
 mod retain_max;
