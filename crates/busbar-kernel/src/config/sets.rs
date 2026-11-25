@@ -255,9 +255,31 @@ pub struct PluginBreakers {
     /// Each resolved block as the operator wrote it, under the same key: what the effective
     /// read-back shows beside the merged value (`config::readback`).
     blocks: std::collections::BTreeMap<(busbar_contract::plugin::Kind, String), PluginBreakerCfg>,
+    /// Every `plugins.breakers` block as the operator wrote it, by instance name, placed or not: what
+    /// the composition root's one enumerator of configured plugin instances judges and resolves
+    /// (`config::judge_plugin_breakers`, N3 point 3). The resolve step places only the instances a
+    /// config section names; a transport (no section) is placed by that enumerator alone.
+    as_written: std::collections::BTreeMap<String, PluginBreakerCfg>,
 }
 
 impl PluginBreakers {
+    /// Every `plugins.breakers` block as written, by instance name, whether the resolve step placed
+    /// its instance or not: what the root's one enumerator judges.
+    #[must_use]
+    pub fn as_written(&self) -> &std::collections::BTreeMap<String, PluginBreakerCfg> {
+        &self.as_written
+    }
+
+    /// This resolution, carrying `blocks` as the blocks written.
+    #[must_use]
+    pub(crate) fn with_as_written(
+        mut self,
+        blocks: std::collections::BTreeMap<String, PluginBreakerCfg>,
+    ) -> Self {
+        self.as_written = blocks;
+        self
+    }
+
     /// Resolve every written block of `breakers` whose instance `instances` names, merged over its
     /// kind's default. A block naming no configured instance is refused by
     /// `config_validate::check_plugin_breakers` before a generation is built; it is not carried.
@@ -282,7 +304,11 @@ impl PluginBreakers {
                 )
             })
             .collect();
-        Self { written, blocks }
+        Self {
+            written,
+            blocks,
+            as_written: breakers.clone(),
+        }
     }
 
     /// Every resolved block: its kind, its instance name, the block as written and the cell

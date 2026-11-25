@@ -1716,7 +1716,7 @@ plugins:
 
 #### `plugins.breakers`
 
-Each plugin instance (auth, store, secret, hook, export, plane, transport) has one breaker cell of its own: the same cell as an upstream member's, with the same states and single recovery probe (see [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)). This map is the one place to tune it, for every kind, keyed by the instance name: the entry's key under `identity-providers`, `export`, `hooks` or `secrets`, `store` for the store, the plane's section name for a plane, and the image's identity for a linked transport. With no entry an instance takes its kind's defaults:
+Each plugin instance (auth, store, secret, hook, export, plane, transport) has one breaker cell of its own: the same cell as an upstream member's, with the same states and single recovery probe (see [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)). This map is the one place to tune it, for every kind, keyed by the instance name: the entry's key under `identity-providers`, `export`, `hooks` or `secrets`, `store` for the store, the plane's section name for a plane, and the image's identity for a transport (one instance per admitted transport image, dropped into the plugin folder or linked into the build alike; a transport has no section of its own). A key that names no instance Busbar opens is refused (BUSBAR-3110) at boot, on every apply and by `--validate`. With no entry an instance takes its kind's defaults:
 
 | Kind | `base_cooldown_secs` | `max_cooldown_secs` | `trip.consecutive_n` |
 |---|---|---|---|
