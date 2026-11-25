@@ -43,3 +43,9 @@ mod ported_exactly_once;
 
 #[path = "ported_dated_day.rs"]
 mod ported_dated_day;
+
+#[path = "ported_correction_cold.rs"]
+mod ported_correction_cold;
+
+#[path = "ported_correction_resume.rs"]
+mod ported_correction_resume;
