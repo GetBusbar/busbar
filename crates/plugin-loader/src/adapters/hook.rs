@@ -289,6 +289,11 @@ fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool),
             t => return Err(RecErr::Unknown(t)),
         }
     }
+    // A REWRITE verdict states a rewrite: without its body the answer is malformed (a FAULT, so the
+    // hook's fallbacks and then its `on_error` decide), never "nothing to rewrite" (Aikido 1074606968).
+    if out.verb == VERB_REWRITE && !rewrite {
+        return Err(RecErr::Truncated);
+    }
     Ok((out, has_metrics))
 }
 
