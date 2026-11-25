@@ -402,14 +402,17 @@ an empty token. The host only sees the digest, so it cannot measure the token's 
 token from at least 32 random bytes and keep it in an operator secret store.
 
 **The operator credential follows `config.yaml`.** Edit its `identity-providers` definition in
-`config.yaml` and reload (`POST /api/v1/admin/config/reload`; every other rebuild that re-reads the
-file, such as a plugin reload or rollback or a config rollback, picks it up the same way). A reload
+`config.yaml` and reload (`POST /api/v1/admin/config/reload`). EVERY rebuild that re-reads the
+file from disk adopts the file's operator credential the same way: a reload, a plugin reload or
+rollback, a config rollback, and a hook or group edit (create, replace, patch or delete). So a hook
+or group edit made after `config.yaml` was changed but not yet reloaded also applies the file's
+credential and writes its rows, or is refused if the file removes it. Whichever rebuild it is, one
 that changes the digest, or adds a definition where the process started with none, is applied: the
 next admin request is judged by the new definition (the old token is refused `401`, the new one
 admitted). When it goes live it writes one `auth.operator.accepted` audit row per changed
 definition, whose resource is `operator:reloaded/<definition>#changed` (or `#added`), never the
-credential or its digest. A reload that leaves the definitions unchanged writes no such row. A
-reload that removes an operator definition (deletes it or points it at another module) is refused
+credential or its digest. A rebuild that leaves the definitions unchanged writes no such row. A
+rebuild that removes an operator definition (deletes it or points it at another module) is refused
 as a whole: the running configuration and its credential keep serving, the refusal names the
 definition and says a restart is required, and one `auth.operator.refused` row
 (`operator:removed/<definition>#reload`) records it. An apply, a validate, `PUT /config/settings`
