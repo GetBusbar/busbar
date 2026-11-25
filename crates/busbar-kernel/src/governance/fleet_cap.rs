@@ -184,7 +184,7 @@ impl std::fmt::Debug for Merged {
 /// instance. A held copy sharing the cell's live-admissions handle would keep that instance alive
 /// after the cell is gone, so [`Lease::lost_cell`] could not see it lost and the lease would adopt
 /// a cell made again in the window (holding none of the window's committed rows) as its own.
-fn figures_only(cell: &BudgetCell) -> BudgetCell {
+pub(super) fn figures_only(cell: &BudgetCell) -> BudgetCell {
     BudgetCell {
         live: Arc::default(),
         ..cell.clone()
