@@ -164,6 +164,12 @@ impl Rows {
 
     /// Commit `requests` more admitted requests (the request count and the fee base).
     async fn commit(&mut self, store: &CoreStore, requests: i128) {
+        self.commit_counts(store, requests, requests).await;
+    }
+
+    /// Commit `requests` more to the request count and `billable` more to the fee base (signed:
+    /// a refund or correction row lowers them).
+    async fn commit_counts(&mut self, store: &CoreStore, requests: i128, billable: i128) {
         let row = |counter| UsageCell {
             bucket: bucket(),
             window: window(),
@@ -173,7 +179,7 @@ impl Rows {
         };
         let deltas = [
             (row(Counter::Requests), requests),
-            (row(Counter::BillableRequests), requests),
+            (row(Counter::BillableRequests), billable),
         ];
         let write = node_cell_puts(
             self.node,
@@ -439,5 +445,159 @@ async fn a_cell_made_again_before_admission_under_a_live_lease_takes_this_nodes_
     assert_eq!(
         admitted, unspent,
         "after the remake A spends only the credit its committed spend left unspent"
+    );
+}
+
+/// Other nodes' committed requests (count and flushed watermark together, as the cold read
+/// shifts them), signed.
+fn others_requests(cell: &mut BudgetCell, by: i64) {
+    let shift = |n: &mut u64| {
+        *n = n
+            .checked_add_signed(by)
+            .expect("the fixture stays in range")
+    };
+    shift(&mut cell.requests);
+    shift(&mut cell.flushed_requests);
+    shift(&mut cell.billable_requests);
+    shift(&mut cell.flushed_billable_requests);
+}
+
+/// The fleet ledger's granted requests on the bucket's window.
+async fn record(store: &Arc<CoreStore>) -> u64 {
+    crate::persistence::fleet_caps::FleetCapStore::new(store.clone())
+        .granted(&bucket(), window())
+        .await
+        .expect("the ledger reads")
+        .expect("the window has a record")
+        .requests
+}
+
+/// c12, reviewer 1 CHANGE c2 (25 Nov): A BLIND RE-BASE NEVER COUNTS THE OTHERS BELOW ZERO. Two
+/// nodes on one real store, each holding its own fleet grant. A spends `A_SPENT` and commits them
+/// as its own rows; B spends `B_SPENT` and then books refund rows past them, so B's net rows in the
+/// window are negative and A's REAL cold read merges others below zero into A's cell (the cell
+/// counts `A_SPENT - (B_REFUNDED - B_SPENT)`, under A's own spend). A's lease had gone blind just
+/// before (more lowering merges held than the bound, through the cold read's own fleet hook,
+/// netting zero), and the tick re-bases it. The refund also frees credit inside B's grant (B's
+/// grant stays B's to spend), so the record must still count A's own spend and B's whole grant,
+/// and the fleet must never admit past its cap. Executor: tokio (`#[tokio::test]`, real store).
+/// RED at 3c0cd99409: the re-base reads `counted` as the cell (own plus the negative others), so it
+/// gives back `B_REFUNDED - B_SPENT` of A's spent grant, the record reads below `A_SPENT` plus B's
+/// grant, and A's drain admits that much past the cap.
+#[tokio::test]
+async fn a_blind_re_base_never_returns_spend_the_others_below_zero_hide() {
+    let store = crate::real_store::core().await;
+    let cm = rates();
+    let (a, b) = (node(&store).await, node(&store).await);
+    // FLEET-FIRST-LEASE: a fleet of two live nodes, so each first ask takes its share of the room.
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
+    let mut reads = a
+        .hydrate_node_budgets(&cm, A_NODE, NOW)
+        .await
+        .expect("A boots");
+    let id = bucket();
+    let k = key("vk_fleet2_below_zero_a");
+
+    // A: one claim, `A_SPENT` admissions on it; its batch commits them as A's own rows and the
+    // cell's flushed watermarks move to them, as the batch adopts an Applied commit.
+    const A_SPENT: u64 = 10;
+    a.open_fleet_leases(&cm, &k, NOW);
+    tick(&a, &cm).await;
+    for at in 1..=A_SPENT {
+        assert!(admit_held(&a, &cm, &k), "A admits its request {at}");
+    }
+    assert!(
+        held(&a) > A_SPENT,
+        "A holds unspent credit (held {})",
+        held(&a)
+    );
+    let a_billable = {
+        let mut cells = a.budget.write(&id);
+        let cell = cells.get_mut(id.as_str()).expect("A's cell");
+        cell.flushed_requests = cell.requests;
+        cell.flushed_billable_requests = cell.billable_requests;
+        cell.flushed_fee_eras = cell.fee_eras.clone();
+        cell.billable_requests
+    };
+    let mut a_rows = Rows::of(A_NODE);
+    a_rows
+        .commit_counts(&store, i128::from(A_SPENT), i128::from(a_billable))
+        .await;
+
+    // B: spends on its own grant, then books refund rows past its spend (net negative requests).
+    const B_SPENT: u64 = 3;
+    const B_REFUNDED: u64 = 8;
+    let mut b_rows = Rows::of(B_NODE);
+    b_spends(&b, &mut b_rows, &store, &cm, B_SPENT).await;
+    b_rows
+        .commit_counts(&store, -i128::from(B_REFUNDED), 0)
+        .await;
+    let b_granted = held(&b);
+    assert!(b_granted >= B_SPENT, "B holds its grant (held {b_granted})");
+
+    // A's lease goes blind: lowering merges past the bound, netting zero.
+    let lowering = i64::try_from(MERGES_HELD + 1).expect("the bound fits");
+    a.merge_others_for_test(&id, window(), NOW, |cell| others_requests(cell, lowering));
+    a.fleet
+        .leases()
+        .get_mut(id.as_str())
+        .expect("A holds a lease")
+        .settle(&cm);
+    for _ in 0..=MERGES_HELD {
+        a.merge_others_for_test(&id, window(), NOW, |cell| others_requests(cell, -1));
+    }
+    assert!(
+        a.fleet
+            .leases()
+            .get(id.as_str())
+            .is_some_and(|lease| lease.blind),
+        "the lease went blind"
+    );
+
+    // A's real cold read merges B's net-negative rows: the others read below zero.
+    cold_read(&a, &mut reads).await;
+    let below = B_REFUNDED - B_SPENT;
+    assert_eq!(
+        cell_requests(&a),
+        A_SPENT - below,
+        "A's cell counts its own spend less the others below zero"
+    );
+
+    // The re-base.
+    tick(&a, &cm).await;
+    assert!(
+        a.fleet
+            .leases()
+            .get(id.as_str())
+            .is_some_and(|lease| !lease.blind),
+        "the tick re-bases the blind lease"
+    );
+    let after = record(&store).await;
+    assert!(
+        after >= A_SPENT + b_granted,
+        "the record counts A's own spend and B's grant ({after} < {A_SPENT} + {b_granted})"
+    );
+
+    // Both nodes drain whatever the fleet grants them.
+    let kb = key("vk_fleet2_cold_b");
+    let mut admitted = A_SPENT + B_SPENT;
+    for (n, vk) in [(&a, &k), (&b, &kb)] {
+        for _ in 0..CAP {
+            tick(n, &cm).await;
+            let more = admit_until_refused(n, &cm, vk, CAP);
+            if more == 0 {
+                break;
+            }
+            admitted += more;
+        }
+    }
+    assert!(
+        admitted <= CAP,
+        "the fleet never admits past its cap ({admitted} of {CAP})"
+    );
+    assert!(
+        record(&store).await <= CAP,
+        "the fleet never grants past its cap"
     );
 }

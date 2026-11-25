@@ -155,6 +155,31 @@ struct Lease {
 /// one, the lease goes blind ([`Lease::blind`]).
 const MERGES_HELD: usize = 16;
 
+/// c12: what a re-base forfeited ([`GovState::rebase_blind_leases`]): the blind lease's bucket,
+/// window and capped metrics, and the part of its grant provably unspent (`unused`: the grant
+/// less the cell's figures as read at the re-base, the others in it counted at least zero,
+/// masked to its caps), for [`GovState::return_unspent_forfeits`].
+struct Forfeit {
+    bucket_id: String,
+    window: u64,
+    caps: Caps,
+    unit: &'static str,
+    extras: Extras,
+    unused: Figures,
+}
+
+/// c12 (reviewer 1 change c2): the net change, per segment, of the OTHER nodes' counts the cold
+/// read merged into one bucket's cell in `window` ([`FleetCaps::others_merged`], lease or none),
+/// since this process first merged into it. Boot hydrate installs the others at or above zero
+/// with no merge, so this reads the others in the cell at most as high as they are. `unknown`: a
+/// merge's counts could not be read (nothing is then provably unspent).
+#[derive(Debug, Default)]
+struct OthersNet {
+    window: u64,
+    net: std::collections::BTreeMap<super::batch::Segment, i128>,
+    unknown: bool,
+}
+
 /// THE COLD READ AND THE LEASE (SW-FLEET). A lease's consumption is `figures(cell) - base`; the
 /// cold read (hydrate's `merge_others`) shifts OTHER nodes' committed spend into the same cell
 /// counts, which is no spend of this node's grant. Each merge is recorded here, under the cell's
@@ -217,6 +242,9 @@ pub(crate) struct FleetCaps {
     enabled: AtomicBool,
     /// Keyed by the bucket id; one lease per bucket, for the window it last served.
     leases: Mutex<HashMap<String, Lease>>,
+    /// c12: per bucket, the others' net change merged into its cell ([`OthersNet`]). Lock order:
+    /// the shard lock, then the leases, then this; never held while the leases are taken.
+    others: Mutex<HashMap<String, OthersNet>>,
     /// One preparation through admission at a time: credit seen by a preparation must still
     /// cover that request when its synchronous admission runs. The tick's renewal holds it
     /// too, from its first lease read through the adoption of its answers
@@ -596,6 +624,7 @@ impl FleetCaps {
         if !self.enabled() {
             return;
         }
+        self.record_others(bucket, window, before, after);
         let mut leases = self.leases();
         let Some(lease) = leases
             .get_mut(bucket)
@@ -627,6 +656,63 @@ impl FleetCaps {
         }
         let after = after.map_or_else(|| BudgetCell::fresh(window), figures_only);
         lease.merged.pending.push((before.map(figures_only), after));
+    }
+
+    /// c12: add the others' change `before` -> `after` of `window` on `bucket` to [`OthersNet`]
+    /// (a later window starts afresh; an earlier one is ignored). Under the cell's shard lock.
+    fn record_others(
+        &self,
+        bucket: &str,
+        window: u64,
+        before: Option<&BudgetCell>,
+        after: Option<&BudgetCell>,
+    ) {
+        let change = super::batch::hydrate::segment_change(before, after, window);
+        let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = others.entry(bucket.to_owned()).or_default();
+        if window < seen.window {
+            return;
+        }
+        if window > seen.window {
+            *seen = OthersNet {
+                window,
+                ..OthersNet::default()
+            };
+        }
+        let Some(change) = change else {
+            seen.unknown = true;
+            return;
+        };
+        for (segment, by) in change {
+            let slot = seen.net.entry(segment).or_default();
+            match slot.checked_add(by) {
+                Some(sum) => *slot = sum,
+                None => seen.unknown = true,
+            }
+        }
+    }
+
+    /// c12 (reviewer 1 change c2): a cell of `window` counting how far the others merged into
+    /// `bucket`'s cell read below zero, per segment ([`OthersNet`]; empty when none was merged).
+    /// `None`: not known. Under the bucket's shard lock, after the leases.
+    fn others_below(&self, bucket: &str, window: u64) -> Option<BudgetCell> {
+        let others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        match others.get(bucket).filter(|seen| seen.window == window) {
+            Some(seen) if seen.unknown => None,
+            Some(seen) => super::batch::hydrate::below_zero(window, &seen.net),
+            None => Some(BudgetCell::fresh(window)),
+        }
+    }
+
+    /// c12: retire `bucket`'s [`OthersNet`] of any window before `window`, as its lease opens or
+    /// restarts in `window` (a roll): the cell of a later window holds none of those others. One
+    /// of `window` itself is kept: the cell still holds them, and a re-base reads them. Lock
+    /// order: the shard lock, then the leases, then this.
+    fn retire_others_before(&self, bucket: &str, window: u64) {
+        let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        if others.get(bucket).is_some_and(|seen| seen.window < window) {
+            others.remove(bucket);
+        }
     }
 
     /// FX-FLEET2: whether this node's lease of `window` on `bucket` lost the cell it measures and
@@ -841,6 +927,8 @@ impl GovState {
                 #[cfg(test)]
                 self.fleet.in_the_gap();
                 let mut leases = self.fleet.leases();
+                // c12: the bucket's others of an earlier window retire with that window's lease.
+                self.fleet.retire_others_before(bucket_id, window);
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
                 let (base, granted, floored, exhausted, refused, generation) =
@@ -1267,6 +1355,8 @@ impl GovState {
         #[cfg(test)]
         self.fleet.in_the_gap();
         let mut leases = self.fleet.leases();
+        // c12: the bucket's others of an earlier window retire with that window's lease.
+        self.fleet.retire_others_before(bucket.bucket_id, window);
         match leases.get_mut(bucket.bucket_id) {
             Some(lease) if lease.serves(window, caps, unit, &extras) => {}
             Some(lease) => {
@@ -1340,8 +1430,59 @@ impl GovState {
         // request reached yet is warm before its first request.
         self.warm_fleet_leases(cost, now);
         let renewed = self.renew_leases(cost, now).await;
-        self.rebase_blind_leases(cost, now);
+        let forfeits = self.rebase_blind_leases(cost, now);
+        self.return_unspent_forfeits(forfeits, cost).await;
         renewed
+    }
+
+    /// c12, A BLIND FORFEIT RETURNS WHAT IS PROVABLY UNSPENT, off the request path, under the
+    /// tick's claim lock, on a fleet of any size (no roster read): of what the re-base forfeited
+    /// ([`Lease::rebased`]) only `unused = granted - counted` goes back, `counted` the cell as read
+    /// at the re-base (this node's own spend and every merge in it, the others counted at least
+    /// zero: change c2), floored at the store's figures for the window. This node's blind spend is
+    /// at most `counted`, so the record `R` it returns from (its own grant `G` and whatever the
+    /// others hold) becomes `max(R - (G - counted), stored)`, which is at least `counted` plus
+    /// every other node's grant, even when a node joins and claims, or a conflicting commit
+    /// re-decides, between the re-base and the return: the cap never admits more. Without it a
+    /// fleet of one forfeits its first share, the whole room, and a `total` bucket refuses for
+    /// good. A return that fails or is in doubt is never retried: the credit stays counted
+    /// (admits less, never more).
+    async fn return_unspent_forfeits(&self, forfeits: Vec<Forfeit>, cost: &crate::cost::CostBasis) {
+        let ledger = FleetCapStore::new(self.core.clone());
+        for forfeit in forfeits {
+            let Forfeit {
+                bucket_id,
+                window,
+                caps,
+                unit,
+                extras,
+                unused,
+            } = forfeit;
+            let stored = match self.stored_cell_async(&bucket_id, window).await {
+                Ok(stored) => stored,
+                Err(error) => {
+                    tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's figures for this window could not be read; the blind lease's grant stays forfeited");
+                    continue;
+                }
+            };
+            let Some(stored) = figures_with(&caps, unit, &extras, Some(&stored), window, cost)
+            else {
+                tracing::warn!(bucket = %bucket_id, "fleet cap: the store's spend for this window could not be derived; the blind lease's grant stays forfeited");
+                continue;
+            };
+            let floor = mask(&caps, &extras, &stored);
+            match ledger
+                .release_named(&bucket_id, window, unit, &extras, &unused, &floor)
+                .await
+            {
+                Ok(()) => {
+                    tracing::info!(bucket = %bucket_id, window, "fleet cap: the blind lease's provably unspent grant went back to the ledger, floored at the store's figures");
+                }
+                Err(error) => {
+                    tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the blind lease's forfeited grant could not be returned (or the return is in doubt); it stays counted");
+                }
+            }
+        }
     }
 
     /// c2, A BLIND LEASE CLEARS ON THE TICK, off the request path: every blind lease of the
@@ -1355,8 +1496,10 @@ impl GovState {
     /// ([`Self::first_share`]), never the whole room of a fleet. Lock order as everywhere: the
     /// bucket's shard lock, then the leases, held together while the cell is read and the lease
     /// replaced, so no cold-read merge lands between the read and the new `base`. No await and
-    /// no store call. Its one caller is [`Self::renew_fleet_grants`] (single flight).
-    fn rebase_blind_leases(&self, cost: &crate::cost::CostBasis, now: u64) {
+    /// no store call. Its one caller is [`Self::renew_fleet_grants`] (single flight), which hands
+    /// what each re-base forfeited ([`Forfeit`]) to [`Self::return_unspent_forfeits`] (c12).
+    fn rebase_blind_leases(&self, cost: &crate::cost::CostBasis, now: u64) -> Vec<Forfeit> {
+        let mut forfeits = Vec::new();
         let blind: Vec<String> = self
             .fleet
             .leases()
@@ -1390,9 +1533,42 @@ impl GovState {
             ) else {
                 continue;
             };
+            // c12 (reviewer 1 change c2): what the cell counts is this node's own spend plus the
+            // others, which read below zero when other nodes' refund rows outweigh their spend;
+            // a refund also frees credit inside its node's grant, so the others count at least
+            // zero here: counted = current + how far they read below zero, clamped once per
+            // segment (at least the per-metric clamp: only ever conservative). Not known: nothing
+            // goes back.
+            let counted = self
+                .fleet
+                .others_below(&bucket_id, lease.window)
+                .and_then(|below| {
+                    figures_with(
+                        &lease.caps,
+                        lease.unit,
+                        &lease.extras,
+                        Some(&below),
+                        lease.window,
+                        cost,
+                    )
+                })
+                .map(|below| current.plus(&below));
+            let unused = counted
+                .map(|counted| mask(&lease.caps, &lease.extras, &lease.granted.less(&counted)));
+            if let Some(unused) = unused.filter(|unused| !unused.is_zero()) {
+                forfeits.push(Forfeit {
+                    bucket_id: bucket_id.clone(),
+                    window: lease.window,
+                    caps: lease.caps,
+                    unit: lease.unit,
+                    extras: lease.extras.clone(),
+                    unused,
+                });
+            }
             *lease = lease.rebased(current, cell);
-            tracing::warn!(bucket = %bucket_id, window = lease.window, "fleet cap: a blind lease re-based on this node's cell; its unspent grant stays counted by the fleet (forfeited), and its next claim reads the fleet's floor");
+            tracing::warn!(bucket = %bucket_id, window = lease.window, "fleet cap: a blind lease re-based on this node's cell; its grant is forfeited (what the cell does not count goes back to the fleet), and its next claim reads the fleet's floor");
         }
+        forfeits
     }
 
     /// The renewal itself, [`Self::renew_fleet_grants`]'s first half (fleet caps on).
@@ -1937,16 +2113,18 @@ impl Lease {
     /// unreadable: no `base`, no grant, no merge, no carried metric and nothing owed. MONEY-SAFE:
     /// what this node spent under the blind lease is bounded by the grant it held (every admission
     /// settled its merges before it judged, so the blind event came before any misjudged one), and
-    /// that grant is FORFEITED, never returned: the fleet ledger keeps counting it, so the fleet
-    /// admits less, never more, by what the blind lease held unspent (as a dead node's stranded
-    /// credit). From `current` on, consumption is this node's spend since the re-base plus the
-    /// others' merges recorded from here, and the first claim reads the fleet's floor
-    /// (`floored` false: the store's figures for the window, never below `current`), so the
-    /// record counts everything the cell already holds before anything more is granted. A
-    /// refused or exhausted answer of the window stands; a new generation, so an answer asked for
-    /// the blind one is owed back, never adopted. As every restart it keeps [`Lease::fee`] (no
-    /// fact of the window or of the cell) and starts the idle reading afresh (`seen_used`,
-    /// `idle_ticks`, `spent`: it holds nothing to return, and its first claim is a first ask).
+    /// that grant is FORFEITED by the lease: of it only what the cell does not count goes back to
+    /// the fleet ledger ([`GovState::return_unspent_forfeits`], c12), the rest stays counted, so
+    /// the fleet admits less, never more, by what the blind lease held unspent beyond that (as a
+    /// dead node's stranded credit). From `current` on, consumption is this node's
+    /// spend since the re-base plus the others' merges recorded from here, and the first claim
+    /// reads the fleet's floor (`floored` false: the store's figures for the window, never below
+    /// `current`), so the record counts everything the cell already holds before anything more is
+    /// granted. A refused or exhausted answer of the window stands; a new generation, so an answer
+    /// asked for the blind one is owed back, never adopted. As every restart it keeps
+    /// [`Lease::fee`] (no fact of the window or of the cell) and starts the idle reading afresh
+    /// (`seen_used`, `idle_ticks`, `spent`: it holds nothing to return, and its first claim is a
+    /// first ask).
     fn rebased(&self, current: Figures, cell: Option<&BudgetCell>) -> Self {
         let mut lease = Self::open_with(
             self.window,

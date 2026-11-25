@@ -5,9 +5,10 @@
 //! node's consumption from the others' and refuses. A rolling window clears it at the roll (the
 //! next window's lease starts from nothing). A `total` window never rolls (`budget_window` is 0
 //! for ever), so before c2 such a lease refused until the process restarted. Now the tick re-bases
-//! it ([`Lease::rebased`]): `base` is the cell as read, its grant is forfeited (it stays counted
-//! by the fleet ledger: the fleet admits less, never more), and its first claim reads the fleet's
-//! floor; once that floored claim lands the node spends exactly what it was granted again.
+//! it ([`Lease::rebased`]): `base` is the cell as read, its grant is forfeited (of it only what
+//! the cell does not count goes back to the fleet ledger, c12; the rest stays counted: the fleet
+//! admits less, never more), and its first claim reads the fleet's floor; once that floored claim
+//! lands the node spends exactly what it was granted again.
 //!
 //! The blind event is driven as `fleet_cap_lease_open_cases` drives it: more lowering merges held
 //! than the bound, through [`GovState::merge_others_for_test`] (the cold read's own fleet hook).
@@ -66,11 +67,16 @@ fn key(id: &str) -> VirtualKey {
 }
 
 async fn node(store: &Arc<CoreStore>) -> GovState {
+    node_of(store, NODES).await
+}
+
+/// A node whose roster reads `nodes` live nodes.
+async fn node_of(store: &Arc<CoreStore>, nodes: usize) -> GovState {
     let node = GovState::new_with_core(store.clone(), None, None)
         .await
         .expect("native Store constructs");
     node.enable_fleet_caps();
-    node.fleet.roster_for_test(NODES);
+    node.fleet.roster_for_test(nodes);
     node
 }
 
@@ -168,9 +174,11 @@ async fn blind_lease(a: &GovState, cm: &CostBasis, k: &VirtualKey, word: &str) -
 /// c2 on a `total` window (it never rolls). The tick re-bases the blind lease: it holds nothing
 /// and still refuses. The next tick's claim reads the fleet's floor (the store's figures for the
 /// window, never below the re-based `base`) and lands: A then spends exactly that new grant, and
-/// the fleet ledger still counts the blind lease's forfeited grant beside it (never more than the
-/// cap). RED at 3c3715583f: `budget_window("total", _)` is 0 for ever, nothing restarts the
-/// lease, and it stays blind (refusing every admission) until the process restarts.
+/// the fleet ledger still counts everything the window counted at the re-base beside it (never
+/// more than the cap): of the forfeited grant only what the cell did not count went back (c12;
+/// reviewer 1 RULING A, 25 Nov: the whole forfeited grant staying counted was the old mechanism,
+/// not a safety bound). RED at 3c3715583f: `budget_window("total", _)` is 0 for ever, nothing
+/// restarts the lease, and it stays blind (refusing every admission) until the process restarts.
 #[tokio::test]
 async fn a_blind_lease_on_a_total_window_clears_once_the_floored_re_read_lands() {
     let store = crate::real_store::core().await;
@@ -181,7 +189,7 @@ async fn a_blind_lease_on_a_total_window_clears_once_the_floored_re_read_lands()
     let bucket = bucket(word);
     let window = budget_window(word, NOW);
     assert_eq!(window, 0, "a total window never rolls");
-    let forfeited = blind_lease(&a, &cm, &k, word).await;
+    blind_lease(&a, &cm, &k, word).await;
 
     // The re-base: no longer blind, measured from the cell as read, holding nothing.
     tick(&a, &cm, NOW).await;
@@ -189,8 +197,9 @@ async fn a_blind_lease_on_a_total_window_clears_once_the_floored_re_read_lands()
         on_lease(&a, &bucket, |lease| !lease.blind),
         "the tick re-bases a blind lease on a window that never rolls"
     );
+    let counted = on_lease(&a, &bucket, |lease| lease.base.requests);
     assert_eq!(
-        on_lease(&a, &bucket, |lease| lease.base.requests),
+        counted,
         cell_requests(&a, &bucket),
         "the re-based lease measures from the cell as read"
     );
@@ -219,8 +228,8 @@ async fn a_blind_lease_on_a_total_window_clears_once_the_floored_re_read_lands()
         .expect("the window has a record")
         .requests;
     assert!(
-        record >= forfeited + granted,
-        "the ledger counts the forfeited grant and the new one ({record} < {forfeited} + {granted})"
+        record >= counted + granted,
+        "the ledger counts what the window counted at the re-base and the new grant ({record} < {counted} + {granted})"
     );
     assert!(
         record <= CAP,
@@ -230,6 +239,63 @@ async fn a_blind_lease_on_a_total_window_clears_once_the_floored_re_read_lands()
         admit_until_refused(&a, &cm, &k, NOW, granted + 4),
         granted,
         "A spends exactly the credit the floored claim granted"
+    );
+}
+
+/// c12, A BLIND FORFEIT ON A FLEET OF ONE IS BOUNDED. On a fleet of one the first ask is the whole
+/// room (FLEET-FIRST-LEASE (ii)), so a blind lease holds the whole room, and forfeiting it left the
+/// ledger counting the cap for good: on a `total` window the bucket refused every admission for
+/// ever (a process restart does not help: the record persists and the blind lease returns
+/// nothing), though the cell counts only a few requests. No other node holds credit, so the
+/// re-base gives the forfeited grant back to the ledger FLOORED at what the window counts (the
+/// cell as read at the re-base, or the store's figures if higher): the record keeps everything
+/// counted, and the floored claim is granted the room the cap has left, as 1.5.5's single node
+/// admitted up to its cap off its own cell. RED on dev 755e39fce8: the record still counts the
+/// whole forfeited room, the floored claim is answered exhausted, and A admits nothing.
+#[tokio::test]
+async fn a_blind_lease_on_a_fleet_of_one_forfeits_no_room_the_window_has_not_counted() {
+    let store = crate::real_store::core().await;
+    let a = node_of(&store, 1).await;
+    let cm = rates(LimitWindow::Total);
+    let k = key("vk_fleet_blind_one");
+    let word = crate::governance::WINDOW_TOTAL;
+    let bucket = bucket(word);
+    let window = budget_window(word, NOW);
+    let forfeited = blind_lease(&a, &cm, &k, word).await;
+    assert_eq!(
+        forfeited, CAP,
+        "on a fleet of one the blind lease held the whole room"
+    );
+
+    // The re-base, then the floored claim.
+    tick(&a, &cm, NOW).await;
+    assert!(
+        on_lease(&a, &bucket, |lease| !lease.blind),
+        "the tick re-bases the blind lease"
+    );
+    let counted = cell_requests(&a, &bucket);
+    assert!(counted < CAP, "the window counts {counted}, under the cap");
+    tick(&a, &cm, NOW).await;
+    let record = crate::persistence::fleet_caps::FleetCapStore::new(store.clone())
+        .granted(&bucket, window)
+        .await
+        .expect("the ledger reads")
+        .expect("the window has a record")
+        .requests;
+    assert!(
+        record <= CAP,
+        "the fleet never grants past its cap ({record})"
+    );
+    let granted = held(&a, &bucket);
+    assert_eq!(
+        granted,
+        CAP - counted,
+        "the floored claim is granted the room the cap has left over what the window counts (record {record})"
+    );
+    assert_eq!(
+        admit_until_refused(&a, &cm, &k, NOW, CAP),
+        CAP - counted,
+        "A admits up to the cap and no further"
     );
 }
 
