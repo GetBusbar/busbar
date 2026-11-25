@@ -873,6 +873,39 @@ pub(crate) fn the_rest_free(
     whole
 }
 
+/// Every class a rate card entry of the installed plane `plane` prices under `units:`: its
+/// declared billable classes less the fee units `fees:` prices, as the config validator judges a
+/// lane of that plane's own card (BUSBAR-3118). Read from the declaration, never listed here. The
+/// plane declarations must already be installed.
+pub(crate) fn declared_plane_classes(plane: &str) -> Vec<&'static str> {
+    let rows = busbar_kernel::plane_driver::registry::plane_decls();
+    let decl = rows
+        .iter()
+        .find(|row| row.key == plane)
+        .unwrap_or_else(|| panic!("plane {plane} is installed"));
+    decl.billable_classes
+        .iter()
+        .map(|class| class.class)
+        .filter(|class| !decl.fee_units.contains(class))
+        .collect()
+}
+
+/// `entry` as a whole lane of plane `plane`'s own rate card: the classes it prices keep their
+/// rates and every other class the plane declares ([`declared_plane_classes`]) is stated
+/// explicitly free (0), as [`the_rest_free`] does for the llm plane's unqualified lanes.
+pub(crate) fn the_rest_free_of_plane(
+    plane: &str,
+    entry: busbar_kernel::config::RateEntryCfg,
+) -> busbar_kernel::config::RateEntryCfg {
+    let mut whole = busbar_kernel::config::RateEntryCfg::of(
+        declared_plane_classes(plane)
+            .into_iter()
+            .map(|class| (class, 0)),
+    );
+    whole.units.extend(entry.units);
+    whole
+}
+
 /// The admin door the served generation answers one `method path` request presenting `bearer`
 /// with, judged as the admin listener judges a request: the request's charged snapshot handed to
 /// the published generation's native admin authority (`admin_verdict_for`). A header-only verdict
