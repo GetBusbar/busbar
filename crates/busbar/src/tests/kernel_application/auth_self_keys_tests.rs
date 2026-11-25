@@ -1070,7 +1070,8 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
                     assert_eq!(
                         body["error"],
-                        "the key this identity would mint is over the mint ceiling (auth.policy)"
+                        "BUSBAR-4062: the key this identity would mint is over the mint ceiling \
+                         (auth.policy). See https://getbusbar.com/docs/1.6/errors/BUSBAR-4062"
                     );
                     assert!(body.get("api_key").is_none());
                     None

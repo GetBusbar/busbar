@@ -191,6 +191,7 @@ operator-chosen and not listed.
 | Metric | Type | Labels | Unit | Help |
 |---|---|---|---|---|
 | `busbar_admission_denied_total` | counter | `gate` | none | Work refused by a bounded admission gate, by gate |
+| `busbar_audit_cursor_refused_total` | counter | `reason` | none | Audit feed cursors refused, by reason: bad_signature (the cursor's tag did not verify: edited, forged, or minted under a signing key this node does not hold) |
 | `busbar_audit_late_rows_served_total` | counter | `view` | none | Audit rows that arrived behind a reader's cursor (a fork of a read seq, a row stamped below the cursor, a chain new to the reader) and were served on the reader's next page, by view: fleet or chain |
 | `busbar_audit_queue_refusals_total` | counter | `class` | none | Admin audit rows the bounded queue refused, by class: an operator mutation refused before it acted, or a unit, engine or background row its owner holds; never a loss |
 | `busbar_audit_stage_failures_total` | counter | none | none | Terminal audit originals refused before native confirmation |

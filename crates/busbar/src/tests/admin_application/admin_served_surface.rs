@@ -2546,7 +2546,7 @@ async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
     isolated!(CHILD, WITNESS);
     // The root's registrations, its OAuth owner among them, as main makes them.
     crate::dist_root_install::install();
-    let doc = json::to_value(&busbar_core_admin::test_support::openapi_doc())
+    let doc = json::to_value(&busbar_openapi_gen::openapi_doc())
         .expect("the generated administrative document is JSON");
     let definitions = &doc["x-busbar-config-schemas"]["schema"]["$defs"];
 

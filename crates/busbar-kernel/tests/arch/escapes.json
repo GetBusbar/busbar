@@ -5,10 +5,7 @@
     "crates/busbar-contract/src/secret_ref/context.rs": 1,
     "crates/busbar-contract/src/tests/redacted_tests.rs": 1,
     "crates/busbar-core-admin/src/v1/contract/mod.rs": 1,
-    "crates/busbar-core-admin/src/v1/json/config_forms/tables_tests.rs": 1,
     "crates/busbar-core-admin/src/v1/json/handlers.rs": 2,
-    "crates/busbar-core-admin/src/v1/json/kernel_verbs.rs": 44,
-    "crates/busbar-core-admin/src/v1/schema.rs": 1,
     "crates/busbar-core-connector/src/lib.rs": 1,
     "crates/busbar-kernel/src/appbuild.rs": 1,
     "crates/busbar-kernel/src/audit/stream_registry.rs": 1,
@@ -70,6 +67,7 @@
     "crates/busbar/src/main.rs",
     "tools/ci-checks/src/main.rs",
     "tools/openapi-diff/src/main.rs",
+    "tools/openapi-gen/src/lib.rs",
     "tools/release-tools/src/lib.rs",
     "tools/release-tools/src/main.rs"
   ],

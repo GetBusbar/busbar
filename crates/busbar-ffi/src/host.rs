@@ -256,7 +256,7 @@ mod grow_class_tests {
     /// and gives the block it outgrew back, wiped whole.
     #[test]
     fn a_grow_takes_its_block_from_the_pool_and_gives_the_old_one_back() {
-        pool_blocks(BlockPool { take, give });
+        recycle_blocks(BlockRecycler { take, give });
         let (taken, given, _) = POOLED.get();
         let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
         {
@@ -369,7 +369,7 @@ struct Active {
     max_out: usize,
     /// The furthest byte `grow` granted this entry (`len + need`), or `usize::MAX` once it handed the entry a new
     /// block (all of which the entry could write): what `OutLease::into_buf` wipes past the stated length, so a
-    /// grown block leaves zeroed over its whole capacity past the answer (HOT-3 B: it goes back to the pool).
+    /// grown block leaves zeroed over its whole capacity past the answer (HOT-3 B: it goes back to the buffer store).
     exposed: usize,
     buf: ActiveBuffer,
 }
@@ -683,9 +683,9 @@ pub fn answer(raw: &mut RawOut, bytes: &[u8]) -> bool {
 /// The host side of `Host::grow`: grow this thread's ACTIVE buffer by `need` (I10, §10.1). False if
 /// there is no ACTIVE buffer, if `raw` is not the top one, if `len + need` overflows or passes max_out.
 /// The old block is zeroed before release (I11), and `ptr`/`cap` are written through `raw`. The new block is the
-/// smallest buffer-store class that holds `len + need` (HOT-3 B), taken from the installed [`BlockPool`] (no
+/// smallest buffer-store class that holds `len + need` (HOT-3 B), taken from the installed [`BlockRecycler`] (no
 /// allocation in steady state), and the outgrown block, wiped whole, is given back to it. A grown block leaves the
-/// entry wiped over its whole capacity past the answer (`into_buf`), so the pool never holds a plugin's byte.
+/// entry wiped over its whole capacity past the answer (`into_buf`), so the buffer store never holds a plugin's byte.
 pub fn grow(raw: &mut RawOut, need: usize) -> bool {
     ACTIVE.with_borrow_mut(|stack| {
         let Some(top) = stack.last_mut() else {
@@ -709,8 +709,8 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         if want <= buf.len() {
             return true;
         }
-        let pool = POOL.get();
-        let mut next = grown_block(pool, want, buf.len(), top.max_out);
+        let recycler = RECYCLER.get();
+        let mut next = grown_block(recycler, want, buf.len(), top.max_out);
         GROWN.set(GROWN.get().wrapping_add(1));
         top.exposed = usize::MAX;
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
@@ -720,8 +720,8 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         core::hint::black_box(&*buf);
         raw.repoint(&mut next);
         let outgrown = core::mem::replace(buf, next);
-        if let Some(pool) = pool {
-            (pool.give)(outgrown);
+        if let Some(recycler) = recycler {
+            (recycler.give)(outgrown);
         }
         true
     })
@@ -731,16 +731,21 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
 /// the sizes [`grow`] grows to. busbar-plugin-abi pins its own classes equal to these in a test.
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 
-/// The block [`grow`] moves into: the pool's block of the smallest class that holds `want` when the pool is
+/// The block [`grow`] moves into: the recycler's block of the smallest class that holds `want` when the recycler is
 /// installed and that class is within `max_out`; else its own zeroed allocation of [`grown_cap`], clamped to
-/// `max_out` (no pool, past the largest class, or a `max_out` below the class).
-fn grown_block(pool: Option<&BlockPool>, want: usize, had: usize, max_out: usize) -> Vec<u8> {
+/// `max_out` (no recycler, past the largest class, or a `max_out` below the class).
+fn grown_block(
+    recycler: Option<&BlockRecycler>,
+    want: usize,
+    had: usize,
+    max_out: usize,
+) -> Vec<u8> {
     let class = CLASSES
         .iter()
         .copied()
         .find(|&class| class >= want && class <= max_out);
-    if let (Some(pool), Some(class)) = (pool, class)
-        && let Some(block) = (pool.take)(class).filter(|block| block.len() == class)
+    if let (Some(recycler), Some(class)) = (recycler, class)
+        && let Some(block) = (recycler.take)(class).filter(|block| block.len() == class)
     {
         return block;
     }
@@ -761,16 +766,16 @@ fn grown_cap(want: usize, had: usize) -> usize {
 /// (busbar-plugin-abi installs its queues once). `take(size)` answers an all-zero block of exactly `size` bytes, one
 /// of [`CLASSES`] (None: grow allocates its own); `give` takes back a block `grow` has zeroed whole.
 #[derive(Clone, Copy)]
-pub struct BlockPool {
+pub struct BlockRecycler {
     pub take: fn(usize) -> Option<Vec<u8>>,
     pub give: fn(Vec<u8>),
 }
 
-static POOL: std::sync::OnceLock<BlockPool> = std::sync::OnceLock::new();
+static RECYCLER: std::sync::OnceLock<BlockRecycler> = std::sync::OnceLock::new();
 
-/// Installs the process's one [`BlockPool`]; the first call wins, later ones are ignored.
-pub fn pool_blocks(pool: BlockPool) {
-    let _ = POOL.set(pool);
+/// Installs the process's one [`BlockRecycler`]; the first call wins, later ones are ignored.
+pub fn recycle_blocks(recycler: BlockRecycler) {
+    let _ = RECYCLER.set(recycler);
 }
 
 /// How many blocks [`grow`] allocated on this thread so far (a local counter: the steady-state checks read it
