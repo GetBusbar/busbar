@@ -1090,6 +1090,11 @@ opt-level = 3
 opt-level = 3
 debug-assertions = true
 overflow-checks = true
+# RAM-PEAK (25 Nov, busbar-release pipelines 40929/40931/40951): this package's `busbar --test` unit-test crate is
+# the whole root-tests-build memory peak (one rustc, 16 GiB, alone for the last ~200 s). 32 codegen units halve the
+# LLVM IR in flight: anon peak 16.0 -> 12.0 GiB, wall unchanged (558 s vs 556-646 s), completes under a 12 GiB
+# MemoryMax where the default OOMs; same 3230 tests. Release (codegen-units = 1, fat LTO) is unchanged.
+codegen-units = 32
 
 [profile.release]
 # Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,
