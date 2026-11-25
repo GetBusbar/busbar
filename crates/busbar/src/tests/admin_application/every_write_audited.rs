@@ -140,6 +140,12 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
         "/hooks/ghost/attachments/t",
         None,
     ),
+    (
+        "post_plugins_kind_name_reopen",
+        "POST",
+        "/plugins/hook/ghost/reopen",
+        None,
+    ),
     ("trust_approve", "POST", "/trust/approve", Some("{}")),
     ("trust_revoke", "POST", "/trust/revoke", Some("{}")),
     (
