@@ -162,9 +162,6 @@ impl GovState {
                         Ok(())
                     }
                     accrue_rolled(&mut cell, window, lanes, era)?;
-                    if let Some(branch) = cell.correction.as_mut() {
-                        accrue_rolled(&mut branch.accepted, window, lanes, era)?;
-                    }
                     cell.mutate(|cell| {
                         if let Some(group) = target.group() {
                             if !cell.group_owners.contains(group) {
@@ -243,9 +240,6 @@ impl GovState {
             for (lane, units) in lanes {
                 cell.accrue_cohort(lane, era, units)?;
                 finish(&mut cell, lane, era, units, durable)?;
-                if let Some(branch) = cell.correction.as_mut() {
-                    finish(&mut branch.accepted, lane, era, units, durable)?;
-                }
             }
             cell.mutate(|cell| {
                 if let Some(group) = target.group() {

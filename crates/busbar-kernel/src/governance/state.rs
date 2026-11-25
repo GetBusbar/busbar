@@ -216,7 +216,6 @@ impl GovState {
             unit_windows: super::unit_window::UnitWindows::new(),
             correction_claims: claims::AsyncClaimSet::new(),
             ticket_operations: tickets::TicketOperations::default(),
-            budget_flush_runner: BudgetFlushRunner::default(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
@@ -821,18 +820,6 @@ impl GovState {
         self.pending_metering.totals()
     }
 
-    /// THE SWITCH (C3, one-way): the shared metering rows have no writer. Every pending count left
-    /// in a money tail when it was accrued; a write here would sit beside the node rows every
-    /// reader sums (a double count). No flight exists (D3); kept as a no-op for its callers.
-    pub async fn flush_metering(&self) -> usize {
-        0
-    }
-
-    /// See [`Self::flush_metering`].
-    pub async fn flush_metering_final(&self) -> usize {
-        0
-    }
-
     /// THE SWITCH (C3): let go of the pending metering counts (a memory mirror only: their money
     /// left in tails when accrued). Nothing is written.
     pub fn release_tailed_metering(&self) -> usize {
@@ -1001,40 +988,6 @@ impl GovState {
             .unwrap_or_else(|p| p.into_inner())
             .remove(group);
         dropped
-    }
-
-    pub async fn hydrate_budgets_async(
-        &self,
-        cost: &crate::cost::CostBasis,
-        now: u64,
-    ) -> RecordStoreResult<()> {
-        let keys = self.core_store()?.identity().list_keys().await?;
-        let buckets = crate::off_path::governance::state::state_hydration_buckets(&keys, cost);
-        for (bucket_id, period, group) in buckets {
-            let window = budget_window(period, now);
-            let mut cell = self.stored_cell_async(&bucket_id, window).await?;
-            self.observation_total_async(&bucket_id, window).await?;
-            if cell.requests == 0 && cell.lanes.is_empty() {
-                continue;
-            }
-
-            cell.last_touch = now;
-            let mut cells = self.budget.write(&bucket_id);
-            if let Some(group) = group {
-                cell.group_owners.insert(group);
-            }
-            if let Some(previous) = cells.get(bucket_id.as_str()) {
-                if previous.correction.is_some() || previous.dirty || previous.flushing != 0 {
-                    return Err(RecordStoreError(
-                        "budget hydration has unresolved raw usage custody".into(),
-                    ));
-                }
-                cell.group_owners
-                    .extend(previous.group_owners.iter().cloned());
-            }
-            crate::governance::sharded::put(&mut cells, &bucket_id, cell);
-        }
-        Ok(())
     }
 
     #[cfg(test)]
@@ -1680,12 +1633,7 @@ impl GovState {
             if let (Some(lane), Some(cell)) =
                 (plane_fee, current.filter(|c| c.window_start >= window))
             {
-                if cell.check_accrual(lane, one).is_err()
-                    || cell
-                        .correction
-                        .as_deref()
-                        .is_some_and(|branch| branch.accepted.check_accrual(lane, one).is_err())
-                {
+                if cell.check_accrual(lane, one).is_err() {
                     return Err(bucket_refusal(bucket, "budget", None, None, None));
                 }
             }
@@ -2106,17 +2054,7 @@ impl GovState {
             else {
                 continue;
             };
-            let derived = cell
-                .spend(cost, true)
-                .and_then(Money::minor_i64)
-                .and_then(|before| match &cell.correction {
-                    Some(branch) => branch
-                        .accepted
-                        .spend(cost, true)
-                        .and_then(Money::minor_i64)
-                        .map(|after| before.max(after)),
-                    None => Ok(before),
-                });
+            let derived = cell.spend(cost, true).and_then(Money::minor_i64);
             // A spend that cannot be derived refuses, as it does at admission.
             if derived.map_or(true, |spent| spent >= cap) {
                 return Some(bucket_refusal(
@@ -2295,20 +2233,13 @@ impl GovState {
                 taken.cohort,
             )?;
             cell.mutate(|cell| {
-                // The correction branch re-reads its own counts, as it always did.
+                // Read again under the same lock: the one unit the tail took back.
                 if let Some(taken) = fee_unit_refund_of(cell, window, day, (lane, unit), era) {
                     take_fee_unit(cell, window, (lane, unit), taken);
                 }
             });
             Ok(())
         });
-    }
-
-    /// THE SWITCH (C3, one-way): the shared budget cells have no writer (their counts left in
-    /// money tails, committed in this node's rows). No flight exists (D3); kept as
-    /// a no-op for its callers.
-    pub async fn flush_budgets(&self) -> usize {
-        0
     }
 
     /// THE SWITCH (C3/C4, RT F3): every cell changed only before the money writer's committed
@@ -2320,11 +2251,7 @@ impl GovState {
         let mut released = 0usize;
         for mut map in self.budget.sweep_each() {
             for cell in map.values_mut() {
-                if cell.dirty
-                    && cell.flushing == 0
-                    && cell.correction.is_none()
-                    && cell.dirtied < committed
-                {
+                if cell.dirty && cell.flushing == 0 && cell.dirtied < committed {
                     cell.acknowledge_tailed();
                     released = released.saturating_add(1);
                 }
@@ -2341,11 +2268,6 @@ impl GovState {
         for mut map in self.budget.sweep_each() {
             crate::off_path::governance::state::state_sweep_budget_shard(&mut map, cost, now);
         }
-    }
-
-    /// See [`Self::flush_budgets`].
-    pub async fn flush_budgets_final(&self) -> usize {
-        0
     }
 
     pub fn lookup_credential(
@@ -2401,9 +2323,6 @@ impl GovState {
         (busbar_contract::redacted::Secret::new(secret), live)
     }
 }
-
-/// Every budget shard, as a flush mask.
-const ALL_SHARDS: u64 = u64::MAX >> (64 - GOV_SHARDS);
 
 /// The metering row's `(lane, provider)` columns for one unit on `lane` (split as `plane`,
 /// `subject`), served by `provider`. An unqualified lane is its own lane column, with its upstream
@@ -2510,15 +2429,9 @@ fn fleet_block(bucket: &crate::cost::ChainBucket<'_>, metric: &'static str) -> B
     }
 }
 
-/// A unit's settled count on a bucket's live cell (`None`: no cell of the window), the larger of
-/// its own and its pending correction branch's.
+/// A unit's settled count on a bucket's live cell (`None`: no cell of the window).
 fn unit_used(live: Option<&BudgetCell>, name: &str) -> Count {
-    live.map_or(Count::ZERO, |cell| {
-        cell.correction.as_ref().map_or_else(
-            || cell.unit_total(name),
-            |branch| cell.unit_total(name).max(branch.accepted.unit_total(name)),
-        )
-    })
+    live.map_or(Count::ZERO, |cell| cell.unit_total(name))
 }
 
 /// The first of the bucket's budgets of a unit that is dry on its live cell: the unit's settled
@@ -2640,20 +2553,11 @@ fn bucket_blocked(
     let live = cell.filter(|cell| cell.window_start >= window);
     let (requests, derived) = match live {
         Some(cell) => (
-            cell.correction.as_ref().map_or(cell.requests, |branch| {
-                cell.requests.max(branch.accepted.requests)
-            }),
-            bucket.budget_cap.filter(|_| money).map_or(Ok(0), |_| {
-                let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
-                match &cell.correction {
-                    Some(branch) => branch
-                        .accepted
-                        .spend(cost, true)
-                        .and_then(Money::minor_i64)
-                        .map(|after| before.max(after)),
-                    None => Ok(before),
-                }
-            }),
+            cell.requests,
+            bucket
+                .budget_cap
+                .filter(|_| money)
+                .map_or(Ok(0), |_| cell.spend(cost, true).and_then(Money::minor_i64)),
         ),
 
         None => (0, Ok(0)),

@@ -829,7 +829,6 @@ async fn accrued_on_the_book(
         .await
         .map(|usage| usage.expect("the key exists").spend_cents)
         .map_err(|refusal| format!("{refusal:?}"));
-    gov.flush_budgets().await;
     let lines = gov
         .core_store_handle()
         .unwrap()
