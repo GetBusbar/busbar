@@ -990,9 +990,9 @@ impl GovState {
     /// The node's boot re-seal pass completed under its at-rest key (SECRETS-AUDIT SA-16, ruling
     /// 2A-sec 25 Nov 11:18): every legacy `v1:plain:` row it could re-seal is sealed, so from now
     /// on, for this process's life, the keys installed refuse a plain row (counted, BUSBAR-8039,
-    /// never used). Decided once, at boot: a reload's pass never decides it. An unkeyed node keeps
-    /// plain as its form.
-    pub fn refuse_plain_at_rest(&self) {
+    /// never used). Decided once, by the boot's pass (`boot_rewrap_credentials_async`): a reload's
+    /// pass never decides it. An unkeyed node keeps plain as its form.
+    pub(crate) fn refuse_plain_at_rest(&self) {
         let slot = self.at_rest.write().unwrap_or_else(|e| e.into_inner());
         self.plain_refused
             .store(true, std::sync::atomic::Ordering::Relaxed);
