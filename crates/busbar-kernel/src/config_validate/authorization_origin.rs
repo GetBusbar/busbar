@@ -59,8 +59,7 @@ pub fn origin_changed_row(
         principal: "busbar".into(),
         kind: Some("plugin".into()),
         message: format!(
-            "{instance}: module={}: the authorization origin its plugin states at open changed from {} to {} (recorded at install, \
-             before the listeners bind)",
+            "{instance}: module={}: the authorization origin its plugin states at open changed from {} to {} (recorded at install)",
             module.escape_debug(),
             shown(before),
             shown(after)
