@@ -25,41 +25,21 @@ pub fn git(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// The revision the ratchet compares against: the merge base with the target branch.
-///
-/// In a merge-request pipeline the qualifier fetches the current `dev` head, so `FETCH_HEAD` is
-/// an ancestor of the candidate and is the base. On `dev` itself the base is the first parent,
-/// which covers the whole merged change. `BUSBAR_LOC_BASE` names a base explicitly.
-pub fn base_revision(root: &Path) -> Option<String> {
-    let head = git(root, &["rev-parse", "HEAD"])?;
-    let mut candidates = Vec::new();
-    if let Ok(explicit) = std::env::var("BUSBAR_LOC_BASE") {
-        candidates.push(explicit);
-    }
-    candidates.extend(
-        ["FETCH_HEAD", "refs/remotes/origin/dev", "refs/heads/dev"]
-            .into_iter()
-            .map(str::to_string),
-    );
-    for candidate in candidates {
-        let Some(commit) = git(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "-q",
-                &format!("{candidate}^{{commit}}"),
-            ],
-        ) else {
-            continue;
-        };
-        if let Some(base) = git(root, &["merge-base", "HEAD", &commit]) {
-            if base != head {
-                return Some(base);
-            }
-        }
-    }
-    git(root, &["rev-parse", "--verify", "-q", "HEAD^1"])
+/// The target branch every change lands on first, and the refspec that fetches its tip.
+const TARGET: &str = "refs/remotes/origin/dev";
+const TARGET_REFSPEC: &str = "+refs/heads/dev:refs/remotes/origin/dev";
+
+/// The revision the ratchets compare against ([`comparison_base`]'s base).
+pub fn base_revision(root: &Path) -> Result<String, String> {
+    comparison_base(root).map(|chosen| chosen.base)
+}
+
+/// The comparison base for this clone: `BUSBAR_LOC_BASE` and the refs gathered from Git, decided
+/// by [`choose_base`].
+pub fn comparison_base(root: &Path) -> Result<Base, String> {
+    let named = std::env::var("BUSBAR_LOC_BASE").ok();
+    let facts = gather(root, explicit_base(named.as_deref()))?;
+    choose_base(named.as_deref(), &facts)
 }
 
 /// What the clone says about the comparison base: `HEAD`, the named base, the target tip and the
@@ -86,33 +66,151 @@ pub struct Base {
     pub tip: Option<String>,
 }
 
-/// The base resolution as it stands: the named base when it resolves, then the merge base with the
-/// target, then `HEAD^1`.
+/// The named base, or `None` when the value names none: unset, empty, blank, or GitLab's null
+/// commit (all zeros: a tag pipeline's, a schedule's or a branch's first push's before-sha).
+pub fn explicit_base(value: Option<&str>) -> Option<&str> {
+    let value = value?.trim();
+    (!value.is_empty() && !value.bytes().all(|byte| byte == b'0')).then_some(value)
+}
+
+/// The comparison base, decided from the named base and the facts alone. A ratchet means "this
+/// change does not raise X against the line it lands on", and every change lands on `dev` first:
+/// qa, main and the release tags are promotions of dev commits, already judged there. So:
+/// - a named base (a dev push's previous dev head) must be a commit in the clone and an ancestor
+///   of `HEAD`, and is the base (`HEAD` itself: its first parent);
+/// - otherwise the base is the merge base with `origin/dev`, with the tip beside it; on dev's own
+///   line (a dev schedule, a qa/main/tag head that is a dev commit) the merge base is `HEAD`
+///   itself, and the base is its first parent. Not the previous qa or main head: that range sums
+///   many dev changes and would misjudge an owner-approved rise, which holds only from its exact
+///   base.
+///
+/// No fail-open: a named base that is no commit or no ancestor, a missing `origin/dev`, a missing
+/// merge base or a missing first parent each refuse.
 pub fn choose_base(explicit: Option<&str>, facts: &BaseFacts) -> Result<Base, String> {
-    let _ = explicit;
-    if let Some((commit, true)) = &facts.explicit {
-        if *commit != facts.head {
-            return Ok(Base {
+    let first_parent = |why: &str| {
+        facts
+            .first_parent
+            .clone()
+            .map(|base| Base { base, tip: None })
+            .ok_or_else(|| {
+                format!("{why}, and HEAD has no first parent to compare against, even deepened (no fail-open)")
+            })
+    };
+    if let Some(named) = explicit_base(explicit) {
+        return match &facts.explicit {
+            None => Err(format!(
+                "BUSBAR_LOC_BASE `{named}` is not a commit in this clone, even fetched (no fail-open)"
+            )),
+            Some((commit, false)) => Err(format!(
+                "BUSBAR_LOC_BASE `{named}` ({commit}) is not an ancestor of HEAD {} (no fail-open)",
+                facts.head
+            )),
+            Some((commit, true)) if *commit == facts.head => {
+                first_parent("BUSBAR_LOC_BASE names HEAD itself")
+            }
+            Some((commit, true)) => Ok(Base {
                 base: commit.clone(),
                 tip: None,
-            });
-        }
+            }),
+        };
     }
-    if facts.target.is_some() {
-        if let Some(merge_base) = &facts.merge_base {
-            if *merge_base != facts.head {
-                return Ok(Base {
-                    base: merge_base.clone(),
-                    tip: None,
-                });
+    let Some(tip) = &facts.target else {
+        return Err(
+            "the target tip origin/dev does not resolve, even fetched: fetch origin dev (no fail-open)"
+                .to_string(),
+        );
+    };
+    let Some(merge_base) = &facts.merge_base else {
+        return Err(
+            "no merge base with origin/dev: the history is too shallow (no fail-open)".to_string(),
+        );
+    };
+    if *merge_base == facts.head {
+        return first_parent("HEAD is on origin/dev's line");
+    }
+    Ok(Base {
+        base: merge_base.clone(),
+        tip: Some(tip.clone()),
+    })
+}
+
+/// The facts [`choose_base`] reads. A named base or the target tip that does not resolve is
+/// fetched once (a named base only when it is a full hex object id); a depth-1 clone holding
+/// `HEAD` without its parent is deepened by one commit.
+fn gather(root: &Path, named: Option<&str>) -> Result<BaseFacts, String> {
+    let resolve = |name: &str| {
+        git(
+            root,
+            &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
+        )
+    };
+    let fetch = |refspec: &str| {
+        let _ = git(
+            root,
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "origin",
+                refspec,
+            ],
+        );
+    };
+    let head = resolve("HEAD").ok_or("HEAD does not resolve")?;
+    let explicit = named.and_then(|named| {
+        let object_id =
+            matches!(named.len(), 40 | 64) && named.bytes().all(|b| b.is_ascii_hexdigit());
+        let commit = resolve(named).or_else(|| {
+            if object_id {
+                fetch(named);
             }
-        }
-    }
-    facts
-        .first_parent
-        .clone()
-        .map(|base| Base { base, tip: None })
-        .ok_or_else(|| "no base revision".to_string())
+            resolve(named)
+        })?;
+        let ancestor = git(root, &["merge-base", "--is-ancestor", &commit, &head]).is_some();
+        Some((commit, ancestor))
+    });
+    let target = resolve(TARGET).or_else(|| {
+        fetch(TARGET_REFSPEC);
+        resolve(TARGET)
+    });
+    let merge_base = target
+        .as_deref()
+        .and_then(|tip| git(root, &["merge-base", "HEAD", tip]));
+    let first_parent = resolve("HEAD^1").or_else(|| deepened_parent(root, &head));
+    Ok(BaseFacts {
+        head,
+        explicit,
+        target,
+        merge_base,
+        first_parent,
+    })
+}
+
+/// `HEAD`'s first parent in a depth-1 clone (CI's on the target branch): deepen the shallow
+/// boundary by one commit, then read the parent from `HEAD`'s own commit object, not through the
+/// shallow graft, which another test's `--depth=1` fetch may set back at `HEAD`; its objects stay.
+fn deepened_parent(root: &Path, head: &str) -> Option<String> {
+    let _ = git(
+        root,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--deepen=1",
+            "origin",
+            TARGET_REFSPEC,
+        ],
+    );
+    git(root, &["cat-file", "commit", head])
+        .and_then(|commit| {
+            commit
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .find_map(|line| line.strip_prefix("parent ").map(str::to_string))
+        })
+        .filter(|parent| git(root, &["cat-file", "-e", &format!("{parent}^{{commit}}")]).is_some())
 }
 
 /// A tracked file as it was at `revision`, or `None` when it did not exist there.
