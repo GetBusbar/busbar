@@ -70,13 +70,14 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
         .await
         .unwrap();
     let rotating = keys(NEW, Some(OLD));
+    let kids = config_kids(Some(&rotating));
     marker
         .admit(Some(&rotating), PRINCIPAL)
         .await
         .expect("a rotation names the old key as previous");
     // A pass that did not complete keeps the old id named: dropping OLD is still refused.
     marker
-        .keep(&config_kids(Some(&rotating))[0], None, false)
+        .keep(&kids[0], Some(kids[1].as_str()), false)
         .await
         .unwrap();
     assert!(marker
@@ -84,7 +85,7 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
         .await
         .is_err());
     marker
-        .keep(&config_kids(Some(&rotating))[0], None, true)
+        .keep(&kids[0], Some(kids[1].as_str()), true)
         .await
         .unwrap();
     assert_eq!(marker.marked().await.unwrap(), [kid_of(&NEW)]);
@@ -161,15 +162,15 @@ async fn a_completed_rotation_is_reported_once() {
         "a first key drops nothing"
     );
     assert!(
-        !marker.keep(&new, None, false).await.unwrap(),
+        !marker.keep(&new, Some(old.as_str()), false).await.unwrap(),
         "a pass still pending drops nothing"
     );
     assert!(
-        marker.keep(&new, None, true).await.unwrap(),
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
         "the completed pass drops the previous key and says so"
     );
     assert!(
-        !marker.keep(&new, None, true).await.unwrap(),
+        !marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
         "said once: a later pass drops nothing"
     );
 }
