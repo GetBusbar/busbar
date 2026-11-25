@@ -23,10 +23,7 @@ fn presented() -> Vec<(String, Vec<u8>)> {
         ("api-key".to_owned(), b"client-secret".to_vec()),
         ("x-goog-api-key".to_owned(), b"client-secret".to_vec()),
         ("cookie".to_owned(), b"session=client-secret".to_vec()),
-        (
-            "proxy-authorization".to_owned(),
-            b"Basic Y2xpZW50OnNlY3JldA==".to_vec(),
-        ),
+        ("proxy-authorization".to_owned(), b"Basic dTpw".to_vec()),
         ("x-amz-security-token".to_owned(), b"client-secret".to_vec()),
         ("x-admin-token".to_owned(), b"client-secret".to_vec()),
         ("x-trace".to_owned(), b"1".to_vec()),
