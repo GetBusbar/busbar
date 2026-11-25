@@ -12,7 +12,7 @@ A data unit's held push named a reference that is unknown here, expired, malform
 
 ## How to fix it
 
-None if it is rare. Repeated refusals mean a caller or agent presents references that were never set or have expired: check the plane's push configuration lifecycle.
+None if it is rare. Repeated refusals mean a caller or a public callback presents references that were never set or have expired: check the plane's push configuration lifecycle.
 
 ---
 

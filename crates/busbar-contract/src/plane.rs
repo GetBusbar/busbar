@@ -61,7 +61,7 @@ pub struct PlaneDeclaration {
     pub billable_classes: &'static [BillableClass],
     /// The classes of [`Self::billable_classes`] this plane declared price-optional
     /// (`UC_PRICE_OPTIONAL`, INTERFACE-MOVE row 10): a present rate card may leave one unpriced on a
-    /// lane it names, and it then costs nothing. Every other class is price-required: a present card
+    /// lane it names, and it then costs nothing. Every other class is price-required: a present rate card
     /// that names a lane and leaves one unpriced is refused at config apply. `&[]`: every class is
     /// price-required.
     pub price_optional: &'static [&'static str],
