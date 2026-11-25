@@ -8,11 +8,14 @@
 //! 1. `finish` returns the code instead of exiting; that is the test seam.
 //!
 //! The unit checkpoint variants of (a), (b) and (c) went with the root custody sinks (DEL6 D1:
-//! nothing selects or deletes a `busbar.unitcp.v1` row). Not here (they need a running gateway, a
-//! live plane or a successor process): every successor/adoption assertion, (g), (h) and its
-//! variants v2-v7, (i), the notary, the predecessor fence cases and the slow-store backlog.
+//! nothing selects or deletes a `busbar.unitcp.v1` row); (d) the held budget flight and (j) the
+//! unflushed metering or dirty cell went with THE SWITCH (no flight or dirty cell is custody: a
+//! held money commit is `switch_money_hang.rs`, tails handed in the drain `switch_money_drain.rs`).
+//! Not here (they need a running gateway, a live plane or a successor process): every
+//! successor/adoption assertion, (g), (h) and its variants v2-v7, (i), the notary, the
+//! predecessor fence cases and the slow-store backlog.
 
-use super::tests::{coordinate_test, money_driver, Fixture, FlushGate};
+use super::tests::{coordinate_test, Fixture, FlushGate};
 use super::*;
 
 /// A budget whose cuts these tests wait out: C1 1.5 s, C2 1.75 s, C3 1.875 s.
@@ -105,38 +108,6 @@ where
     .unwrap_or_else(|_| panic!("{what}"));
 }
 
-/// (d) A budget flight the store never answers: the settle wait is cut at C2, the money driver
-/// is detached at C3 (never aborted), and the exit is 70: completed spend is in doubt.
-#[tokio::test(flavor = "current_thread")]
-async fn a_held_budget_flight_detaches_the_money_driver_and_exits_70() {
-    let fixture = Fixture::new(16).await;
-    fixture.accrue();
-    let gate = Arc::new(FlushGate::default());
-    *fixture.seen.backend.budget.lock().unwrap() = Some(gate.clone());
-    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let clock = DrainClock::new(SHORT);
-    let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
-    let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = seen.drain(clock);
-    coordinate_test(&drain, &shutdown_tx);
-    let (code, _) = finished(post, &drain).await;
-    assert_eq!(
-        code, 70,
-        "a flight not confirmed is in doubt: spend unsaved"
-    );
-    assert!(drain.detached() >= 1, "the money driver was detached at C3");
-    let custody = seen.gov.spend_custody();
-    assert!(custody.spend_unsaved(), "{custody:?}");
-    assert_eq!(seen.requests().await, 0);
-    gate.release();
-    let seen = &seen;
-    eventually(
-        "the detached driver's write still lands",
-        move || async move { seen.requests().await == 1 },
-    )
-    .await;
-}
-
 /// (e) A journal flush the store never answers: [5] detaches it at the deadline, the exit is
 /// 75 (no completed spend is outside custody), and the held write still lands afterwards.
 #[tokio::test(flavor = "current_thread")]
@@ -191,63 +162,6 @@ async fn a_held_retirement_write_is_detached_and_the_writer_stays_open() {
     seen.still_admitted().await;
     // The detached retirement is never cancelled: released, it goes on.
     gate.release();
-}
-
-/// (j) Completed metering no flush captured into a flight, at the deadline: the shard is
-/// listed `unpersisted` and the exit is 70, not 75. Sibling: a dirty budget cell with no flight.
-/// There is no money driver here, so nothing captures either into a flight.
-#[tokio::test(flavor = "current_thread")]
-async fn unflushed_metering_or_a_dirty_cell_at_the_deadline_exits_70() {
-    for budget_cell in [false, true] {
-        let fixture = Fixture::new(16).await;
-        let seen = &fixture.seen;
-        let cost = busbar_kernel::cost::CostBasis::resolve_parts(
-            None,
-            0,
-            &std::collections::BTreeMap::new(),
-        );
-        let now = busbar_kernel::store::now();
-        let units: std::collections::BTreeMap<String, u64> =
-            [(busbar_contract::test_units::UNIT_INPUT.to_owned(), 3)]
-                .into_iter()
-                .collect();
-        if budget_cell {
-            drop(seen.gov.try_admit(&cost, &seen.key, "", now).unwrap());
-            seen.gov
-                .record_usage(&cost, &seen.key, "", "shutdown-model", &units, now);
-        } else {
-            seen.gov.record_lane_metering(
-                &seen.key.id,
-                "shutdown-model",
-                Some("shutdown-provider"),
-                &units,
-                now,
-            );
-        }
-        let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-        let (post, seen) = fixture.post(true, None, &shutdown_tx, None);
-        let drain = seen.drain(DrainClock::new(SHORT));
-        coordinate_test(&drain, &shutdown_tx);
-        let (code, _) = finished(post, &drain).await;
-        assert_eq!(code, 70, "budget_cell={budget_cell}");
-        let custody = seen.gov.spend_custody();
-        let kind = if budget_cell {
-            "budget_cell"
-        } else {
-            "metering"
-        };
-        assert!(
-            custody.unpersisted.iter().any(|item| item.kind == kind),
-            "{kind} listed unpersisted: {custody:?}"
-        );
-        assert!(
-            !custody
-                .in_doubt
-                .iter()
-                .any(|item| item.kind == "metering_flight" || item.kind == "budget_flight"),
-            "nothing was captured into a flight: {custody:?}"
-        );
-    }
 }
 
 /// A second signal while [1] waits on a connection that never finishes, with 15 s of the
