@@ -592,6 +592,14 @@ const DYNAMIC: &[Dynamic] = &[
     },
     Dynamic {
         file: "busbar-kernel/src/audit/auditlog.rs",
+        expr: "self.action.clone()",
+        feeds: &[],
+        listed: &[],
+        why: "UnitAuditRow::original: the action UnitAuditRow::new took (its field is set nowhere \
+              else; each `UnitAuditRow::new(` caller is an emitter site)",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/audit/auditlog.rs",
         expr: "OperatorAudit::RefusedChanged.action()",
         feeds: &[],
         listed: &["auth.operator.refused"],
