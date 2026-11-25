@@ -438,8 +438,9 @@ pub(crate) fn bind_native_logins_offering_credential<'a>(
     crate::off_path::auth::login::bind(&app.login_methods, app.public_url.as_deref(), opened, true)
 }
 
-/// One hosted-login method: its admitted presentation and login classification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One hosted-login method: its admitted presentation and login classification. Its `Debug` redacts
+/// the `public_url`, as the root config's does.
+#[derive(Clone, PartialEq, Eq)]
 pub struct LoginMethodView {
     /// The provider name (`identity-providers.<name>`).
     pub name: String,
@@ -452,6 +453,18 @@ pub struct LoginMethodView {
     /// The generation's `public_url` as the bind checked it: the base of the redirect address
     /// `<public_url>/auth/token` and the `base_url` the pages name.
     pub public_url: Arc<str>,
+}
+
+impl std::fmt::Debug for LoginMethodView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginMethodView")
+            .field("name", &self.name)
+            .field("has_button", &self.has_button)
+            .field("presentation", &self.presentation)
+            .field("login_kind", &self.login_kind)
+            .field("public_url", &"<redacted>")
+            .finish()
+    }
 }
 
 fn method_view(name: &str, m: &LoginMethod) -> Option<LoginMethodView> {
@@ -646,13 +659,15 @@ pub async fn complete_redirect(
     (identified(answer), None)
 }
 
-/// The value of the field `name` of a canonical submission.
-fn submitted_field<'s>(submitted: &'s [(String, Secret<String>)], name: &str) -> Option<&'s str> {
-    let seal = crate::seal::lend();
+/// The sealed value of the field `name` of a canonical submission; the caller exposes it.
+fn submitted_field<'s>(
+    submitted: &'s [(String, Secret<String>)],
+    name: &str,
+) -> Option<&'s Secret<String>> {
     submitted
         .iter()
         .find(|(field, _)| field == name)
-        .map(|(_, value)| value.expose(&seal).as_str())
+        .map(|(_, value)| value)
 }
 
 /// A credential submission to `method`: exactly core's two fields go to the plugin as
@@ -674,6 +689,14 @@ pub(crate) async fn complete_credential(
         submitted_field(submitted, PASSWORD),
     ) else {
         return (LoginJudged::Plugin(LoginOutcome::Reject), None);
+    };
+    // The views borrow `submitted`, not the seal: the grant is dropped before the plugin call.
+    let (username, password) = {
+        let seal = crate::seal::lend();
+        (
+            username.expose(&seal).as_str(),
+            password.expose(&seal).as_str(),
+        )
     };
     if password.is_empty() {
         return (LoginJudged::Plugin(LoginOutcome::Reject), None);
