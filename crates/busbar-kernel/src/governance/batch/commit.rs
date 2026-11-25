@@ -1811,6 +1811,13 @@ fn unbilled_money(node: u64, unit: &str, money: &MoneyTail, reason: &str, in_dou
 /// (no rider end leaves a terminal writer), so its money (a run tail) is coded here, once, naming
 /// the rider. A rider with no money is logged, uncoded: its row is not written by this process.
 /// Answers whether money was coded (1) or not (0).
+///
+/// ITS CODE IS BUSBAR-8036, NOT 8035 (designer full read 23:15, area 1 CHANGE: one picked and
+/// documented). 8035 (`RUN_RECEIPT_REFUSED`) is the run book's own code for a run its owner
+/// judged and refused (`RunBook::rode`). A terminal writer's run rider is never judged by its
+/// owner: it is money the WRITER holds and will never write, exactly as a held tail is, so it is
+/// coded with the held tails under the writer's one terminal code (8036, whose page names "the
+/// money of each run receipt it held"), with `rider` and `kind` naming the run's rider.
 fn unbilled_rider(node: u64, rider: &Rider, reason: &str, in_doubt: bool) -> u64 {
     match rider.money.as_ref().filter(|money| !money.is_empty()) {
         Some(money) => {
