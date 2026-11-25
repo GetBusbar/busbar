@@ -1124,3 +1124,32 @@ fn an_open_secret_instance_fails_the_resolution() {
         "sk-live-0004-db"
     );
 }
+
+/// SA-14: a source's free refusal text is not kept; only its class (the error kind) is.
+#[test]
+fn a_refusal_keeps_the_class_and_never_the_sources_text() {
+    for error in [
+        PortError::Refused {
+            code: R_DENIED,
+            text: Box::from("vault said no for hunter2-the-secret-value"),
+            error: None,
+        },
+        PortError::Refused {
+            code: R_NOT_FOUND,
+            text: Box::from("no hunter2-the-secret-value"),
+            error: None,
+        },
+        PortError::Failed {
+            code: F_UNAVAILABLE,
+            text: Box::from("hunter2-the-secret-value down"),
+            retry_after_s: None,
+            backend_status: None,
+            error: None,
+        },
+    ] {
+        let reason = denied(error)
+            .reason
+            .expect("a source answer keeps its class");
+        assert!(!reason.text.contains("hunter2"), "{}", reason.text);
+    }
+}

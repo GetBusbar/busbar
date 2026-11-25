@@ -19,13 +19,13 @@
 //! | `budget.rs` | unproven-path caps | [`budget::UnprovenBudget`] |
 //! | `proof.rs` | PATH_PROVEN acceptance | `fn accept_proven(&Path, now) -> Result<(), PathRefusal>` |
 //! | `liveness.rs` | liveness | [`liveness::Liveness`] |
-//! | `target.rs` | PATH_TARGET + egress | `EgressTargets` ([`TargetJudge`]) |
-//! | `secure.rs` | SECURE / keying | `DtlsAssociation` ([`PathSecurity`]) on the crypto facade's DTLS |
+//! | `target.rs` | PATH_TARGET + egress | `EgressTargets` (the egress judge of every PATH_TARGET) |
+//! | `secure.rs` | SECURE / keying | `DtlsHostCert` and `DtlsAssociation` (datagram security on one verified path) on the crypto facade's DTLS |
 //! | `port.rs`, `session.rs`, `carrier.rs` | session / port bind | the UDP port per session, the transport session task, the kernel traits |
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use busbar_kernel::audit::auditlog::AuditRowInput;
 
@@ -38,6 +38,10 @@ pub mod proof;
 pub mod secure;
 pub mod session;
 pub mod target;
+
+/// The real transport sessions the session and carrier tests' scripted transports hand back.
+#[cfg(test)]
+mod framer_tests;
 
 pub use paths::{Path, Paths};
 
@@ -104,13 +108,6 @@ pub enum PathRefusal {
     Full,
 }
 
-/// Row "PATH_TARGET + egress": judge one far address a session named before a path id exists or any byte is
-/// sent to it. `route` is the plane route whose session opened the datagram session (its egress class).
-pub trait TargetJudge: Send + Sync + 'static {
-    /// Ok = the address may become a path; Err(Denied) = never a byte to it.
-    fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal>;
-}
-
 /// The digest algorithm and value a session stated in SECURE (`SecureRec.alg` FP_*, the tail).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerDigest {
@@ -159,34 +156,6 @@ pub enum SecureStep {
     /// The far certificate did not match (audit `dtls_fingerprint_mismatch`), the profile is not allowed, or the
     /// handshake failed: the path is closed with EV_PATH(PATH_REJECTED) and no keying is ever exported.
     Failed(&'static str),
-}
-
-/// Row "SECURE / keying": datagram security on ONE verified path, with the host certificate. The far end's
-/// certificate is compared with the stated digest after the handshake and before any key export.
-pub trait PathSecurity: Send {
-    /// A datagram from the path that is a security record (core hands the session's datagrams to this object
-    /// once SECURE ran on the path; what is not a record of it is the session's own and goes to `datagram`).
-    fn input(&mut self, bytes: &[u8], now: Instant, out: &mut Vec<SecureStep>);
-    /// Seal application data from the transport (SEND_TO with DG_SECURED) for this path.
-    fn seal(&mut self, plain: &[u8], out: &mut Vec<SecureStep>) -> Result<(), &'static str>;
-    /// The retransmit clock.
-    fn timeout(&mut self, now: Instant, out: &mut Vec<SecureStep>);
-    /// When `timeout` is next due.
-    fn deadline(&self) -> Option<Instant>;
-}
-
-/// The host certificate datagram security presents (one per process), seen only by its fingerprint text
-/// (`sha-256 AB:CD:…`, `ConnInfo.local_fingerprint`). The key never leaves the crypto provider.
-pub trait HostCertificate: Send + Sync + 'static {
-    /// `<hash name> <colon-separated upper-case hex>` of the certificate.
-    fn fingerprint_text(&self) -> &str;
-    /// A new security object for one path with this certificate.
-    fn secure(
-        &self,
-        role: SecureRole,
-        peer: PeerDigest,
-        now: Instant,
-    ) -> Result<Box<dyn PathSecurity>, &'static str>;
 }
 
 /// Where a [`DatagramAudit`] row goes: the node's audit chain in production ([`DatagramAudit::new`]).

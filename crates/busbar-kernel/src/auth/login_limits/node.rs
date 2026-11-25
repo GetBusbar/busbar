@@ -506,6 +506,12 @@ fn first_of_window(latch: &mut Latch, now: u64, end: u64) -> bool {
 }
 
 impl AuditGate {
+    /// The records suppressed since the last summary, taken: what a gate that closes writes, so nothing goes
+    /// silent.
+    pub(crate) fn take_suppressed(&mut self) -> u64 {
+        std::mem::take(&mut self.suppressed)
+    }
+
     /// Judge one record of `action` about `subject` under a latch of `window_secs`, spending
     /// `budget`.
     pub(crate) fn admit(

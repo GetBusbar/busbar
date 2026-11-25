@@ -357,3 +357,5 @@ BUSBAR-4069	login-plugin-deadline-exceeded	1.6.0
 BUSBAR-4070	login-begin-ceiling	1.6.0
 BUSBAR-4071	login-callback-throttled	1.6.0
 BUSBAR-4072	self-key-binding-adopted	1.6.0
+BUSBAR-3181	config-auth-carrier-proof-field	1.6.0
+BUSBAR-8040	signing-key-in-use	1.6.0

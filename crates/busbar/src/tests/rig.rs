@@ -157,6 +157,39 @@ pub(crate) fn actual_store(
     (module, directory, settings)
 }
 
+/// [`actual_store`] with the separately built ws transport DROPPED INTO the same folder beside the
+/// Store, the process started over that folder's `plugins:` block (`start_with_plugins`) as a node
+/// whose config.yaml names the folder starts: its start prepare admits the transport, so the scheme
+/// table fixed for the process is the one every later read of the same folder builds.
+///
+/// Returns the Store module name, the plugin directory, the Store settings and the transport's module.
+pub(crate) fn actual_store_with_dropped_in_transport(
+    tag: &str,
+) -> (
+    String,
+    std::path::PathBuf,
+    busbar_contract::json::Value,
+    String,
+) {
+    let directory = crate::root::test_plugins::scratch(tag);
+    let [module] = <[String; 1]>::try_from(crate::root::test_plugins::stage(
+        &directory,
+        &[crate::root::test_plugins::STORE_IMAGE],
+    ))
+    .expect("one staged Store");
+    let transport = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "transport",
+        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
+    );
+    crate::root::test_plugins::start_with_plugins(crate::root::test_plugins::trusted_config(
+        &directory,
+    ));
+    crate::dist_root_install::install();
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    (module, directory, settings, transport)
+}
+
 /// The served actual root: its admin address, its admin server task, and everything the served
 /// deployment keeps (its node book among it).
 type Served = (

@@ -333,6 +333,22 @@ fn money_lane(member: &Candidate) -> &str {
     &member.qualified_member
 }
 
+/// The unit's money follows `member` when it is the walk's member in hand: its lane and its
+/// provider. One place for both moves: the member that served an ordinary answer, and the member
+/// whose handshake an upgrade session's relay may commit to.
+fn money_follows<F: FarEnd>(s: &Shared<'_, F>, member: &Candidate) {
+    if let Some(pending) = &s.pending {
+        s.selected.with(|held| {
+            if let Some((selected, _, provider, _)) = held
+                .as_ref()
+                .filter(|(selected, ..)| selected.qualified_member == member.qualified_member)
+            {
+                pending.served(money_lane(selected), provider);
+            }
+        });
+    }
+}
+
 /// One session's walk over a [`FarEnd`] built from the session's wants. What changes as the walk goes is kept in
 /// [`Owned`] cells: the walk's members and its carrier both read it, across the awaits of the session's task.
 struct Shared<'a, F: FarEnd> {
@@ -974,16 +990,13 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             }
         });
         // The unit's money follows the member that served it: its lane and its provider.
-        if let Some(pending) = &s.pending {
-            s.selected.with(|held| {
-                if let Some((selected, _, provider, _)) = held
-                    .as_ref()
-                    .filter(|(selected, ..)| selected.qualified_member == member.qualified_member)
-                {
-                    pending.served(money_lane(selected), provider);
-                }
-            });
-        }
+        money_follows(s, member);
+    }
+
+    fn answered_session(&mut self, member: &Candidate) {
+        // An upgrade session's usage is stated while its relay runs: its money follows the member
+        // whose handshake was answered, before the walk judges the attempt served.
+        money_follows(self.0, member);
     }
 
     fn retry_after(&self) -> Option<u32> {
