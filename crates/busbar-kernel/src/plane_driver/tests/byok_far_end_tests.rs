@@ -81,11 +81,7 @@ pub(crate) fn caller_binding(index: usize) -> (AuthBinding, Arc<NativePort>) {
         |_, _| crate::retry::Retry::Stop,
         |_, _| {},
     ));
-    let port = Arc::new(NativePort {
-        bearer: true,
-        passthrough: true,
-        ..NativePort::default()
-    });
+    let port = Arc::new(NativePort::caller_lending());
     let destination = DestinationId::new(index as u64 + 1);
     let name = format!("m{index}");
     let binding = Arc::new(

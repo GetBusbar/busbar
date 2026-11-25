@@ -108,6 +108,16 @@ impl NativePort {
             ..Self::default()
         }
     }
+    /// A port of a header (bearer) style whose image declares FB_PASSTHROUGH (it presents a lent caller
+    /// credential), as `bind_caller`'s keyless instance is. A constructor, so a test in another module
+    /// never names the private `seen` field.
+    pub(crate) fn caller_lending() -> Self {
+        Self {
+            bearer: true,
+            passthrough: true,
+            ..Self::default()
+        }
+    }
 }
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
