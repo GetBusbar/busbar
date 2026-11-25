@@ -1674,7 +1674,7 @@ impl BookPreparation {
         // scan that cannot complete (a store failure, or StaleScan after its bounded retries)
         // refuses too: it is never read as "none found". A store a pre-release build wrote never
         // reaches here: admission refuses it by its retired manifest namespace
-        // (`stored_format_refusal`, PRE-RELEASE) before anything is written.
+        // (`stored_format_refusal`, `PRE_RELEASE_STORE_REFUSAL`) before anything is written.
         super::boot_app::refuse_leftover_custody(
             busbar_kernel::governance::persistence::custody_leftover::leftover_custody(&self.core)
                 .await,
@@ -2080,6 +2080,14 @@ pub(crate) fn bootstrap_witness(
         .ok_or("bootstrap witness requires a compiled core schema record")
 }
 
+/// Admission's refusal of a store whose manifest is still where every 1.6.0 pre-release build kept
+/// it (FORMATS; the docs wording, `docs/migration-1.6.md`): one text, read by its tests through
+/// this constant.
+pub(crate) const PRE_RELEASE_STORE_REFUSAL: &str = "Store format admission refused: one of the \
+    1.6.0 pre-release builds wrote this store; its records are not a format this release reads. \
+    Recreate the store and import the 1.5.5 data, or run the development build that wrote it; \
+    nothing was written";
+
 /// Step 3's refusal of a manifest that is not current (MIGRATE-ON-BOOT r42 §3 3, §6a): admission
 /// classifies the stored format record and names the word, so a store a newer busbar wrote is
 /// refused NEWER, never relabelled. A store whose manifest is still where every pre-release (1.6.0
@@ -2101,11 +2109,7 @@ pub(crate) async fn stored_format_refusal(
         .await;
     if let Ok(busbar_contract::persistence::ReadResult::Values { values, .. }) = &read {
         if values.get(1).is_some_and(Option::is_some) {
-            return "Store format admission refused: PRE-RELEASE: a pre-release (1.6.0 \
-                    development) build wrote this store; its records are not a format this \
-                    release reads. Recreate the store and import the 1.5.5 data, or run the \
-                    development build that wrote it; nothing was written"
-                .to_owned();
+            return PRE_RELEASE_STORE_REFUSAL.to_owned();
         }
     }
     let format = match read {
