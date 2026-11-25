@@ -66,6 +66,79 @@
 /// `slot` and `pack` items carry the method's own lower-case name. A kind block may end with
 /// `extras { items }`, hand-written module items (typed helpers, the host proxies, unit tests) that sit in the
 /// module and are not in `FP`.
+///
+/// **Pods and views take doc attributes only** (designer 2A-move Z3): `kind!` writes the one `#[repr(C)]`
+/// itself, and any other attribute (on a struct or a field) is not hashed, so it could change a layout with
+/// equal fingerprints; it does not compile. A doc comment does:
+///
+/// ```
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             /// A view.
+///             pub struct V<'a> {
+///                 /// A field.
+///                 pub a: Str<'a>,
+///             }
+///         }
+///         pods {
+///             /// A pod.
+///             pub struct P {
+///                 /// A field.
+///                 pub a: u32,
+///             }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// An attribute on a pod:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {}
+///         pods {
+///             /// A pod.
+///             #[allow(dead_code)]
+///             pub struct P { pub a: u32 }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// On a pod's field:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {}
+///         pods {
+///             pub struct P { #[allow(dead_code)] pub a: u32 }
+///         }
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
+/// On a view:
+/// ```compile_fail
+/// busbar_plugin_abi::kind! {
+///     pub trait B: kind = 2, abi = 2 {
+///         views {
+///             #[allow(dead_code)]
+///             pub struct V<'a> { pub a: Str<'a> }
+///         }
+///         pods {}
+///         tags {} consts { REQUIRED: u64 = 0b1; }
+///         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+///     }
+/// }
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! kind {
     // ---- the kind number names the module and the KindCode ----
@@ -1339,6 +1412,50 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    // Two declarations whose pod text is the same token for token (`pub a: super::Inner`) and whose layout is
+    // not: `Inner` is a 4-byte type in one and an 8-byte type in the other (designer 2A-move Z3).
+    pub mod lay_a {
+        pub type Inner = u32;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// One field whose type is named, not spelled.
+                    pub struct P { pub a: super::Inner }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+    pub mod lay_b {
+        pub type Inner = u64;
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {}
+                pods {
+                    /// One field whose type is named, not spelled.
+                    pub struct P { pub a: super::Inner }
+                }
+                tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
+            }
+        }
+    }
+
+    /// Z3: each pod's size and alignment are folded into the kind fingerprint, so two kinds whose text is equal
+    /// and whose pod layout differs have different fingerprints.
+    #[test]
+    fn a_pods_layout_moves_the_fingerprint_where_its_text_does_not() {
+        assert_eq!(core::mem::size_of::<lay_a::secret::P>(), 4);
+        assert_eq!(core::mem::size_of::<lay_b::secret::P>(), 8);
+        assert_ne!(
+            lay_a::secret::FP,
+            lay_b::secret::FP,
+            "a pod's size and alignment are in the kind fingerprint"
+        );
     }
 
     // `fp_a` with one ADDED tag and one ADDED const (row 24): the base fingerprint must not move.
