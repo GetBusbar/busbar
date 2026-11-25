@@ -3002,3 +3002,129 @@ fn rc5_a_credential_refusal_end_on_an_operator_member_carries_no_retry_after() {
         "control: another end keeps the walk's wait"
     );
 }
+
+/// The one order of a session's records and its client, as they happen.
+#[derive(Default)]
+struct Order(Arc<Mutex<Vec<String>>>);
+
+impl Order {
+    fn note(&self, what: String) {
+        self.0.lock().unwrap().push(what);
+    }
+}
+
+/// A records host that notes each STORE it applies on the shared order.
+struct Noted<'a>(&'a Order);
+
+impl IntentHost for Noted<'_> {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        _: &'a [u8],
+        _: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        key: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        self.0
+            .note(format!("store {}", String::from_utf8_lossy(key)));
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn work<'a>(
+        &'a self,
+        _: &'a crate::plane_driver::port_intents::WorkIntent<'a>,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
+
+/// A streamed client that notes each BODY it takes on the shared order.
+struct Streamed<'a>(&'a Order);
+
+impl crate::plane_driver::port_session::ClientSink for Streamed<'_> {
+    fn poll_items(
+        &self,
+        _: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        for item in items.drain(..) {
+            if let ToClient::Body(bytes) = item {
+                self.0
+                    .note(format!("client body {}", String::from_utf8_lossy(&bytes)));
+            }
+        }
+        std::task::Poll::Ready(true)
+    }
+}
+
+struct Streaming<'a>(Streamed<'a>);
+
+impl Effects for Streaming<'_> {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn client(&self) -> Option<&dyn crate::plane_driver::port_session::ClientSink> {
+        Some(&self.0)
+    }
+}
+
+/// DESIGN-RULING EMIT-AFTER-WRITES (reviewers 2A-move + 2A-sec, 07:30, c2): no to-client byte of an
+/// answer reaches a streamed client before that answer's STORE is applied.
+#[test]
+fn a_writing_answers_body_reaches_the_client_only_after_its_store_is_applied() {
+    let order = Order::default();
+    let plane = Plane {
+        request: vec![
+            It::Store(b"requestState"),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let host = Noted(&order);
+    let resolver = Resolver::new(&host, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let effects = Streaming(Streamed(&order));
+    run_session(
+        &plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: None,
+            send: None,
+            protocol: "test",
+            refusals: &refusals,
+            effects: &effects,
+            books: &Log::default(),
+            carrier: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        *order.0.lock().unwrap(),
+        ["store requestState", "client body x"]
+    );
+}
