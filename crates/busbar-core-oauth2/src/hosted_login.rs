@@ -203,13 +203,7 @@ async fn begin(
                 nonce: None,
                 scopes: Vec::new(),
             };
-            match login_step(app, method, LoginStep::Begin(begin)).await {
-                LoginOutcome::Prompt(form) => {
-                    remember_login_form(app, method, &form);
-                    Begun::Prompt(form)
-                }
-                outcome => refused_begin(outcome),
-            }
+            credential_begun(&AppDoor(app, source), method, begin).await
         }
     };
     let seal = CookieSeal::of(app);
@@ -224,6 +218,18 @@ async fn begin(
         begun,
         &|row| record_gated(app, source, row),
     )
+}
+
+/// A credential login's BEGIN through `door`: the plugin's form, kept as the one the method
+/// declares, or no start at all.
+async fn credential_begun(door: &dyn FormDoor, method: &str, begin: BeginLogin) -> Begun {
+    match door.begin(method, begin).await {
+        LoginOutcome::Prompt(form) => {
+            door.remember(method, &form);
+            Begun::Prompt(form)
+        }
+        outcome => refused_begin(outcome),
+    }
 }
 
 /// The only address a hosted login hands an identity provider to send the browser back to:
@@ -534,6 +540,77 @@ impl CallbackDoor for AppDoor<'_> {
 
     fn audit(&self, row: &LoginAudit) {
         record_gated(self.0, self.1, row);
+    }
+}
+
+/// What a credential login's begin and form submission ask of the generation they run under:
+/// [`AppDoor`] in service.
+trait FormDoor: Sync {
+    /// The node's login limiter state: its ceilings and its audit gate.
+    fn guard(&self) -> &LoginGuard;
+    /// Who sent the request, as the listener recorded it.
+    fn source(&self) -> Option<ClientSource>;
+    /// Now, Unix seconds.
+    fn now(&self) -> u64;
+    /// BEGIN of `method`: the step its form comes from (in service, the kernel's `login_step`).
+    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome>;
+    /// Keep `form` as the one `method` declares.
+    fn remember(&self, method: &str, form: &LoginForm);
+    /// `method`'s login kind and the public URL its bind checked, while it is still a configured
+    /// method with a button; `None` once it is not.
+    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)>;
+    /// Spend the login's state (a core store call): a cookie completes at most once, fleet-wide.
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
+    /// Judge and run one submission: the limiter's per-source and per-account steps, then the
+    /// plugin.
+    fn attempt(&self, attempt: CredentialAttempt) -> DoorFuture<'_, CredentialVerdict>;
+    /// Write one audit row the login audit gate admitted.
+    fn record(&self, row: &LoginAudit);
+    /// Write one audit row, through the login audit gate.
+    fn audit(&self, row: &LoginAudit) {
+        if gate_admits(self.guard(), self.source(), row, self.now()) {
+            self.record(row);
+        }
+    }
+}
+
+impl FormDoor for AppDoor<'_> {
+    fn guard(&self) -> &LoginGuard {
+        self.0.login_guard()
+    }
+
+    fn source(&self) -> Option<ClientSource> {
+        self.1
+    }
+
+    fn now(&self) -> u64 {
+        busbar_kernel::store::now()
+    }
+
+    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome> {
+        Box::pin(login_step(self.0, method, LoginStep::Begin(begin)))
+    }
+
+    fn remember(&self, method: &str, form: &LoginForm) {
+        remember_login_form(self.0, method, form);
+    }
+
+    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)> {
+        login_method(self.0, method)
+            .filter(|m| m.has_button)
+            .map(|m| (m.login_kind, m.public_url))
+    }
+
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        CallbackDoor::claim(self, cookie)
+    }
+
+    fn attempt(&self, attempt: CredentialAttempt) -> DoorFuture<'_, CredentialVerdict> {
+        Box::pin(credential_attempt(self.0, attempt))
+    }
+
+    fn record(&self, row: &LoginAudit) {
+        record_audit(row);
     }
 }
 
@@ -877,45 +954,20 @@ async fn credential_submit(
     source: busbar_kernel::auth::login_limits::ClientSource,
 ) -> Response {
     let seal = CookieSeal::of(app);
-    let submitted_state = form
-        .iter()
-        .find(|(k, _)| k == FORM_STATE_FIELD)
-        .map(|(_, v)| v.as_str())
-        .unwrap_or("");
-    let audit = |row: &LoginAudit| record_gated(app, Some(source), row);
-    let (cookie, public_url) = match credential_precheck(
+    let SignedIn {
+        cookie,
+        principal,
+        public_url,
+    } = match credential_signed_in(
+        &AppDoor(app, Some(source)),
         &seal,
         &cookie_raw,
-        submitted_state,
-        |method| {
-            login_method(app, method)
-                .filter(|m| m.has_button)
-                .map(|m| (m.login_kind, m.public_url))
-        },
-        &audit,
-    ) {
-        Ok(checked) => checked,
-        Err(response) => return *response,
-    };
-    if let Err(response) = claim_once(app, &cookie, &audit).await {
-        return *response;
-    }
-
-    let verdict = credential_attempt(
-        app,
-        CredentialAttempt {
-            method: cookie.method.clone(),
-            state: cookie.state.clone(),
-            form: form
-                .into_iter()
-                .filter(|(k, _)| k != FORM_STATE_FIELD)
-                .collect(),
-            source,
-        },
+        form,
+        source,
     )
-    .await;
-    let principal = match verdict_response(&cookie.method, verdict) {
-        Ok(principal) => principal,
+    .await
+    {
+        Ok(signed_in) => signed_in,
         Err(response) => return *response,
     };
     issue_and_render(
@@ -927,6 +979,49 @@ async fn credential_submit(
         cookie.refresh,
     )
     .await
+}
+
+/// A credential form submission through `door`, up to the verified principal: the form's checks
+/// ([`credential_precheck`]), the single-use claim, then the limiter and the plugin
+/// ([`FormDoor::attempt`]). Every refusal clears the cookie.
+async fn credential_signed_in(
+    door: &dyn FormDoor,
+    seal: &CookieSeal,
+    cookie_raw: &str,
+    form: Vec<(String, String)>,
+    source: ClientSource,
+) -> Result<SignedIn, Box<Response>> {
+    let submitted_state = form
+        .iter()
+        .find(|(k, _)| k == FORM_STATE_FIELD)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    let (cookie, public_url) = credential_precheck(
+        seal,
+        cookie_raw,
+        submitted_state,
+        |method| door.kind_of(method),
+        &|row: &LoginAudit| door.audit(row),
+    )?;
+    claim_once(door, &cookie).await?;
+
+    let verdict = door
+        .attempt(CredentialAttempt {
+            method: cookie.method.clone(),
+            state: cookie.state.clone(),
+            form: form
+                .into_iter()
+                .filter(|(k, _)| k != FORM_STATE_FIELD)
+                .collect(),
+            source,
+        })
+        .await;
+    let principal = verdict_response(&cookie.method, verdict)?;
+    Ok(SignedIn {
+        cookie,
+        principal,
+        public_url,
+    })
 }
 
 /// The credential form's checks before its single-use claim: the cookie (MAC and age), the
@@ -1026,20 +1121,15 @@ fn session_expired() -> Response {
 }
 
 /// Spend the login's state: a cookie completes at most once, fleet-wide. A replay or an outage of
-/// the claim store writes one audit row through `audit`.
-async fn claim_once(
-    app: &App,
-    cookie: &LoginCookie,
-    audit: &(dyn Fn(&LoginAudit) + Sync),
-) -> Result<(), Box<Response>> {
-    let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
+/// the claim store writes one audit row through `door`'s login audit gate.
+async fn claim_once(door: &dyn FormDoor, cookie: &LoginCookie) -> Result<(), Box<Response>> {
     let failed = |reason: FailReason| {
-        audit(&LoginAudit::Failed {
+        door.audit(&LoginAudit::Failed {
             method: cookie.method.clone(),
             reason,
         });
     };
-    match claim_login_state(app, &cookie.state, cookie.iat, expires_at).await {
+    match door.claim(cookie).await {
         StateClaim::Fresh => Ok(()),
         StateClaim::Replayed => {
             failed(FailReason::Replayed);
