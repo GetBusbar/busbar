@@ -103,114 +103,100 @@ fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
 
 #[test]
 fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correction() {
-    for keyed in [false, true] {
-        use crate::root::kernel::{
-            rate_card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
-        };
-        use crate::root::units_admin::{amendment_body, AmendmentRecord};
-        let applied = |card: &RateCardFields, from: u64, at: u64| {
-            let rates = card.rates();
-            let built = rate_card_from_raw(&rates.raw());
-            PriceTableApplied {
-                effective_from: from,
-                appended_at: at,
-                policy_epoch: 0,
-                form: PriceTableForm::of(&rates.raw(), &built),
-            }
-        };
-        let record = |seq: u64, body: Vec<u8>| busbar_kernel_wal::JournalRecord {
-            class: busbar_kernel_wal::RecordClass::Policy,
-            node: 1,
-            node_seq: seq,
-            lease_epoch: 0,
+    use crate::root::kernel::{
+        rate_card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
+    };
+    use crate::root::units_admin::{amendment_body, AmendmentRecord};
+    let applied = |card: &RateCardFields, from: u64, at: u64| {
+        let rates = card.rates();
+        let built = rate_card_from_raw(&rates.raw());
+        PriceTableApplied {
+            effective_from: from,
+            appended_at: at,
             policy_epoch: 0,
-            wall: 0,
-            mono: 0,
-            body,
-            body_hash: [0; 32],
-            prev_hash: [0; 32],
-            hash: [0; 32],
-        };
-        let correction = |seq: u64, digest: [u8; 32], at: u64, nanos: u64| AmendmentRecord {
-            version: if keyed {
-                crate::root::units_admin::AmendmentVersion::V4
-            } else {
-                crate::root::units_admin::AmendmentVersion::V3
-            },
-            effective_from: 5_000,
-            effective_until: Some(6_000),
-            amended_at_ms: at,
-            sealed_over: Some(if keyed {
-                CorrectionBase::Key {
-                    key: EntryKey::new(5_000, [0; 8], 1),
-                    rate_card_digest: digest,
-                }
-            } else {
-                CorrectionBase::LegacyOrdinal {
-                    seq: busbar_kernel_ledger::cost::HistorySeq(seq),
-                    rate_card_digest: digest,
-                }
-            }),
-            sealed_fee: 3,
-            rates: vec![("m".to_string(), "input".to_string(), Some(nanos))],
-            operator_fingerprint: String::new(),
-            reason_hash: [1; 32],
-            principal: "op".to_string(),
-            dual_control: "single".to_string(),
-            signed_payload: Vec::new(),
-            signature: String::new(),
-        };
-        let (boot, edit) = (card(1.0, 0), card(1.0, 3));
-        let (a0, a1) = (applied(&boot, 0, 1_000), applied(&edit, 5_000, 5_000));
-        let edit_digest = a1.form.rate_card().digest();
-        let records = vec![
-            record(1, a0.body()),
-            record(2, a1.body()),
-            // Sealed over entry 1 with the WRONG digest: dev's rebuild refuses it.
-            record(
-                3,
-                amendment_body(&correction(1, [9; 32], 7_000, 50_000))
-                    .expect("valid legacy correction"),
-            ),
-            // Sealed over entry 1 with its own digest: rebuilt.
-            record(
-                4,
-                amendment_body(&correction(1, edit_digest, 8_000, 4_000))
-                    .expect("valid legacy correction"),
-            ),
-        ];
-        let dev = RootHistory::restore(
-            crate::root::kernel::journalled_rate_cards(&records),
-            Vec::new(),
-        );
-        assert_eq!(
-            dev.history.len(),
-            3,
-            "dev's rebuild left the refused correction out"
-        );
-
-        let migrated =
-            super::migrated(&[(1, records.clone())], 9).expect("representable journal sequences");
-        assert_eq!(
-            migrated.len(),
-            3,
-            "and so does the migration: {migrated:#?}"
-        );
-        let snapshot = busbar_kernel::governance::persistence::prices::Snapshot {
-            entries: migrated
-                .into_iter()
-                .map(|entry| (entry.key, entry))
-                .collect(),
-            ..Default::default()
-        };
-        let ours = snapshot.history(super::rate_card_of);
-        for t in [0, 4_999, 5_000, 5_500, 5_999, 6_000, 9_999] {
-            let dev_view = dev.history.current();
-            let our_view = ours.current();
-            let dev_card = dev_view.rate_card_at(t).map(|(_, c)| c.clone());
-            let our_card = our_view.rate_card_at(t).map(|(_, c)| c.clone());
-            assert_eq!(our_card, dev_card, "the card at {t} is dev's");
+            form: PriceTableForm::of(&rates.raw(), &built),
         }
+    };
+    let record = |seq: u64, body: Vec<u8>| busbar_kernel_wal::JournalRecord {
+        class: busbar_kernel_wal::RecordClass::Policy,
+        node: 1,
+        node_seq: seq,
+        lease_epoch: 0,
+        policy_epoch: 0,
+        wall: 0,
+        mono: 0,
+        body,
+        body_hash: [0; 32],
+        prev_hash: [0; 32],
+        hash: [0; 32],
+    };
+    // FORMATS2 (b): the keyed v4 layout only; no build reads a v3 (legacy ordinal) record.
+    let correction = |digest: [u8; 32], at: u64, nanos: u64| AmendmentRecord {
+        version: crate::root::units_admin::AmendmentVersion::V4,
+        effective_from: 5_000,
+        effective_until: Some(6_000),
+        amended_at_ms: at,
+        sealed_over: Some(CorrectionBase::Key {
+            key: EntryKey::new(5_000, [0; 8], 1),
+            rate_card_digest: digest,
+        }),
+        sealed_fee: 3,
+        rates: vec![("m".to_string(), "input".to_string(), Some(nanos))],
+        operator_fingerprint: String::new(),
+        reason_hash: [1; 32],
+        principal: "op".to_string(),
+        dual_control: "single".to_string(),
+        signed_payload: Vec::new(),
+        signature: String::new(),
+    };
+    let (boot, edit) = (card(1.0, 0), card(1.0, 3));
+    let (a0, a1) = (applied(&boot, 0, 1_000), applied(&edit, 5_000, 5_000));
+    let edit_digest = a1.form.rate_card().digest();
+    let records = vec![
+        record(1, a0.body()),
+        record(2, a1.body()),
+        // Sealed over entry 1 with the WRONG digest: dev's rebuild refuses it.
+        record(
+            3,
+            amendment_body(&correction([9; 32], 7_000, 50_000)).expect("valid keyed correction"),
+        ),
+        // Sealed over entry 1 with its own digest: rebuilt.
+        record(
+            4,
+            amendment_body(&correction(edit_digest, 8_000, 4_000)).expect("valid keyed correction"),
+        ),
+    ];
+    let dev = RootHistory::restore(
+        crate::root::kernel::journalled_rate_cards(&records),
+        Vec::new(),
+    );
+    assert_eq!(
+        dev.history.len(),
+        3,
+        "dev's rebuild left the refused correction out"
+    );
+
+    let migrated =
+        super::migrated(&[(1, records.clone())], 9).expect("representable journal sequences");
+    assert_eq!(
+        migrated.len(),
+        3,
+        "and so does the migration: {migrated:#?}"
+    );
+    let snapshot = busbar_kernel::governance::persistence::prices::Snapshot {
+        entries: migrated
+            .into_iter()
+            .map(|entry| (entry.key, entry))
+            .collect(),
+        ..Default::default()
+    };
+    let ours = snapshot.history(super::rate_card_of);
+    for t in [0, 4_999, 5_000, 5_500, 5_999, 6_000, 9_999] {
+        let dev_view = dev.history.current();
+        let our_view = ours.current();
+        let dev_card = dev_view.rate_card_at(t).map(|(_, c)| c.clone());
+        let our_card = our_view.rate_card_at(t).map(|(_, c)| c.clone());
+        assert_eq!(our_card, dev_card, "the card at {t} is dev's");
     }
 }
 
