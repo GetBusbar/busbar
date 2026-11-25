@@ -313,6 +313,11 @@ fn register_protocols() {
 /// root's install record, the native images' start prepare, the start scan of `plugins.dir`, the
 /// operator binding, the public settings table and the start grammar.
 fn register_root() {
+    // The client credential fields this build's packaging states, decided once here, before any
+    // configuration is read (`--validate`, migration, boot) and any listener serves: a build that
+    // states none does not start.
+    root::min3_auth::state_client_credentials().unwrap_or_else(|error| die(error));
+
     root::linked::register_stores();
 
     // WP3 step 2: the native image prepare (verify, manifest read, describe; no instance opens) runs before

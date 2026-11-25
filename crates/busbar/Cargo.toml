@@ -120,3 +120,17 @@ stats_alloc = { workspace = true }
 
 [lints]
 workspace = true
+
+# THE CLIENT CREDENTIAL FIELDS OF THE CORE-ONLY DOWNLOAD (G04; reviewer 2A-sec n1, designs/TWO-DOWNLOADS): this
+# manifest builds the shipped core-only binary, and a plane dropped into it reaches the same client credentials
+# as in the default distribution, so it states the same two lists dist/default/Cargo.toml states (read by
+# src/linked_gen.rs, stated once by the root before any configuration is read; a build stating none does not
+# start). The root test `stated_credential_fields_tests` holds the two manifests to the same lists.
+# The header 1.5.5 read the operator credential from, retired by 1.6.0: refused naming Bearer, never a carrier.
+[package.metadata.busbar.operator-auth]
+retired_header = "x-admin-token"
+
+# The request head fields, beyond core's own `authorization`, `proxy-authorization` and `cookie`, a client
+# presents a credential in: withheld from every plane, kept by no keep list, never a record label.
+[package.metadata.busbar.client-credentials]
+fields = "x-api-key api-key x-goog-api-key x-amz-security-token"

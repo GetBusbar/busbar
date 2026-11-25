@@ -32,6 +32,12 @@
 //   [package.metadata.busbar.installed-carriers] <carrier> = "<image identity>"  (a carrier supplied
 //                                            by a separately installed transport image, when it is
 //                                            installed; see [`installed_carrier_rows`])
+//   [package.metadata.busbar.client-credentials] fields = "<field> <field> …"  (the request head fields
+//                                            beyond core's own a client presents a credential in;
+//                                            `STATED_CLIENT_CREDENTIALS`, every build)
+//   [package.metadata.busbar.operator-auth] retired_header = "<header>"         (the header the operator
+//                                            credential was presented in before 1.6.0: refused naming
+//                                            Bearer, never a carrier; `OPERATOR_RETIRED_HEADER`)
 //
 // and this turns the rows whose feature is ENABLED into `extern crate <crate> as _;` lines, one table
 // per registration axis over each entry module's item for that axis (the `LINKED` value), the cfgs
@@ -716,6 +722,34 @@ pub fn linked_source(
         ));
     }
     out.push_str("];\n");
+
+    // THE CLIENT CREDENTIAL FIELDS AND THE OPERATOR CREDENTIAL'S RETIRED HEADER: packaging data, in EVERY build
+    // whatever it links (designer 2A-sec-A 16:22 B1). Empty and `None` when the manifest states none: the root
+    // then refuses to start (`root::min3_auth::state_client_credentials`), never withholding an empty set.
+    let stated: Vec<String> = metadata_value(
+        manifest,
+        "package.metadata.busbar.client-credentials",
+        "fields",
+    )
+    .unwrap_or_default()
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect();
+    let retired_header = metadata_value(
+        manifest,
+        "package.metadata.busbar.operator-auth",
+        "retired_header",
+    );
+    out.push_str(&format!(
+        "/// The request head fields beyond core's own a client presents a credential in\n\
+         /// (`[package.metadata.busbar.client-credentials] fields`): stated by the root before any\n\
+         /// configuration is read, withheld from every plane, kept by no keep list, never a record label.\n\
+         static STATED_CLIENT_CREDENTIALS: &[&str] = &{stated:?};\n\
+         /// The header the operator credential was presented in before 1.6.0 retired it\n\
+         /// (`[package.metadata.busbar.operator-auth] retired_header`): never a carrier of the operator\n\
+         /// credential, refused naming Bearer, and stated a client credential field by the root.\n\
+         static OPERATOR_RETIRED_HEADER: ::std::option::Option<&str> = {retired_header:?};\n"
+    ));
 
     out.push_str(
         "/// Every enabled root unit, in manifest order.\n\
