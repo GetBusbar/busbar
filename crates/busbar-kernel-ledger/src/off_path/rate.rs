@@ -58,12 +58,14 @@ impl RateCard {
         let mut rate_card = RateCard {
             present: true,
             prices: BTreeMap::new(),
-            fee: per_request_fee.max(0),
+            fee: 0,
             refused: Vec::new(),
             planes: BTreeMap::new(),
             measurements: BTreeMap::new(),
             session_fee: 0,
+            admission_fee: 0,
         };
+        rate_card.set_fees(per_request_fee, 0);
         for (cell, nanos) in entries {
             rate_card.place_rate(cell, nanos);
         }
@@ -189,8 +191,7 @@ impl RateCard {
                 .planes
                 .entry(plane.to_string())
                 .or_insert_with(|| RateCard::absent(0));
-            rate_card.fee = f.per_request.max(0);
-            rate_card.session_fee = f.per_session.max(0);
+            rate_card.set_fees(f.per_request, f.per_session);
         }
         self
     }
@@ -203,7 +204,8 @@ impl RateCard {
     ) -> Option<RateCard> {
         let mut rate_card = self.clone();
         if let Some(fee) = fee {
-            rate_card.fee = fee.max(0);
+            let session_fee = rate_card.session_fee;
+            rate_card.set_fees(fee, session_fee);
         }
         for (cell, nanos) in cells {
             if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
@@ -259,14 +261,16 @@ impl RateCard {
                 if !(rate_card.present || rate_card.fee != 0 || rate_card.planes.is_empty()) {
                     return Err(crate::cost::FeeRefused::NoFlatFee);
                 }
-                rate_card.fee = fee.max(0);
+                let session_fee = rate_card.session_fee;
+                rate_card.set_fees(fee, session_fee);
             }
             crate::cost::FeeTarget::Plane(plane) => {
-                rate_card
+                let plane = rate_card
                     .planes
                     .get_mut(plane)
-                    .ok_or(crate::cost::FeeRefused::NoPlane)?
-                    .fee = fee.max(0);
+                    .ok_or(crate::cost::FeeRefused::NoPlane)?;
+                let session_fee = plane.session_fee;
+                plane.set_fees(fee, session_fee);
             }
         }
         Ok(rate_card)

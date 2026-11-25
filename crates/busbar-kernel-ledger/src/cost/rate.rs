@@ -133,6 +133,11 @@ pub struct RateCard {
     /// The flat fee per opened SESSION, in minor units (#44 `fees.per_session`). Zero on the flat
     /// rate card, whose one fee is 1.5.5's `per_request_fee:`.
     pub(crate) session_fee: i64,
+    /// **THE ADMISSION FEE** (R11-FEE, designer 1A DESIGN-RULING per_session fee), in minor units:
+    /// what one admission on this rate card's fee lane is charged, the sum of [`Self::fee_of`] over
+    /// the fee units it charges (`fee` + `session_fee`). Resolved once, wherever those fees are
+    /// set ([`Self::set_fees`]), never per request; every reader of the admission fee reads it here.
+    pub(crate) admission_fee: i64,
 }
 
 /// The rate card a plane with no rate card of its own resolves to: ABSENT, so its every class reads 0 (#42),
@@ -144,6 +149,7 @@ static NO_RATE_CARD: RateCard = RateCard {
     planes: BTreeMap::new(),
     measurements: BTreeMap::new(),
     session_fee: 0,
+    admission_fee: 0,
 };
 
 /// A missing common measurement rate is unpriced, independently of legacy billing switches.
@@ -155,6 +161,7 @@ static NO_MEASUREMENT_RATE_CARD: RateCard = RateCard {
     planes: BTreeMap::new(),
     measurements: BTreeMap::new(),
     session_fee: 0,
+    admission_fee: 0,
 };
 
 /// Host-reserved lane prefix. Configured legacy identifiers must not contain control characters.
@@ -264,16 +271,18 @@ pub use crate::off_path::rate::compose_plane_rate_cards;
 impl RateCard {
     /// A rate card that is not there: every class prices at zero, the flat fee still posts.
     pub fn absent(per_request_fee: i64) -> Self {
-        RateCard {
+        let mut rate_card = RateCard {
             present: false,
             prices: BTreeMap::new(),
-
-            fee: per_request_fee.max(0),
+            fee: 0,
             refused: Vec::new(),
             planes: BTreeMap::new(),
             measurements: BTreeMap::new(),
             session_fee: 0,
-        }
+            admission_fee: 0,
+        };
+        rate_card.set_fees(per_request_fee, 0);
+        rate_card
     }
 
     /// Every configured cell this rate card could not represent, in the order it was configured. Empty
@@ -338,9 +347,26 @@ impl RateCard {
         self.fee
     }
 
-    /// The flat fee as the unit price of its own usage line: minor units lifted to nano-units.
+    /// **THE ADMISSION FEE**, in MINOR units: what one admission on this rate card's fee lane is
+    /// charged, the sum of [`Self::fee_of`] over the fee units it charges ([`PER_REQUEST`] and
+    /// [`PER_SESSION`]; a unit a plane does not declare carries no fee, BUSBAR-3118). Admission
+    /// judges a budget by it, the admission's one fee count prices at it, and a refund hands it
+    /// back (designer 1A DESIGN-RULING per_session fee: the session fee is no lost bill).
+    pub fn admission_fee(&self) -> i64 {
+        self.admission_fee
+    }
+
+    /// Set this rate card's configured fees and resolve its admission fee from them: the one place
+    /// the admission fee is decided, at resolve, on a config apply or on a signed correction.
+    pub(crate) fn set_fees(&mut self, per_request: i64, per_session: i64) {
+        self.fee = per_request.max(0);
+        self.session_fee = per_session.max(0);
+        self.admission_fee = self.fee.saturating_add(self.session_fee);
+    }
+
+    /// The admission fee as the unit price of its own usage line: minor units lifted to nano-units.
     pub fn fee_unit_price_nanos(&self) -> u128 {
-        u128::try_from(self.fee)
+        u128::try_from(self.admission_fee)
             .unwrap_or(0)
             .saturating_mul(crate::cost::NANOS_PER_CENT)
     }
@@ -421,6 +447,11 @@ impl LanePricing<'_> {
     /// What one class prices at on this lane. Every class on an unnamed lane is [`ClassPrice::Unpriced`].
     pub fn class_price(&self, class: &str) -> ClassPrice {
         match self.rule {
+            // A fee lane's `per_request` count is the admission's one fee count (governance
+            // charges one per admission and refunds that one): it prices at the admission fee.
+            LaneRule::Fees if class == PER_REQUEST => {
+                ClassPrice::FeeMinor(self.rate_card.admission_fee())
+            }
             LaneRule::Fees => match self.rate_card.fee_of(class) {
                 Some(fee_minor) => ClassPrice::FeeMinor(fee_minor),
                 None if self.rate_card.pricing_enabled() => ClassPrice::Unpriced,
