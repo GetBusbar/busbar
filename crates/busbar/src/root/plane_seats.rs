@@ -249,7 +249,12 @@ pub(crate) fn registration_rows(
                 destination: member.destination,
                 upstream: member.upstream.clone(),
                 selection: Selection::Instance(auth.instance.clone()),
-                mode,
+                // The one mapping (P6, `caller_source::source_of`). A registration is never a Caller source (only a
+                // provider catalog member has a carrier fixed at assembly): `passthrough` here is refused at config,
+                // and fails closed as a connection row would.
+                source: busbar_kernel::auth_bindings::caller_source::source_of(mode, None).unwrap_or(
+                    busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Connection,
+                ),
                 cache_max_s: auth.cache_max_s,
             });
         }
@@ -617,7 +622,7 @@ impl UpstreamHttp {
             mono_ns: 0,
         };
         binding
-            .credential(cx, &input)
+            .credential(cx, &input, None)
             .await
             .map(Some)
             .map_err(|_| refused("its registration's credential is unavailable"))
@@ -1336,15 +1341,20 @@ fn section_targets(
     })
 }
 
-/// THE PASSTHROUGH PREDICATE AS A SEAT SEES IT (SEC-01): a plane is admitted for
-/// `upstream_credentials: passthrough` only when it walks provider-backed members (it states
-/// D_PROVIDER_PROTOCOL and D_PROVIDER_SCHEMA, so its admitted description has member paths). The
-/// provider catalog reads members only at those member paths (it reads none for a plane with
-/// none), so a seat whose catalog serves members is on such a plane; a seat with no catalog, or a
-/// catalog that serves none, is not, and nothing it walks relays a caller's credential. No plane
-/// is named.
-pub(crate) fn admits_passthrough(catalog: Option<&CatalogSeat>) -> bool {
-    catalog.is_some_and(|catalog| !catalog.sealed.associations.is_empty())
+/// The seat's Caller-source routes (BYOK-MODEL rules 5 and 8), from the one source each catalog member's association
+/// fixed at assembly, by the member set (walk group) the association is of: what a walk of that set captures of the
+/// admitted head, and the set's own refusal latch. Only a provider catalog's members can be Caller sources (a
+/// section set or a registration never is), so a seat with no catalog, or none of whose members is a Caller
+/// source, holds none and captures nothing (`None`, rule 9). No plane is named.
+pub(crate) fn caller_fields_of(
+    catalog: Option<&CatalogSeat>,
+) -> Option<Arc<busbar_kernel::plane_driver::CallerRoutes>> {
+    busbar_kernel::plane_driver::CallerRoutes::of(
+        catalog
+            .into_iter()
+            .flat_map(|catalog| catalog.sealed.associations.iter())
+            .map(|((walk, _), association)| (walk.as_str(), &association.source)),
+    )
 }
 
 fn extend_catalog(
@@ -1355,7 +1365,6 @@ fn extend_catalog(
     if catalog.sealed.instance != instance || catalog.plan.instance != instance {
         return Err("catalog belongs to another plane instance".into());
     }
-    let admitted = admits_passthrough(Some(catalog));
     for (name, configured) in &catalog.groups {
         if seat.member_sets.contains_key(name.as_str()) {
             return Err("catalog member group collides with the registration group".into());
@@ -1386,10 +1395,6 @@ fn extend_catalog(
                 .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
-                // SEC-01 LOCK 1: marked only on a plane the passthrough predicate admits.
-                walked.passthrough = admitted
-                    && association.credential_mode
-                        == busbar_contract::config::UpstreamCreds::Passthrough;
                 Ok(walked)
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1486,11 +1491,10 @@ fn with_written_capacity(
 
 /// THE SECTION MEMBER HALF: registration `member` of a section member set as its walk offers it, at
 /// `destination` and walk rung `tier`, with what its set member writes for it (`written`: its
-/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name). It never
-/// relays its caller's credential (SEC-01 LOCK 1): a section set is read only on a plane outside
-/// the passthrough predicate (a plane that walks provider-backed members has its sets read by its
-/// provider catalog, [`section_groups`]), so whatever the set states for `upstream_credentials`,
-/// the member is never marked passthrough.
+/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name). It is never a
+/// Caller source: a section set is read only on a plane that walks no provider-backed member (a plane that
+/// does has its sets read by its provider catalog, [`section_groups`]), so whatever the set states for
+/// `upstream_credentials`, the seat captures nothing for it ([`caller_fields_of`]).
 ///
 /// # Errors
 /// A capacity tag core cannot read, or one capacity stated twice.
@@ -1519,21 +1523,41 @@ fn section_member(
         walked.attempt_timeout_ms = written.attempt_timeout_ms;
     }
     walked.tier = tier;
-    walked.passthrough = false;
     Ok(walked)
 }
 
-/// Every probe retains the selected group/member pair, including repeated members across groups.
-fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
+/// Every probe retains the selected group/member pair, including repeated members across groups. A member with no
+/// credential of its own (a Caller source: the caller brings the key, BYOK-MODEL rule 6) is not assembled into the
+/// probe set: a probe would hold no key to present, and none is skipped at run time.
+fn probe_targets(seat: &SeatMemberSet, catalog: Option<&CatalogSeat>) -> Vec<ProbeTarget> {
+    // By member (its walk group and qualified name, its association's key), never by destination: an Operator
+    // member at a destination a Caller-source association also names is still probed.
+    let callers: std::collections::BTreeSet<(&str, &str)> = catalog
+        .into_iter()
+        .flat_map(|catalog| catalog.sealed.associations.iter())
+        .filter(|(_, association)| {
+            matches!(
+                association.source,
+                busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(_)
+            )
+        })
+        .map(|((walk, member), _)| (walk.as_str(), member.as_str()))
+        .collect();
     let mut targets: Vec<_> = seat
         .member_sets
         .values()
         .flat_map(|walked| {
-            walked.members().iter().map(|member| ProbeTarget {
-                destination: member.destination,
-                member_set: walked.name.as_str().to_owned(),
-                qualified_member: member.name.as_str().to_owned(),
-            })
+            let set = walked.name.as_str();
+            let callers = &callers;
+            walked
+                .members()
+                .iter()
+                .filter(move |member| !callers.contains(&(set, member.name.as_str())))
+                .map(|member| ProbeTarget {
+                    destination: member.destination,
+                    member_set: walked.name.as_str().to_owned(),
+                    qualified_member: member.name.as_str().to_owned(),
+                })
         })
         .collect();
     targets.sort_by(|a, b| {
@@ -1760,7 +1784,7 @@ fn egress_of(
             .map(|(destination, name)| (*destination, name.as_str())),
         catalog.map_or(&no_slots, |catalog| &catalog.sealed.capacity),
     );
-    Ok(busbar_kernel::plane_driver::Egress {
+    let egress = busbar_kernel::plane_driver::Egress {
         caller: owner,
         conns: Arc::clone(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
@@ -1795,8 +1819,14 @@ fn egress_of(
             busbar_kernel::config::limits::default_request_body_max_bytes(),
             |l| l.request_body_max_bytes,
         ),
-        passthrough_admitted: admits_passthrough(catalog),
-    })
+        caller_fields: caller_fields_of(catalog),
+    };
+    // RC2: every member set holding a passthrough member has its own caller route (its carriers and its refusal
+    // latch); a seat that would count one set's refusals under no latch of its own is refused here.
+    egress
+        .caller_routes_cover()
+        .map_err(|why| format!("plane `{instance}`: {why}"))?;
+    Ok(egress)
 }
 
 /// Probes for a seat whose plane states FB_PROBES. A provider-backed member runs by its provider entry's
@@ -1821,7 +1851,7 @@ fn probes_of(
         ),
         |l| (l.default_probe_interval_secs, l.default_probe_timeout_secs),
     );
-    let members = probe_targets(seat);
+    let members = probe_targets(seat, catalog);
     let schedule = Arc::new(ProbeSchedule::new(members.len()));
     let probers: Vec<ProbeMember> = members
         .iter()

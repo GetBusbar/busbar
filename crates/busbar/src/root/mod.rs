@@ -262,6 +262,10 @@ mod product_pin_former_names;
 mod records_capture_tests;
 
 #[cfg(test)]
+#[path = "tests/stated_credential_fields.rs"]
+mod stated_credential_fields_tests;
+
+#[cfg(test)]
 pub(crate) static PUBLISHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]

@@ -103,6 +103,11 @@ pub struct Moves {
     /// word it answers to: where the upgrade writes a portless non-web URL's port
     /// ([`crate::FetchPaths`], BND-OPERATOR-HOSTS (b)). Empty: no position is read. It moves nothing.
     pub fetch_paths: Vec<crate::FetchPaths>,
+    /// The default port of each URL scheme a plugin's distribution entry states as migration data
+    /// (`[package.metadata.busbar.scheme-ports]`, handed in by the boot): the one source of the port the
+    /// upgrade writes into a portless URL at a `fetch` position ([`crate::SchemePort`]). Empty: no scheme
+    /// has a port, and each such URL is left as written with a report line. It moves nothing.
+    pub scheme_ports: Vec<crate::SchemePort>,
 }
 
 /// The 1.5.5 grant and routed entries of the plane that declares the 1.5.5 names (`D_LEGACY_CLASS`),

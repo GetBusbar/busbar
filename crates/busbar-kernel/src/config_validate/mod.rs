@@ -135,6 +135,13 @@ impl Advisories {
         self.raise(move || tracing::warn!("{line}"));
     }
 
+    /// An informational line `--validate` also prints (raised as an INFO log line), e.g. the carrier assembly
+    /// fixed for a Caller-source member (BYOK-MODEL).
+    pub(crate) fn info_line(&mut self, line: String) {
+        self.1.push(line.clone());
+        self.raise(move || tracing::info!("{line}"));
+    }
+
     /// The [`Self::warn_line`] lines, in the order they were raised.
     pub(crate) fn said(&self) -> &[String] {
         &self.1
@@ -454,7 +461,10 @@ fn judge_with_plugins(
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
             for field in ceiling.plane_grants.keys() {
-                if !plane_grant_declared(field) {
+                // BYOK K3: the ceiling's caller-credential grant is core's word, no plane's.
+                if field != crate::config::auth::ALLOW_CALLER_CREDENTIAL
+                    && !plane_grant_declared(field)
+                {
                     errors.push(
                         coded::config_auth_policy_invalid(format!(
                             "auth.policy.mint_ceilings.{role}.{field} names no loaded plane's \
@@ -644,6 +654,13 @@ fn judge_with_plugins(
                     {
                         errors.push(coded::config_role_binding_invalid(refusal).into());
                     }
+                }
+                // BYOK-MODEL P10: the caller-credential grant is a grant list like any other: `["*"]` alone, or names.
+                if let Some(refusal) = grant_list_refusal(
+                    &format!("role_bindings.{module}.{role}.allow_caller_credential"),
+                    &binding.allow_caller_credential,
+                ) {
+                    errors.push(coded::config_role_binding_invalid(refusal).into());
                 }
                 if let Some(group) = binding.group.as_deref() {
                     if !cfg.groups.contains_key(group) {
@@ -1172,9 +1189,19 @@ fn priced_classes(
         .filter(|c| !d.fee_units.contains(c))
 }
 
-/// The refusal for lanes a PRESENT rate sheet does not name, with a paste-ready zero stub.
-/// `missing` is sorted (it comes from a BTreeSet), so the stub order is the 1.5.5 order.
+/// The BUSBAR-3118 refusal for lanes a PRESENT rate sheet does not name, with a paste-ready zero
+/// stub: the one line of that fact (designer 1A review 22:12, r5: the declared-units judge says
+/// nothing of a lane this judge sees). `missing` is sorted (it comes from a BTreeSet), so the stub
+/// order is the 1.5.5 order.
 fn unnamed_lanes_refusal(
+    d: &crate::plane_driver::registry::PlaneDeclaration,
+    missing: &[&str],
+) -> String {
+    coded::config_rate_card_invalid(unnamed_lanes_detail(d, missing)).into()
+}
+
+/// The words of [`unnamed_lanes_refusal`]: 1.5.5's sentence and its stub.
+fn unnamed_lanes_detail(
     d: &crate::plane_driver::registry::PlaneDeclaration,
     missing: &[&str],
 ) -> String {
@@ -1245,7 +1272,6 @@ fn unpriced_required_refusal(
 struct UnpricedLane {
     lane: String,
     classes: String,
-    rate_card_present: bool,
     message: String,
 }
 
@@ -1278,7 +1304,6 @@ fn raise_unpriced(
                 section = section,
                 lane = gap.lane.as_str(),
                 classes = %gap.classes,
-                rate_card_present = gap.rate_card_present,
                 "{}",
                 gap.message
             )
@@ -1402,7 +1427,6 @@ fn judge_plane_rate_card(
             ),
             lane: lane.to_owned(),
             classes,
-            rate_card_present: false,
         });
     }
     if !unnamed.is_empty() {
@@ -1591,6 +1615,32 @@ fn validate_cost_model(cfg: &RootCfg, errors: &mut Vec<String>) {
     advisories.log();
 }
 
+/// Completeness of the PRESENT rate card `rate_card` over the configured lanes `lanes`: each
+/// installed plane's row (`decls`, [`judge_plane_rate_card`]), then what the admitted native plane
+/// images DECLARED at describe (`admitted`, [`declared_units::admitted_units`]), judged fail closed.
+fn judge_completeness(
+    decls: &[&crate::plane_driver::registry::PlaneDeclaration],
+    admitted: impl FnOnce() -> Option<Result<Vec<PlaneUnits>, String>>,
+    rate_card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
+    lanes: &[String],
+    errors: &mut Vec<String>,
+    advisories: &mut Advisories,
+) {
+    let flat_rate_card =
+        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
+    for d in decls {
+        let gaps = judge_plane_rate_card(d, rate_card, flat_rate_card, lanes, errors);
+        raise_unpriced(d, gaps, advisories);
+    }
+    // The rate card keys whose lanes `judge_plane_rate_card` judged above (a plane's key; the
+    // fallback plane's also the unqualified lanes): one judge per fact (designer 1A review 22:12,
+    // r1 and r5), so the declared-units judge leaves exactly these to it and judges every other.
+    let judged: std::collections::BTreeSet<&str> = (decls.iter())
+        .flat_map(|d| std::iter::once(d.key).chain(d.fallback.then_some("")))
+        .collect();
+    declared_units::judge_declared_units(admitted(), &judged, rate_card, lanes, errors);
+}
+
 fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
     if let Some(rate_card) = &cfg.rate_card {
         for (key, r) in rate_card {
@@ -1634,15 +1684,18 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
     // there is no rate sheet to complete, so completeness is not judged and boot says nothing about it.
     // Once any rate sheet is present, every plane's lanes are judged against it.
     if let Some(rate_card) = cfg.rate_card.as_ref() {
-        let flat_rate_card =
-            flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
-        for d in crate::plane_driver::registry::plane_decls() {
-            let gaps =
-                judge_plane_rate_card(&d.declaration, rate_card, flat_rate_card, &lanes, errors);
-            raise_unpriced(&d.declaration, gaps, advisories);
-        }
-        // The admitted native plane images: what each DECLARED at describe, judged fail closed.
-        declared_units::judge_declared_units(cfg, rate_card, &lanes, errors);
+        let decls: Vec<&crate::plane_driver::registry::PlaneDeclaration> =
+            (crate::plane_driver::registry::plane_decls().iter())
+                .map(|d| &d.declaration)
+                .collect();
+        judge_completeness(
+            &decls,
+            || declared_units::admitted_units(cfg),
+            rate_card,
+            &lanes,
+            errors,
+            advisories,
+        );
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed members prints first.
     if let Some(rate_card) = cfg.rate_card.as_ref() {

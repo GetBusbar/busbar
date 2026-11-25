@@ -37,6 +37,11 @@ path = "tests/shutdown_waits.rs"
 name = "release_build_has_no_test_support"
 path = "tests/release_build_has_no_test_support.rs"
 
+# RELEASE-ENGINE: core alone and the default distribution reach the loader's release mode only with `release-engine`.
+[[test]]
+name = "release_engine_feature"
+path = "tests/release_engine_feature.rs"
+
 [dependencies]
 busbar-ports = { path = "../busbar-ports" }
 async-trait = { workspace = true }
@@ -91,6 +96,10 @@ default = ["dtls"]
 dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-kernel/store-kit"]
+# An engine built for release (opt-in; RELEASE-ENGINE): the loader admits released contract lines only (pins/),
+# so a dev-stamped plugin is refused. busbar-release passes it for the tag builds and their rehearsal, as
+# dist/default's `release-engine` does for the default distribution; every other build is a dev engine.
+release-engine = ["busbar-plugin-loader/release-engine"]
 
 [build-dependencies]
 # Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
@@ -120,3 +129,17 @@ stats_alloc = { workspace = true }
 
 [lints]
 workspace = true
+
+# THE CLIENT CREDENTIAL FIELDS OF THE CORE-ONLY DOWNLOAD (G04; reviewer 2A-sec n1, designs/TWO-DOWNLOADS): this
+# manifest builds the shipped core-only binary, and a plane dropped into it reaches the same client credentials
+# as in the default distribution, so it states the same two lists dist/default/Cargo.toml states (read by
+# src/linked_gen.rs, stated once by the root before any configuration is read; a build stating none does not
+# start). The root test `stated_credential_fields_tests` holds the two manifests to the same lists.
+# The header 1.5.5 read the operator credential from, retired by 1.6.0: refused naming Bearer, never a carrier.
+[package.metadata.busbar.operator-auth]
+retired_header = "x-admin-token"
+
+# The request head fields, beyond core's own `authorization`, `proxy-authorization` and `cookie`, a client
+# presents a credential in: withheld from every plane, kept by no keep list, never a record label.
+[package.metadata.busbar.client-credentials]
+fields = "x-api-key api-key x-goog-api-key x-amz-security-token"

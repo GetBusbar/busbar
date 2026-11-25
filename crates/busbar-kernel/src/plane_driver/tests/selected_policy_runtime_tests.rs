@@ -246,7 +246,7 @@ impl FarEnd for NoSend {
         Pick::Member {
             name: "seat\u{1f}up".into(),
             member_set: "seat".into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "up".into(),
         }
     }
@@ -668,6 +668,7 @@ fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap();
@@ -700,7 +701,7 @@ impl FarEnd for CatalogNoSend {
         Pick::Member {
             name: "seat\u{1f}m".into(),
             member_set: self.walk.as_str().into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "provider".into(),
         }
     }

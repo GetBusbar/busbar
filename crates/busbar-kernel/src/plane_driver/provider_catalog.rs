@@ -37,6 +37,9 @@ pub struct ProviderPlane {
     /// The plane's settings schema (D_SCHEMA), when it states one: which member keys are the
     /// plane's own ([`crate::config::member_sets::SchemaKeys`]).
     pub settings_schema: Option<String>,
+    /// D_PROTOCOL_CALLER_CARRIER: per protocol word, the head fields a caller may present its own upstream key
+    /// on, in preference order (BYOK-MODEL rule 1). Empty: no member of the plane can be a Caller source.
+    pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
 
 /// Internal walk identity is separate from the configured scope used by admission/hooks.
@@ -84,6 +87,10 @@ pub struct ResolvedMember {
     pub base_path: String,
     pub params: Vec<(Box<str>, Box<str>)>,
     pub credential_mode: UpstreamCreds,
+    /// BYOK-MODEL rules 1-2: for a Caller-source member (`credential_mode` passthrough) the one carrier the
+    /// caller's upstream key is read from, fixed at assembly (`auth_bindings::caller_source::assemble`); `None`
+    /// for every other member. Never chosen per request.
+    pub caller_carrier: Option<crate::auth_bindings::caller_source::CallerCarrier>,
     pub max_concurrent: Option<usize>,
     pub max_requests: i64,
     pub attempt_timeout_ms: Option<u64>,

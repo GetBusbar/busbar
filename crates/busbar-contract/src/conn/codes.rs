@@ -49,7 +49,11 @@ pub fn keeps_response_field_of<'a>(
     nominated: impl IntoIterator<Item = &'a [u8]>,
 ) -> bool {
     let allowed = match mode {
-        KEEP_NAMED => kept.iter().any(|k| k.as_ref() == name) && !NEVER_KEPT.contains(&name),
+        KEEP_NAMED => {
+            kept.iter().any(|k| k.as_ref() == name)
+                && !NEVER_KEPT.contains(&name)
+                && !is_stated_credential_field(name)
+        }
         KEEP_ALL_EXCEPT_DENIED => {
             !ALWAYS_DENIED.contains(&name) && !denied.iter().any(|d| d.as_ref() == name)
         }
@@ -59,11 +63,11 @@ pub fn keeps_response_field_of<'a>(
 }
 
 /// The response head fields no `KEEP_NAMED` keep list may name: hop-by-hop fields (the connection's, not the
-/// message's) and the like. The caller-side request strip uses this set unconditionally;
+/// message's) and core's own credential fields. Core names no other credential field: the fields a client of the
+/// distribution presents a credential in are its packaging data, stated once per process by the composition root
+/// before any configuration is read ([`state_credential_fields`]), and refused a keep list beside these
+/// ([`is_stated_credential_field`]) in every build, whatever planes it links.
 /// `KEEP_ALL_EXCEPT_DENIED` strips hop-by-hop fields, `ALWAYS_DENIED` and the plugin's deny list instead.
-/// The vendor credential fields at the tail stay until a declared carrier replaces them (ratchet D1:
-/// the sealed set becomes the union of the auth instances' `D_CARRIER` fields and the plane's declared
-/// key field); dropping one before that declaration reaches this check would let it cross.
 pub const NEVER_KEPT: &[&str] = &[
     "connection",
     "keep-alive",
@@ -77,11 +81,71 @@ pub const NEVER_KEPT: &[&str] = &[
     "proxy-authenticate",
     "cookie",
     "set-cookie",
-    "x-api-key",
-    "api-key",
-    "x-goog-api-key",
-    "x-amz-security-token",
 ];
+
+/// The client credential fields the distribution states ([`state_credential_fields`]): one list per process,
+/// set once, never withdrawn, never empty once stated.
+static STATED_CREDENTIAL_FIELDS: std::sync::OnceLock<Box<[Box<str>]>> = std::sync::OnceLock::new();
+
+/// No field stated yet.
+const NONE_STATED: &[Box<str>] = &[];
+
+/// State the request head fields, beyond core's own, a client of this distribution presents a credential in:
+/// the composition root's packaging data, stated once at assembly, before any configuration is read or any
+/// listener serves, in every build whatever planes it links. Stating the same list again is a no-op.
+///
+/// # Errors
+/// Refused (the process does not start): an empty list (never an empty set), a name that is not a lowercase
+/// header field name, a list that differs from the one already stated.
+pub fn state_credential_fields<'a>(
+    fields: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let mut stated: Vec<Box<str>> = Vec::new();
+    for field in fields {
+        let legal = !field.is_empty()
+            && field
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !legal {
+            return Err(format!(
+                "the stated client credential field `{field}` is not a lowercase header field name"
+            ));
+        }
+        if !stated.iter().any(|known| &**known == field) {
+            stated.push(Box::from(field));
+        }
+    }
+    if stated.is_empty() {
+        return Err(
+            "this build states no client credential field: a build withholds the list its packaging \
+             states, never an empty one"
+                .to_owned(),
+        );
+    }
+    let stated: Box<[Box<str>]> = stated.into_boxed_slice();
+    let held = STATED_CREDENTIAL_FIELDS.get_or_init(|| stated.clone());
+    if *held == stated {
+        Ok(())
+    } else {
+        Err("the client credential fields were stated already, as a different list".to_owned())
+    }
+}
+
+/// The client credential fields the distribution stated ([`state_credential_fields`]); none before it states them.
+#[must_use]
+pub fn stated_credential_fields() -> &'static [Box<str>] {
+    STATED_CREDENTIAL_FIELDS
+        .get()
+        .map_or(NONE_STATED, |fields| &**fields)
+}
+
+/// Whether `name` is one of the client credential fields the distribution stated, in any case.
+#[must_use]
+pub fn is_stated_credential_field(name: &str) -> bool {
+    stated_credential_fields()
+        .iter()
+        .any(|field| field.eq_ignore_ascii_case(name))
+}
 
 /// The separator between the addresses of [`EstablishIn::within`].
 pub const WITHIN_SEPARATOR: &str = ",";

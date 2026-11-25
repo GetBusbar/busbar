@@ -315,6 +315,10 @@ pub struct SessionRun<'a> {
     pub effects: &'a dyn Effects,
     pub books: &'a dyn Books,
     pub carrier: Option<&'a CarrierSession>,
+    /// The request's admitted head as it arrived, carriers included: core's own read, never lent to the plane. Only a
+    /// walk of a Caller-source member set captures anything of it (its carrier lines, BYOK-MODEL rule 5); `None`
+    /// for a line or a recovery poll.
+    pub head: Option<&'a super::port::HttpIn>,
 }
 
 impl<'a> SessionRun<'a> {
@@ -867,6 +871,9 @@ struct WalkEnd {
     /// The `RF_CONNECT_URL` minted for the caller when the last member wanted the caller's own
     /// connection ([`Members::connect_required`]; empty = none could be).
     connect: Option<Box<str>>,
+    /// The carrier of the last member, a Caller source refused for the caller's own key ([`Members::caller_carrier`]):
+    /// named in the 401's one sentence (BYOK-MODEL rule 7).
+    carrier: Option<Box<str>>,
 }
 
 impl WalkEnd {
@@ -876,6 +883,7 @@ impl WalkEnd {
             unsent: members.unsent(),
             refusal: members.refusal(),
             connect: members.connect_required(),
+            carrier: members.caller_carrier(),
         }
     }
 }
@@ -1369,6 +1377,7 @@ async fn exhausted<K: Calls + ?Sized>(
         unsent,
         refusal,
         connect,
+        carrier,
     } = end;
     tracing::warn!(
         route = req.route,
@@ -1384,7 +1393,25 @@ async fn exhausted<K: Calls + ?Sized>(
         refusal.unwrap_or(R_NO_ROUTE)
     };
     ran.walk_refusal = Some(code);
-    let refusal = drive.refusals.for_core(req.route, code);
+    let mut refusal = drive.refusals.for_core(req.route, code);
+    // A Caller-source member was refused for the caller's own key (BYOK-MODEL rule 7): the one sentence names the
+    // carrier (a configured field name, never a value) and the cause's published code: no key on it
+    // (BUSBAR-4074), or the key on it refused (BUSBAR-4073).
+    if let Some(field) = carrier {
+        if code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED {
+            refusal.text = crate::cold::far_end::caller_key_refusal_text(&field).into();
+        } else if code == R_BAD_CREDENTIAL {
+            refusal.text = crate::cold::far_end::caller_key_refused_text(&field).into();
+        }
+    }
+    // A 401 never carries a Retry-After, whatever wait the walk stated (designer 2A-sec P2): a retry meets the
+    // same refusal until the caller's credential changes.
+    let wait = wait.filter(|_| {
+        !matches!(
+            code,
+            busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED | R_BAD_CREDENTIAL
+        )
+    });
     let before = ran.client.len();
     let mut arg = Reply::new();
     // A walk that ended on a caller-mode member the caller holds no connection to carries the address

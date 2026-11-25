@@ -333,11 +333,28 @@ fn stage(tag: &str) -> Staged {
 }
 
 /// Boot `document` whole over `staged`'s plugins, at the listeners it configures, as the binary
-/// boots it (`native_admin`).
-async fn boot(staged: &Staged, document: busbar_contract::json::Value) -> Hosted {
+/// boots it (`native_admin`): from its configuration file, as `main` boots it. A sign-in's self
+/// mint provisions the user's personal group by building a fresh generation over that file
+/// (8df037790e, T193), so a deployment with no file issues no key. The file states the very
+/// document served, with the plaintext test listener's acceptance the fixture gives the served
+/// configuration (as `auth_dpop_tests` writes it).
+async fn boot(staged: &Staged, mut document: busbar_contract::json::Value) -> Hosted {
+    if document.get("listen_insecure_transport").is_none() {
+        document["listen_insecure_transport"] =
+            json!({ "accept": ["plaintext"], "reason": "test fixture data listener" });
+    }
+    let config_path = staged.directory.join("config.json");
+    let providers_path = staged.directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        busbar_contract::json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(document, staged.trusted.clone())
-            .at_configured_binds(),
+            .at_configured_binds()
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let served = prepared.serve(app).await;
@@ -735,6 +752,49 @@ fn source_1_5_5(staged: &Staged, issuer: &str) -> String {
     )
 }
 
+/// The secret instances step 5 resolves a 1.5.5 operator `token:` through, opened as
+/// `--validate` opens them before its digest (`cli::validate_read`): the `judged` upgrade (the
+/// operator in its settings shape) read under the boot's rules, with the staged plugins' trust
+/// (the same plumbing the boot below adds), its Store-bootstrap projection, and
+/// [`ValidateOpened::open`](crate::root::min3_boot::ValidateOpened::open) over the admitted images.
+/// The kernel's secret axis resolves through them while the answer lives.
+async fn offline_secrets(staged: &Staged, judged: &str) -> crate::root::min3_boot::ValidateOpened {
+    let mut document: busbar_contract::json::Value =
+        busbar_contract::yaml::from_str(judged).expect("the judged upgrade parses");
+    document["plugins"] = super::plugins::config_document(&staged.trusted);
+    let directory = super::plugins::scratch("oauth-hosted-oidc-1-5-5-judged");
+    let config = directory.join("config.json");
+    std::fs::write(
+        &config,
+        busbar_contract::json::to_string(&document).expect("the judged upgrade serializes"),
+    )
+    .expect("write the judged upgrade");
+    let providers = directory.join("providers.json");
+    std::fs::write(&providers, b"{}").expect("write the providers file");
+    let process = crate::root::boot::images::process().expect("the process's loader resources");
+    let loaded = busbar_kernel::load_config_from_disk_judged(
+        &config,
+        Some(&providers),
+        true,
+        busbar_kernel::config::EnvSubst::Lenient,
+        &crate::root::boot_app::ConfigRules {
+            process: Arc::clone(&process),
+        },
+    )
+    .unwrap_or_else(|refusal| panic!("the judged upgrade loads: {refusal}"));
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),
+    )
+    .unwrap_or_else(|refusal| panic!("the judged upgrade's images prepare: {}", refusal.0));
+    let base = crate::root::boot_app::store_bootstrap(&loaded.deploy)
+        .unwrap_or_else(|errors| panic!("the Store bootstrap resolves: {}", errors.join("\n")));
+    let guard = crate::root::connector::dest_judge(&base).guard().clone();
+    crate::root::min3_boot::ValidateOpened::open(&process, images.images.clone(), &base, guard)
+        .await
+        .unwrap_or_else(|refusal| panic!("the offline secret instances open: {refusal}"))
+}
+
 /// FINISH-g4 round 5: a 1.5.5 hosted-login deployment upgrades, boots and signs in. The document
 /// is one 1.5.5 accepted ([`source_1_5_5`], held to 1.5.5's grammar and boot rules); the boot's
 /// own step 1 plans it (`root::migrate::step1`: `busbar_migrate::plan` over the linked images'
@@ -777,11 +837,28 @@ async fn a_1_5_5_hosted_login_document_upgrades_boots_whole_and_signs_in() {
     std::fs::write(&config, &source).expect("the 1.5.5 config.yaml");
     // No listener probe: the deployment binds its own listeners when it boots.
     let no_probe = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
-    let plan = crate::root::migrate::step1(&config, false, false, &no_probe)
+    let mut plan = crate::root::migrate::step1(&config, false, false, &no_probe)
         .unwrap_or_else(|refusal| panic!("the 1.5.5 hosted login upgrades: {refusal}"))
         .expect("an unstamped 1.5.5 config is planned");
-    let written = plan
-        .planned_with_operator_digest()
+    // Step 5's digest in production order (`--validate`'s `cli::validate_read`, the converting
+    // boot's 2a): the held document judges the operator in the settings shape the write gives it,
+    // the offline secret instances open over it, and only then is the 1.5.5 `token:` resolved.
+    plan.hold_judged_operator_tokens()
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 operator definition is judged: {refusal}"));
+    let judged = plan
+        .held(&config)
+        .expect("the plan holds config.yaml")
+        .to_owned();
+    let resolving = offline_secrets(&staged, &judged).await;
+    // A reference resolves synchronously onto this runtime, so the digest runs off its thread.
+    let (plan, digested) = tokio::task::spawn_blocking(move || {
+        let digested = plan.planned_with_operator_digest();
+        (plan, digested)
+    })
+    .await
+    .expect("the digest runs");
+    drop(resolving);
+    let written = digested
         .unwrap_or_else(|refusal| panic!("the 1.5.5 operator token resolves: {refusal}"))
         .unwrap_or_else(|| plan.planned().to_owned());
     let mut migrated: busbar_contract::json::Value =

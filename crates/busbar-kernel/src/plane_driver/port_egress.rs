@@ -715,8 +715,8 @@ impl<F: FarEnd> WalkSend<'_, '_, F> {
 }
 
 /// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`). FC_MEMBER_DOWN is the
-/// member down for every request until its breaker recovers, whatever the verdict (on a passthrough attempt
-/// the far end records nothing: the credential that failed is the caller's own). FC_RETRY_ELSEWHERE is a
+/// member down for every request until its breaker recovers, whatever the verdict (on an attempt that
+/// presented the caller's own credential the breaker table reads it as the caller's fault and records nothing). FC_RETRY_ELSEWHERE is a
 /// request this member cannot serve and another may: nothing counts against the member's health. ATT_HARD is
 /// a hard-down only with FC_AUTH or FC_BILLING (plane.rs, docs/circuit-breaker.md "Hard-down vs transient"):
 /// a hard-down benches the member for the sticky cooldown on one answer, so ATT_HARD with any other class,
@@ -846,7 +846,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                 Pick::Member {
                     name,
                     member_set,
-                    passthrough,
+                    caller_owned,
                     provider,
                 } => {
                     let Some(target) = (s.targets)(&member_set, &name) else {
@@ -866,9 +866,9 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         // The operator's sighting fetch is a sighting (TGT_SIGHT): the plane is told
                         // so, and Verify judges it as it judges a sighting probe.
                         flags: if s.sight.get() {
-                            target_flags(target.flags, passthrough) | TGT_SIGHT
+                            target_flags(target.flags, caller_owned) | TGT_SIGHT
                         } else {
-                            target_flags(target.flags, passthrough)
+                            target_flags(target.flags, caller_owned)
                         },
                         params: target.params,
                     };
@@ -1041,11 +1041,30 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         // The last member wanted the caller's own connection, which the caller does not hold.
         self.connect_required()
             .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
+            // The last member was a Caller source refused for the caller's own key (BYOK-MODEL rule 7): 401, its
+            // cause as the far end stated it: the key on the carrier refused, or no key on it.
+            .or_else(|| {
+                self.caller_carrier().map(|_| {
+                    if s.far
+                        .get()
+                        .is_some_and(|far| far.caller_key_refused(s.token))
+                    {
+                        busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL
+                    } else {
+                        busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED
+                    }
+                })
+            })
     }
 
     fn connect_required(&self) -> Option<Box<str>> {
         let s = self.0;
         s.far.get()?.connect_required(s.token)
+    }
+
+    fn caller_carrier(&self) -> Option<Box<str>> {
+        let s = self.0;
+        s.far.get()?.caller_carrier(s.token)
     }
 }
 
@@ -1744,14 +1763,16 @@ impl PortEgress {
     }
 
     /// The far end one session walks: the unit's route under the wants the plane forwarded with (and, for a
-    /// selected request, its member-set receipt). The walk builds it at its first pick.
+    /// selected request, its member-set receipt). The walk builds it at its first pick. `head`: the request's
+    /// admitted head, which only a walk of a Caller-source member set captures anything of (BYOK-MODEL rule 5).
     pub(crate) fn far_end(
         &self,
         facts: &SessionFacts,
+        head: Option<&super::port::HttpIn>,
         wants: &Wants,
         receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
-        self.far_end_bound(facts, None, wants, receipt)
+        self.far_end_bound(facts, head, None, wants, receipt)
     }
 
     /// [`Self::far_end`], confined to `bound` (a host-bound child's member, [`PortUpstream::bound_walk`])
@@ -1760,6 +1781,7 @@ impl PortEgress {
     pub(crate) fn far_end_bound(
         &self,
         facts: &SessionFacts,
+        head: Option<&super::port::HttpIn>,
         bound: Option<&str>,
         wants: &Wants,
         receipt: Option<&RequestMemberSetReceipt>,
@@ -1775,6 +1797,35 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
+        // BYOK-MODEL rule 5 (designer 2A-sec P1): what the walk holds of the head is a fact of its ROUTE, fixed at
+        // assembly: only a walk of a Caller-source member set captures the carrier lines its members read, copied
+        // once into wiped bytes (`AdmittedHead`), shared by its attempts and wiped with the route. A walk of any
+        // other set, and every walk on a seat with no Caller-source member (rule 9), captures nothing. by1 (designer
+        // 2A-sec 21:33 / 21:40): a capture needs a caller-credential grant judged for the set and carried by the
+        // walk, its receipt; a receipt-less walk captures nothing, whatever the set.
+        route.admitted = head
+            .filter(|_| receipt.is_some())
+            .zip(
+                self.egress
+                    .caller_fields
+                    .as_deref()
+                    .and_then(|routes| routes.fields(set)),
+            )
+            .map(|(http, fields)| {
+                // The unit the walk serves, for its one audit row (designer 2A-sec Q1, Q3): its verified principal
+                // (anonymous when none) and the configured name of its member set.
+                http.caller_head(
+                    fields,
+                    crate::auth_bindings::caller_source::CallerUnit {
+                        unit: facts.unit.get(),
+                        principal: facts
+                            .subject
+                            .as_deref()
+                            .map_or_else(|| crate::auth::native_chain::ANONYMOUS.into(), Box::from),
+                        set: route.member_set.as_str().into(),
+                    },
+                )
+            });
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
         }
@@ -1899,8 +1950,9 @@ impl PortUpstream for PortEgress {
     ) -> BoxFut<'a, Result<Ran, SessionError>> {
         Box::pin(async move {
             let token = self.token();
+            let head = run.head;
             let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
-                self.far_end(&facts, wants, receipt)
+                self.far_end(&facts, head, wants, receipt)
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
@@ -1940,8 +1992,9 @@ impl PortUpstream for PortEgress {
                 return Err(SessionError::NotDriven);
             }
             let token = self.token();
+            let head = run.head;
             let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
-                self.far_end_bound(&facts, Some(member), wants, receipt)
+                self.far_end_bound(&facts, head, Some(member), wants, receipt)
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())

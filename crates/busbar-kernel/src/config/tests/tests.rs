@@ -3073,6 +3073,9 @@ fn records_refuse_unknown_fields_and_bad_names() {
     let repeated =
         parse_records("records:\n  labels: [x-team, X-Team]\n").expect_err("a header named twice");
     assert!(repeated.contains("records.labels"), "{repeated}");
+    // The fields beyond core's own are the distribution's, stated as the root states them before any
+    // configuration is read.
+    crate::plane_driver::port::distribution_credentials::stated();
     for credential in [
         "authorization",
         "Cookie",
@@ -3096,9 +3099,12 @@ fn records_refuse_unknown_fields_and_bad_names() {
 fn records_labels_refuse_every_client_credential_field() {
     crate::issuer::issuer_seam_tests::owner();
     let proof = crate::issuer::seam::proof_field().expect("the test owner names its proof field");
+    let stated = crate::plane_driver::port::distribution_credentials::stated();
+    assert!(!stated.is_empty(), "the distribution states its fields");
     for credential in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
         .iter()
         .copied()
+        .chain(stated.iter().map(|field| &**field))
         .chain(["X-Goog-Api-Key", "DPoP", proof])
     {
         let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
