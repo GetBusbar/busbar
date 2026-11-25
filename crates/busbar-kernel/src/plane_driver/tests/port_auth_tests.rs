@@ -1780,7 +1780,16 @@ mod carriers {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
-            caller_carriers: Vec::new(),
+            // A passthrough member needs a carrier its protocol declares (BYOK-MODEL rule 1, BUSBAR-3413).
+            caller_carriers: vec![busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: "wire-a".into(),
+                carrier: busbar_ports::auth::DeclaredCarrier {
+                    place: busbar_ports::auth::CarrierPlace::Header,
+                    field: "x-api-key".into(),
+                    scheme: None,
+                    proof: false,
+                },
+            }],
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));

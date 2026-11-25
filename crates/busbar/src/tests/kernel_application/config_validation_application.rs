@@ -1606,7 +1606,9 @@ fn test_validate_passthrough_warns_on_nonempty_configured_key() {
 /// `providers` served under the llm plane's all-pools `upstream_credentials: passthrough` (ROOT-TERM-CUT:
 /// the default is a word of the plane's block, and each member the catalog serves carries it): one
 /// model per provider in the block, read and resolved as boot reads it, then given `providers` as
-/// configured (each provider's own api_key reference).
+/// configured (each provider's own api_key reference). The linked plane is given a caller carrier for its protocol
+/// (`x-api-key`): a passthrough member needs one its protocol declares (BYOK-MODEL rule 1, BUSBAR-3413), which the
+/// shipped plane states only with the interface move (row 15); the property under test is the inert-key warning.
 fn passthrough_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     let mut names: Vec<&String> = providers.keys().collect();
     names.sort();
@@ -1616,7 +1618,26 @@ fn passthrough_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             .provider(name, proto_a(), "https://api.example.com")
             .model(&format!("{name}-model"), make_model(name, 10));
     }
-    let mut cfg = doc.cfg();
+    let mut planes = linked_provider_planes();
+    for plane in &mut planes {
+        if plane.protocols.contains(proto_a()) {
+            plane
+                .caller_carriers
+                .push(busbar_ports::plane::ProtocolCallerCarrier {
+                    protocol: proto_a().into(),
+                    carrier: busbar_ports::auth::DeclaredCarrier {
+                        place: busbar_ports::auth::CarrierPlace::Header,
+                        field: "x-api-key".into(),
+                        scheme: None,
+                        proof: false,
+                    },
+                });
+        }
+    }
+    let deploy = boot_read(doc.document()).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let mut cfg = config::resolve_with_provider_planes(&deploy, &doc.defs, &planes)
+        .unwrap_or_else(|errors| panic!("the fixture document resolves: {errors:?}"))
+        .config;
     cfg.providers = make_root_cfg(providers).providers;
     cfg
 }
