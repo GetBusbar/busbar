@@ -23,9 +23,9 @@ use crate::cost::CostBasis;
 use crate::governance::batch::compact::Compactor;
 use crate::governance::batch::hydrate::{DeficitAt, Deficits};
 use crate::governance::state::ledger_adjust::{
-    AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+    adjustment_slot, AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
-use crate::governance::{cohort_lane, metering_bucket, BudgetEra, GovState};
+use crate::governance::{cohort_lane, metering_bucket, BudgetEra};
 use crate::off_path::governance::correction_candidate::{
     apply_correction_candidate, correction_targets, plan_correction, CorrectionOutcome,
     OTHER_INTENT,
@@ -515,13 +515,34 @@ fn the_per_node_ledger_rows_have_one_reader() {
     );
 }
 
-// ---- frozen equivalence with today's path (designer point 3) ----
+// ---- a table of cases, each against its own written-out answer (designer point 3) ----
+//
+// THE SWITCH (D4) retired today's shared-row path this table was compared against (that path now
+// writes per-node correction rows itself, so its shared rows no longer move): every case states
+// what it must end in (CH4).
 
 struct Case {
     historical: i128,
     dated: i128,
     metered: i128,
     changes: &'static [(&'static str, i128)],
+    expected: Expected,
+}
+
+/// What one case must end in.
+enum Expected {
+    /// Applied: the historical and dated segments per unit afterwards; the audit rows hold the
+    /// changes (a credit on `adjust:usage+`, a debit's magnitude on `adjust:usage-`).
+    Applied {
+        historical: &'static [(&'static str, i128)],
+        dated: &'static [(&'static str, i128)],
+    },
+    /// Exceeds on the bucket, which held this many widgets.
+    ExceedsBucket(i128),
+    /// Exceeds on the day's metering, which held this many widgets.
+    ExceedsMetering(i128),
+    /// Unplaced: the window holds no segment of the lane.
+    Unplaced,
 }
 
 const CASES: &[Case] = &[
@@ -531,6 +552,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(-2))],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(7))],
+            dated: &[(WIDGETS, units(1))],
+        },
     },
     // The dated day to zero, the remainder from the historical segment.
     Case {
@@ -538,6 +563,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(-5))],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(5))],
+            dated: &[],
+        },
     },
     // A credit lands on the dated day.
     Case {
@@ -545,6 +574,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(4))],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(7))],
+            dated: &[(WIDGETS, units(7))],
+        },
     },
     // Exceeds on the bucket: a debit is never taken past the total it reads.
     Case {
@@ -552,6 +585,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(20),
         changes: &[(WIDGETS, units(-11))],
+        expected: Expected::ExceedsBucket(units(10)),
     },
     // Exceeds on the day's metering.
     Case {
@@ -559,6 +593,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(5),
         changes: &[(WIDGETS, units(-6))],
+        expected: Expected::ExceedsMetering(units(5)),
     },
     // Fractional, two classes, one never seen before.
     Case {
@@ -566,6 +601,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, -2_500_000), (GADGETS, 1_500_000)],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(7))],
+            dated: &[(WIDGETS, 500_000), (GADGETS, 1_500_000)],
+        },
     },
     // Unplaced: the window holds no segment of the lane.
     Case {
@@ -573,12 +612,136 @@ const CASES: &[Case] = &[
         dated: 0,
         metered: units(5),
         changes: &[(WIDGETS, units(-1))],
+        expected: Expected::Unplaced,
     },
 ];
 
 fn canonical(mut row: UsageLedger) -> UsageLedger {
     canonical_ledger(&mut row).expect("a canonical row");
     row
+}
+
+fn row_at(bucket: &str, window: u64) -> UsageAddress {
+    UsageAddress {
+        bucket_id: bucket.to_owned(),
+        window_start: window,
+    }
+}
+
+/// A row entry: (row, lane, unit, signed micro-units).
+type Entry = (UsageAddress, String, String, i128);
+
+/// The rows of the key's bucket `id` (window 0) holding `historical` on the historical segment
+/// of `raw` and `dated` on its segment dated `now`: the plain row and the dated row.
+fn case_rows(
+    id: &str,
+    raw: RawRateEra,
+    now: u64,
+    historical: &[(&str, i128)],
+    dated: &[(&str, i128)],
+) -> Vec<Entry> {
+    let mut rows = Vec::new();
+    for (segment, counts) in [
+        (BudgetEra::from(raw), historical),
+        (BudgetEra::at(raw, now), dated),
+    ] {
+        for (unit, micros) in counts.iter().filter(|(_, micros)| *micros != 0) {
+            rows.push((row_at(id, 0), LANE.to_owned(), (*unit).to_owned(), *micros));
+            rows.push((
+                row_at(&era_bucket(id), 0),
+                cohort_lane(segment, LANE),
+                (*unit).to_owned(),
+                *micros,
+            ));
+        }
+    }
+    rows
+}
+
+/// The row at `at` the entries sum to, as a fresh reader sees it.
+fn ledger_of(entries: &[Entry], at: &UsageAddress) -> UsageLedger {
+    let mut lanes: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
+    for (_, lane, unit, micros) in entries.iter().filter(|(row, ..)| row == at) {
+        *lanes
+            .entry(lane.clone())
+            .or_default()
+            .entry(unit.clone())
+            .or_default() += *micros;
+    }
+    UsageLedger {
+        requests: 0,
+        billable_requests: 0,
+        lanes: lanes
+            .into_iter()
+            .map(|(lane, mut usage_units)| {
+                usage_units.retain(|_, micros| *micros != 0);
+                LaneTokens {
+                    scale: COUNT_SCALE,
+                    lane,
+                    usage_units,
+                }
+            })
+            .filter(|lane| !lane.usage_units.is_empty())
+            .collect(),
+    }
+}
+
+impl Case {
+    /// Every row the correction reads, as it must read afterwards: refused, as seeded with no
+    /// audit row; applied, the stated segments and the changes on the day's audit rows.
+    fn after(&self, id: &str, raw: RawRateEra, now: u64) -> Vec<Entry> {
+        let Expected::Applied { historical, dated } = &self.expected else {
+            return case_rows(
+                id,
+                raw,
+                now,
+                &[(WIDGETS, self.historical)],
+                &[(WIDGETS, self.dated)],
+            );
+        };
+        let day = metering_bucket(now);
+        let slot = adjustment_slot(id, LANE, raw);
+        let mut rows = case_rows(id, raw, now, historical, dated);
+        for (unit, micros) in self.changes {
+            let bucket = if *micros > 0 {
+                ADJUST_UP_BUCKET
+            } else {
+                ADJUST_DOWN_BUCKET
+            };
+            rows.push((
+                row_at(bucket, day),
+                slot.clone(),
+                (*unit).to_owned(),
+                micros.abs(),
+            ));
+        }
+        rows
+    }
+
+    /// The refusal the case must answer (`None`: applied), on the key's bucket `bucket`.
+    fn refusal(&self, bucket: &str, day: u64) -> Option<AdjustRefused> {
+        let widgets = self
+            .changes
+            .iter()
+            .find(|(unit, _)| *unit == WIDGETS)
+            .map_or(0, |(_, micros)| *micros);
+        let exceeds = |bucket: String, count: i128| AdjustRefused::Exceeds {
+            bucket,
+            class: WIDGETS.to_owned(),
+            count: Count::from_micros(count),
+            delta: Count::from_micros(widgets),
+        };
+        match self.expected {
+            Expected::Applied { .. } => None,
+            Expected::ExceedsBucket(count) => Some(exceeds(bucket.to_owned(), count)),
+            Expected::ExceedsMetering(count) => Some(exceeds(format!("metering@{day}"), count)),
+            Expected::Unplaced => Some(AdjustRefused::Unplaced {
+                bucket: bucket.to_owned(),
+                window: 0,
+                class: WIDGETS.to_owned(),
+            }),
+        }
+    }
 }
 
 /// Seed one store with the case's frozen rows, as C1's equivalence test does.
@@ -641,21 +804,17 @@ async fn seed_case(store: &CoreStore, id: &str, case: &Case, raw: RawRateEra, no
         .expect("metering row");
 }
 
-/// The candidate over per-node correction rows decides and reads exactly as today's path over
-/// the shared rows: same outcome, same plain and dated rows, same audit rows, for every case
-/// (dated eras and fractions included).
+/// The candidate over per-node correction rows answers every case of the table as written out:
+/// the same outcome, the plain and dated rows a fresh reader sums, and both audit rows (dated eras
+/// and fractions included).
 #[tokio::test]
-async fn the_correction_rows_match_todays_path_for_a_table_of_cases() {
+async fn the_correction_rows_answer_a_table_of_cases() {
     let raw = RawRateEra::entry(0, EntryId([91; 12]));
     for (index, case) in CASES.iter().enumerate() {
-        let today_store = crate::real_store::core().await;
         let rows_store = crate::real_store::core().await;
-        let gov = GovState::new_with_core(today_store.clone(), None, None)
-            .await
-            .expect("a native store");
         let id = format!("vk_c2_eq_{index}");
         let now = crate::store::now();
-        seed_case(&today_store, &id, case, raw, now).await;
+        let day = metering_bucket(now);
         seed_case(&rows_store, &id, case, raw, now).await;
         let key = VirtualKey {
             id: id.clone(),
@@ -673,10 +832,6 @@ async fn the_correction_rows_match_todays_path_for_a_table_of_cases() {
             delta: &changes,
             now,
         };
-        let today = gov
-            .adjust_usage_exact_async(&cost, &adjustment)
-            .await
-            .expect("today's path reads");
         let targets = correction_targets(&cost, &key, "", now);
         let history = crate::rate_apply::dated_history();
         let on_rows = apply_correction_candidate(
@@ -689,16 +844,12 @@ async fn the_correction_rows_match_todays_path_for_a_table_of_cases() {
         )
         .await
         .expect("the correction rows read");
-        match (&today, &on_rows) {
-            (Ok(()), Ok(CorrectionOutcome::Applied(_))) => {}
-            (Err(was), Err(got)) => assert_eq!(was, got, "case {index}: the same refusal"),
-            (was, got) => panic!("case {index}: today {was:?}, candidate {got:?}"),
+        match (case.refusal(&id, day), &on_rows) {
+            (None, Ok(CorrectionOutcome::Applied(_))) => {}
+            (Some(want), Err(got)) => assert_eq!(&want, got, "case {index}: the refusal"),
+            (want, got) => panic!("case {index}: want {want:?}, got {got:?}"),
         }
-        let (plain, dated) = today_store
-            .ledger()
-            .get_usage_pair(&id, &era_bucket(&id), 0)
-            .await
-            .expect("today's rows");
+        let after = case.after(&id, raw, now);
         let read = read_ledger_cell(&rows_store, &id, 0)
             .await
             .expect("reads")
@@ -707,26 +858,24 @@ async fn the_correction_rows_match_todays_path_for_a_table_of_cases() {
         assert!(read.deficits.is_empty(), "case {index}: no deficit");
         assert_eq!(
             canonical(read.plain),
-            canonical(plain),
+            canonical(ledger_of(&after, &row_at(&id, 0))),
             "case {index}: plain"
         );
         assert_eq!(
             canonical(read.dated),
-            canonical(dated),
+            canonical(ledger_of(&after, &row_at(&era_bucket(&id), 0))),
             "case {index}: dated"
         );
-        let day = metering_bucket(now);
         for bucket in [ADJUST_UP_BUCKET, ADJUST_DOWN_BUCKET] {
-            let was = today_store
-                .ledger()
-                .get_usage(bucket, day)
-                .await
-                .expect("today's audit row");
             let got = read_adjustment(&rows_store, 2, bucket, day)
                 .await
                 .expect("the audit rows read")
                 .ledger;
-            assert_eq!(canonical(got), canonical(was), "case {index}: {bucket}");
+            assert_eq!(
+                canonical(got),
+                canonical(ledger_of(&after, &row_at(bucket, day))),
+                "case {index}: {bucket}"
+            );
         }
     }
 }
