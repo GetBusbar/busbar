@@ -353,7 +353,7 @@ async fn admin(store: &CoreStore, key: &VirtualKey) {
 
 /// A process restart: the dead process's Store handle is fenced and a new one takes the writer.
 async fn restart(backend: &Arc<dyn PersistenceBackend>, dead: &Arc<CoreStore>) -> Arc<CoreStore> {
-    let live = crate::real_store::started_over(Arc::clone(backend)).await;
+    let live = crate::writer_takeover::started_over(Arc::clone(backend)).await;
     crate::writer_takeover::take_over(&live, dead.authority().expect("the dead writer"))
         .await
         .expect("the restarted process takes the writer over");
@@ -707,7 +707,7 @@ async fn run(how: Persist, against: Option<&Run>) -> Run {
     let cold = seam::capture();
     let backend = crate::real_store::native_backend().await;
 
-    let first = crate::real_store::started_over(Arc::clone(&backend)).await;
+    let first = crate::writer_takeover::started_over(Arc::clone(&backend)).await;
     admin(&first, &key).await;
     let p = Process::over(&first, &cost, &key).await;
     let charged = first_process(&p);

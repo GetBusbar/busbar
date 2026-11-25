@@ -408,7 +408,7 @@ pub(super) async fn fault_store() -> (Arc<CoreStore>, Arc<Faults>) {
 /// attempt died with the old process).
 pub(super) async fn restart(faults: &Arc<Faults>) -> Arc<CoreStore> {
     let backend: Arc<dyn PersistenceBackend> = faults.clone();
-    crate::real_store::started_over(backend).await
+    crate::writer_takeover::started_over(backend).await
 }
 
 // ---- THE SEAM RIG: today's appliers with the dark seam's capture on (as seam_tests). ----

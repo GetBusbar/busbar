@@ -760,10 +760,12 @@ async fn a_peer_settlement_preserves_its_original_retention_deadline() {
 #[tokio::test]
 async fn a_cached_live_reference_cannot_recreate_a_row_swept_by_a_peer() {
     let f = fixture().await;
-    let work = f.work.with_bounds(WorkBounds {
-        max_live: 1,
-        ..WorkBounds::DEFAULT
-    });
+    let work = Arc::into_inner(f.work)
+        .expect("the fixture holds the only handle")
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
     let peer = StoreWork::new(f.store.clone(), f.binder.clone(), Arc::new(|| 1_000_001))
         .with_bounds(WorkBounds {
             max_live: 1,
@@ -954,10 +956,12 @@ async fn a_target_that_is_not_a_local_get_path_is_invalid() {
 #[tokio::test]
 async fn the_instances_live_work_is_bounded() {
     let f = fixture().await;
-    let work = f.work.with_bounds(WorkBounds {
-        max_live: 1,
-        retain_ms: 300_000,
-    });
+    let work = Arc::into_inner(f.work)
+        .expect("the fixture holds the only handle")
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            retain_ms: 300_000,
+        });
     let who = who();
     let alice = subject_identity("alice");
     let first = work.open(&who.caller(), &alice, "/jobs/1").await.unwrap();
@@ -1361,10 +1365,12 @@ async fn a_run_open_keeps_the_open_refusals_without_a_store_call() {
             .err(),
         Some(R_INVALID)
     );
-    let work = f.work.with_bounds(WorkBounds {
-        max_live: 1,
-        ..WorkBounds::DEFAULT
-    });
+    let work = Arc::into_inner(f.work)
+        .expect("the fixture holds the only handle")
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
     let first = work.open_run(&who.caller(), &alice, "/runs/1", 60).unwrap();
     assert_eq!(
         work.open_run(&who.caller(), &alice, "/runs/2", 60).err(),
@@ -2096,10 +2102,12 @@ async fn a_put_that_can_never_be_sent_frees_its_slot() {
     assert_eq!(RunPut::of_error(&Error::Corrupt), RunPut::Undecided);
 
     let f = fixture().await;
-    let work = f.work.with_bounds(WorkBounds {
-        max_live: 1,
-        ..WorkBounds::DEFAULT
-    });
+    let work = Arc::into_inner(f.work)
+        .expect("the fixture holds the only handle")
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
     let who = who();
     let caller = who.caller();
     let alice = subject_identity("alice");
@@ -2453,7 +2461,7 @@ async fn the_v1_and_v2_rows_read_and_settle_byte_equal_to_dev() {
         b.extend_from_slice(record);
         b
     };
-    let mut v2 = dev_row(2, WORK_LIVE, 0, &record);
+    let mut v2 = dev_row(2, busbar_contract::services::codes::WORK_LIVE, 0, &record);
     v2.extend_from_slice(&busbar_contract::json::to_vec(&binding_of("alice", 0).unwrap()).unwrap());
     let schema = WORK_SCHEMA.as_str();
     let seal = crate::seal::lend();
@@ -2478,7 +2486,12 @@ async fn the_v1_and_v2_rows_read_and_settle_byte_equal_to_dev() {
     let settled = settled.expose(&seal).clone();
     assert_eq!(
         settled,
-        dev_row(1, WORK_SETTLED, 1_000_000, &[]),
+        dev_row(
+            1,
+            busbar_contract::services::codes::WORK_SETTLED,
+            1_000_000,
+            &[]
+        ),
         "settled as dev settles: v1, no record, no binding"
     );
     let read = Work::read(&instance, key, &settled).unwrap();

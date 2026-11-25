@@ -3,7 +3,7 @@
 
 //! Compaction of proven-dead nodes' rows (M10 CMP, dark), on the real in-memory Store with real
 //! writers: boots register their nodes through `BootIdentity::take_node`, write their own rows,
-//! and a successor closes a writer for good through `real_store::take_over` (the production
+//! and a successor closes a writer for good through `writer_takeover::take_over` (the production
 //! permanently-closed transition). Fixtures count made-up units (widgets, gadgets).
 
 use std::collections::BTreeMap;
@@ -102,7 +102,7 @@ async fn world(dead_count: usize) -> World {
         sends: Mutex::new(Vec::new()),
     });
     let shared: Arc<dyn PersistenceBackend> = backend.clone();
-    let dead = crate::real_store::started_over(shared.clone()).await;
+    let dead = crate::writer_takeover::started_over(shared.clone()).await;
     let registry = Arc::new(BootIdentity::new(dead.clone()).expect("registry opens"));
     let mut dead_nodes = Vec::new();
     for host in 0..dead_count {
@@ -114,7 +114,7 @@ async fn world(dead_count: usize) -> World {
             .id;
         dead_nodes.push(node);
     }
-    let live = crate::real_store::started_over(shared).await;
+    let live = crate::writer_takeover::started_over(shared).await;
     let live_node = node_of(&live, "gadget-host").await;
     World {
         backend,
@@ -136,7 +136,7 @@ async fn node_of(store: &Arc<CoreStore>, host: &str) -> u64 {
 /// Close `dead`'s writer for good, stamped by `live` (the production transition).
 async fn kill(live: &CoreStore, dead: &CoreStore) -> WriterAuthority {
     let authority = dead.authority().expect("the writer's authority");
-    crate::real_store::take_over(live, authority)
+    crate::writer_takeover::take_over(live, authority)
         .await
         .expect("the successor closes the writer");
     authority
@@ -230,7 +230,7 @@ async fn advance_root(world: &World) -> Arc<CoreStore> {
         matches!(submission.result, SubmitResult::Decided(ref decision) if matches!(**decision, Decision::Applied(_))),
         "the dataset root advances"
     );
-    crate::real_store::started_over(world.backend.clone()).await
+    crate::writer_takeover::started_over(world.backend.clone()).await
 }
 
 fn unit(bucket: &str, window: u64, lane: &str, unit: &str, era: &str) -> UsageCell {
@@ -525,7 +525,7 @@ async fn compaction_keeps_every_sum_and_leaves_one_dead_row_per_cell() {
 #[tokio::test]
 async fn a_node_that_is_not_proven_dead_is_never_compacted() {
     let world = world(2).await;
-    let silent = crate::real_store::started_over(world.backend.clone()).await;
+    let silent = crate::writer_takeover::started_over(world.backend.clone()).await;
     let silent_node = node_of(&silent, "silent-host").await;
     for (seed, node) in world.dead_nodes.iter().enumerate() {
         write(&world.dead, *node, &usage(seed as u64 + 1), &corrections(1)).await;
@@ -802,7 +802,7 @@ async fn every_death_fact_is_a_predicate_of_the_compaction_candidate() {
 #[tokio::test]
 async fn two_compactors_race_and_exactly_one_wins_with_nothing_doubled() {
     let world = populated(3).await;
-    let other = crate::real_store::started_over(world.backend.clone()).await;
+    let other = crate::writer_takeover::started_over(world.backend.clone()).await;
     let before = rows(&world.live, &BOTH).await;
 
     // Two compactors plan from the SAME observation: exactly one candidate applies.

@@ -532,7 +532,6 @@ async fn a_system_measurement_never_lands_on_a_user_budget() {
             audit: None,
             measurement: Some(system_evidence(*kind)),
             unread: None,
-            partitions: None,
         };
         assert!(
             honest.validate().is_ok(),
