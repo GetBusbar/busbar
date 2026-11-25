@@ -217,3 +217,118 @@ fn a_record_readable_before_is_readable_after_admission_under_a_declared_commit_
     let rows = now.scan(DATA_NS, None, 16).unwrap().rows;
     assert_eq!(rows.len(), 1, "scanned after");
 }
+
+/// `persistence/fleet_caps.rs` `NS`: one of the pre-release custody families the boot refuses
+/// (BUSBAR-9029, `custody_leftover`). Not partitioned, so a root test can plant a record in it.
+const FLEET_CAPS_NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
+
+/// A fleet cap record a pre-release (1.6.0-dev) build wrote: version 2, a count no unit name is
+/// attached to. Leftover custody: the build that wrote it must settle it.
+const PRE_RELEASE_FLEET_RECORD: &[u8] =
+    br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#;
+
+/// A current (version 3) fleet cap record: settled history, never custody.
+const CURRENT_FLEET_RECORD: &[u8] =
+    br#"{"version":3,"requests":0,"spend":0,"units":[{"unit":"widgets","granted":1}]}"#;
+
+/// A store this build initialized, its manifest put back to record format 2 (the format the
+/// pre-switch build reads and writes) with `fleet` planted beside it. Returns the old process's
+/// store, the manifest's namespace and key, and the format-2 manifest bytes as written.
+fn format_two_store(
+    rt: &tokio::runtime::Runtime,
+    backend: &std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    fleet: &[u8],
+) -> (Store, NamespaceId, Vec<u8>, Vec<u8>) {
+    let old = Store::new(
+        rt.block_on(crate::root::real_store::core_over(backend.clone())),
+        rt.handle().clone(),
+    );
+    let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+    let ns = NamespaceId(manifest.namespace);
+    let mut bytes = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
+    for at in [8, 12, 16, 20] {
+        bytes[at..at + 4].copy_from_slice(&2u32.to_le_bytes());
+    }
+    assert_eq!(bytes[72..76], [0; 4], "no step under way");
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, manifest.key.clone(), SecureVec::from(bytes.clone())));
+    c.delete
+        .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
+    c.put.push((
+        FLEET_CAPS_NS,
+        b"group:brick@total".to_vec(),
+        SecureVec::from(fleet.to_vec()),
+    ));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    (old, ns, manifest.key, bytes)
+}
+
+/// SW-BRICK (designer 1A-switch 15:39 BLOCKER 1, pre-check 15:57 OPEN 1): a format-2 store that
+/// still holds pre-switch custody is refused BUSBAR-9029 BEFORE the 2 -> 3 step, and nothing is
+/// written: the manifest still reads format 2 with no step under way, no step cursor exists, and
+/// the old process's epoch is not fenced. The build that wrote the store can still open it and
+/// settle (BUSBAR-9029's own remedy); a store stamped 3 first would be refused by both builds.
+#[test]
+fn a_format_two_store_with_leftover_custody_is_refused_and_still_reads_format_two() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, PRE_RELEASE_FLEET_RECORD);
+
+    let refused = match rt.block_on(crate::root::boot::admit_format(backend, false)) {
+        Ok(_) => panic!("a format-2 store holding pre-switch custody was admitted"),
+        Err(refused) => refused,
+    };
+    for part in ["BUSBAR-9029", "busbar.fleetcap1"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
+        Some(format_two),
+        "the manifest still reads format 2, no step under way"
+    );
+    assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
+    // No opening ran: the dataset epoch did not advance, so the old process still commits.
+    let mut late = Candidate::default();
+    late.put
+        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+    assert_eq!(old.commit(late).unwrap(), Committed::Applied);
+}
+
+/// SW-BRICK: the scan before the step refuses custody only. A format-2 store with no pre-switch
+/// custody (a current fleet cap record is settled history) still advances to format 3 and admits.
+#[test]
+fn a_clean_format_two_store_still_advances_to_format_three() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, _) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+
+    let startup = rt
+        .block_on(crate::root::boot::admit_format(backend, false))
+        .expect("a clean format-2 store is converted and admitted");
+    let now = Store::new(
+        startup
+            .store()
+            .expect("ordinary admission after the publication"),
+        rt.handle().clone(),
+    );
+    let published = now.read(ns, &key).unwrap().unwrap().to_vec();
+    assert_eq!(published[8..12], 3u32.to_le_bytes());
+    assert_eq!(
+        published[8..12],
+        busbar_migrate::records::RECORD_FORMAT.to_le_bytes()
+    );
+    assert_eq!(published[72..76], [0; 4]);
+    assert_eq!(now.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
+    assert_eq!(
+        now.read(FLEET_CAPS_NS, b"group:brick@total")
+            .unwrap()
+            .map(|v| v.to_vec()),
+        Some(CURRENT_FLEET_RECORD.to_vec())
+    );
+    // The opening fenced the old epoch.
+    let mut late = Candidate::default();
+    late.put
+        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+    assert_eq!(old.commit(late).unwrap(), Committed::Fenced);
+}
