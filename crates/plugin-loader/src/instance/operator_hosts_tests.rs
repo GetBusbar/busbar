@@ -1058,3 +1058,118 @@ fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
         "core's public_url at a declared fetch position is judged like any other value"
     );
 }
+
+/// PT1 MULTIHOST (reviewer 2A-sec 21:53: "If 1.5.5 served it and 1.6 refuses, that is a PT1 row"): 1.5.5's
+/// postgres store dialled every host of a comma host list (`postgres://u@a,b:5432/db`), and the 1.6 plugin
+/// declares each listed host as its own endpoint. The one reading names one (host, port) per listed host of the
+/// authority (after the last `@`), each judged exactly as a single host is.
+#[test]
+fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
+    let paths = fetch(&["/url"]);
+    let both = [
+        tcp(egress::OPERATOR_INFRASTRUCTURE, "a.internal:5432"),
+        tcp(egress::OPERATOR_INFRASTRUCTURE, "b.internal:5433"),
+    ];
+    assert!(
+        judge_at(
+            r#"{"url":"postgres://u@a.internal:5432,b.internal:5433/d"}"#,
+            &paths,
+            &[],
+            &both,
+        )
+        .is_ok(),
+        "each listed host names its own endpoint"
+    );
+    assert!(
+        judge_at(
+            r#"{"url":"postgres://a:1,b:2/d"}"#,
+            &paths,
+            &[],
+            &[
+                tcp(egress::OPERATOR_INFRASTRUCTURE, "a:1"),
+                tcp(egress::OPERATOR_INFRASTRUCTURE, "b:2"),
+            ],
+        )
+        .is_ok(),
+        "a:1 and b:2 are each named"
+    );
+    // A declared endpoint the list does not name is still refused, the host never shown.
+    refusal_text(
+        judge_at(
+            r#"{"url":"postgres://u@a.internal:5432,b.internal:5433/d"}"#,
+            &paths,
+            &[],
+            &[
+                tcp(egress::OPERATOR_INFRASTRUCTURE, "a.internal:5432"),
+                tcp(egress::OPERATOR_INFRASTRUCTURE, "b.internal:5433"),
+                tcp(egress::OPERATOR_INFRASTRUCTURE, "c.internal:5434"),
+            ],
+        ),
+        "c.internal",
+    );
+    // A listed host with no port is the point 2 refusal, as for one host.
+    let text = refusal_text(
+        judge_at(
+            r#"{"url":"postgres://u@a.internal:5432,b.internal/d"}"#,
+            &paths,
+            &[],
+            &both,
+        ),
+        "b.internal",
+    );
+    assert!(text.contains("without a port"), "{text}");
+    // An entry that is not a valid host[:port] makes the whole value name nothing, as today.
+    for written in [
+        r#"{"url":"postgres://a.internal:5432,b.internal:99999/d"}"#,
+        r#"{"url":"postgres://a.internal:5432,,b.internal:5433/d"}"#,
+        r#"{"url":"postgres://a.internal:5432,b.internal:5433,/d"}"#,
+    ] {
+        refusal_text(judge_at(written, &paths, &[], &both), "a.internal");
+    }
+    // A comma inside the userinfo is no list.
+    assert!(judge_at(
+        r#"{"url":"postgres://u,x:p@a.internal:5432/d"}"#,
+        &paths,
+        &[],
+        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "a.internal:5432")],
+    )
+    .is_ok());
+}
+
+/// PT1 MULTIHOST, R1-CHECK-ENDPOINTS 3a: settle reads a comma host list by the same one reading, so a settled list
+/// may not add a host (or a port) the operator's list lacks; a list moved or narrowed adds nothing.
+#[test]
+fn a_settled_host_list_may_not_add_a_host_the_operators_list_lacks() {
+    let paths = fetch(&["/url", "/host"]);
+    let unwritten = |operator: &str, settled: &str| {
+        let operator = json::parse_value(operator.as_bytes()).ok();
+        let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
+        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
+    };
+    let operator = r#"{"url":"postgres://u@a.internal:5432,b.internal:5433/d"}"#;
+    for settled in [
+        operator,
+        r#"{"url":"postgres://u@b.internal:5433,a.internal:5432/d"}"#,
+        r#"{"host":"a.internal:5432"}"#,
+    ] {
+        assert_eq!(unwritten(operator, settled), None, "{settled}");
+    }
+    assert_eq!(
+        unwritten(
+            operator,
+            r#"{"url":"postgres://u@a.internal:5432,b.internal:5433,c.internal:5434/d"}"#
+        )
+        .as_deref(),
+        Some("/url"),
+        "a host the operator's list lacks"
+    );
+    assert_eq!(
+        unwritten(
+            r#"{"url":"postgres://u@a.internal:5432/d"}"#,
+            r#"{"url":"postgres://u@a.internal:5432,b.internal:5433/d"}"#
+        )
+        .as_deref(),
+        Some("/url"),
+        "a list may not grow out of one host"
+    );
+}
