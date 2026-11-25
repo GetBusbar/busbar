@@ -1853,8 +1853,8 @@
             "description": "`session` or `attempt`.",
             "type": "string"
           },
-          "selected_pool": {
-            "description": "Actual selected pool.",
+          "selected_set": {
+            "description": "Actual selected member set of the plane's declared root term (wire name pinned by the\nstored record contract).",
             "type": [
               "string",
               "null"
@@ -1876,7 +1876,7 @@
           "instance",
           "lane",
           "provider",
-          "selected_pool",
+          "selected_set",
           "resource",
           "transport",
           "finality",
@@ -7313,6 +7313,13 @@
               "null"
             ]
           },
+          "member_set": {
+            "description": "The member-set scope: present when the limit is scoped to one member set (it accounts and\nenforces only that set's traffic, per `(group, set)`); absent for a group-wide limit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metric": {
             "description": "`requests`, the name of a unit of the one list of units, `budget` or `concurrent`.",
             "type": "string"
@@ -7348,13 +7355,6 @@
           "per_key": {
             "type": [
               "boolean",
-              "null"
-            ]
-          },
-          "pool": {
-            "description": "The pool scope: present when the limit carries `pool: <name>` (it accounts and enforces\nonly that pool's traffic, per `(group, pool)`); absent for a group-wide limit.",
-            "type": [
-              "string",
               "null"
             ]
           },
@@ -9912,8 +9912,8 @@
               "null"
             ]
           },
-          "request_pool": {
-            "description": "Original request pool.",
+          "request_set": {
+            "description": "Original request member set of the plane's declared root term (wire name pinned by the\nstored record contract).",
             "type": "string"
           },
           "revision": {
@@ -9949,7 +9949,7 @@
         "required": [
           "version",
           "revision",
-          "request_pool",
+          "request_set",
           "routing_generation",
           "era",
           "session_instance",
@@ -12130,6 +12130,14 @@
         "http": 409,
         "retryable": false
       },
+      "foreign_principal": {
+        "code": "forbidden",
+        "details_schema": {
+          "type": "object"
+        },
+        "http": 403,
+        "retryable": false
+      },
       "governance_off": {
         "also": [
           {
@@ -13081,6 +13089,21 @@
           "encode"
         ]
       },
+      "member_set_not_permitted": {
+        "class": "policy",
+        "steps": [
+          "arrival",
+          "decode",
+          "authenticate",
+          "verify",
+          "approve",
+          "admit",
+          "route",
+          "meter",
+          "audit",
+          "encode"
+        ]
+      },
       "meter_disputed": {
         "class": "engine",
         "steps": [
@@ -13188,21 +13211,6 @@
       },
       "plane_panic": {
         "class": "engine",
-        "steps": [
-          "arrival",
-          "decode",
-          "authenticate",
-          "verify",
-          "approve",
-          "admit",
-          "route",
-          "meter",
-          "audit",
-          "encode"
-        ]
-      },
-      "pool_not_permitted": {
-        "class": "policy",
         "steps": [
           "arrival",
           "decode",
