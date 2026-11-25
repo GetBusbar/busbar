@@ -21,7 +21,7 @@
 # and hook alike. A plugin is a plugin: none of them are baked into this image or into busbar's own
 # release. Want a specific plugin pre-wired? See that plugin's OWN repo — a plugin may ship its own
 # bundled "busbar + plugin, one image" convenience variant. This image is the plain core: drop a
-# signed plugin tarball into `/etc/busbar/plugins` yourself (see docs/plugins.md) if you want one.
+# signed plugin tarball into an absolute `plugins.dir` (for example `/etc/busbar/plugins`) yourself (see docs/plugins.md) if you want one.
 #
 # Run (one provider, no plugins):
 #   docker run -d -p 127.0.0.1:8080:8080 \
@@ -42,7 +42,7 @@
 # (its directory must already exist); (4) the signed tarball actually IN plugins.dir — either
 # bind-mount it yourself, or let Busbar fetch it via
 # `plugins.fetch: [{ release: "GetBusbar/busbar-store-sqlite@vX" }]` (resolves to
-# https://github.com/GetBusbar/busbar-store-sqlite/releases/download/vX/store-sqlite.tar.gz), in which
+# https://getbusbar.com/download/busbar-store-sqlite/vX/busbar-store-sqlite.tar.gz, then the per-target pack), in which
 # case plugins.dir must itself be WRITABLE (the fetch downloads into it). Example:
 #   -v busbar-plugins:/etc/busbar/plugins -v busbar-data:/var/lib/busbar
 # See https://getbusbar.com/getting-started/ for the full walkthrough (including the exact
