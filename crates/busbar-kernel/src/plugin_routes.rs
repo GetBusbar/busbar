@@ -511,10 +511,13 @@ pub fn publish_described_plane_routes(routes: &[PlaneRoute<'_>]) {
 
 /// [`build_route_table`] beside the published described plane routes: the configuration check
 /// (boot preflight and `--validate`) judges the claims the boot judges with the seated planes
-/// (`export::plugin::assemble_routes`), so the check and the boot agree.
+/// (`export::plugin::assemble_routes`), so the check and the boot agree. `seated` names the plane
+/// instances the candidate configuration seats (RED STUB: not read yet).
 pub fn build_route_table_beside_described(
     decls: Vec<RouteDecl>,
+    seated: &dyn Fn(&str) -> bool,
 ) -> Result<PluginRouteTable, String> {
+    let _ = seated;
     let described = DESCRIBED_PLANE_ROUTES
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
