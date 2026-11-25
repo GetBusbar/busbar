@@ -330,15 +330,17 @@ fn exact_metadata(value: &mut Value) {
 /// closed body is read (`keys::lift_plane_grants`); every key view serves them back.
 pub(super) const PLANE_GRANT_PATTERN: &str = "^allowed_[a-z][a-z0-9_]*$";
 
-/// Declare the plane grants on the key mint and on every key view (CONSOLE-API-GAPS #2).
+/// Declare the plane grants on the key mint, the key PATCH and every key view (CONSOLE-API-GAPS #2):
+/// `update_key` lifts them before its closed body is read, as `create_key` does.
 pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
     let grant = json!({
         "type": ["array", "null"],
         "items": {"type": "string"},
-        "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+        "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint and on PATCH."
     });
     for name in [
         "CreateKeyReq",
+        "UpdateKeyReq",
         "KeyView",
         "CreatedKeyView",
         "RotatedKeyView",
