@@ -931,3 +931,63 @@ fn a_routes_head_time_follows_it_across_generations_and_goes_with_it() {
         "a removed route's head time went with it"
     );
 }
+
+/// N1 (MEMBER-SIGNALS, ruling 2A CHANGE 3): the opt-in reading is the walk's own cell of the
+/// member in the member set, read once: its state and its error rate over the recent window, and
+/// only what was asked.
+#[test]
+fn the_opt_in_reading_is_the_cells_state_and_recent_error_rate() {
+    let seat = RetainedBreaker::new();
+    let pos = DestinationId::new(0);
+    let token = route_token();
+    let cfg = BreakerCfg::default();
+    let breaker = seat
+        .generation(
+            [(pos, retained_registration("alpha"))],
+            BreakerPolicy::new()
+                .with_group("pool", cfg.clone())
+                .with_default_cell(cfg),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap();
+    let nothing = MemberReading {
+        state: Some("closed"),
+        error_rate: None,
+    };
+    assert_eq!(
+        breaker.member_reading("pool", pos, 100, true, true),
+        nothing,
+        "a member never walked: closed, and no outcome in its window"
+    );
+    let attempt = |outcome| AttemptOutcome {
+        outcome,
+        probe_epoch: None,
+        reason: None,
+    };
+    breaker.observe_attempt("pool", pos, attempt(Outcome::Success), 100, &token);
+    breaker.observe_attempt(
+        "pool",
+        pos,
+        attempt(Outcome::Transient { retry_after: None }),
+        101,
+        &token,
+    );
+    assert_eq!(
+        breaker.member_reading("pool", pos, 101, false, true),
+        MemberReading {
+            state: None,
+            error_rate: Some(0.5),
+        },
+        "one error of two outcomes; the state was not asked"
+    );
+    breaker.observe_stated("pool", pos, Outcome::HardDown, Some("hard"), 102, &token);
+    assert_eq!(
+        breaker.member_reading("pool", pos, 102, true, false).state,
+        Some("open")
+    );
+    assert_eq!(
+        breaker.member_reading("pool", pos, 102, false, false),
+        MemberReading::default()
+    );
+}

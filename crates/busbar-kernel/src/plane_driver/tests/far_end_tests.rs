@@ -640,6 +640,34 @@ impl Breaker for Book {
     fn head_time_ms(&self, d: DestinationId) -> Option<f64> {
         self.heads.lock().unwrap().get(&d)?.average_ms()
     }
+    fn head_time_p95_ms(&self, d: DestinationId) -> Option<u64> {
+        self.heads.lock().unwrap().get(&d)?.p95_ms()
+    }
+    /// Open while its cooldown stands, closed otherwise; the error rate over every outcome it was
+    /// told of for the member.
+    fn member_reading(
+        &self,
+        _: &str,
+        d: DestinationId,
+        _: u64,
+        state: bool,
+        error_rate: bool,
+    ) -> busbar_kernel_egress::ports::MemberReading {
+        let open = self.cooldown.lock().unwrap().contains_key(&d);
+        let (count, errors) = self
+            .observed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(at, o)| *at == d && *o != Outcome::RecordNothing)
+            .fold((0u32, 0u32), |(count, errors), (_, o)| {
+                (count + 1, errors + u32::from(*o != Outcome::Success))
+            });
+        busbar_kernel_egress::ports::MemberReading {
+            state: state.then_some(if open { "open" } else { "closed" }),
+            error_rate: (error_rate && count > 0).then(|| f64::from(errors) / f64::from(count)),
+        }
+    }
 }
 
 #[allow(unsafe_code)]
