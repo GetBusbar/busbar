@@ -541,9 +541,11 @@ async fn a_caller_source_member_is_not_assembled_into_the_probe_set() {
         "every other member is still probed"
     );
     assert_eq!(
-        caller_fields_of(Some(&catalog)).as_deref(),
-        Some(&[Box::<str>::from("x-api-key")][..]),
-        "the seat captures the one carrier its Caller-source member reads"
+        caller_fields_of(Some(&catalog))
+            .as_deref()
+            .and_then(|routes| routes.fields(&pair.0).map(<[Box<str>]>::to_vec)),
+        Some(vec![Box::<str>::from("x-api-key")]),
+        "a walk of the Caller-source member's set captures the one carrier it reads"
     );
 }
 

@@ -2144,7 +2144,6 @@ mod walked_breaker {
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
             caller_fields: e.caller_fields.clone(),
-            caller_refusals: Default::default(),
         })
     }
 

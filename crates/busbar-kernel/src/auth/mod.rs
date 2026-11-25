@@ -783,7 +783,26 @@ pub(crate) fn carried_named<'h, 'c>(
 
 /// The credential one carrier line holds: the bearer token on `authorization`, else the value.
 fn carried_token(value: &HeaderValue, authorization: bool) -> Option<&str> {
-    let value = value.to_str().ok()?;
+    carried_line(value.as_bytes(), authorization)
+}
+
+/// The credential one line of carrier `field` holds (its value bytes as held): [`carried_line`] with the bearer
+/// grammar on `authorization`, as [`carried_named`] reads a head.
+pub(crate) fn carried_field<'v>(field: &str, value: &'v [u8]) -> Option<&'v str> {
+    carried_line(value, field.eq_ignore_ascii_case(AUTHORIZATION.as_str()))
+}
+
+/// [`carried_token`] over a line's value bytes as held (a header line's value): the ONE grammar, also read in
+/// place over a Caller-source walk's wiped carrier line (`caller_source::AdmittedHead::presented`). Visible
+/// ASCII only, as `HeaderValue::to_str` reads it.
+pub(crate) fn carried_line(value: &[u8], authorization: bool) -> Option<&str> {
+    if !value
+        .iter()
+        .all(|&b| b == b'\t' || (0x20..0x7f).contains(&b))
+    {
+        return None;
+    }
+    let value = std::str::from_utf8(value).ok()?;
     if authorization {
         AuthMiddleware::extract_bearer_token(value)
     } else {
