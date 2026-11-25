@@ -778,14 +778,21 @@ pub struct TransportConn {
 ///
 /// The requests are followed on a connection that carries one stream at a time; a multiplexing wire
 /// frames every stream apart, so an unread body there is never a request. A wire `begin` stated as one
-/// stream at a time shows it multiplexes when the framer states a second request open beside the first.
+/// stream at a time shows it multiplexes only by HTTP/2's own stream numbering (2A-sec 02:30): a
+/// second request open beside the first while every request the connection ever opened is on an odd
+/// stream (a peer's HTTP/2 streams are odd, RFC 9113 5.1.1). An HTTP/1.1 framer numbers its requests
+/// one after another from 1, so two of them open at once (pipelined, framed together) always include
+/// an even one: pipelining never passes for multiplexing, and the reset-closes rule (T1) still holds.
 #[derive(Default)]
 struct Input {
     /// `begin` stated ROLE_SERVER (an accepted connection); otherwise the session is a dial.
     accepted: bool,
     /// The session follows its requests: accepted and carrying one stream at a time (stated at begin;
-    /// cleared for good once the framer states two requests open at once, [`Input::note`]).
+    /// cleared for good once HTTP/2's stream numbering shows two requests open at once, [`Input::note`]).
     follows: bool,
+    /// A request was opened on an even stream: no peer's HTTP/2 stream, so this wire never shows it
+    /// multiplexes (set for good).
+    numbered_even: bool,
     /// The bytes the framer left of its last input, kept (charged, wiped with the buffer).
     held: Option<Payload>,
     /// The requests being answered, each with whether it was read to its end (STREAM_END, or a head
@@ -821,13 +828,19 @@ impl Input {
                 Act::Head {
                     stream, end_stream, ..
                 } if self.follows => {
-                    // A second request open while another is still being answered: the wire carries
-                    // several streams at once, which `begin` could not state (a cleartext connection
-                    // whose peer speaks HTTP/2 by prior knowledge). A wire that carries one stream at
-                    // a time never frames the next request before core ended the answer it owes, so
-                    // this is the framer's own proof: every stream is framed apart, no unread body is
-                    // ever a request, and from here on nothing is followed.
-                    if self.answering.iter().any(|(s, _)| s != stream) {
+                    // HTTP/2 numbers a peer's streams odd; an even one is no HTTP/2 request, and
+                    // this wire never shows it multiplexes (an HTTP/1.1 framer's second request).
+                    if *stream % 2 == 0 {
+                        self.numbered_even = true;
+                    }
+                    // A second request open while another is still being answered, every request of
+                    // the connection on an odd stream: HTTP/2's own numbering of several streams at
+                    // once, which `begin` could not state (a cleartext connection whose peer speaks
+                    // HTTP/2 by prior knowledge). Every stream is framed apart, no unread body is
+                    // ever a request, and from here on nothing is followed. Two HTTP/1.1 requests
+                    // open at once (pipelined, framed together) are numbered one after another, so
+                    // one of them is even and they prove nothing: they are still followed (T1).
+                    if !self.numbered_even && self.answering.iter().any(|(s, _)| s != stream) {
                         self.follows = false;
                         self.answering.clear();
                         continue;
