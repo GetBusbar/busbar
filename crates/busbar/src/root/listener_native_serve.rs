@@ -527,10 +527,29 @@ fn stop_connection(
     }
 }
 
-/// MEDIA-OWNED (REALTIME-CALLS-CORE): core ends the connection's media-owned calls (a revocation, a
-/// drain): each is cancelled, which its held session waits on (`PortCarrier::pump_held`), so its
-/// media sessions close at once and its answer completes. Called once per connection.
-fn end_media_owned(ingress: &super::NativeIngress) {
+/// MEDIA-OWNED (REALTIME-CALLS-CORE, r3): core ends the connection's media-owned calls for `reason`
+/// (END_REVOKED, END_DRAINING) by each request's ending, which its held session reads first
+/// (`PortCarrier::pump_held`'s core_ending arm): its media sessions close with that reason (never
+/// client_gone), its plane is told why and its last answer is driven. `true`: one was told; the
+/// caller then bounds what follows ([`cancel_media_owned`] at the drain grace). Called once per
+/// connection.
+fn end_media_owned(
+    ingress: &super::NativeIngress,
+    reason: u32,
+    remaining: std::time::Duration,
+) -> bool {
+    let mut told = false;
+    for slot in &ingress.slots {
+        told |= ingress
+            .connection
+            .end_media_owned(&slot.owner, reason, remaining);
+    }
+    told
+}
+
+/// MEDIA-OWNED: the bound on a call core ended ([`end_media_owned`]): a media-owned request still
+/// held at it is cancelled, which its held session's cut arm reads.
+fn cancel_media_owned(ingress: &super::NativeIngress) {
     for slot in &ingress.slots {
         if slot.owner.media_owned() {
             ingress.connection.cancel(&slot.owner);
@@ -620,6 +639,10 @@ fn supervise(
         // revocation or a drain, [`end_media_owned`]): they are ended once. While some are held and
         // not ended, the revocation and the drain are still waited on after the connection stopped.
         let mut media_ended = false;
+        // MEDIA-OWNED (r3): the bound on the calls core ended, the drain grace from that end, and its clock.
+        let mut media_due: Option<std::time::Instant> = None;
+        let mut media_clock = std::pin::pin!(None::<Sleep>);
+        let mut media_aimed = None;
         // The request being prepared (one at a time) and the answer in flight, driven here in place;
         // an answer that starts while another is still in flight runs as its own task (`responses`).
         let mut preparing = std::pin::pin!(vacant(prepare_one));
@@ -735,7 +758,13 @@ fn supervise(
             let media_held =
                 !media_ended && ingress.slots.iter().any(|slot| slot.owner.media_owned());
             if draining && media_held {
-                end_media_owned(&ingress);
+                if end_media_owned(
+                    &ingress,
+                    busbar_plugin_abi::plane::END_DRAINING,
+                    native.limits.drain_grace,
+                ) {
+                    media_due = Some(std::time::Instant::now() + native.limits.drain_grace);
+                }
                 media_ended = true;
             }
             let media_held = media_held && !media_ended;
@@ -759,6 +788,11 @@ fn supervise(
                 &mut session_due,
                 adopted.as_ref().and_then(|side| side.until),
             );
+            aim(
+                media_clock.as_mut(),
+                &mut media_aimed,
+                media_due.map(tokio::time::Instant::from_std),
+            );
             tokio::select! {
                 biased;
                 // A credential or grant this connection's live request was admitted on no longer
@@ -779,13 +813,25 @@ fn supervise(
                     );
                     // MEDIA-OWNED: the connection's media-owned calls end with it (stop_connection leaves
                     // them running).
-                    end_media_owned(&ingress);
+                    if end_media_owned(
+                        &ingress,
+                        busbar_plugin_abi::plane::END_REVOKED,
+                        std::time::Duration::ZERO,
+                    ) {
+                        media_due = Some(std::time::Instant::now() + native.limits.drain_grace);
+                    }
                     media_ended = true;
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
                     // The cut fired once and stays fired: a wait made anew reads it at once, should
                     // a later close (an adopted session's) be waited on.
                     revoked.set(revocation.revoked());
+                },
+                // MEDIA-OWNED (r3): the calls core ended (a revocation, a drain) had the drain grace to end
+                // with their reason; one still held is cancelled now, and its held session's cut arm ends it.
+                () = poll_fn(|cx| clock_passed(media_clock.as_mut(), cx)), if media_aimed.is_some() => {
+                    media_due = None;
+                    cancel_media_owned(&ingress);
                 },
                 // The adopted session reached its plane's stated ceiling: the engine cuts the caller's
                 // side at it, so the relay ends the plane session as at any limit (a D_ENDING plane is
