@@ -770,6 +770,9 @@ mod reach_fixture {
 
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
+            // INTERFACE-MOVE row 17: `/url` is the one endpoint setting whose authority may grant private reach.
+            use busbar_plugin_abi::records::endpoint_purpose::FETCH;
+            d.endpoint_path(FETCH, "/url");
         }
 
         fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
@@ -919,7 +922,7 @@ fn refused_with_6020(
 
     let result = harness.open_converting(name, operator);
     let Err(OpenError::Config { code, text, .. }) = result else {
-        panic!("{name}: a settled answer moving the operator's host to another port must refuse CONFIG");
+        panic!("{name}: a settled answer naming an authority the operator's bag does not name must refuse CONFIG");
     };
     assert_eq!(code, refused::R_CONFIG, "{name}");
     assert!(text.starts_with("BUSBAR-6020: "), "{name}: {text}");

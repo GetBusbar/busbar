@@ -13,7 +13,7 @@ use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, 
 use busbar_plugin_abi::types::Pair;
 use zerocopy::IntoBytes;
 
-use crate::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, WorkAnswer};
+use crate::plane::{MemberSetAnswer, RunUsage, TrustAnswer, WorkAnswer};
 
 /// Round 13: the D_PROVIDER_SCHEMA text (at most one; a second is RecErr), or None.
 pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o str>, RecErr> {
@@ -25,6 +25,65 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
         }
     }
     Ok(schema)
+}
+
+/// RUN_USAGE: the most bytes its run id holds, the WK_REF text bound WORK_FIND and WORK_SETTLE read.
+pub const MAX_RUN_ID: usize = plane::WK_REF_MAX;
+
+/// A work reference as text: 32 lowercase hex digits, the 16 bytes core's work book is keyed by. The ONE parser of
+/// it: core's WORK_FIND, WORK_SETTLE and WORK_STATUS read their references through it (`host_work::parse_reference`
+/// re-exports it), and RUN_USAGE's run is read through it at decode. It lives here because busbar-ports is below
+/// the kernel (the kernel depends on it, never the other way) and the decode must not accept what core's own
+/// reference parser would not.
+#[must_use]
+pub fn parse_work_reference(text: &[u8]) -> Option<[u8; 16]> {
+    fn nibble(digit: u8) -> Option<u8> {
+        match digit {
+            b'0'..=b'9' => Some(digit - b'0'),
+            b'a'..=b'f' => Some(digit - b'a' + 10),
+            _ => None,
+        }
+    }
+    if text.len() != 32 {
+        return None;
+    }
+    let mut reference = [0u8; 16];
+    for (byte, pair) in reference.iter_mut().zip(text.chunks_exact(2)) {
+        let &[high, low] = pair else {
+            return None;
+        };
+        *byte = (nibble(high)? << 4) | nibble(low)?;
+    }
+    Some(reference)
+}
+
+/// RUN_USAGE (RUN-ONCE): the record's body is WK_REF (the run's work reference, [`parse_work_reference`]: 32
+/// lowercase hex digits; J1a) then RU_EVIDENCE (the plane's 32-byte evidence digest), each once, in that order, and
+/// nothing else. Anything else, a run that is not a work reference included, is RecErr (the adapter's FAULT
+/// BadRecords): a final usage that names no run cannot be billed to one, and the run text reaches core's log
+/// fields only as a reference.
+pub fn decode_run_usage(body: &[u8]) -> Result<RunUsage<'_>, RecErr> {
+    let mut nested = Records::new(body);
+    let run = nested.next().ok_or(RecErr::Size)??;
+    if run.tag != tag::WK_REF {
+        return Err(RecErr::Unknown(run.tag));
+    }
+    let run = run.text()?;
+    if run.is_empty() || run.len() > MAX_RUN_ID {
+        return Err(RecErr::Size);
+    }
+    let evidence = nested.next().ok_or(RecErr::Size)??;
+    if evidence.tag != tag::RU_EVIDENCE {
+        return Err(RecErr::Unknown(evidence.tag));
+    }
+    let evidence = <[u8; 32]>::try_from(evidence.body).map_err(|_| RecErr::Size)?;
+    if nested.next().is_some() {
+        return Err(RecErr::Size);
+    }
+    if parse_work_reference(run.as_bytes()).is_none() {
+        return Err(RecErr::Size);
+    }
+    Ok(RunUsage { run, evidence })
 }
 
 /// §8.6 RefusalRec: the status core chose is clamped into 400..=599, and its text is at most 300 bytes.
@@ -227,6 +286,20 @@ pub fn encode_judged(w: &mut impl Writer, answers: &[(u32, u32)]) -> Result<(), 
     Ok(())
 }
 
+/// DATA-PUSH-HELD-TARGET, P_PUSH: one answer per PUSH_TARGET and held PUSH, in intent order: `(tag, check,
+/// status, reference)`, `tag` the intent's own (PUSH_TARGET or PUSH). `status` 0 = done, and a SET's tail is the
+/// target's reference; any other status (a generic REFUSED code) carries no tail.
+pub fn encode_push_answers(
+    w: &mut impl Writer,
+    answers: &[(u16, u32, u32, &str)],
+) -> Result<(), Full> {
+    for &(rec, check, status, reference) in answers {
+        let tail = if status == 0 { reference } else { "" };
+        w.put_pod_tail(rec, &plane::PushAns { check, status }, tail.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// One I_ISSUED per I_ISSUE_FOR_RESOURCE, in intent order: `status` 0 = issued (`credential` = the client-facing
 /// text, opaque to the plane), else a generic REFUSED code (`credential` is ignored and `expires_at_s` is 0).
 pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> Result<(), Full> {
@@ -281,89 +354,6 @@ pub fn encode_set_answers(w: &mut impl Writer, answers: &[MemberSetAnswer]) -> R
     Ok(())
 }
 
-/// One answer to a SIGN, as [`encode_signed`] writes it.
-pub enum SignedAnswer<'a> {
-    /// SIGN_JWS_COMPACT: the compact JWS is the tail.
-    Compact { check: u32, jws: &'a str },
-    /// SIGN_JWS_DETACHED: the tail is nested SG_PROTECTED + SG_SIGNATURE.
-    Detached {
-        check: u32,
-        protected: &'a str,
-        signature: &'a str,
-    },
-    /// A REFUSED code (generic, < 0x100); no tail.
-    Refused { check: u32, status: u32 },
-}
-
-/// One SIGNED per SIGN, in intent order.
-pub fn encode_signed(w: &mut impl Writer, answers: &[SignedAnswer<'_>]) -> Result<(), Full> {
-    for answer in answers {
-        match answer {
-            SignedAnswer::Compact { check, jws } => {
-                let ans = plane::SignedRec {
-                    check: *check,
-                    status: 0,
-                };
-                w.put_pod_tail(tag::SIGNED, &ans, jws.as_bytes())?;
-            }
-            SignedAnswer::Detached {
-                check,
-                protected,
-                signature,
-            } => {
-                let ans = plane::SignedRec {
-                    check: *check,
-                    status: 0,
-                };
-                w.put_pod_nested_reply(tag::SIGNED, &ans, |nested| {
-                    nested.put_text(tag::SG_PROTECTED, protected)?;
-                    nested.put_text(tag::SG_SIGNATURE, signature)
-                })?;
-            }
-            SignedAnswer::Refused { check, status } => {
-                let ans = plane::SignedRec {
-                    check: *check,
-                    status: *status,
-                };
-                w.put_pod(tag::SIGNED, &ans)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// P_OBSERVED: OBS_SCOPE_ANS (check, status, scope id) and OBS_RECEIPT (check, status, receipt), in intent order.
-pub fn encode_observed(w: &mut impl Writer, answers: &[ObservedAnswer<'_>]) -> Result<(), Full> {
-    for answer in answers {
-        match answer {
-            ObservedAnswer::Scope {
-                check,
-                status,
-                scope,
-            } => {
-                let ans = plane::ObsScopeAns {
-                    check: *check,
-                    status: *status,
-                };
-                let id = scope.as_ref().map_or(&[][..], |id| &id[..]);
-                w.put_pod_tail(tag::OBS_SCOPE_ANS, &ans, id)?;
-            }
-            ObservedAnswer::Receipt {
-                check,
-                status,
-                receipt,
-            } => {
-                let ans = plane::ObsReceipt {
-                    check: *check,
-                    status: *status,
-                };
-                w.put_pod_tail(tag::OBS_RECEIPT, &ans, receipt)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Round 10, P_WORK: one WORK_ANS per WORK, in intent order (WK_REF for OPEN/FIND, then WK_TARGET for FIND).
 /// An empty `reference` or `target` writes no record (`WorkAnswer`: "" when refused, and except for FIND).
 pub fn encode_work_answers(w: &mut impl Writer, answers: &[WorkAnswer<'_>]) -> Result<(), Full> {
@@ -395,7 +385,7 @@ mod tests {
     use busbar_plugin_abi::types::{Bytes, Str};
 
     use super::*;
-    use crate::plane::TrustItem;
+    use crate::plane::{RunUsage, TrustItem};
 
     fn recs(bytes: &[u8]) -> Vec<Rec<'_>> {
         Records::new(bytes)
@@ -758,53 +748,6 @@ mod tests {
     }
 
     #[test]
-    fn observed_answers_keep_intent_order_with_their_tails() {
-        let answers = [
-            ObservedAnswer::Scope {
-                check: 1,
-                status: plane::OBS_READY,
-                scope: Some([9; 32]),
-            },
-            ObservedAnswer::Receipt {
-                check: 2,
-                status: plane::OBS_ACCEPTED,
-                receipt: b"receipt-1",
-            },
-            ObservedAnswer::Scope {
-                check: 3,
-                status: plane::OBS_REFUSED,
-                scope: None,
-            },
-        ];
-        let mut w = Reply::new();
-        encode_observed(&mut w, &answers).expect("fits");
-        let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 3);
-        assert_eq!(records[0].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[0]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (1, plane::OBS_READY, &[9u8; 32][..])
-        );
-        assert_eq!(records[1].tag, tag::OBS_RECEIPT);
-        let (ans, tail) = records[1]
-            .pod_tail::<plane::ObsReceipt>()
-            .expect("ObsReceipt");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (2, plane::OBS_ACCEPTED, &b"receipt-1"[..])
-        );
-        assert_eq!(records[2].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[2]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!((ans.check, ans.status), (3, plane::OBS_REFUSED));
-        assert!(tail.is_empty());
-    }
-
-    #[test]
     fn work_answers_nest_the_reference_then_the_target() {
         let answers = [
             WorkAnswer {
@@ -999,53 +942,104 @@ mod tests {
         );
     }
 
-    #[test]
-    fn signed_answers_read_back_in_intent_order() {
+    /// One RUN_USAGE body: its nested records, in the order given.
+    fn run_usage_body(records: &[(u16, &[u8])]) -> Reply {
         let mut w = Reply::new();
-        encode_signed(
-            &mut w,
+        for (tag, body) in records {
+            w.put(*tag, body).expect("fits");
+        }
+        w
+    }
+
+    /// Two work references (J1a: a RUN_USAGE's run is one), as bytes and as text.
+    const RUN_REF: &[u8] = b"00112233445566778899aabbccddeeff";
+    const RUN_REF_TEXT: &str = "00112233445566778899aabbccddeeff";
+    const RUN_REF_2: &[u8] = b"ffeeddccbbaa99887766554433221100";
+
+    #[test]
+    fn run_usage_reads_the_run_id_then_its_evidence_digest() {
+        let w = run_usage_body(&[(tag::WK_REF, RUN_REF), (tag::RU_EVIDENCE, &[7; 32])]);
+        let run = decode_run_usage(w.as_bytes()).expect("a well-formed RUN_USAGE");
+        assert_eq!(
+            run,
+            RunUsage {
+                run: RUN_REF_TEXT,
+                evidence: [7; 32],
+            }
+        );
+        let w = run_usage_body(&[(tag::WK_REF, RUN_REF_2), (tag::RU_EVIDENCE, &[0; 32])]);
+        assert_eq!(
+            decode_run_usage(w.as_bytes())
+                .expect("another work reference")
+                .run
+                .as_bytes(),
+            RUN_REF_2
+        );
+    }
+
+    #[test]
+    fn a_work_reference_parses_as_core_reads_it() {
+        assert_eq!(
+            parse_work_reference(RUN_REF),
+            Some([
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff
+            ])
+        );
+        assert_eq!(parse_work_reference(b""), None);
+    }
+
+    /// J1a: the run text reaches core's log fields and its WORK_FIND as the plane wrote it, so decode takes it only
+    /// as a work reference (32 lowercase hex digits), the one form WORK_FIND and WORK_SETTLE accept.
+    #[test]
+    fn run_usage_whose_run_is_not_a_work_reference_is_refused_at_decode() {
+        let not_references: [&[u8]; 7] = [
+            b"wk-1",
+            b"run\nBUSBAR-0000 forged log line",
+            b"00112233445566778899AABBCCDDEEFF",
+            b"00112233445566778899aabbccddeef",
+            b"00112233445566778899aabbccddeeff0",
+            b"00112233445566778899aabbccddeefg",
+            b"../../00112233445566778899aabbcc",
+        ];
+        for run in not_references {
+            let w = run_usage_body(&[(tag::WK_REF, run), (tag::RU_EVIDENCE, &[7; 32])]);
+            assert!(
+                decode_run_usage(w.as_bytes()).is_err(),
+                "a run that is not a work reference is refused: {:?}",
+                String::from_utf8_lossy(run)
+            );
+        }
+    }
+
+    #[test]
+    fn run_usage_that_names_no_run_or_no_whole_digest_is_refused() {
+        let too_long = "w".repeat(MAX_RUN_ID + 1);
+        let broken: [&[(u16, &[u8])]; 8] = [
+            &[],
+            &[(tag::WK_REF, RUN_REF)],
+            &[(tag::RU_EVIDENCE, &[7; 32])],
+            &[(tag::WK_REF, b""), (tag::RU_EVIDENCE, &[7; 32])],
             &[
-                SignedAnswer::Compact {
-                    check: 3,
-                    jws: "h.p.s",
-                },
-                SignedAnswer::Detached {
-                    check: 4,
-                    protected: "P",
-                    signature: "S",
-                },
-                SignedAnswer::Refused {
-                    check: 5,
-                    status: refused::R_UNSUPPORTED,
-                },
+                (tag::WK_REF, too_long.as_bytes()),
+                (tag::RU_EVIDENCE, &[7; 32]),
             ],
-        )
-        .expect("fits");
-        let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 3);
-        let (compact, tail) = records[0]
-            .pod_tail::<plane::SignedRec>()
-            .expect("SignedRec");
-        assert_eq!((compact.check, compact.status, tail), (3, 0, &b"h.p.s"[..]));
-        let (detached, tail) = records[1]
-            .pod_tail::<plane::SignedRec>()
-            .expect("SignedRec");
-        assert_eq!((detached.check, detached.status), (4, 0));
-        let nested = recs(tail);
-        assert_eq!(
-            (nested[0].tag, nested[0].text().expect("text")),
-            (tag::SG_PROTECTED, "P")
-        );
-        assert_eq!(
-            (nested[1].tag, nested[1].text().expect("text")),
-            (tag::SG_SIGNATURE, "S")
-        );
-        let (refused_ans, tail) = records[2]
-            .pod_tail::<plane::SignedRec>()
-            .expect("SignedRec");
-        assert_eq!(
-            (refused_ans.check, refused_ans.status, tail.len()),
-            (5, refused::R_UNSUPPORTED, 0)
-        );
+            &[(tag::WK_REF, RUN_REF), (tag::RU_EVIDENCE, &[7; 31])],
+            &[(tag::RU_EVIDENCE, &[7; 32]), (tag::WK_REF, RUN_REF)],
+            &[
+                (tag::WK_REF, RUN_REF),
+                (tag::RU_EVIDENCE, &[7; 32]),
+                (tag::WK_REF, RUN_REF_2),
+            ],
+        ];
+        for records in broken {
+            let w = run_usage_body(records);
+            assert!(
+                decode_run_usage(w.as_bytes()).is_err(),
+                "refused: {records:?}"
+            );
+        }
+        let w = run_usage_body(&[(tag::WK_REF, &[0xff, 0xfe]), (tag::RU_EVIDENCE, &[7; 32])]);
+        assert!(decode_run_usage(w.as_bytes()).is_err(), "a run id is text");
     }
 }

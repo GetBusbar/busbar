@@ -1922,6 +1922,7 @@ pub(crate) static PROBE: PlaneDecl = PlaneDecl {
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
+        price_optional: &[],
         billable_classes: &[],
         class_parents: &[],
         fee_units: &[],

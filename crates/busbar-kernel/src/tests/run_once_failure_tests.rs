@@ -34,13 +34,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::caps::RefusalCode;
 use busbar_contract::count::Count;
 use busbar_contract::persistence::{
     BackendInfo, Call, Candidate, ClockObservation, CommitKey, DatasetId, Decision, ExpectedValue,
     Mutation, Page, PersistenceBackend, Predicate, PreparedCandidate, Read, ReadResult, Scan,
     CANDIDATE_VERSION,
 };
-use busbar_contract::plane::codes::{wire_code, RefusalCode};
+use busbar_contract::plane::codes::wire_code;
 use busbar_contract::Secret;
 use busbar_plugin_abi::fail::refused::{R_INVALID, R_RATE_LIMITED};
 

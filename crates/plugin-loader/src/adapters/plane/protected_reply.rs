@@ -133,7 +133,8 @@ mod tests {
 
     #[test]
     fn general_classification_preserves_the_actual_usage_declaration_and_exchange() {
-        use busbar_plugin_abi::fallback_usage::{self as wire, UsageSource};
+        use busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE;
+        use busbar_ports::codec::fallback_wire::{self as wire, UsageSource};
         use busbar_ports::plane::UsageClass;
         let classes = [UsageClass {
             class: "tokens.in".into(),
@@ -141,7 +142,7 @@ mod tests {
             expected_units: None,
         }];
         let attempts = [Box::<str>::from("tokens.in")];
-        let declared = Declaration::new(p::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
+        let declared = Declaration::new(FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
         let mut answer = Reply::new();
         wire::write_attempt_usage(
             &mut answer,

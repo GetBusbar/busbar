@@ -769,14 +769,12 @@ fn price_open_units(
                 )),
             }
         }
+        // ROW10 (1A money ruling, item 3): one report line per class written at 0.
         for unit in &added {
             units.insert_key(*unit, Value::from(UNPRICED_RATE));
-        }
-        if !added.is_empty() {
             report.push(format!(
-                "rate_card.{lane}.units: added {} at 0 (1.6.0 requires every billable unit to be \
-                 priced; 1.5.5 billed these units at nothing, which 0 keeps)",
-                added.join(", ")
+                "rate_card.{lane}.units: added {unit} at 0 (1.6.0 requires every billable unit to be \
+                 priced; 1.5.5 billed these units at nothing, which 0 keeps)"
             ));
         }
     }

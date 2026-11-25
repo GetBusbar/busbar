@@ -31,22 +31,28 @@ fn amounts(bill: &Bill<'_>) -> Vec<(String, u64)> {
     }
 }
 
+/// INTERFACE-MOVE row 20 (doctor-authorised change): one class keeps its one running value; the retired
+/// sources 2 (estimated) and 3 (floor) are refused, never kept.
 #[test]
-fn one_class_keeps_one_value_per_source() {
+fn one_class_keeps_one_value_and_a_retired_source_is_refused() {
     let mut usage = SessionUsage::declaring(&["tokens"]);
-    usage.answer("tokens", rec(7, 0, SRC_ESTIMATED)).unwrap();
-    usage.answer("tokens", rec(5, 0, SRC_REPORTED)).unwrap();
-    usage.answer("tokens", rec(9, 0, SRC_ESTIMATED)).unwrap();
+    usage.answer("tokens", rec(7, 0, SRC_REPORTED)).unwrap();
+    usage.answer("tokens", rec(9, 0, SRC_REPORTED)).unwrap();
+    for retired in [2, 3] {
+        assert_eq!(
+            usage.answer("tokens", rec(5, 0, retired)),
+            Err(UsageInvalid::Source)
+        );
+    }
     let kept: Vec<_> = usage.last().iter().map(|r| (r.source, r.amount)).collect();
-    assert_eq!(kept, vec![(SRC_ESTIMATED, 9), (SRC_REPORTED, 5)]);
+    assert_eq!(kept, vec![(SRC_REPORTED, 9)]);
 }
 
 #[test]
 fn the_cancel_table() {
-    let mut usage = SessionUsage::declaring(&["tokens", "floor", "guess"]);
+    let mut usage = SessionUsage::declaring(&["tokens", "floor"]);
     usage.answer("tokens", rec(40, 0, SRC_REPORTED)).unwrap();
-    usage.answer("floor", rec(3, 0, SRC_FLOOR)).unwrap();
-    usage.answer("guess", rec(99, 0, SRC_ESTIMATED)).unwrap();
+    usage.answer("floor", rec(3, 0, SRC_REPORTED)).unwrap();
 
     // Client gone after streaming: the billing sources only (rule 2).
     assert_eq!(
@@ -65,11 +71,8 @@ fn the_cancel_table() {
         amounts(&bill(Ending::Failed, &usage)),
         vec![("tokens".into(), 40), ("floor".into(), 3)]
     );
-    let mut guessed = SessionUsage::declaring(&["guess"]);
-    guessed.answer("guess", rec(99, 0, SRC_ESTIMATED)).unwrap();
-    assert_eq!(bill(Ending::Failed, &guessed), Bill::Nothing);
-    // A normal end posts every kept value, the estimated one included.
-    assert_eq!(amounts(&bill(Ending::End, &usage)).len(), 3);
+    // A normal end posts every kept value (INTERFACE-MOVE row 20: no estimate is ever kept).
+    assert_eq!(amounts(&bill(Ending::End, &usage)).len(), 2);
 }
 
 #[test]
@@ -84,8 +87,8 @@ fn only_an_end_with_no_usage_is_estimated() {
 fn a_cancel_bills_only_streamed_billing_sources() {
     assert!(cancel_bills_reported_units(true));
     assert!(!cancel_bills_reported_units(false));
-    assert!(source_bills(SRC_REPORTED) && source_bills(SRC_FLOOR));
-    assert!(!source_bills(SRC_ESTIMATED) && !source_bills(0));
+    assert!(source_bills(SRC_REPORTED));
+    assert!(!source_bills(2) && !source_bills(3) && !source_bills(0));
 }
 
 #[test]
@@ -199,7 +202,7 @@ fn usage_class_undeclared_is_noted_once_cut_and_escaped() {
 fn usage_class_declared_still_totals_exactly() {
     let mut usage = SessionUsage::declared(plane_declares(&["tokens", "request"]));
     usage.answer("tokens", rec(40, 0, SRC_REPORTED)).unwrap();
-    usage.answer("request", rec(1, 0, SRC_FLOOR)).unwrap();
+    usage.answer("request", rec(1, 0, SRC_REPORTED)).unwrap();
     assert_eq!(
         usage.answer("images", rec(2, 0, SRC_REPORTED)),
         Err(UsageInvalid::Class)
@@ -223,7 +226,7 @@ fn usage_class_declared_still_totals_exactly() {
                 class: REQUEST,
                 quantity: Count::from_micros(1_000_000),
                 source: QuantitySource::Count,
-                estimated: true,
+                estimated: false,
             },
         ]
     );
@@ -276,8 +279,9 @@ fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
     let mut usage = SessionUsage::declaring(&["tokens", "images", "request"]);
     usage.answer("tokens", rec(40, 0, SRC_REPORTED)).unwrap();
     usage.answer("images", rec(2, 0, SRC_REPORTED)).unwrap();
-    usage.answer("request", rec(1, 0, SRC_FLOOR)).unwrap();
-    usage.answer("tokens", rec(15, 7, SRC_ESTIMATED)).unwrap();
+    usage.answer("request", rec(1, 0, SRC_REPORTED)).unwrap();
+    // A later running total of the same (class, source) replaces the earlier one in its place.
+    usage.answer("tokens", rec(15, 7, SRC_REPORTED)).unwrap();
     let Bill::Usage(kept) = bill(Ending::End, &usage) else {
         panic!("end bills the kept values");
     };
@@ -289,7 +293,7 @@ fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
         vec![
             UsageLine {
                 class: TOKENS,
-                quantity: Count::from_micros(40_000_000),
+                quantity: Count::from_micros(2),
                 source: QuantitySource::Count,
                 estimated: false,
             },
@@ -297,13 +301,7 @@ fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
                 class: REQUEST,
                 quantity: Count::from_micros(1_000_000),
                 source: QuantitySource::Count,
-                estimated: true,
-            },
-            UsageLine {
-                class: TOKENS,
-                quantity: Count::from_micros(2),
-                source: QuantitySource::Count,
-                estimated: true,
+                estimated: false,
             },
         ]
     );
