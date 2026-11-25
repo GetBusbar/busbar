@@ -60,8 +60,13 @@ pub mod witness {
     use super::Address;
     use crate::persistence::NamespaceId;
 
-    /// The core format manifest namespace.
-    pub const FORMAT_NAMESPACE: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
+    /// The core format manifest namespace, which no build wrote before 1.6.0
+    /// (VERSIONS-ARE-155-PLUS-ONE): a manifest here is this release's own.
+    pub const FORMAT_NAMESPACE: NamespaceId = NamespaceId(*b"busbar.recfmt1\0\0");
+    /// The manifest namespace every pre-release (1.6.0 development) build wrote, at record
+    /// formats 1 and 2 of a layout 1.6.0 does not read. Never written again: a store whose
+    /// manifest is here is refused at boot, so no number it holds is ever read as this release's.
+    pub const RETIRED_FORMAT_NAMESPACE: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
     /// The first-start birth record namespace.
     pub const BIRTH_NAMESPACE: NamespaceId = NamespaceId(*b"busbar.birth1\0\0\0");
     /// The birth record's key.
