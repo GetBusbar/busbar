@@ -88,6 +88,15 @@ pub struct UnitEnd {
     pub refused_unspent: bool,
 }
 
+/// Whether a caller answered `caller_status` was given its answer: a 2xx head, or the 101 that
+/// commits an upgraded session (a live WebSocket session is answered by its switch of protocols;
+/// what it states after it is the session, cut or not). The ONE rule for every fact it decides: the
+/// unit is one metered request (`settle_removed`, the cold ordinary terminal) and a caller-status
+/// fee is kept ([`FeeRefund::CallerStatus`]).
+fn delivered(caller_status: u32) -> bool {
+    (200..=299).contains(&caller_status) || caller_status == 101
+}
+
 /// One unit's money facts, as the composition root knows them when it admits the unit.
 #[derive(Clone)]
 pub struct UnitMoney {
@@ -247,7 +256,7 @@ impl FeeRefund {
 
     fn refunds(&self, caller_status: u32, last: &[UnitCount]) -> bool {
         match self {
-            FeeRefund::CallerStatus => !(200..=299).contains(&caller_status),
+            FeeRefund::CallerStatus => !delivered(caller_status),
             FeeRefund::PlaneFeeUnits(fees) => !last
                 .iter()
                 .any(|u| units_bill(u.source) && u.amount > 0 && fees.contains(&u.class)),
@@ -1377,7 +1386,7 @@ impl PlaneMoney {
             locked(&open.fee.account.state).release_owed = true;
         }
         if !open.ledgered {
-            let delivered = (200..=299).contains(&caller_status);
+            let delivered = delivered(caller_status);
             let fold = open.usage_fold();
             let counts = fold.counts();
             let settling = open.settling_grant().map(Arc::as_ref);
