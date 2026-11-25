@@ -141,7 +141,7 @@ fn an_encoding_appends_and_a_refused_one_leaves_the_buffer_as_it_was() {
 #[test]
 fn an_unknown_version_is_refused() {
     let mut bytes = encoded(&sample());
-    for version in [0, 2, u8::MAX] {
+    for version in (0..=u8::MAX).filter(|v| ![TAIL_VERSION, TAIL_VERSION_UNREAD].contains(v)) {
         bytes[0] = version;
         assert_eq!(MoneyTail::decode(&bytes), Err(TailError::Version(version)));
     }

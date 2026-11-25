@@ -1011,8 +1011,9 @@ async fn a_busy_attempt_is_redriven_identically_and_applies_once() {
         .in_flight()
         .expect("the uncertain attempt is retained");
     faults.never_answer.store(true, Ordering::SeqCst);
-    let other_driver = store.retry(retained);
-    tokio::pin!(other_driver);
+    // Boxed, not `tokio::pin!`: the pinned stack future outlives `drop` of its `Pin<&mut _>`,
+    // so the other driver would still hold the attempt at the settling tick.
+    let mut other_driver = Box::pin(store.retry(retained));
     let busy = tokio::select! {
         biased;
         answered = &mut other_driver => panic!("the other driver answered: {answered:?}"),
