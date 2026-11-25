@@ -631,6 +631,33 @@ impl GovState {
         self.pending_metering.try_accrue_units_ref(key, usage_units)
     }
 
+    /// R12-FILED: the fee units an admission KEPT (`kept`, decided once, by its last fee
+    /// participant), metered on the fee lane `charge` landed on, `"<plane>\u{1f}"`, where the
+    /// usage page prices them at the plane's fee. The admission charged them to the budget cells;
+    /// this files them on the metering row, so `/admin/usage` states what the budget book holds.
+    /// `kept` is a subset of what `charge` charged; `per_request` is left out (it rides the metered
+    /// request's count). A charge on the flat base (no fee lane) meters nothing here.
+    pub(crate) fn meter_kept_fee_units(
+        &self,
+        key: &VirtualKey,
+        charge: &FeeCharge,
+        kept: FeeUnits,
+        now: u64,
+    ) -> Result<(), CountError> {
+        let Some(fee_lane) = charge.fee_lane() else {
+            return Ok(());
+        };
+        let kept = kept.without(FeeUnits::REQUEST);
+        self.meter_classes(
+            key,
+            fee_lane,
+            None,
+            fee_units_one(kept),
+            charge.raw_era(),
+            now,
+        )
+    }
+
     pub fn record_lane_counts_in_era(
         &self,
         key: &VirtualKey,
@@ -1641,12 +1668,8 @@ impl GovState {
                 .expect("every bucket's shard was acquired")
         };
 
-        // One of each fee unit the route charges on a plane's fee lane: the unit maps (one per set
-        // of fee units) are built once per process.
-        static FEE_UNITS_ONE: std::sync::OnceLock<[BTreeMap<String, Count>; FeeUnits::SETS]> =
-            std::sync::OnceLock::new();
-        let one = &FEE_UNITS_ONE.get_or_init(crate::cold::governance::state::state_fee_units_one)
-            [units.index()];
+        // One of each fee unit the route charges on a plane's fee lane.
+        let one = fee_units_one(units);
         grant.charge.lane = (!plane.is_empty()).then(|| plane_fee_lane(plane));
         grant.charge.units = units;
         let plane_fee = grant.charge.lane.as_deref();
@@ -2754,6 +2777,15 @@ fn take_fee_unit(
         take_one(&mut m.cur, unit);
     }
     cell.mark_dirty();
+}
+
+/// One of each fee unit in `units`, by name: the per-name counts an admission charges on a plane's
+/// fee lane, and the counts its kept fee units are metered by. The maps (one per set of fee units)
+/// are built once per process.
+fn fee_units_one(units: FeeUnits) -> &'static BTreeMap<String, Count> {
+    static FEE_UNITS_ONE: std::sync::OnceLock<[BTreeMap<String, Count>; FeeUnits::SETS]> =
+        std::sync::OnceLock::new();
+    &FEE_UNITS_ONE.get_or_init(crate::cold::governance::state::state_fee_units_one)[units.index()]
 }
 
 fn take_one(counts: &mut BTreeMap<String, Count>, unit: &str) {
