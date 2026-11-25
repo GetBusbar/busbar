@@ -129,6 +129,58 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
     ] {
         assert_eq!(bit & plane::P_ISSUED, 0, "P_ISSUED is a bit of its own");
     }
+    // Every piece flag (P_*), the retired names whose bits stay reserved included, is one bit of its own: no two
+    // share a bit. Together they fill the whole u32 word (P_PUSH 0x8000_0000 took the last free bit), so the next
+    // FROM_CORE piece is an ADDED record with its own word, never another P_* bit.
+    let flags: [(&str, u32); 32] = [
+        ("P_HEAD", plane::P_HEAD),
+        ("P_BODY", plane::P_BODY),
+        ("P_END", plane::P_END),
+        ("P_TRAILERS", plane::P_TRAILERS),
+        ("P_ERROR", plane::P_ERROR),
+        ("P_TEXT", plane::P_TEXT),
+        ("P_BINARY", plane::P_BINARY),
+        ("P_FIN", plane::P_FIN),
+        ("P_LOOKUP", plane::P_LOOKUP),
+        ("P_STORE_FAILED", plane::P_STORE_FAILED),
+        ("P_TIMER", plane::P_TIMER),
+        ("P_ENTITLE", plane::P_ENTITLE),
+        ("P_RENDEZVOUS", plane::P_RENDEZVOUS),
+        ("P_RV_FAILED", plane::P_RV_FAILED),
+        ("P_MINTED", plane::P_MINTED),
+        ("P_SIGNED", plane::P_SIGNED),
+        ("P_CONNECT", plane::P_CONNECT),
+        ("P_SIGNAL", plane::P_SIGNAL),
+        ("P_CLIENT_GONE", plane::P_CLIENT_GONE),
+        ("P_COMMITTED", plane::P_COMMITTED),
+        ("P_TRUST", plane::P_TRUST),
+        ("P_CHANNEL", plane::P_CHANNEL),
+        ("P_OBSERVED", plane::P_OBSERVED),
+        ("P_EXHAUSTED", plane::P_EXHAUSTED),
+        ("P_WORK", plane::P_WORK),
+        ("P_JUDGED", plane::P_JUDGED),
+        ("P_ISSUED", plane::P_ISSUED),
+        ("P_SET", plane::P_SET),
+        ("P_ENDING", plane::P_ENDING),
+        ("P_LOW_BALANCE", plane::P_LOW_BALANCE),
+        ("P_CREDENTIAL", plane::P_CREDENTIAL),
+        ("P_PUSH", plane::P_PUSH),
+    ];
+    let mut seen = 0u32;
+    for (name, bit) in flags {
+        assert_eq!(bit.count_ones(), 1, "{name} {bit:#x} is exactly one bit");
+        assert_eq!(
+            seen & bit,
+            0,
+            "{name} {bit:#x} shares its bit with another P_*"
+        );
+        seen |= bit;
+    }
+    assert_eq!(
+        seen,
+        u32::MAX,
+        "the 32 P_* flags fill the piece-flag word: the next FROM_CORE piece is an ADDED record with its own word"
+    );
 
     use auth::tag as a;
     check(
