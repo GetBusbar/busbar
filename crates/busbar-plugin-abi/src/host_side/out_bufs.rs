@@ -1180,6 +1180,53 @@ mod tests {
         assert_eq!(buf.capacity(), CLASSES[0], "no growth over max_out");
     }
 
+    /// max_out is the bound whatever the block holds: a max_out that is not a class size (128 KiB) is enforced
+    /// after the writes under it grew the block to the 1 MiB class.
+    #[test]
+    fn a_write_past_max_out_is_full_when_the_block_is_larger() {
+        let pool = pool(4);
+        let max_out = 128 << 10;
+        let chunk = vec![0xA5u8; 60 << 10];
+        let mut buf = pool.acquire(max_out);
+        buf.put_bytes(&chunk).expect("60 KiB is under max_out");
+        buf.put_bytes(&chunk).expect("120 KiB is under max_out");
+        assert_eq!(buf.capacity(), CLASSES[2], "the block grew to 1 MiB");
+        let before = buf.bytes().to_vec();
+        assert!(
+            buf.put_bytes(&chunk).is_err(),
+            "180 KiB is past a 128 KiB max_out though the block holds 1 MiB"
+        );
+        assert_eq!(buf.bytes(), before.as_slice(), "nothing changed");
+        assert_eq!(buf.capacity(), CLASSES[2]);
+        assert!(all_zero(&buf.whole()[before.len()..]));
+    }
+
+    /// The same through `acquire_with`: a request that fills the block to 120 KiB of a 128 KiB max_out takes no
+    /// further write, and one past max_out is refused outright.
+    #[test]
+    fn a_write_past_max_out_is_full_when_the_block_is_larger_through_acquire_with() {
+        let pool = pool(4);
+        let max_out = 128 << 10;
+        let chunk = vec![0xA5u8; 60 << 10];
+        let mut buf = pool
+            .acquire_with(max_out, &vec![0x5Au8; 120 << 10])
+            .expect("120 KiB is under max_out");
+        assert_eq!(buf.capacity(), CLASSES[2], "the block grew to 1 MiB");
+        let before = buf.bytes().to_vec();
+        assert!(
+            buf.put_bytes(&chunk).is_err(),
+            "180 KiB is past a 128 KiB max_out though the block holds 1 MiB"
+        );
+        assert_eq!(buf.bytes(), before.as_slice(), "nothing changed");
+        assert_eq!(buf.capacity(), CLASSES[2]);
+        assert!(all_zero(&buf.whole()[before.len()..]));
+        assert!(
+            pool.acquire_with(max_out, &vec![0x5Au8; 180 << 10])
+                .is_err(),
+            "a request past max_out is Full"
+        );
+    }
+
     #[test]
     fn a_full_queue_frees_the_block_and_counts_it() {
         let pool = pool(1); // class 0 holds 4
