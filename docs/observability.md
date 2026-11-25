@@ -1,4 +1,3 @@
-| `busbar_run_spend_unposted_total` | counter | none | none | Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket |
 # Health, metrics, and observability
 
 Busbar exposes separate liveness and readiness probes, per-lane topology, and Prometheus metrics. This page documents each, plus the signals worth alerting on.
@@ -251,6 +250,8 @@ operator-chosen and not listed.
 | `busbar_requests_total` | counter | `ingress_protocol`, `pool`, `outcome` | none | Total ingress requests, by ingress protocol, pool, and outcome |
 | `busbar_route_policy_rejections_total` | counter | `policy`, `pool`, `status` | none | Requests deliberately rejected by the routing policy's reject verb, by policy name, pool, and status |
 | `busbar_route_policy_selections_total` | counter | `policy`, `pool` | none | Requests whose routing policy produced a ranked order, by policy name and pool |
+| `busbar_run_rider_unknown_total` | counter | none | none | Money rider ends told to the run book that named no run entry riding in it (never issued, or ended already); counted, nothing marked bound, billed or settled |
+| `busbar_run_spend_unposted_total` | counter | none | none | Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket |
 | `busbar_store_slots` | gauge | `state` | none | Store slot-queue entries by state (free, in_flight, in_doubt, resolved_uncollected, reconcile); the states add up to the pending operations |
 | `busbar_tap_notifications_dropped_total` | counter | none | none | Fire-and-forget tap notifications dropped because the in-flight cap was reached |
 | `busbar_telemetry_overflow_replays_total` | counter | none | none | Full histogram buffers replayed into the recorder on the request thread because the slot already had two buffers parked or the 8 MiB park budget was spent |
