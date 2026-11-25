@@ -254,6 +254,13 @@ pub struct MoneyLatch {
     outbox_since: AtomicU64,
     /// The oldest tail the writer holds uncommitted (0 = none).
     writer_since: AtomicU64,
+    /// THE LIMIT IN FORCE since the last committed batch, in ms: the largest stall limit any check
+    /// derived since then (designer full read 23:15, area 2 CHANGE). A reload that SHORTENS the
+    /// interval does not shorten it: money unsaved under the old interval waits for a tick on the
+    /// old interval, so the shorter limit would false-trip the latch for one round trip. It
+    /// applies from the next committed batch ([`Self::committed`] resets this to it). Written only
+    /// when a check derives a LONGER limit (a reload): one load per check otherwise.
+    limit_ms: AtomicU64,
 }
 
 fn min_stamp(a: u64, b: u64) -> u64 {
@@ -278,7 +285,15 @@ impl MoneyLatch {
             last_commit: AtomicU64::new(1),
             outbox_since: AtomicU64::new(0),
             writer_since: AtomicU64::new(0),
+            limit_ms: AtomicU64::new(0),
         })
+        .seeded()
+    }
+
+    /// The limit in force starts as the one derived at the latch's birth.
+    fn seeded(self: Arc<Self>) -> Arc<Self> {
+        let _ = self.limit();
+        self
     }
 
     /// THE NODE'S LATCH: its stall limit follows the one effective flush interval of the published
@@ -302,14 +317,28 @@ impl MoneyLatch {
         );
     }
 
-    /// The current stall limit (a live latch, interval 0, follows the published configuration).
-    pub fn limit(&self) -> Duration {
+    /// The stall limit the interval gives now (a live latch, interval 0, follows the published
+    /// configuration), in ms.
+    fn derived_ms(&self) -> u64 {
         let ms = self.interval_ms.load(Ordering::Relaxed);
-        stall_limit(if ms == 0 {
+        let limit = stall_limit(if ms == 0 {
             crate::config::limits::flush_interval()
         } else {
             Duration::from_millis(ms)
-        })
+        });
+        u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The stall limit IN FORCE: the one the interval gives now, or a longer one derived since the
+    /// last committed batch (a reload that shortened the interval waits for the next commit).
+    pub fn limit(&self) -> Duration {
+        let derived = self.derived_ms();
+        let held = self.limit_ms.load(Ordering::Acquire);
+        if derived > held {
+            self.limit_ms.fetch_max(derived, Ordering::AcqRel);
+            return Duration::from_millis(derived);
+        }
+        Duration::from_millis(held)
     }
 
     /// REQUEST PATH: may a request that would create a money tail be admitted? Refused, counted,
@@ -410,10 +439,12 @@ impl MoneyLatch {
         );
     }
 
-    /// A money batch committed: the stall clears and the clock restarts from `now`.
+    /// A money batch committed: the stall clears, the clock restarts from `now`, and the limit the
+    /// interval gives now is the one in force (a shortened interval applies from here).
     pub fn committed(&self, now: Instant) {
         self.last_commit
             .fetch_max(self.stamp(now), Ordering::AcqRel);
+        self.limit_ms.store(self.derived_ms(), Ordering::Release);
         if self.stalled.swap(false, Ordering::AcqRel) {
             self.reported.store(false, Ordering::Relaxed);
             tracing::info!("money batches commit again; money-bearing requests are admitted");
