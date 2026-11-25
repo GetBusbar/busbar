@@ -652,6 +652,101 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         .is_err());
 }
 
+/// BYOK-MODEL rule 3 at REQUEST level (designer 2A-sec T3): on a seat whose walk `p` is a Caller-source member
+/// set (its members' carrier fixed at assembly, so `caller_grant_kinds` gives it the caller-credential kind) a
+/// caller WITHOUT `allow_caller_credential` is refused (Scope, 403) by the one reach check at admission, the call
+/// the plane door makes before any unit or far end exists, so no admitted head is captured or read (the work
+/// counter stays still). An `allowed_<root term>` grant (`allowed_pools`, kind `pool`), even `["*"]` or naming
+/// the set, never reaches it; the caller-credential grant naming it, or `["*"]`, does, and reaches no Operator set.
+#[test]
+fn rule3_a_caller_source_set_is_reached_by_the_caller_credential_grant_only() {
+    use crate::auth_bindings::caller_source::{
+        caller_work, choose_carrier, CALLER_CREDENTIAL_KIND,
+    };
+    use crate::plane_grants::grant::ALL_ITEMS;
+    use busbar_contract::records::ScopeRef;
+    let mut plan = (*catalog_plan()).clone();
+    let walk = plan.select("p").expect("`p` routes").to_owned();
+    let carrier = choose_carrier(
+        &[busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: "x-api-key".into(),
+            scheme: None,
+            proof: false,
+        }],
+        &[],
+    )
+    .expect("one readable carrier");
+    for ((at, _), target) in plan.targets.iter_mut() {
+        if *at == walk {
+            target.credential_mode = busbar_contract::config::UpstreamCreds::Passthrough;
+            target.caller_carrier = Some(carrier.clone());
+        }
+    }
+    let routes =
+        RequestRoutes::new("seat", Some(Arc::from("pool")), Some(Arc::new(plan)), None).unwrap();
+    let key = |scopes: Vec<ScopeRef>| {
+        Arc::new(VirtualKey {
+            id: "caller".into(),
+            enabled: true,
+            allowed_scopes: Some(scopes),
+            ..Default::default()
+        })
+    };
+    let pools = |item: &str| ScopeRef::of("pool", item);
+    let granted = |item: &str| ScopeRef::of(CALLER_CREDENTIAL_KIND, item);
+    let table: Vec<(&str, Vec<ScopeRef>, &str, bool)> = vec![
+        ("no grant at all", Vec::new(), "p", false),
+        ("allowed_pools: [*]", vec![pools(ALL_ITEMS)], "p", false),
+        ("allowed_pools naming the set", vec![pools("p")], "p", false),
+        (
+            "allow_caller_credential naming the set",
+            vec![granted("p")],
+            "p",
+            true,
+        ),
+        (
+            "allow_caller_credential: [*]",
+            vec![granted(ALL_ITEMS)],
+            "p",
+            true,
+        ),
+        (
+            "allow_caller_credential naming another set",
+            vec![granted("q")],
+            "p",
+            false,
+        ),
+        (
+            "allow_caller_credential reaches no Operator set",
+            vec![granted(ALL_ITEMS)],
+            "q",
+            false,
+        ),
+        (
+            "control: allowed_pools still reaches the Operator set",
+            vec![pools(ALL_ITEMS)],
+            "q",
+            true,
+        ),
+    ];
+    for (unit, (case, scopes, selector, admitted)) in (70..).zip(table) {
+        let (ctx, _lease) = context_with_key(unit, key(scopes));
+        let walk = RequestWalk::new(&ctx).unwrap();
+        let before = caller_work();
+        let resolved = allocation(ctx).forward(&routes, &walk, Some(selector));
+        assert_eq!(resolved.is_ok(), admitted, "{case}");
+        if !admitted {
+            assert!(matches!(resolved, Err(AdmissionError::Scope)), "{case}");
+        }
+        assert_eq!(
+            caller_work(),
+            before,
+            "{case}: no head is read at admission"
+        );
+    }
+}
+
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
