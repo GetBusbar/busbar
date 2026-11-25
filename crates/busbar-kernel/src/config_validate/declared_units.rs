@@ -78,9 +78,13 @@ pub(super) fn admitted_units(cfg: &RootCfg) -> Option<Result<Vec<PlaneUnits>, St
 /// one refusal, not judged twice here (one judge per fact): a session whose usage cannot be priced is
 /// never served. A plane whose rate card is absent is not judged (usage pricing off, as in 1.5.5; its
 /// usage is the accepted-usage rule's, never priced at 0). `admitted` is [`admitted_units`] of the
-/// read; `lanes` are the configured lanes.
+/// read; `judged` are the rate card keys (`<plane>` of `<plane><SEP><lane>`, `""` for unqualified
+/// lanes) whose lanes `judge_plane_rate_card` judged, so a lane of theirs the card leaves out is
+/// its one BUSBAR-3118 line with the paste-ready stub, never judged again here; `lanes` are the
+/// configured lanes.
 pub(super) fn judge_declared_units(
     admitted: Option<Result<Vec<PlaneUnits>, String>>,
+    judged: &BTreeSet<&str>,
     rate_card: &BTreeMap<String, RateEntryCfg>,
     lanes: &[String],
     errors: &mut Vec<String>,
@@ -106,20 +110,29 @@ pub(super) fn judge_declared_units(
         // section); the legacy plane also owns the unqualified lanes of a root (1.5.5) rate card.
         let owners = std::iter::once(plane.instance.as_str()).chain(plane.legacy.then_some(""));
         for own in owners {
-            judge_owner(plane, own, rate_card, lanes, errors);
+            judge_owner(plane, own, judged.contains(own), rate_card, lanes, errors);
         }
     }
 }
 
 /// [`judge_declared_units`] for the lanes `plane` owns under the rate card key `own` (its instance, or
-/// `""` for the unqualified lanes of the legacy plane).
+/// `""` for the unqualified lanes of the legacy plane). `judged`: `judge_plane_rate_card` judged
+/// `own`'s lanes.
 fn judge_owner(
     plane: &PlaneUnits,
     own: &str,
+    judged: bool,
     rate_card: &BTreeMap<String, RateEntryCfg>,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) {
+    // One judge per fact (designer 1A review 22:12, r5, r1 covers it): `judge_plane_rate_card`
+    // refuses every lane of `own` the present card leaves out, over the same configured lanes and
+    // the same presence rule, in one BUSBAR-3118 line carrying the paste-ready stub; the lanes the
+    // card names are its alone (r1, below). Nothing of `own` is left for this judge.
+    if judged {
+        return;
+    }
     let present = if own.is_empty() {
         flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0))
     } else {

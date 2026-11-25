@@ -3172,7 +3172,8 @@ fn llm_stub(key: &str) -> String {
 fn llm_card_incomplete(n: usize, stubs: &[String]) -> String {
     let has = if n == 1 { " has" } else { "s have" };
     format!(
-        "pools.rate_card is present but {n} configured model{has} no rate entry (rate_card is \
+        "BUSBAR-3118: \
+         pools.rate_card is present but {n} configured model{has} no rate entry (rate_card is \
          AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
          Paste these under pools.rate_card and fill in your rates (micro-units per token):\n\n"
     ) + &stubs.concat()
