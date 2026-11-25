@@ -719,6 +719,9 @@ struct Chunk {
     /// Halve once `W` is read unchanged (a batch of several items, refused plainly twice, applied
     /// nothing). Never set for one item: a plain refusal is not a size answer.
     halve: bool,
+    /// This batch was HANDED to the store at least once (any send but a refusal before sending):
+    /// an attempt of it may still apply, so a terminal end codes it `in_doubt`.
+    handed: bool,
 }
 
 enum Prepare {
@@ -856,6 +859,13 @@ pub struct MoneyWriter {
     named_riders: usize,
     /// The batch in flight's riders were coded at the terminal end.
     named_chunk: bool,
+    /// THE SHRINK'S DOUBT (designer full read 23:15, area 1 CHANGE): the front tails of `queue`
+    /// and the front riders of `riders` that a HANDED batch carried before it was rebuilt
+    /// smaller ([`Self::shrink`]). An attempt of that larger batch may still apply until a batch
+    /// applies after it (its `W` predicate then fails for good), so a terminal end codes them
+    /// `in_doubt` too, not only the rebuilt front. Cleared by an applied batch.
+    doubt_tails: usize,
+    doubt_riders: usize,
     stats: MoneyStats,
     /// Most tails / riders the next batch may take (halved on a size refusal, doubled back on
     /// each applied batch); `None` = as many as fit the estimate.
@@ -895,6 +905,8 @@ impl MoneyWriter {
             named: 0,
             named_riders: 0,
             named_chunk: false,
+            doubt_tails: 0,
+            doubt_riders: 0,
             stats: MoneyStats::default(),
             tail_cap: None,
             rider_cap: None,
@@ -1104,12 +1116,14 @@ impl MoneyWriter {
             Some(TickEnd::Refused(why)) => format!("refused: {why}"),
             _ => return,
         };
-        let sent = self
-            .chunk
-            .as_ref()
-            .filter(|chunk| !matches!(chunk.sent, Sent::Never));
-        // The batch in flight is pinned on the FRONT `tails.len()` held tails.
-        let sent_tails = sent.map_or(0, |chunk| chunk.tails.len());
+        // Handed at least once: an attempt of it may have applied, even one whose `W` read back
+        // unchanged before this send (`Chunk::handed`).
+        let sent = self.chunk.as_ref().filter(|chunk| chunk.handed);
+        // The batch in flight is pinned on the FRONT `tails.len()` held tails; a larger handed
+        // batch it was shrunk from on the front `doubt_tails`.
+        let sent_tails = sent
+            .map_or(0, |chunk| chunk.tails.len())
+            .max(self.doubt_tails);
         let mut coded = 0u64;
         for (at, (id, tail)) in self.queue.iter().enumerate().skip(self.named) {
             unbilled_money(self.node, &id.0.to_string(), tail, &reason, at < sent_tails);
@@ -1129,8 +1143,15 @@ impl MoneyWriter {
                 }
             }
         }
-        for rider in self.riders.iter().skip(self.named_riders) {
-            coded = coded.saturating_add(unbilled_rider(self.node, rider, &reason, false));
+        // A held rider a larger handed batch carried before a shrink is in doubt too (counted
+        // from the front, so never fewer than were carried).
+        for (at, rider) in self.riders.iter().enumerate().skip(self.named_riders) {
+            coded = coded.saturating_add(unbilled_rider(
+                self.node,
+                rider,
+                &reason,
+                at < self.doubt_riders,
+            ));
         }
         self.named_riders = self.riders.len();
         self.stats.unbilled = self.stats.unbilled.saturating_add(coded);
@@ -1142,6 +1163,7 @@ impl MoneyWriter {
         let Some((id, tail)) = self.queue.pop_front() else {
             return;
         };
+        self.doubt_tails = self.doubt_tails.saturating_sub(1);
         refused_money(self.node, &id.0.to_string(), &tail, &refusal);
         self.stats.refused_tails = self.stats.refused_tails.saturating_add(1);
         self.latch.release(1);
@@ -1155,6 +1177,7 @@ impl MoneyWriter {
     /// terminal writer holds is never refused nor handed: its money is coded at `Self::end`.)
     fn refuse_front_rider(&mut self, refusal: Refusal, out: &mut TickOutcome) {
         if let Some(rider) = self.riders.pop_front() {
+            self.doubt_riders = self.doubt_riders.saturating_sub(1);
             self.refuse_rider(rider, refusal, out);
         }
     }
@@ -1181,6 +1204,9 @@ impl MoneyWriter {
             return;
         };
         self.own.adopt(&chunk.totals);
+        // A batch applied: no earlier attempt can apply any more (its `W` predicate fails).
+        self.doubt_tails = 0;
+        self.doubt_riders = 0;
         self.watermark = chunk.target;
         let n = chunk.tails.len().min(self.queue.len());
         self.queue.drain(..n);
@@ -1221,6 +1247,11 @@ impl MoneyWriter {
         };
         let (tails, riders) = (chunk.tails.len(), chunk.riders.len());
         self.restore(chunk.riders);
+        if chunk.handed {
+            // The rebuilt batch is smaller, but an attempt of this one may still apply.
+            self.doubt_tails = self.doubt_tails.max(tails);
+            self.doubt_riders = self.doubt_riders.max(riders);
+        }
         if tails > 1 {
             self.tail_cap = Some(tails / 2);
         } else if riders > 1 {
@@ -1480,6 +1511,7 @@ impl MoneyWriter {
                 }
                 // A send cancelled from here on is settled by a W read first (ruling 4).
                 chunk.sent = Sent::Dropped;
+                chunk.handed = true;
                 store.submit_traced(prepared).await
             }
             Sent::Dropped => return Step::Stop(TickEnd::Uncertain("no batch to send".into())),
@@ -1761,6 +1793,7 @@ impl MoneyWriter {
             refusals: 0,
             unexplained: 0,
             halve: false,
+            handed: false,
         })
     }
 }
