@@ -135,6 +135,13 @@ impl Advisories {
         self.raise(move || tracing::warn!("{line}"));
     }
 
+    /// An informational line `--validate` also prints (raised as an INFO log line), e.g. the carrier assembly
+    /// fixed for a Caller-source member (BYOK-MODEL).
+    pub(crate) fn info_line(&mut self, line: String) {
+        self.1.push(line.clone());
+        self.raise(move || tracing::info!("{line}"));
+    }
+
     /// The [`Self::warn_line`] lines, in the order they were raised.
     pub(crate) fn said(&self) -> &[String] {
         &self.1
@@ -454,7 +461,10 @@ fn judge_with_plugins(
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
             for field in ceiling.plane_grants.keys() {
-                if !plane_grant_declared(field) {
+                // BYOK K3: the ceiling's caller-credential grant is core's word, no plane's.
+                if field != crate::config::auth::ALLOW_CALLER_CREDENTIAL
+                    && !plane_grant_declared(field)
+                {
                     errors.push(
                         coded::config_auth_policy_invalid(format!(
                             "auth.policy.mint_ceilings.{role}.{field} names no loaded plane's \
@@ -644,6 +654,13 @@ fn judge_with_plugins(
                     {
                         errors.push(coded::config_role_binding_invalid(refusal).into());
                     }
+                }
+                // BYOK-MODEL P10: the caller-credential grant is a grant list like any other: `["*"]` alone, or names.
+                if let Some(refusal) = grant_list_refusal(
+                    &format!("role_bindings.{module}.{role}.allow_caller_credential"),
+                    &binding.allow_caller_credential,
+                ) {
+                    errors.push(coded::config_role_binding_invalid(refusal).into());
                 }
                 if let Some(group) = binding.group.as_deref() {
                     if !cfg.groups.contains_key(group) {

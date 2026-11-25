@@ -50,7 +50,7 @@ const TERMINALS: [&str; 4] = ["nothing", "weighted", "reject", "first"];
 /// The native ordering strategies a group `hooks:` list names bare.
 const STRATEGIES: [&str; 5] = ["weighted", "cheapest", "fastest", "least_busy", "usage"];
 /// Keys of the legacy plane's root block that are section knobs, not groups.
-const GROUP_SECTION_KNOBS: [&str; 2] = ["hooks", "upstream_credentials"];
+pub(crate) const GROUP_SECTION_KNOBS: [&str; 2] = ["hooks", "upstream_credentials"];
 /// v1.5.5's `DEFAULT_POLICY_TIMEOUT_MS`.
 const DEFAULT_TIMEOUT_MS: u64 = 1;
 
