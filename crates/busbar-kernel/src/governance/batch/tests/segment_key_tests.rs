@@ -37,8 +37,11 @@ use tokio::time::Instant;
 
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
+use crate::governance::batch::build::era_tag;
 use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId, TickEnd};
-use crate::governance::batch::{bucket_totals, seam, Built, Deficits, MoneyTail};
+use crate::governance::batch::{
+    bucket_totals, seam, Built, CellKey, Deficits, MoneyTail, Segment, TailEvent,
+};
 use crate::governance::state::ledger_adjust::Adjustment;
 use crate::governance::{
     cohort_lane, cohort_tag, metering_bucket, BudgetEra, FeeCharge, GovState, ERA_FEE_UNIT,
@@ -142,8 +145,10 @@ impl Writer {
     }
 
     /// Commit each built tail in a tick of its own, in the order given, and run the repair over
-    /// `cells` after each tick (an end whose tail carries no money built none).
+    /// `cells` after each tick. Something was built: an end that must hand no tail is asserted
+    /// empty by its test, never committed here.
     async fn commit_each(&mut self, built: Vec<Built>, cells: &BTreeSet<(String, u64)>) {
+        assert!(!built.is_empty(), "the appliers built money tails");
         for one in built {
             let id = TailId(self.next);
             self.next += 1;
@@ -515,9 +520,23 @@ async fn a_request_released_while_a_child_lives_is_never_erased_by_a_repair() {
     let child_end = capture.take();
     assert_eq!(money.open_units(), 0, "both units ended");
 
+    // ONE TAIL (designer 1A-SWITCH 19:07): the owner's end hands NO tail (its release is owed to
+    // the last participant); the child's carries the charge (+1 request, +1 fee), the release
+    // (-1 request) and the refund (-1 fee), which net to nothing, so it hands none either. That
+    // the charge and the release really ride the child's tail is shown, by value, by
+    // `a_served_child_carries_the_charge_and_the_owed_release_in_its_own_tail` (same scenario,
+    // the child served, so its tail keeps the fee): here, with the refund, nothing is left.
+    assert!(
+        owner_end.is_empty(),
+        "the owner's end hands no tail: {owner_end:?}"
+    );
+    assert!(
+        child_end.is_empty(),
+        "the child's tail nets charge, release and refund to nothing: {child_end:?}"
+    );
+
     let mut writer = Writer::open(&store).await;
-    writer.commit_each(owner_end, &cells).await;
-    writer.commit_each(child_end, &cells).await;
+    writer.repair(&cells).await;
 
     for (bucket, window) in &cells {
         let (req, billable, _) = read_fees(&store, bucket, *window, &[]).await;
@@ -601,10 +620,20 @@ async fn a_child_ending_on_another_worker_before_the_owner_s_end_closes_is_never
     });
     assert_eq!(money.open_units(), 0, "both units ended");
 
-    // The race's batch order: the child's tail was handed before the owner's end closed.
+    // The race's batch order: the child's tail was handed before the owner's end closed. ONE
+    // TAIL (designer 1A-SWITCH 19:07): the owner's end hands none; the child's nets charge,
+    // release and refund to nothing (shown by value with the child served in
+    // `a_child_serving_on_another_worker_carries_the_charge_and_the_owed_release`).
+    assert!(
+        owner_end.is_empty(),
+        "the owner's end hands no tail: {owner_end:?}"
+    );
+    assert!(
+        child_end.is_empty(),
+        "the child's tail nets charge, release and refund to nothing: {child_end:?}"
+    );
     let mut writer = Writer::open(&store).await;
-    writer.commit_each(child_end, &cells).await;
-    writer.commit_each(owner_end, &cells).await;
+    writer.repair(&cells).await;
 
     for (bucket, window) in &cells {
         let (req, billable, _) = read_fees(&store, bucket, *window, &[]).await;
@@ -620,4 +649,208 @@ async fn a_child_ending_on_another_worker_before_the_owner_s_end_closes_is_never
         writer.repaired
     );
     drop(capture);
+}
+
+/// The fee owner (unit 1) ends refused with nothing spent while its child (unit 2) lives; the
+/// child then ends `child_status`, on its own worker thread when `another_worker`. Answers the
+/// admission's charge, the tails the owner's end built and the tails the child's end built.
+fn owner_refused_while_a_child_lives(
+    gov: &Arc<GovState>,
+    cost: &Arc<CostBasis>,
+    key: &Arc<VirtualKey>,
+    child_status: u32,
+    another_worker: bool,
+) -> (FeeCharge, Vec<Built>, Vec<Built>) {
+    let money = PlaneMoney::new(Arc::clone(gov), Arc::new(Post));
+    let capture = seam::capture();
+    let grant = Arc::new(gov.try_admit(cost, key, "", NOW).expect("admitted"));
+    let charge = grant.charge().clone();
+    let unit = UnitMoney {
+        key: Arc::clone(key),
+        cost: Arc::clone(cost),
+        member_set: String::new(),
+        lane: "m".into(),
+        classes: Arc::from(vec![WIDGETS.to_string()]),
+        arrived: NOW,
+        fee: FeeRefund::CallerStatus,
+        charge: Default::default(),
+    };
+    money.open_admitted(UnitKey::new(1), unit.clone(), Arc::clone(&grant));
+    let parent = money
+        .parent_money(UnitKey::new(1), key)
+        .expect("a live admitted parent");
+    money
+        .open_child(
+            &parent,
+            UnitKey::new(2),
+            "m".into(),
+            unit.classes.clone(),
+            FeeRefund::CallerStatus,
+        )
+        .expect("the child rides the parent's admission");
+    drop(parent);
+    drop(grant);
+
+    money.settle_end_as(
+        UnitKey::new(1),
+        UnitEnd {
+            caller_status: 403,
+            cut: false,
+            refused_unspent: true,
+        },
+    );
+    let owner_end = capture.take();
+    let child_end = if another_worker {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let worker = seam::capture();
+                    money.settle_end(UnitKey::new(2), child_status);
+                    worker.take()
+                })
+                .join()
+                .expect("the child's worker ends")
+        })
+    } else {
+        money.settle_end(UnitKey::new(2), child_status);
+        capture.take()
+    };
+    assert_eq!(money.open_units(), 0, "both units ended");
+    drop(capture);
+    (charge, owner_end, child_end)
+}
+
+/// The cells the tails of `built` carry, summed; every tail is unit `unit`'s end, built, with no
+/// metering row (nothing here is served by count).
+fn cells_carried(built: &[Built], unit: u64) -> BTreeMap<CellKey, i128> {
+    let mut carried: BTreeMap<CellKey, i128> = BTreeMap::new();
+    for one in built {
+        assert_eq!(
+            one.event,
+            TailEvent::UnitEnd { unit },
+            "a tail of unit {unit}'s end: {one:?}"
+        );
+        let tail = one.tail.as_ref().expect("every tail builds");
+        assert_eq!(tail.meters().count(), 0, "no metering row: {tail:?}");
+        for (cell, delta) in tail.cells() {
+            *carried.entry(cell.clone()).or_default() += *delta;
+        }
+    }
+    carried.retain(|_, delta| *delta != 0);
+    carried
+}
+
+/// The served child's tail, derived from the charge: on every cell the charge reached, the
+/// charge's +1 request is netted by the owed release's -1 (no request cell is left) and the
+/// charge's +1 fee stands in the admission's own cohort.
+fn served_child_tail(charge: &FeeCharge) -> BTreeMap<CellKey, i128> {
+    cells_of(charge)
+        .into_iter()
+        .map(|(bucket, window)| {
+            (
+                CellKey {
+                    bucket,
+                    window,
+                    segment: Segment::Fee {
+                        era: era_tag(charge.era),
+                    },
+                },
+                1,
+            )
+        })
+        .collect()
+}
+
+/// THE CONTROL OF `a_request_released_while_a_child_lives_is_never_erased_by_a_repair` (designer
+/// 1A-SWITCH 19:07: a test that passes when nothing is built proves nothing): the same scenario,
+/// the child SERVED (200, no refund), so its tail keeps what the charge and the release leave.
+/// The owner's end hands NO tail; the child's ONE tail carries exactly the charge and the owner's
+/// owed release: no request cell (+1 - 1) and +1 fee in the admission's cohort on every cell the
+/// charge reached. Committed, read through the one reader: requests 0, billable 1, nothing repaired.
+#[tokio::test]
+async fn a_served_child_carries_the_charge_and_the_owed_release_in_its_own_tail() {
+    let store = crate::real_store::core().await;
+    let gov = gov_over(&store).await;
+    let (cost, key) = (cost(LimitWindow::Day), key());
+    let (charge, owner_end, child_end) =
+        owner_refused_while_a_child_lives(&gov, &cost, &key, 200, false);
+    let cells: BTreeSet<(String, u64)> = cells_of(&charge).into_iter().collect();
+    assert!(!cells.is_empty(), "the charge reached the key's chain");
+
+    assert!(
+        owner_end.is_empty(),
+        "the owner's end hands no tail: its release is owed: {owner_end:?}"
+    );
+    assert_eq!(
+        child_end.len(),
+        1,
+        "the child's end is ONE tail: {child_end:?}"
+    );
+    assert_eq!(
+        cells_carried(&child_end, 2),
+        served_child_tail(&charge),
+        "the child's tail: the charge, netted by the owed release, the fee standing"
+    );
+
+    let mut writer = Writer::open(&store).await;
+    writer.commit_each(child_end, &cells).await;
+    for (bucket, window) in &cells {
+        let (req, billable, _) = read_fees(&store, bucket, *window, &[]).await;
+        assert_eq!(req, 0, "{bucket}@{window}: the request was released");
+        assert_eq!(
+            billable, 1,
+            "{bucket}@{window}: the served child kept the fee"
+        );
+    }
+    assert!(
+        writer.repaired.is_empty(),
+        "nothing read below zero: {:?}",
+        writer.repaired
+    );
+}
+
+/// THE CONTROL OF `a_child_ending_on_another_worker_before_the_owner_s_end_closes_is_never_erased`:
+/// the same race, the child SERVED on its own worker: the owner's end hands no tail, the child's
+/// worker hands ONE tail carrying exactly the charge and the owed release (+1 fee per cell, no
+/// request cell). Committed: requests 0, billable 1, nothing repaired.
+#[tokio::test]
+async fn a_child_serving_on_another_worker_carries_the_charge_and_the_owed_release() {
+    let store = crate::real_store::core().await;
+    let gov = gov_over(&store).await;
+    let (cost, key) = (cost(LimitWindow::Day), key());
+    let (charge, owner_end, child_end) =
+        owner_refused_while_a_child_lives(&gov, &cost, &key, 200, true);
+    let cells: BTreeSet<(String, u64)> = cells_of(&charge).into_iter().collect();
+    assert!(!cells.is_empty(), "the charge reached the key's chain");
+
+    assert!(
+        owner_end.is_empty(),
+        "the owner's end hands no tail: {owner_end:?}"
+    );
+    assert_eq!(
+        child_end.len(),
+        1,
+        "the child's worker hands ONE tail: {child_end:?}"
+    );
+    assert_eq!(
+        cells_carried(&child_end, 2),
+        served_child_tail(&charge),
+        "the child's tail: the charge, netted by the owed release, the fee standing"
+    );
+
+    let mut writer = Writer::open(&store).await;
+    writer.commit_each(child_end, &cells).await;
+    for (bucket, window) in &cells {
+        let (req, billable, _) = read_fees(&store, bucket, *window, &[]).await;
+        assert_eq!(req, 0, "{bucket}@{window}: the request was released");
+        assert_eq!(
+            billable, 1,
+            "{bucket}@{window}: the served child kept the fee"
+        );
+    }
+    assert!(
+        writer.repaired.is_empty(),
+        "nothing read below zero: {:?}",
+        writer.repaired
+    );
 }
