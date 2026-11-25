@@ -611,6 +611,57 @@ async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
     );
 }
 
+/// FC-r1: [`a_count_cap_added_mid_window_counts_what_the_window_already_holds`] on a node that
+/// ALREADY HOLDS a grant when the count cap appears. Node A works five units under a requests cap
+/// alone, node B one (B now holds requests credit); both flush, so the store holds the window's six
+/// points. Then the bucket gains a points cap of seven. B's lease restarts keeping its requests
+/// grant, so it does not hold nothing: a top-up that read the fleet's floor only for a lease
+/// holding nothing would open the points entry at B's OWN count (one), and B would be granted six
+/// more points under a cap the window has all but spent.
+#[tokio::test]
+async fn a_count_cap_added_mid_window_on_a_node_holding_a_grant_counts_the_fleets_window() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_cap_appears_held");
+    const ON_A: u64 = 5;
+    const BEFORE: u64 = ON_A + 1;
+    const LATER_CAP: u64 = BEFORE + 1;
+    let uncapped = rates(vec![limit(LimitMetric::Requests, 1_000_000, None)]);
+    for n in 1..=ON_A {
+        assert!(
+            work_on(&a, &uncapped, &k).await,
+            "unit of work {n} on node A is admitted with no count cap"
+        );
+    }
+    assert!(
+        work_on(&b, &uncapped, &k).await,
+        "node B's unit of work is admitted with no count cap: B now holds requests credit"
+    );
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+
+    let capped = rates(vec![
+        limit(LimitMetric::Requests, 1_000_000, None),
+        limit(LimitMetric::Unit(POINTS), LATER_CAP, None),
+    ]);
+    let mut admitted = 0;
+    for _ in 0..3 * LATER_CAP {
+        if work_on(&b, &capped, &k).await {
+            admitted += 1;
+        }
+    }
+    assert!(
+        admitted <= LATER_CAP - BEFORE + 1,
+        "the window held {BEFORE} {POINTS} before the cap of {LATER_CAP} appeared, yet node B, \
+         already holding requests credit, admitted {admitted} more units of work"
+    );
+    assert!(
+        admitted >= 1,
+        "what is left under the cap is still admitted"
+    );
+}
+
 /// One unit of work on `node` settling one `class` (a made-up unit), as [`work_on`] makes it.
 async fn work_of(node: &GovState, cm: &CostBasis, key: &VirtualKey, class: &str) -> bool {
     node.prepare_fleet_caps(cm, key, "", NOW).await;
