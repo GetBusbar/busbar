@@ -335,7 +335,31 @@ struct Watched {
     commits: std::sync::atomic::AtomicUsize,
     foreign_first_read: std::sync::atomic::AtomicBool,
     failing_scans: Option<NamespaceId>,
+    /// A write of a node of the older build, run once before the first commit attempted through
+    /// the watched store (the opening): between the check and the opening.
+    before_first_commit: Hook,
+    /// A write of a node of the older build, run once before the first scan of this namespace (the
+    /// custody scan): between the first lease read and the end of the scan.
+    during_scan: Option<(NamespaceId, Hook)>,
 }
+
+/// A write a node of the older build makes while the boot is under way, run at most once.
+type Hook = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+/// Run `hook` once, if armed, on its own thread: the old process's store makes blocking calls,
+/// which a thread of the boot's runtime cannot.
+fn run_once(hook: &Hook) {
+    let taken = hook.lock().unwrap().take();
+    if let Some(write) = taken {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(write)
+                .join()
+                .expect("the older node's write ran");
+        });
+    }
+}
+
 impl Watched {
     fn over(actual: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>) -> Self {
         Self {
@@ -343,6 +367,8 @@ impl Watched {
             commits: std::sync::atomic::AtomicUsize::new(0),
             foreign_first_read: std::sync::atomic::AtomicBool::new(false),
             failing_scans: None,
+            before_first_commit: std::sync::Mutex::new(None),
+            during_scan: None,
         }
     }
     fn commits(&self) -> usize {
@@ -384,6 +410,11 @@ impl busbar_contract::persistence::PersistenceBackend for Watched {
         &self,
         request: std::sync::Arc<busbar_contract::persistence::Scan>,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        if let Some((namespace, hook)) = &self.during_scan {
+            if *namespace == request.namespace {
+                run_once(hook);
+            }
+        }
         if self.failing_scans == Some(request.namespace) {
             return Box::pin(async { Err(busbar_contract::persistence::Failure::Unavailable) });
         }
@@ -394,6 +425,7 @@ impl busbar_contract::persistence::PersistenceBackend for Watched {
         candidate: busbar_contract::persistence::PreparedCandidate,
         key: busbar_contract::persistence::CommitKey,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        run_once(&self.before_first_commit);
         self.commits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.actual.commit(candidate, key)
@@ -521,6 +553,128 @@ fn a_stopped_older_node_does_not_hold_the_format_step_back() {
     );
     let published = now.read(ns, &key).unwrap().unwrap().to_vec();
     assert_eq!(published[8..12], 3u32.to_le_bytes());
+}
+
+/// LEASE (freeze bars 1 + 3, BAR13 NEEDS): `admit_format` over `watched` (a format-2 store whose
+/// node registry an older node writes while the boot is under way) refuses the step, coded, with
+/// its way out, and the store is as the older build left it: its manifest, no step cursor, the
+/// old epoch not fenced, and the older node's write in place. Returns the refusal.
+fn refused_by_a_moving_registry(
+    rt: &tokio::runtime::Runtime,
+    watched: Watched,
+    old: &Store,
+    ns: NamespaceId,
+    key: &[u8],
+    format_two: Vec<u8>,
+    written: &(NamespaceId, Vec<u8>, Vec<u8>),
+) -> String {
+    let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        std::sync::Arc::new(watched);
+    let refused = match rt.block_on(crate::root::boot::admit_format(admitting, false)) {
+        Ok(_) => panic!(
+            "the format step opened although a node of the older build wrote its lease row \
+             after the check"
+        ),
+        Err(refused) => refused,
+    };
+    for part in [
+        "stop every node of the older build first",
+        "nothing was written",
+    ] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        old.read(ns, key).unwrap().map(|m| m.to_vec()),
+        Some(format_two),
+        "the manifest still reads format 2, no step under way"
+    );
+    assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
+    let (lease_ns, lease_key, lease) = written;
+    assert_eq!(
+        old.read(*lease_ns, lease_key).unwrap().map(|v| v.to_vec()),
+        Some(lease.clone()),
+        "the older node's lease row is as it wrote it"
+    );
+    let mut late = Candidate::default();
+    late.put
+        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+    assert_eq!(
+        old.commit(late).unwrap(),
+        Committed::Applied,
+        "the old epoch was not fenced"
+    );
+    refused
+}
+
+/// LEASE (freeze bars 1 + 3; BAR13 NEEDS: "the lease rows observed belong in the opening's own
+/// predicates"). The registry read before the step finds the older node's writer lease lapsed;
+/// the node then RENEWS it after that read and before the opening (it was only slow, not
+/// stopped). The opening carries every lease row the check observed as an exact predicate, so it
+/// fails and the step is refused, nothing written. Before LEASE the opening carried none of them:
+/// it applied, fenced the renewing node and the format step ran.
+#[test]
+fn an_older_node_renewing_its_lease_between_the_check_and_the_opening_refuses_the_step() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let now = store_now_ms(&rt, &backend);
+    let lease = writer_lease_key(1, 0x42);
+    plant(&old, vec![lease_row(&lease, now.saturating_sub(60_000))]);
+    let renewed = lease_row(&lease, now + 60_000);
+    let old = std::sync::Arc::new(old);
+    let watched = Watched::over(backend);
+    {
+        let (old, renewed) = (std::sync::Arc::clone(&old), renewed.clone());
+        let write: Box<dyn FnOnce() + Send> = Box::new(move || plant(&old, vec![renewed]));
+        *watched.before_first_commit.lock().unwrap() = Some(write);
+    }
+    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, format_two, &renewed);
+}
+
+/// LEASE: the same for a node of the older build that STARTS between the check and the opening
+/// on a host that ran one before: its host lease (released to 0 at that node's clean stop, so not
+/// live at the check) is taken again. The opening's exact predicate on that row fails it.
+#[test]
+fn an_older_node_starting_on_a_known_host_between_the_check_and_the_opening_refuses_the_step() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let now = store_now_ms(&rt, &backend);
+    plant(&old, vec![lease_row(b"lease:older-host", 0)]);
+    let taken = lease_row(b"lease:older-host", now + 60_000);
+    let old = std::sync::Arc::new(old);
+    let watched = Watched::over(backend);
+    {
+        let (old, taken) = (std::sync::Arc::clone(&old), taken.clone());
+        let write: Box<dyn FnOnce() + Send> = Box::new(move || plant(&old, vec![taken]));
+        *watched.before_first_commit.lock().unwrap() = Some(write);
+    }
+    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, format_two, &taken);
+}
+
+/// LEASE: the custody scan runs between the registry read and the opening, and on a large store it
+/// is long. A node of the older build that starts on a host never seen before writes only NEW
+/// registry rows, which no exact predicate on the rows observed before can name. So the registry
+/// is read again after the scan, and the step is refused unless it reads exactly as before the
+/// scan (no row written, none new): a node that started, or one that started and stopped, during
+/// the scan could have committed custody the scan did not see. Before LEASE the step ran.
+#[test]
+fn an_older_node_starting_on_a_new_host_during_the_custody_scan_refuses_the_step() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let now = store_now_ms(&rt, &backend);
+    // Its writer lease already lapsed by the time the registry is read again (it started, wrote
+    // and stopped while the scan ran): not live, still a row the first read did not hold.
+    let started = lease_row(&writer_lease_key(1, 0x43), now.saturating_sub(1));
+    let old = std::sync::Arc::new(old);
+    let mut watched = Watched::over(backend);
+    {
+        let (old, started) = (std::sync::Arc::clone(&old), started.clone());
+        let write: Box<dyn FnOnce() + Send> = Box::new(move || plant(&old, vec![started]));
+        watched.during_scan = Some((FLEET_CAPS_NS, std::sync::Mutex::new(Some(write))));
+    }
+    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, format_two, &started);
 }
 
 /// `persistence/partition.rs` `namespace`, mirrored: the derived namespace of a partitioned
