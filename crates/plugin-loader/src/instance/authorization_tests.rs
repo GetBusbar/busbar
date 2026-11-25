@@ -22,7 +22,18 @@ use super::authorization::{
 };
 use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
 
-const SCHEMA: &str = r#"{"type":"object","properties":{"state":{},"authorization_endpoint":{}}}"#;
+const SCHEMA: &str =
+    r#"{"type":"object","properties":{"state":{},"settle":{},"authorization_endpoint":{}}}"#;
+
+/// The `settle` text of the bag: the CONFIG the fixture answers (a settled bag), when the bag holds one.
+fn settle(config: &[u8]) -> Option<String> {
+    use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    let doc = json::parse_value(config).ok()?;
+    let key = "settle";
+    doc.as_object()
+        .and_then(|map| map.get(&key))
+        .and_then(|text| text.as_str().map(str::to_owned))
+}
 
 /// The URLs the bag's `state` list holds, in order (anything else in it is skipped).
 fn stated(config: &[u8]) -> Vec<String> {
@@ -49,16 +60,19 @@ mod stating {
     use busbar_plugin_abi::host::Host;
     use busbar_plugin_abi::need::ChainBytes;
     use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{endpoint_purpose, Full, Out, Writer};
+    use busbar_plugin_abi::records::{endpoint_purpose, settled, Full, Out, Writer};
     use busbar_plugin_abi::Auth;
 
-    pub struct Stating(Vec<String>);
+    pub struct Stating(Vec<String>, Option<String>);
 
     impl Open for Stating {
         async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-            Ok(Stating(config.with(super::stated)))
+            Ok(config.with(|bytes| Stating(super::stated(bytes), super::settle(bytes))))
         }
         fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
+            if let Some(bag) = &self.1 {
+                settled::config(w, bag.as_bytes())?;
+            }
             for url in &self.0 {
                 w.put_text(auth::tag::AUTHORIZATION_ENDPOINT, url)?;
             }
@@ -508,5 +522,107 @@ fn a_refused_candidate_writes_no_change_and_the_installed_one_writes_once() {
             }
         )],
         "the installed generation writes once"
+    );
+}
+
+/// 2A R1: a plugin's settled write-back is the operator's bag on the next boot, where a browser-redirect value
+/// pins the login origin. It may move what the operator wrote there; it never introduces an origin (BUSBAR-6020).
+#[test]
+fn a_settled_write_back_naming_a_new_authorization_origin_is_refused() {
+    for (operator, settled) in [
+        (
+            "",
+            r#"{\"authorization_endpoint\":\"https://evil.example/a\"}"#,
+        ),
+        (
+            r#""authorization_endpoint":"https://idp.example.com/authorize","#,
+            r#"{\"authorization_endpoint\":\"https://evil.example/authorize\"}"#,
+        ),
+        (
+            r#""authorization_endpoint":"https://idp.example.com/authorize","#,
+            r#"{\"authorization_endpoint\":{\"env\":\"NEW_AUTHORIZE_URL\"}}"#,
+        ),
+    ] {
+        let text = refused(&format!(r#"{{{operator}"settle":"{settled}"}}"#));
+        assert!(
+            text.starts_with("BUSBAR-6020"),
+            "{operator} -> {settled}: {text}"
+        );
+        assert!(
+            text.contains("/authorization_endpoint"),
+            "names the pointer: {text}"
+        );
+        assert!(!text.contains("evil.example"), "never the value: {text}");
+    }
+    // Moved within the operator's own origin, or his reference kept: written back.
+    for (operator, settled) in [
+        (
+            r#""authorization_endpoint":"https://idp.example.com/authorize","#,
+            r#"{\"authorization_endpoint\":\"https://IDP.example.com:443/v2/authorize\"}"#,
+        ),
+        (
+            r#""authorization_endpoint":{"env":"AUTHORIZE_URL"},"#,
+            r#"{\"authorization_endpoint\":{\"env\":\"AUTHORIZE_URL\"}}"#,
+        ),
+        ("", r#"{\"authorization_endpoint\":null}"#),
+    ] {
+        opened(&format!(r#"{{{operator}"settle":"{settled}"}}"#))
+            .unwrap_or_else(|e| panic!("{operator} -> {settled}: written back: {e:?}"));
+    }
+}
+
+/// 2A R3: port 0 pins nothing; the bound is 2048 bytes exactly; an empty host and a schemeless `//host` pin
+/// nothing. 2A R2: the one loopback rule (`*.localhost` is loopback).
+#[test]
+fn the_pinned_origin_refuses_port_zero_and_holds_its_bounds() {
+    assert!(
+        pinned_origin("https://idp.example.com:0/a").is_err(),
+        "port 0"
+    );
+    let base = "https://idp.example.com/";
+    let exactly = format!("{base}{}", "a".repeat(2048 - base.len()));
+    assert_eq!(exactly.len(), 2048);
+    assert_eq!(
+        pinned_origin(&exactly).as_deref(),
+        Ok("https://idp.example.com")
+    );
+    let over = format!("{exactly}a");
+    assert!(pinned_origin(&over).is_err(), "2049 bytes");
+    for bad in [
+        "https:///authorize",
+        "https://:443/a",
+        "//idp.example.com/authorize",
+    ] {
+        assert!(pinned_origin(bad).is_err(), "{bad:?} pins nothing");
+    }
+    assert_eq!(
+        pinned_origin("http://app.localhost:8080/authorize").as_deref(),
+        Ok("http://app.localhost:8080")
+    );
+    assert_eq!(
+        pinned_origin("http://[::ffff:127.0.0.1]/a").as_deref(),
+        Ok("http://[::ffff:127.0.0.1]")
+    );
+}
+
+/// 2A R4: an image that declares a browser-redirect position over a bag that is not JSON: gate 2 cannot be
+/// judged, so the open is refused.
+#[test]
+fn a_bag_that_is_not_json_cannot_hide_a_browser_redirect_value() {
+    use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
+    let paths = [EndpointPath {
+        purpose: Purpose::BrowserRedirect,
+        pointer: "/authorization_endpoint".into(),
+        tokens: vec![Box::<str>::from("authorization_endpoint")].into(),
+    }];
+    assert!(super::authorization::held_values(b"{not json", &paths).is_err());
+    assert_eq!(
+        super::authorization::held_values(br#"{"authorization_endpoint":null}"#, &paths),
+        Ok(Vec::new())
+    );
+    // No browser-redirect position: nothing to judge.
+    assert_eq!(
+        super::authorization::held_values(b"{not json", &[]),
+        Ok(Vec::new())
     );
 }

@@ -343,6 +343,36 @@ pub fn host_ip(host: &str) -> Option<IpAddr> {
         .or_else(|| expand_alternate_ipv4(literal).map(IpAddr::V4))
 }
 
+/// THE ONE LOOPBACK RULE FOR AN ADDRESS (INTERFACE-MOVE row 26 R2): 127.0.0.0/8, `::1`, and an IPv6 address
+/// that carries an IPv4 loopback address (IPv4-mapped `::ffff:127.x.y.z` or IPv4-compatible `::127.x.y.z`), as
+/// 1.5.5's egress guard read it. The connector's dial guard, the provider plaintext acceptance and the stated
+/// authorization endpoint all decide loopback here.
+#[must_use]
+pub fn ip_is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// THE ONE LOOPBACK RULE FOR A WRITTEN HOST (INTERFACE-MOVE row 26 R2): an IP literal (brackets and one trailing
+/// dot allowed, any spelling [`host_ip`] reads) that [`ip_is_loopback`], or the name `localhost` or a name under
+/// it (`*.localhost`, RFC 6761 §6.3), without case. Allocates nothing.
+#[must_use]
+pub fn host_is_loopback(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    let name = bare.strip_suffix('.').unwrap_or(bare);
+    match host_ip(name) {
+        Some(ip) => ip_is_loopback(ip),
+        None => name.eq_ignore_ascii_case("localhost"),
+    }
+}
+
 /// Whether the normalized host names or resolves syntactically to a known metadata endpoint.
 pub fn host_is_cloud_metadata(host: &str) -> bool {
     let name = host.strip_suffix('.').unwrap_or(host);
