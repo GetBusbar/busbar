@@ -159,12 +159,33 @@ impl<G: Governance, S: Store + ?Sized> Verbs<G, S> {
         granted: VerbScope,
         now: u64,
     ) -> Result<(), Refusal> {
-        self.admit(KernelVerb::ChainBreak, actor, granted, now)?;
-        self.bound_store()
-            .map_err(store_error_into_refusal)?
-            .chain_break(admin)
-            .await
+        self.chain_break_with(admin, actor, granted, now, |call| call)
+            .await?
             .map_err(store_error_into_refusal)
+    }
+
+    /// [`Verbs::chain_break`] with the store call handed, not yet run, to `run`: admission first,
+    /// exactly as there, then `run` decides whether the call runs at all. The composition root
+    /// passes its replay wrapper, which answers a same-key retry from the first answer and drops
+    /// the call unrun. The store itself is still never handed out.
+    pub async fn chain_break_with<'s, T, W, Fut>(
+        &'s self,
+        admin: &'s Grant<AdminVerb>,
+        actor: &str,
+        granted: VerbScope,
+        now: u64,
+        run: W,
+    ) -> Result<T, Refusal>
+    where
+        W: FnOnce(busbar_kernel::persistence::recovery_api::StoreCall<'s>) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        self.admit(KernelVerb::ChainBreak, actor, granted, now)?;
+        let call = self
+            .bound_store()
+            .map_err(store_error_into_refusal)?
+            .chain_break(admin);
+        Ok(run(call).await)
     }
 }
 

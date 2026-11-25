@@ -1074,12 +1074,40 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
                 .await;
             }
             KernelVerb::PostPluginsKindNameReopen => {
-                // A mutation like every other: current authority must still admit it.
-                let _effect = match self.admit_effect().await {
-                    Ok(guard) => guard,
-                    Err(answer) => return Ok(answer),
-                };
-                return Ok(reopen_answer(self.request.path()));
+                // The trust arms' wrapper: a same-key retry is answered the first answer and
+                // reopens nothing again; effect admission only for a reopen that runs. The path
+                // names the instance, so the key binds it with the body: the same key on another
+                // instance is a mismatch, never the first instance's answer.
+                let mut bound_bytes = self.request.path().as_bytes().to_vec();
+                bound_bytes.push(0);
+                bound_bytes.extend_from_slice(request);
+                return bound::replayable(
+                    &self.replays,
+                    self.replay_store.as_ref(),
+                    bound::ReplayScope {
+                        verb,
+                        actor: &self.attribution.principal,
+                    },
+                    &self.request,
+                    &bound_bytes,
+                    self.amendments.as_deref(),
+                    bound::ReplayContext::None,
+                    || async {
+                        // A mutation like every other: current authority must still admit it.
+                        let _effect = match self.admit_effect().await {
+                            Ok(guard) => guard,
+                            Err(answer) => return Ok(bound::EffectAnswer::unapplied(answer)),
+                        };
+                        let answer = reopen_answer(self.request.path());
+                        // Only a reopen that ran is kept: a refusal changed nothing.
+                        Ok(if answer.status == 204 {
+                            bound::EffectAnswer::applied(answer)
+                        } else {
+                            bound::EffectAnswer::unapplied(answer)
+                        })
+                    },
+                )
+                .await;
             }
             _ => {}
         }
@@ -2597,6 +2625,12 @@ pub(crate) async fn route(
     }
 
     let actor = actor_of(walk);
+    // The node's one replay cache: the verbs' arms and the recovery verb replay from it alike.
+    let replays = Arc::clone(
+        binding
+            .replays
+            .get_or_init(|| Arc::new(bound::ReplayCache::new())),
+    );
 
     let verbs = busbar_core_admin::verbs::Verbs::new(
         CoreGovernance::new(
@@ -2623,47 +2657,79 @@ pub(crate) async fn route(
         .planed(Arc::clone(&binding.planes), binding.records.clone())
         .trusting(binding.trust.clone())
         .attributed(resolved_actor(walk), Arc::clone(&walk.kernel_audited))
-        .replaying(
-            Arc::clone(
-                binding
-                    .replays
-                    .get_or_init(|| Arc::new(bound::ReplayCache::new())),
-            ),
-            binding.replay_store.clone(),
-        ),
+        .replaying(Arc::clone(&replays), binding.replay_store.clone()),
         store,
         Arc::clone(&binding.mutations),
     );
 
     let answer = if let Some(recovery) = recovery_verb(verb) {
-        // A recovery verb is a durable write like every other mutating verb: current authority
-        // must still admit it, and the guard is held until the store call resolves.
-        let _effect = match walk
-            .effect_context
-            .as_ref()
-            .zip(binding.effect_admission.as_ref())
-        {
-            Some((context, admit)) => match admit(context).await {
-                Ok(guard) => Some(guard),
-                Err(_) => {
-                    walk.answer = Some(admin_mount::error_answer_with_message(
-                        403,
-                        "forbidden",
-                        "current authority does not admit this effect",
-                    ));
-                    return Ok(());
-                }
-            },
-            None => None,
-        };
-        let ran = match recovery {
+        match recovery {
             RecoveryVerb::ChainBreak => {
-                verbs
-                    .chain_break(admin, &actor, granted, request.at())
-                    .await
+                // Admitted (scope, budget) first, then replayed by the root's one replay wrapper
+                // as the trust decisions are: a same-key retry is answered the first answer and
+                // the store call is dropped unrun, so the chain is broken once.
+                let failed = Mutex::new(None);
+                let effect_context = walk.effect_context.as_ref();
+                let replayed = verbs
+                    .chain_break_with(admin, &actor, granted, request.at(), |call| {
+                        bound::replayable(
+                            &replays,
+                            binding.replay_store.as_ref(),
+                            bound::ReplayScope {
+                                verb,
+                                actor: &actor,
+                            },
+                            request,
+                            request.body(),
+                            binding.amendments.as_deref(),
+                            bound::ReplayContext::None,
+                            || async {
+                                // A recovery verb is a durable write like every other mutating
+                                // verb: current authority must still admit it, and the guard is
+                                // held until the store call resolves.
+                                let _effect =
+                                    match effect_context.zip(binding.effect_admission.as_ref()) {
+                                        Some((context, admit)) => match admit(context).await {
+                                            Ok(guard) => Some(guard),
+                                            Err(_) => {
+                                                return Ok(bound::EffectAnswer::unapplied(
+                                                admin_mount::error_answer_with_message(
+                                                    403,
+                                                    "forbidden",
+                                                    "current authority does not admit this effect",
+                                                ),
+                                            ));
+                                            }
+                                        },
+                                        None => None,
+                                    };
+                                match call.await {
+                                    Ok(()) => Ok(bound::EffectAnswer::applied(applied_answer())),
+                                    Err(error) => {
+                                        *failed.lock().unwrap_or_else(|p| p.into_inner()) =
+                                            Some(error);
+                                        Err(GovernanceError::Store)
+                                    }
+                                }
+                            },
+                        )
+                    })
+                    .await;
+                match replayed {
+                    Ok(Ok(answer)) => Ok(answer),
+                    // The store's own refusal, as the store named it.
+                    Ok(Err(governance)) => Err(failed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                        .map_or_else(
+                            || governance.into_refusal(),
+                            busbar_core_admin::refusal::store_error_into_refusal,
+                        )),
+                    Err(refusal) => Err(refusal),
+                }
             }
-        };
-        ran.map(|()| applied_answer())
+        }
     } else {
         verbs
             .execute(verb, admin, &actor, granted, request.at(), request.body())
