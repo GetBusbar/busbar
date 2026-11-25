@@ -171,6 +171,50 @@ fn debug_redacts_the_presented_credential_and_the_header_it_arrived_in() {
     }
 }
 
+/// G04: the retired header is the one the distribution states, never a word the root spells: a head
+/// presenting only the stated header is refused as the retired one, one carrying a non-empty Bearer
+/// beside it is judged on Authorization, and with no header stated nothing is the retired header (the
+/// ordinary door refuses it all the same).
+#[test]
+fn the_retired_header_is_the_one_the_distribution_states() {
+    const STATED: &str = "x-old-operator-carrier";
+    assert!(presents_retired_header_only_in(
+        Some(STATED),
+        [(STATED, &b"secret"[..])]
+    ));
+    assert!(presents_retired_header_only_in(
+        Some(STATED),
+        [("X-Old-Operator-Carrier", &b"secret"[..])]
+    ));
+    assert!(presents_retired_header_only_in(
+        Some(STATED),
+        [(STATED, &b"secret"[..]), ("authorization", &b"Bearer "[..])]
+    ));
+    assert!(!presents_retired_header_only_in(
+        Some(STATED),
+        [
+            (STATED, &b"secret"[..]),
+            ("authorization", &b"Bearer tok"[..])
+        ]
+    ));
+    assert!(!presents_retired_header_only_in(
+        Some(STATED),
+        [("x-admin-token", &b"secret"[..])]
+    ));
+    for head in [
+        &[(STATED, &b"secret"[..])][..],
+        &[("x-admin-token", &b"secret"[..])][..],
+        &[][..],
+    ] {
+        assert!(!presents_retired_header_only_in(None, head.iter().copied()));
+    }
+    assert_eq!(
+        retired_header_message_for(STATED),
+        "the x-old-operator-carrier header is no longer accepted, send the token as \
+         `Authorization: Bearer <token>`"
+    );
+}
+
 #[test]
 fn the_door_answers_the_published_releases_own_bytes() {
     const GOLDEN: &str = include_str!(concat!(

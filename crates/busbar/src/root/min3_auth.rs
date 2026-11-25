@@ -42,6 +42,49 @@ pub(crate) fn opens_instance(provider: &IdentityProviderCfg) -> bool {
     !busbar_kernel::config::is_builtin_identity_module(module)
 }
 
+/// State the client credential fields this build's packaging names (G04; designer 2A-sec-A 16:22 B1): the
+/// `[package.metadata.busbar.client-credentials]` fields (`STATED_CLIENT_CREDENTIALS`) and the header the
+/// operator credential was retired from (`OPERATOR_RETIRED_HEADER`), decided once at assembly, before any
+/// configuration is read and any listener serves, whatever planes this build links. From here on no plane is
+/// lent one, no keep list keeps one and no `records.labels` names one, at `--validate`, boot and apply alike
+/// (`busbar_contract::conn::codes::state_credential_fields`). Stating the same list again is a no-op.
+///
+/// # Errors
+/// The process does not start: the packaging states no field or no retired header (never an empty set), or
+/// names a field that is not a lowercase header field name.
+pub(crate) fn state_client_credentials() -> Result<(), String> {
+    state_client_credentials_from(
+        crate::STATED_CLIENT_CREDENTIALS,
+        super::units_admin::retired_header(),
+    )
+}
+
+/// [`state_client_credentials`] over the packaging's `fields` and `retired` header: refused, before anything
+/// is stated, when either is missing.
+///
+/// # Errors
+/// As [`state_client_credentials`].
+pub(crate) fn state_client_credentials_from(
+    fields: &[&str],
+    retired: Option<&str>,
+) -> Result<(), String> {
+    let Some(retired) = retired else {
+        return Err(
+            "this build's packaging states no `[package.metadata.busbar.operator-auth] \
+             retired_header`: the header the operator credential was retired from is withheld in \
+             every build"
+                .to_owned(),
+        );
+    };
+    if fields.is_empty() {
+        return Err("this build's packaging states no `[package.metadata.busbar.client-credentials] \
+             fields`: a build withholds the client credential fields its distribution states, never \
+             an empty set"
+            .to_owned());
+    }
+    busbar_contract::conn::codes::state_credential_fields(fields.iter().copied().chain([retired]))
+}
+
 /// One complete candidate's auth handles and per-instance refresh/hold owners.
 pub(crate) struct AuthSet {
     instances: BTreeMap<Arc<str>, Arc<AuthInstance>>,

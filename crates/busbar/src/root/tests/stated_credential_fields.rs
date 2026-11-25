@@ -36,8 +36,10 @@ fn packaging(table: &str, key: &str) -> Option<String> {
 }
 
 /// The client credential fields the distribution states: its `client-credentials` fields and the header
-/// the operator credential was retired from.
+/// the operator credential was retired from, stated by the root as `main` states them at assembly.
 fn stated() -> Vec<String> {
+    crate::root::min3_auth::state_client_credentials()
+        .expect("the distribution states its client credential fields");
     let mut stated: Vec<String> = packaging("package.metadata.busbar.client-credentials", "fields")
         .unwrap_or_default()
         .split_whitespace()
@@ -194,4 +196,44 @@ fn the_retired_operator_header_is_the_one_the_distribution_states() {
         (header.as_str(), &b"secret"[..]),
         ("authorization", &b"Bearer tok"[..])
     ]));
+}
+
+/// What the root states is what the packaging names: the generated statics (`src/linked_gen.rs`) carry the
+/// manifest's fields and retired header, and the process holds exactly those once stated.
+#[test]
+fn the_root_states_what_the_packaging_names() {
+    let fields = packaging("package.metadata.busbar.client-credentials", "fields")
+        .expect("the distribution states its client credential fields");
+    assert_eq!(
+        crate::STATED_CLIENT_CREDENTIALS.to_vec(),
+        fields.split_whitespace().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        crate::OPERATOR_RETIRED_HEADER,
+        packaging("package.metadata.busbar.operator-auth", "retired_header").as_deref()
+    );
+    let stated = stated();
+    let held: Vec<&str> = busbar_contract::conn::codes::stated_credential_fields()
+        .iter()
+        .map(|field| &**field)
+        .collect();
+    assert_eq!(held, stated);
+}
+
+/// B1 "no list = no start": a build whose packaging states no client credential field, or no retired
+/// operator header, is refused before anything is stated (`main` dies with the refusal), never served with
+/// an empty set.
+#[test]
+fn a_build_whose_packaging_states_no_list_does_not_start() {
+    use crate::root::min3_auth::state_client_credentials_from;
+    assert!(
+        state_client_credentials_from(&[], Some("x-old-operator-carrier"))
+            .is_err_and(|refused| refused.contains("client-credentials")),
+        "no fields stated"
+    );
+    assert!(
+        state_client_credentials_from(&["x-g04-some-field"], None)
+            .is_err_and(|refused| refused.contains("retired_header")),
+        "no retired header stated"
+    );
 }
