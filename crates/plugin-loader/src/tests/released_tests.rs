@@ -41,9 +41,13 @@ fn read(path: &str) -> String {
     })
 }
 
-/// A pin file's lines, read here independently of the build's parser: `<first>.<second> 0x<16 hex>` each.
+/// A pin file's lines, read here independently of the build's parser: `<first>.<second> 0x<16 hex>` each. An
+/// empty file has none (no released line yet, designer 2B-console 22:03 P1).
 fn lines_of(path: &str, text: &str) -> Vec<Line> {
-    assert!(text.ends_with('\n'), "{path} ends in a newline");
+    assert!(
+        text.is_empty() || text.ends_with('\n'),
+        "{path} ends in a newline"
+    );
     text.lines()
         .map(|line| {
             let (version, wire) = line
@@ -90,19 +94,45 @@ fn frozen(text: &str, word: &str) -> (u32, u64) {
 }
 
 /// How a pin file's lines stand against `frozen`: the version the source speaks with the fingerprint
-/// `ci/abi.frozen` states for that contract. `bound` is an rc or final build.
-fn frozen_against_pins(_bound: bool, lines: &[Line], frozen: Line) -> Result<(), String> {
-    let last = lines.last().ok_or("no released line")?;
-    if last.version.first != frozen.version.first
-        || last.wire != frozen.wire
-        || last.version.second > frozen.version.second
+/// `ci/abi.frozen` states for that contract. `bound` is an rc or final build. Designer 2B-console 22:03
+/// (RULED): a line at the frozen version with another fingerprint is always refused; on an rc or final the
+/// last line IS the frozen value (never an empty file); off a tag an empty file passes, otherwise the frozen
+/// value is the last line or a strictly higher version.
+fn frozen_against_pins(bound: bool, lines: &[Line], frozen: Line) -> Result<(), String> {
+    if let Some(line) = lines
+        .iter()
+        .find(|line| line.version == frozen.version && line.wire != frozen.wire)
     {
         return Err(format!(
-            "the last line {} {:#018x} is not the frozen value {} {:#018x}",
-            last.version, last.wire, frozen.version, frozen.wire
+            "{} is released at {:#018x}, ci/abi.frozen says {:#018x}: a released line is never edited",
+            line.version, line.wire, frozen.wire
         ));
     }
-    Ok(())
+    let Some(last) = lines.last() else {
+        return if bound {
+            Err(format!(
+                "an rc or final build has a released line, the frozen value {} {:#018x}; the file is empty",
+                frozen.version, frozen.wire
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    if *last == frozen || (!bound && frozen.version > last.version) {
+        return Ok(());
+    }
+    Err(format!(
+        "the last line {} {:#018x} against the frozen value {} {:#018x}: {}",
+        last.version,
+        last.wire,
+        frozen.version,
+        frozen.wire,
+        if bound {
+            "an rc or final build releases exactly the frozen value"
+        } else {
+            "the frozen value is the last line or a strictly higher version"
+        }
+    ))
 }
 
 /// Designer 2B-console 22:03 (RULED), frozen vs the last pin. Off a tag: the frozen value equals the last pin
@@ -322,12 +352,13 @@ fn a_contract_speaks_a_released_line_only_with_its_version_and_fingerprint() {
 
 /// Designer 2B-console 15:51 (4b): a release-engine build's own contracts are each one of its released lines;
 /// otherwise it would refuse its own plugins. (The same is asserted at compile time in a release-engine build.)
-/// Bound like that assertion, on a tag build only (designer 2B-console 19:41 B1): dev tests every feature.
+/// Bound like that assertion, on an rc or final build only (`RELEASE_KIND`, designer 2B-console 19:41 B1,
+/// 22:03 P2): dev tests every feature.
 #[cfg(feature = "release-engine")]
 #[test]
 fn a_release_engine_speaks_a_released_line_of_every_contract() {
     assert_eq!(crate::agree::build(), Build::Release);
-    if !super::binds(option_env!("PIPELINE_KIND")) {
+    if !super::binds(option_env!("RELEASE_KIND")) {
         return;
     }
     for (word, _, contract) in contracts() {
@@ -340,29 +371,44 @@ fn a_release_engine_speaks_a_released_line_of_every_contract() {
     }
 }
 
+/// `contract` with its compiled-in released lines or, while its pin file is empty (no released line until the
+/// pins commit, designer 2B-console 22:03 P1), as the pins commit makes it: one released line, the version it
+/// speaks at its fingerprint.
+fn with_a_released_line(contract: Contract) -> Contract {
+    if !contract.released.is_empty() {
+        return contract;
+    }
+    let first: &'static [Line] = Box::leak(Box::new([Line {
+        version: contract.speaks,
+        wire: contract.wire,
+    }]));
+    Contract {
+        released: first,
+        ..contract
+    }
+}
+
 /// The dev-stamped refusal fixture (designer 2A-move 15:55 point 4: it must differ from the released line, else
 /// it is admitted). It DIFFERS IN VERSION: the next unreleased second number after the last released core line,
 /// at the SAME fingerprint (what a dev build at the label stamps once the label moves past the release). A dev
 /// engine at that label admits it; an engine built for release refuses it with the release sentence. The
 /// fingerprint variant (released version, altered fingerprint) is refused too, by fingerprint. Every released
-/// line of every contract is admitted by a release engine.
+/// line of every contract is admitted by a release engine. While pins/ is empty (designer 2B-console 22:03 P1)
+/// each contract is judged as the pins commit will make it ([`with_a_released_line`]).
 #[test]
 fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
-    let core = core();
+    let core = with_a_released_line(core());
     let claim = |line: Line| Claim {
         version: line.version,
         wire: line.wire,
     };
-    let core_last = *core
-        .released
-        .last()
-        .expect("pins/core.pin has a released line");
+    let core_last = *core.released.last().expect("a released core line");
     for k in KINDS {
-        let of_kind = kind(k, crate::admit::kind_fp(k));
+        let of_kind = with_a_released_line(kind(k, crate::admit::kind_fp(k)));
         let kind_last = *of_kind
             .released
             .last()
-            .unwrap_or_else(|| panic!("pins/{}.pin has a released line", k.word()));
+            .unwrap_or_else(|| panic!("a released {} line", k.word()));
         let released = Claims {
             core: claim(core_last),
             kind: k,
@@ -375,11 +421,11 @@ fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
         );
     }
 
-    let secret = kind(KindCode::Secret, crate::admit::kind_fp(KindCode::Secret));
-    let secret_last = *secret
-        .released
-        .last()
-        .expect("pins/secret.pin has a released line");
+    let secret = with_a_released_line(kind(
+        KindCode::Secret,
+        crate::admit::kind_fp(KindCode::Secret),
+    ));
+    let secret_last = *secret.released.last().expect("a released secret line");
     let released = Claims {
         core: claim(core_last),
         kind: KindCode::Secret,

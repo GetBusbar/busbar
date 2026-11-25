@@ -11,7 +11,8 @@
 //! (`scripts/release/released-pins.sh` writes them from `ci/abi.frozen`, never a typed value). A new released
 //! line is the owner's act: `pins/` is on the `abi-frozen` guarded list (MOVE-Z), so every change there, an
 //! appended line too, carries an `Owner-Ruling` trailer (designer 2A-move 19:54 B3). A malformed pin file, or
-//! one with the 0x0 placeholder fingerprint, fails the build.
+//! one with the 0x0 placeholder fingerprint, fails the build. An empty pin file is no released line yet
+//! (designer 2B-console 22:03 P1): it builds, and an rc or final build of it is refused below.
 
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_abi::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
@@ -94,28 +95,41 @@ pub const fn speaks_a_released_line(contract: &Contract) -> bool {
     false
 }
 
-/// Whether a `release-engine` build of pipeline kind `kind` must speak a released line of every contract
-/// (designer 2B-console 19:41 B1). `kind` is busbar-release's one decision, `PIPELINE_KIND` (`tag`,
-/// `rehearsal` or `dev`, set by its workflow rules only; unset outside CI), as the build saw it.
+/// Whether a `release-engine` build of release kind `kind` must speak a released line of every contract
+/// (designer 2B-console 19:41 B1, 22:03 P2): an `rc` or a `final`. `kind` is busbar-release admit's one
+/// decision, `RELEASE_KIND` (`qa`, `main`, `nightly`, `rc` or `final`, written to admit.env, the dotenv every
+/// release job needs; unset outside a release pipeline), as the build saw it.
 const fn binds(kind: Option<&str>) -> bool {
     match kind {
-        Some(kind) => {
-            let kind = kind.as_bytes();
-            kind.len() == 3 && kind[0] == b't' && kind[1] == b'a' && kind[2] == b'g'
-        }
+        Some(kind) => same(kind.as_bytes(), b"rc") || same(kind.as_bytes(), b"final"),
         None => false,
     }
 }
 
-/// An engine built for release on a tag that speaks an unreleased contract is refused at build: it would refuse
-/// every plugin built for it (the pins commit runs `scripts/release/released-pins.sh`). Only a tag build is
-/// bound ([`binds`]): dev compiles every feature, and at the next interface change dev speaks a version no
-/// release has yet.
+/// Byte equality in const context.
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// An engine built for release on an rc or a final tag that speaks an unreleased contract is refused at build:
+/// it would refuse every plugin built for it (the pins commit runs `scripts/release/released-pins.sh`). Only an
+/// rc or final build is bound ([`binds`]): dev compiles every feature, and at the next interface change dev
+/// speaks a version no release has yet.
 const _: () = {
-    if cfg!(feature = "release-engine") && binds(option_env!("PIPELINE_KIND")) {
+    if cfg!(feature = "release-engine") && binds(option_env!("RELEASE_KIND")) {
         assert!(
             speaks_a_released_line(&core()),
-            "release-engine tag build: the core contract this source speaks is not a released line in pins/core.pin"
+            "release-engine rc/final build: the core contract this source speaks is not a released line in pins/core.pin"
         );
         let kinds = [
             KindCode::Store,
@@ -130,7 +144,7 @@ const _: () = {
         while i < kinds.len() {
             assert!(
                 speaks_a_released_line(&kind(kinds[i], crate::admit::kind_fp(kinds[i]))),
-                "release-engine tag build: a kind contract this source speaks is not a released line in pins/<kind>.pin"
+                "release-engine rc/final build: a kind contract this source speaks is not a released line in pins/<kind>.pin"
             );
             i += 1;
         }
