@@ -1219,7 +1219,7 @@ fn unnamed_lanes_refusal(
     )
 }
 
-/// The BUSBAR-3118 refusal of a present card whose lane `lane` (of plane `d`) leaves the
+/// The BUSBAR-3118 refusal of a present rate card whose lane `lane` (of plane `d`) leaves the
 /// price-required classes `required` unpriced (INTERFACE-MOVE row 10): by lane, class and code, with
 /// the fix.
 fn unpriced_required_refusal(
@@ -1240,7 +1240,7 @@ fn unpriced_required_refusal(
 }
 
 /// One lane of a plane with no rate card, so with usage pricing off: the BUSBAR-3026 advisory, not
-/// a refusal. A present card never raises it (a price-required class it leaves unpriced is refused,
+/// a refusal. A present rate card never raises it (a price-required class it leaves unpriced is refused,
 /// a price-optional one is free).
 struct UnpricedLane {
     lane: String,
@@ -1379,9 +1379,9 @@ fn judge_plane_rate_card(
         }
         if present {
             // INTERFACE-MOVE row 10, judged here once at config apply: a class the plane declared
-            // price-optional may stay unpriced on a named lane and costs nothing (the applied card
+            // price-optional may stay unpriced on a named lane and costs nothing (the applied rate card
             // states it at 0, `config::rate_card::with_optional_zeros`); a price-required class
-            // left unpriced is never served at no charge: the card is refused.
+            // left unpriced is never served at no charge: the rate card is refused.
             let required: Vec<&str> = missing
                 .into_iter()
                 .filter(|class| !d.price_optional.contains(class))
@@ -2053,6 +2053,7 @@ pub fn metadata_enforced_entries() -> Vec<String> {
     entries
 }
 
+pub mod authorization_origin;
 pub mod deal;
 mod declared_units;
 mod destinations;
@@ -2060,7 +2061,6 @@ pub mod instance_ids;
 mod media_hooks;
 mod member_sets;
 pub mod private_reach;
-pub mod authorization_origin;
 pub(crate) mod scoped_units;
 pub use member_sets::judge_member_set;
 pub mod schemes;

@@ -6,7 +6,7 @@
 //! allowed) is admitted only when a value the operator wrote at one of the image's D_ENDPOINT_PATH positions of
 //! purpose `fetch` names its host and port. Such an endpoint is the only way a plugin reaches a private address,
 //! so the address must be the operator's, never the plugin's own choice. A value anywhere else in the settings
-//! (a `dialect`, an e-mail address, a note) grants nothing, and neither does a `browser-redirect` position. A
+//! (a protocol word, an e-mail address, a note) grants nothing, and neither does a `browser-redirect` position. A
 //! default the plugin fills in when the operator wrote nothing names nothing.
 //!
 //! A value at a `fetch` position is read as an IP literal, a `host:port`, or an absolute URL (its host, at its

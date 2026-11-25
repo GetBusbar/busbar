@@ -493,7 +493,7 @@ pub struct MemberSetAnswer {
     pub trip_count: u64,
 }
 
-/// One D_PROTOCOL_CALLER_CARRIER item (BYOK-MODEL rule 1): `protocol` (one of the plane's D_PROVIDER_PROTOCOL
+/// One D_PROTOCOL_CALLER_CARRIER item (BYOK rule 1): `protocol` (one of the plane's D_PROVIDER_PROTOCOL
 /// words)'s callers may present their own upstream credential on `carrier` (the auth kind's carrier grammar,
 /// a head field only).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -650,7 +650,7 @@ pub trait PlanePort: Send + Sync + 'static {
     fn upstream_carriers(&self) -> &[Box<str>] {
         &[]
     }
-    /// D_PROTOCOL_CALLER_CARRIER (BYOK-MODEL rule 1): per protocol word, the head fields a caller may present its
+    /// D_PROTOCOL_CALLER_CARRIER (BYOK rule 1): per protocol word, the head fields a caller may present its
     /// own upstream credential on, in preference order. Empty (the default, and a port that predates the item):
     /// no protocol of the plane can be a Caller source.
     fn caller_carriers(&self) -> &[ProtocolCallerCarrier] {
