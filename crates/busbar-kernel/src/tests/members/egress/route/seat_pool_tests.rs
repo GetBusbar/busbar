@@ -302,8 +302,9 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
 /// walk key), never a catalog set. On a seat whose catalog holds a Caller-source set it therefore captures nothing of
 /// the head, the caller's own key on the declared carrier included: zero captures by the rule 9 work counter, at the
 /// walk's first pick (`Shared::far`) and at a hook's look (`Shared::inspected`) alike, and the walk is still served.
-/// The control, the counter seeing what it measures: the same walk, were its own set a Caller route, captures once
-/// at each. Assembly never keys a Caller route by the seat's own set (`busbar` root `plane_seats::caller_fields_of`:
+/// by1 (designer 2A-sec 21:33 / 21:40, replacing this test's old control that such a walk captured once at each):
+/// the same receipt-less walk, were its own set a Caller route, still captures nothing; the control is one direct
+/// capture of the head counting once. Assembly never keys a Caller route by the seat's own set (`busbar` root `plane_seats::caller_fields_of`:
 /// the routes are the catalog's framed walk keys; pinned by `the_seat_s_own_member_set_is_never_a_caller_route`).
 #[test]
 fn a_walk_with_no_pending_admission_captures_no_caller_key() {
@@ -411,11 +412,30 @@ fn a_walk_with_no_pending_admission_captures_no_caller_key() {
         "a walk with no pending admission walks the seat's own set: nothing of the head, the caller's key \
          included, is captured, at its pick or at a hook's look"
     );
-    let (at_pick, _, at_look) = captures(&seat_with(pool.member_set.as_str()));
+    // by1 (designer 2A-sec 21:33 / 21:40): a capture needs a caller-credential grant judged for the set and carried
+    // by the walk (its receipt). A receipt-less walk handed a set that HAS caller fields captures zero.
+    let (at_pick, picked, at_look) = captures(&seat_with(pool.member_set.as_str()));
+    assert!(picked, "the receipt-less walk of a Caller-keyed set picks");
     assert_eq!(
         (at_pick, at_look),
-        (1, 1),
-        "control: were the seat's own set a Caller route, the same walk would capture once at each"
+        (0, 0),
+        "by1: a receipt-less walk handed a set that has caller fields captures nothing of the head, at its pick \
+         or at a hook's look"
+    );
+    // Control, the counter seeing what it measures: capturing that head under the set's caller fields counts once.
+    let before = caller_work();
+    let _held = head.caller_head(
+        &[Box::<str>::from("x-api-key")],
+        crate::auth_bindings::caller_source::CallerUnit {
+            unit: 9,
+            principal: crate::auth::native_chain::ANONYMOUS.into(),
+            set: pool.member_set.as_str().into(),
+        },
+    );
+    assert_eq!(
+        caller_work() - before,
+        1,
+        "control: one capture of the head counts once"
     );
 }
 
