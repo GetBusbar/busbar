@@ -2394,7 +2394,8 @@ pub async fn run_budget_flusher(
             }
             _ = shutdown.recv() => {
                 if let Some(clock) = &clock {
-                    drain_money(&gov, app.as_ref(), clock, interval).await;                    break;
+                    drain_money(&gov, app.as_ref(), clock, interval).await;
+                    break;
                 }
                 // THE SWITCH: the node's final money batch (root shutdown) carries the money.
                 release_current_fleet_caps(&gov, app.as_ref()).await;
