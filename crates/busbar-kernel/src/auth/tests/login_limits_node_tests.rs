@@ -857,3 +857,48 @@ fn a_full_gate_holds_back_no_node_row_and_no_account_row() {
     );
     assert_eq!(g.latched, latched, "unlatched: the table does not grow");
 }
+
+/// 2A-sec 21:44 g1: AN EXEMPT CALLER WITH A CALLER-DERIVED SUBJECT IS REFUSED. The exemption
+/// (always latch, outside every budget) holds only because its subjects are a fixed set; a gate
+/// full of live latches judges an exempt record about any other subject as a shared rejection:
+/// held under its action's subject-less latch, so made-up subjects never grow the latch table.
+#[test]
+fn an_exempt_record_with_a_made_up_subject_is_bucketed_and_grows_no_latch() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 900;
+    for i in 0..MAX_TRACKED {
+        let _ = g.admit(
+            "auth.login_succeeded",
+            &format!("p:{i:08x}"),
+            900,
+            AuditBudget::Subject,
+            now,
+        );
+    }
+    let first = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(first.bucketed, "the action's subject-less latch is taken");
+    let latched = g.latched;
+    for i in 0..100u32 {
+        let made_up = g.admit(
+            "auth.login_throttled",
+            &format!("source:198.51.100.{i}"),
+            60,
+            AuditBudget::Exempt,
+            now,
+        );
+        assert!(
+            made_up.bucketed && !made_up.record,
+            "exempt record {i} about a made-up subject was not judged as a shared rejection"
+        );
+    }
+    assert_eq!(
+        g.latched, latched,
+        "exempt records about made-up subjects grew the latch table"
+    );
+}
