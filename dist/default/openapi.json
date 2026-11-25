@@ -19319,8 +19319,22 @@
     },
     "/api/v1/admin/chain-break": {
       "post": {
-        "description": "Admitted through the same gates as every other new verb, then handed to the store. The request body is not read.",
+        "description": "Admitted through the same gates as every other new verb, then handed to the store. The request body is not read. With `Idempotency-Key`, a retry is answered the first answer and breaks the chain no second time.",
         "operationId": "PostChainBreak",
+        "parameters": [
+          {
+            "description": "Optional. 1..128 of `A-Z a-z 0-9 . _ : -`; any other value is 400 `invalid_request`. Scoped to the authenticated principal and kept with the answer for the replay window: the same key, path and request bytes answer the first answer with `idempotent-replayed: true` and never act again; another path or other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. A refusal is not kept: nothing was done, and the same key may be sent again.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "204": {
             "description": "Applied: the chain is broken. No body",
@@ -45032,7 +45046,7 @@
     },
     "/api/v1/admin/plugins/{kind}/{name}/reopen": {
       "post": {
-        "description": "Addressed by the kind's manifest word (`auth`, `store`, `secret`, `hook`, `export`, `plane`, `transport`) and the configured instance name. An OPEN instance (its breaker cooling down after a hang or faults in a row) serves again at once: its breaker closes with its counts kept, and one `plugin.health` row (`reopened`, cause `operator`) is written beside this verb's own `plugin.reopen` row, which names the admin principal. A STOPPED instance (integrity evidence) is never reopened in place: 409, and only a restart or a reload that opens it again from a verified image clears it. The request body is not read.",
+        "description": "Addressed by the kind's manifest word (`auth`, `store`, `secret`, `hook`, `export`, `plane`, `transport`) and the configured instance name. An OPEN instance (its breaker cooling down after a hang or faults in a row) serves again at once: its breaker closes with its counts kept, and one `plugin.health` row (`reopened`, cause `operator`) is written beside this verb's own `plugin.reopen` row, which names the admin principal. A STOPPED instance (integrity evidence) is never reopened in place: 409, and only a restart or a reload that opens it again from a verified image clears it. The request body is not read. With `Idempotency-Key`, a retry is answered the first answer and reopens nothing again.",
         "operationId": "PostPluginsKindNameReopen",
         "parameters": [
           {
@@ -45048,6 +45062,18 @@
             "name": "name",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. 1..128 of `A-Z a-z 0-9 . _ : -`; any other value is 400 `invalid_request`. Scoped to the authenticated principal and kept with the answer for the replay window: the same key, path and request bytes answer the first answer with `idempotent-replayed: true` and never act again; another path or other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. A refusal is not kept: nothing was done, and the same key may be sent again.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
               "type": "string"
             }
           }
@@ -49213,7 +49239,7 @@
     },
     "/api/v1/admin/{term}/{name}/approve": {
       "post": {
-        "description": "Addressed by the root config term a running plane declares (`{term}`) and the member's name. The plane's own sighting of the member records the item it offers and reports its fingerprint, and approves nothing; this approves that item's trust key `<instance>/<name>/<item>` at that fingerprint, the same decision `POST /trust/approve` makes. The fingerprint must equal the item's current sighting: an item that changed since it was reviewed is 409 `reviewed_digest_stale`, and nothing changes. A member with no sighted item under the term is 404 `unknown_resource`; a name that names more than one sighted item key (two instances of the plane, or two items) is 409 `state_conflict` (approve the key through `POST /trust/approve`). The decision is kept durably before the answer; every attempt is audited once, as `trust_approve` naming the key when the trust book decided, else as `member_approve`. `Idempotency-Key` makes the request replayable exactly as on `POST /trust/approve`, and `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
+        "description": "Addressed by the root config term a running plane declares (`{term}`) and the member's name. The plane's own sighting of the member records the item it offers and reports its fingerprint, and approves nothing; this approves that item's trust key `<instance>/<name>/<item>` at that fingerprint, the same decision `POST /trust/approve` makes. The fingerprint must equal the item's current sighting: an item that changed since it was reviewed is 409 `reviewed_digest_stale`, and nothing changes. A member with no sighted item under the term is 404 `unknown_resource`; a name that names more than one sighted item key (two instances of the plane, or two items) is 409 `state_conflict` (approve the key through `POST /trust/approve`). The decision is kept durably before the answer; every attempt is audited once, as `trust_approve` naming the key when the trust book decided, else as `member_approve`. `Idempotency-Key` makes the request replayable as on `POST /trust/approve`, the key binding the member the path names with the body: the same key and body for another member is 409 `idempotency_mismatch`. `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
         "operationId": "PostTermNameApprove",
         "parameters": [
           {
