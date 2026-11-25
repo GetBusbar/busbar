@@ -36,7 +36,9 @@ use busbar_contract::caps::KernelSeal;
 use busbar_contract::count::Count;
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
-use busbar_kernel_ledger::cost::{measurement_lane, RawRateEra, PER_REQUEST, PLANE_LANE_SEP};
+use busbar_kernel_ledger::cost::{
+    measurement_lane, FeeUnits, RawRateEra, PER_REQUEST, PER_SESSION, PLANE_LANE_SEP,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -201,27 +203,60 @@ fn buckets_of(charge: &FeeCharge) -> BTreeSet<String> {
         .collect()
 }
 
-/// The fee segment a charge moves, and one fee in its counting (a whole request, or one plane
-/// fee unit in micro-units).
-fn fee_of(charge: &FeeCharge) -> (Segment, i128) {
+/// The fee segments a charge moves, each with one fee in its counting (a whole request, or one
+/// plane fee unit in micro-units). Every admission here states no charges, so it charges EVERY fee
+/// unit (reviewer 1 05:34 (1): `try_admit` and its kin charge every fee unit; no route is mounted,
+/// so nothing narrows it, 75b52e72ec): the flat base's one fee, or, on a plane's fee lane, one
+/// `per_request` AND one `per_session` (designer 1A 04:59 / 05:19 a1: admission counts one of
+/// each charged unit).
+fn fees_of(charge: &FeeCharge) -> Vec<(Segment, i128)> {
+    assert_eq!(
+        charge.fee_units(),
+        FeeUnits::EVERY,
+        "an admission stating no charges charges every fee unit"
+    );
     let era = era_tag(charge.era);
     match charge.fee_lane() {
-        None => (Segment::Fee { era }, 1),
-        Some(lane) => (
-            Segment::Unit {
-                lane: lane.to_string(),
-                unit: PER_REQUEST.to_string(),
-                era,
-            },
-            Count::ONE.micros(),
-        ),
+        None => vec![(Segment::Fee { era }, 1)],
+        Some(lane) => [PER_REQUEST, PER_SESSION]
+            .into_iter()
+            .map(|unit| {
+                (
+                    Segment::Unit {
+                        lane: lane.to_string(),
+                        unit: unit.to_string(),
+                        era: era.clone(),
+                    },
+                    Count::ONE.micros(),
+                )
+            })
+            .collect(),
     }
 }
 
-/// `requests` requests and `fees` fees on every cell the charge reached, at the window it
-/// landed on.
+/// `requests` requests and `fees` of each fee the charge took on every cell it reached, at the
+/// window it landed on.
 fn on_charged(charge: &FeeCharge, requests: i128, fees: i128) -> BTreeMap<CellKey, i128> {
-    let (fee, one) = fee_of(charge);
+    on_legs(charge, requests, fees, fees_of(charge))
+}
+
+/// `fees` of the charge's one plane fee unit `unit` alone (a dated fee-unit refund names one
+/// unit) on every cell it reached, at the window it landed on.
+fn on_unit(charge: &FeeCharge, unit: &str, fees: i128) -> BTreeMap<CellKey, i128> {
+    let legs = fees_of(charge)
+        .into_iter()
+        .filter(|(segment, _)| matches!(segment, Segment::Unit { unit: u, .. } if u == unit))
+        .collect::<Vec<_>>();
+    assert_eq!(legs.len(), 1, "the charge took one {unit}");
+    on_legs(charge, 0, fees, legs)
+}
+
+fn on_legs(
+    charge: &FeeCharge,
+    requests: i128,
+    fees: i128,
+    legs: Vec<(Segment, i128)>,
+) -> BTreeMap<CellKey, i128> {
     let mut cells = BTreeMap::new();
     for (bucket, window) in &charge.cells {
         let at = |segment: Segment| CellKey {
@@ -233,7 +268,9 @@ fn on_charged(charge: &FeeCharge, requests: i128, fees: i128) -> BTreeMap<CellKe
             cells.insert(at(Segment::Requests), requests);
         }
         if fees != 0 {
-            cells.insert(at(fee.clone()), fees * one);
+            for (fee, one) in &legs {
+                cells.insert(at(fee.clone()), fees * one);
+            }
         }
     }
     cells
@@ -454,7 +491,8 @@ fn refunds(
     seen("the admission ends: its charge", on_charged(&a, 1, 1));
     buckets.extend(buckets_of(&a));
 
-    // The plane fee: one `per_request` unit on the plane's fee lane; then clamped.
+    // The plane fee: one `per_request` and one `per_session` unit on the plane's fee lane (every
+    // fee unit, reviewer 1 05:34 (1)); the refund gives back each leg (r1); then clamped.
     let set = plane_set();
     let admitted = g.try_admit(cost, key, &set, NOW).expect("admitted");
     let b = admitted.charge().clone();
@@ -518,13 +556,18 @@ async fn every_refund_emits_one_tail_of_the_effect_applied_and_a_clamp_emits_non
     let capture = seam::capture();
     assert!(capture.take().is_empty(), "nothing is kept uncaptured");
     drop(capture);
-    // THE OLD PATH'S REFUNDS, LITERAL, per bucket (requests, flat fees, plane fee units): four
-    // requests stand where no window rolled, with only tomorrow's flat fee (the two flat fees and
-    // the plane fee unit were refunded); a rolled bucket's current window holds tomorrow's request
-    // and fee alone.
+    // THE OLD PATH'S REFUNDS, LITERAL, per bucket (requests, flat fees, plane `per_request` and
+    // `per_session` units): four requests stand where no window rolled, with only tomorrow's flat
+    // fee (the two flat fees and both plane fee units were refunded); a rolled bucket's current
+    // window holds tomorrow's request and fee alone.
     assert_eq!(
         by_bucket(&held(&dark, buckets.iter().map(String::as_str))),
-        literal(&buckets, &rolled_past(&dark, &parked), (4, 1, 0), (1, 1, 0)),
+        literal(
+            &buckets,
+            &rolled_past(&dark, &parked),
+            (4, 1, 0, 0),
+            (1, 1, 0, 0),
+        ),
         "the old path's refunds"
     );
     assert_eq!(
@@ -534,16 +577,20 @@ async fn every_refund_emits_one_tail_of_the_effect_applied_and_a_clamp_emits_non
     );
 }
 
-/// What each bucket's current window holds, comparable to literal totals: (requests, flat fees,
-/// plane fee units in micro-units).
-fn by_bucket(cells: &BTreeMap<CellKey, i128>) -> BTreeMap<String, (i128, i128, i128)> {
-    let mut out: BTreeMap<String, (i128, i128, i128)> = BTreeMap::new();
+/// A bucket's literal totals: (requests, flat fees, plane `per_request` units and plane
+/// `per_session` units, each in micro-units).
+type Totals = (i128, i128, i128, i128);
+
+/// What each bucket's current window holds, comparable to literal totals ([`Totals`]).
+fn by_bucket(cells: &BTreeMap<CellKey, i128>) -> BTreeMap<String, Totals> {
+    let mut out: BTreeMap<String, Totals> = BTreeMap::new();
     for (key, n) in cells {
         let at = out.entry(key.bucket.clone()).or_default();
         match &key.segment {
             Segment::Requests => at.0 += *n,
             Segment::Fee { .. } => at.1 += *n,
             Segment::Unit { unit, .. } if unit.as_str() == PER_REQUEST => at.2 += *n,
+            Segment::Unit { unit, .. } if unit.as_str() == PER_SESSION => at.3 += *n,
             Segment::Unit { .. } => {}
         }
     }
@@ -569,9 +616,9 @@ fn rolled_past(g: &GovState, charge: &FeeCharge) -> BTreeSet<String> {
 fn literal(
     buckets: &BTreeSet<String>,
     rolled: &BTreeSet<String>,
-    kept: (i128, i128, i128),
-    on_rolled: (i128, i128, i128),
-) -> BTreeMap<String, (i128, i128, i128)> {
+    kept: Totals,
+    on_rolled: Totals,
+) -> BTreeMap<String, Totals> {
     buckets
         .iter()
         .map(|bucket| {
@@ -600,7 +647,10 @@ fn fee_unit_refunds(
     let p = admitted.charge().clone();
     seen("a plane admission: in memory only", BTreeMap::new());
     g.refund_fee_unit_in_era(cost, key, &set, NOW, PER_REQUEST, Some(p.era.raw));
-    seen("a dated fee unit refunded in place", on_charged(&p, 0, -1));
+    seen(
+        "a dated fee unit refunded in place",
+        on_unit(&p, PER_REQUEST, -1),
+    );
     g.refund_fee_unit_in_era(cost, key, &set, NOW, PER_REQUEST, Some(p.era.raw));
     seen("nothing left in that cohort: clamped", BTreeMap::new());
     drop(admitted);
@@ -619,7 +669,7 @@ fn fee_unit_refunds(
     g.refund_fee_unit_in_era(cost, key, &set, NOW, PER_REQUEST, Some(q.era.raw));
     seen(
         "parked under the rolled windows, in place on the key's",
-        on_charged(&q, 0, -1),
+        on_unit(&q, PER_REQUEST, -1),
     );
     drop(today);
     seen("the plane admission ends: its charge", on_charged(&q, 1, 1));
@@ -645,17 +695,18 @@ async fn a_dated_fee_unit_refund_emits_the_cohort_it_took_back_and_a_clamp_emits
     let capture = seam::capture();
     assert!(capture.take().is_empty(), "nothing is kept uncaptured");
     drop(capture);
-    // THE OLD PATH'S FEE-UNIT REFUNDS, LITERAL, per bucket (requests, flat fees, plane fee units):
-    // three requests and tomorrow's one plane fee unit where no window rolled (the two dated fee
-    // units were taken back in place); a rolled bucket's current window holds tomorrow's request
-    // and fee unit alone.
+    // THE OLD PATH'S FEE-UNIT REFUNDS, LITERAL, per bucket (requests, flat fees, plane `per_request`
+    // and `per_session` units): three requests, tomorrow's one `per_request` and all three
+    // `per_session` units where no window rolled (the two dated `per_request` units were taken back
+    // in place; a dated refund names one unit, so no `per_session` came back); a rolled bucket's
+    // current window holds tomorrow's request and its two fee units alone.
     assert_eq!(
         by_bucket(&held(&dark, buckets.iter().map(String::as_str))),
         literal(
             &buckets,
             &rolled_past(&dark, &parked),
-            (3, 0, Count::ONE.micros()),
-            (1, 0, Count::ONE.micros()),
+            (3, 0, Count::ONE.micros(), 3 * Count::ONE.micros()),
+            (1, 0, Count::ONE.micros(), Count::ONE.micros()),
         ),
         "the old path's fee-unit refunds"
     );
