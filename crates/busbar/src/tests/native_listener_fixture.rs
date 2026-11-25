@@ -51,6 +51,18 @@ pub(crate) struct RateCard {
     pub(crate) per_request_fee: i64,
 }
 
+impl RateCard {
+    /// The card of a deployment that configures no model ([`Deployment::bare`]): no lane (a rate
+    /// entry is keyed by a model defined under `pools.models`, or config apply refuses it) and no
+    /// flat fee, so the deployment writes no llm block at all.
+    pub(crate) fn unpriced() -> Self {
+        Self {
+            lanes: busbar_contract::json::json!({}),
+            per_request_fee: 0,
+        }
+    }
+}
+
 /// What a test deploys on the fixture beyond its Store and plugin policy, which the fixture
 /// stages itself.
 pub(crate) struct Deployment {
@@ -883,21 +895,19 @@ pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 /// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
 /// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
 /// its own classes states the rest free through this call. The classes are read from the image,
-/// never listed here; a class the test priced keeps its rate.
+/// never listed here (the one shared list, `native_admin::declared_lane_classes`, which the admin
+/// fixture's `RateEntryCfg` form reads too); a class the test priced keeps its rate.
 pub(crate) fn the_rest_free(
     mut units: busbar_contract::json::Value,
 ) -> busbar_contract::json::Value {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
-    let planes = root::migrate::declared_units(None)
-        .expect("the linked plane images describe the classes they bill");
-    let llm = planes
-        .iter()
-        .find(|plane| plane.instance == LLM_INSTANCE)
-        .expect("the llm plane image is linked");
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
-    for class in llm.priced_classes() {
+    for class in crate::distribution::rig::native_admin::declared_lane_classes()
+        .iter()
+        .map(String::as_str)
+    {
         if !entry.contains_key(&class) {
             entry.insert(&class, busbar_contract::json::json!(0));
         }
