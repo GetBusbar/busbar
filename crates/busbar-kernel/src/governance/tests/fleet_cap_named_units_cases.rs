@@ -928,6 +928,69 @@ async fn a_cap_removed_and_restored_in_one_window_keeps_its_carry() {
     }
 }
 
+/// FC-r3: while a cap is REMOVED, another node's work of the unit reaches no ledger entry; once
+/// the cap is restored, the window's whole count of the unit is charged to it, as to a cap added
+/// mid-window. Under a widgets cap of ten node A works four units (its lease renews ahead: it holds
+/// credit it has not spent). The operator lists gadgets alone: A works one gadget (its lease drops
+/// widgets into its carry), and node B, which never judged widgets, works four widgets uncapped.
+/// Both flush: the window holds eight widgets. The cap is restored as it was, so two units of
+/// widgets work are left. A node keeping its whole pre-removal grant spends credit B's uncapped
+/// work has already used, and a claim that reads the record without the store's count grants B's
+/// work over again: the fleet goes past the restored cap.
+#[tokio::test]
+async fn a_cap_removed_and_restored_charges_the_work_done_while_it_was_removed() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_removed_charged");
+    const RESTORED: u64 = 10;
+    const ON_A: u64 = 4;
+    const UNCAPPED_ON_B: u64 = 4;
+    let widgets_capped = rates(vec![
+        limit(LimitMetric::Unit(WIDGET_POINTS), RESTORED, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+    ]);
+    for n in 1..=ON_A {
+        assert!(
+            work_of(&a, &widgets_capped, &k, "widgets").await,
+            "unit of widgets work {n} on node A is admitted under the cap of {RESTORED}"
+        );
+    }
+
+    // Mid-window the widgets cap is removed.
+    let gadgets_only = rates(vec![limit(
+        LimitMetric::Unit(GADGET_POINTS),
+        1_000_000,
+        None,
+    )]);
+    assert!(
+        work_of(&a, &gadgets_only, &k, "gadgets").await,
+        "node A's gadgets work is admitted while widgets are uncapped"
+    );
+    for n in 1..=UNCAPPED_ON_B {
+        assert!(
+            work_of(&b, &gadgets_only, &k, "widgets").await,
+            "unit of widgets work {n} on node B is admitted while widgets are uncapped"
+        );
+    }
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+
+    // Then the widgets cap is restored, as it was.
+    let after = split_work_of([&a, &b], &widgets_capped, &k, "widgets", 4 * RESTORED).await;
+    let window = ON_A + UNCAPPED_ON_B + after;
+    assert!(
+        window <= RESTORED + 1,
+        "the window held {} widgets when their cap of {RESTORED} was restored, yet the fleet \
+         admitted {after} more units of widgets work: {window} in the window",
+        ON_A + UNCAPPED_ON_B
+    );
+    assert!(
+        after >= 1,
+        "what is left under the restored cap is still admitted"
+    );
+}
+
 /// The log lines emitted on this thread while `future` runs, as the fmt layer prints them.
 async fn captured_log<T>(future: impl std::future::Future<Output = T>) -> (T, String) {
     #[derive(Clone, Default)]
