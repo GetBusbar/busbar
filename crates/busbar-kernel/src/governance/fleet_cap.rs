@@ -215,9 +215,9 @@ pub(crate) struct FleetCaps {
     /// identically by the next tick before anything new is planned
     /// ([`GovState::renew_fleet_grants`]). In memory only: it dies with the process.
     renewal: RenewalCustody<Vec<Asked>>,
-    /// R10-LEASE (FLEET-FIRST-LEASE (i)): a config apply warmed this node's leases in memory and
-    /// asks the housekeeping tick, the renewal's ONE caller, to claim for them now rather than
-    /// at its next interval ([`GovState::wake_fleet_warm`]). A permit: an apply before the loop
+    /// R10-LEASE (FLEET-FIRST-LEASE (i)): a config apply asks the housekeeping tick, the
+    /// renewal's ONE caller, to warm and claim now rather than at its next interval
+    /// ([`GovState::wake_fleet_warm`]). A permit: an apply before the loop
     /// waits is not lost.
     warm: tokio::sync::Notify,
     /// TEST ONLY: run once where a lease is opened or restarted, after the cell's figures it opens
@@ -1128,9 +1128,9 @@ impl GovState {
     /// memory, this node's lease on EVERY capped bucket of `cost` (its capped group buckets,
     /// [`crate::cost::CostBasis::bucket_enforces_a_cap`]: a group bucket needs no key) for the
     /// window `now` falls in, by the one open rule ([`Self::open_lease`], under the shard lock
-    /// then the leases, as every open). Off the request path: config apply calls it (a bucket
-    /// first capped by a reload is warmed by that apply) and so does every tick's renewal, which
-    /// then claims for each lease ([`Self::renew_fleet_grants`]). No store call, no await.
+    /// then the leases, as every open). Off the request path: every tick's renewal calls it first
+    /// (a config apply wakes that tick at once, [`Self::wake_fleet_warm`], so a bucket first capped by
+    /// a reload is warmed by that apply), then claims for each lease. No store call, no await.
     pub(crate) fn warm_fleet_leases(&self, cost: &crate::cost::CostBasis, now: u64) {
         if !self.fleet.enabled() {
             return;
@@ -1154,8 +1154,8 @@ impl GovState {
         }
     }
 
-    /// R10-LEASE: config apply warmed the leases ([`Self::warm_fleet_leases`]); wake the
-    /// housekeeping tick to claim for them now. The tick stays the renewal's one caller.
+    /// R10-LEASE: a config apply published a scheme: wake the housekeeping tick to warm a lease on
+    /// every capped bucket and claim for it now ([`Self::renew_fleet_grants`]), its one caller.
     pub(crate) fn wake_fleet_warm(&self) {
         if self.fleet.enabled() {
             self.fleet.warm.notify_one();
@@ -1258,8 +1258,8 @@ impl GovState {
         // request reached yet is warm before its first request.
         self.warm_fleet_leases(cost, now);
         // SW-FLEET BLOCKER 1 (a), FIRST, before any early return below: EVERY lease of the current
-        // window settles the cold read's merges it holds, exhausted and refused ones too (they are
-        // never renewed, so nothing else settles them while idle), so a lease reaches its bound of
+        // window settles the cold read's merges it holds, exhausted and refused ones too (a refused one is
+        // never renewed, so nothing else settles it while idle), so a lease reaches its bound of
         // merges held only while this tick is stalled.
         for lease in self.fleet.leases().values_mut() {
             if lease.window == budget_window(lease.kind, now) {
