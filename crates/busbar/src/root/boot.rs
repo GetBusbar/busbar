@@ -261,6 +261,10 @@ async fn refuse_older_format_custody(
         Format::Migrating { to, .. } => to < RECORD_FORMAT,
         Format::Current | Format::Newer | Format::Unsupported | Format::Corrupt => false,
     };
+    // FORMATS (VERSIONS-ARE-155-PLUS-ONE): 1.6.0 has no record-format step (`has_step` is false
+    // for every format), so no store is older here and the checks below guard the next release's
+    // first step. A store a 1.6.0 development build wrote never reaches them: admission refuses it
+    // by its retired manifest namespace (`stored_format_refusal`, PRE-RELEASE).
     if !older {
         return Ok(Vec::new());
     }

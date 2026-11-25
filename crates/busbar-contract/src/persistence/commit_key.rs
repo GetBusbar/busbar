@@ -60,8 +60,8 @@ pub mod witness {
     use super::Address;
     use crate::persistence::NamespaceId;
 
-    /// The core format manifest namespace, which no build wrote before 1.6.0
-    /// (VERSIONS-ARE-155-PLUS-ONE): a manifest here is this release's own.
+    /// The core format manifest namespace. 1.6.0 restarts the record format at 1
+    /// (VERSIONS-ARE-155-PLUS-ONE) under this namespace, which no build wrote before.
     pub const FORMAT_NAMESPACE: NamespaceId = NamespaceId(*b"busbar.recfmt1\0\0");
     /// The manifest namespace every pre-release (1.6.0 development) build wrote, at record
     /// formats 1 and 2 of a layout 1.6.0 does not read. Never written again: a store whose

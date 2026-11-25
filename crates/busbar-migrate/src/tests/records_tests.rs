@@ -894,41 +894,42 @@ fn evolve_once(mem: &Mem) -> Result<Option<u64>, Refusal> {
     })
 }
 
-/// The record-format step advances 1 -> 2 without reading or rewriting any payload row.
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): 1.6.0 is the first release with native records, so its one
+/// record format is 1 and the production chain has no step. A current manifest is left as it is
+/// with no read; a newer format or step is NEWER and every older one (0, or a step toward 1) is
+/// UNSUPPORTED, before any read or write: payload rows stay as they were.
 #[test]
-fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
-    assert_eq!(RECORD_FORMAT, 2);
-    assert!(!has_step(0) && has_step(1) && !has_step(2));
-    let mem = evolve_store(3, 1, 2);
-    mem.put(MANIFEST_NS, CURSOR_KEY.to_vec(), initial_cursor(1).unwrap());
-    assert_eq!(evolve_once(&mem), Ok(Some(0)));
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
-    assert_eq!(mem.scans.get(), 0);
-    // The switch's assertion, kept on the one step: the manifest-only step is audited once.
-    assert_eq!(
-        *mem.audit.borrow(),
-        vec![Audit::RecordsEvolved {
-            from: 1,
-            to: 2,
-            rows: 0
-        }]
-    );
-    for i in 0..3 {
-        assert_eq!(
-            mem.rows
-                .borrow()
-                .get(&(DATA_NS.0, format!("r{i:05}").into_bytes())),
-            Some(&b"v".to_vec())
-        );
-    }
-    for (format, tail) in [(2, 3), (3, 0)] {
+fn the_production_chain_has_no_step_and_refuses_every_other_format() {
+    assert_eq!(RECORD_FORMAT, 1);
+    assert!(!has_step(0) && !has_step(1) && !has_step(2));
+    assert_eq!((initial_cursor(0), initial_cursor(1)), (None, None));
+    let mem = evolve_store(3, 1, 0);
+    assert_eq!(evolve_once(&mem), Ok(None));
+    assert_eq!((mem.scans.get(), mem.commits.get()), (0, 0));
+    assert_eq!(manifest_of(&mem), manifest_bytes(1, 0));
+    for (format, tail) in [(1, 2), (2, 0)] {
         let mem = evolve_store(3, format, tail);
         assert_eq!(evolve_once(&mem).unwrap_err().word(), "NEWER");
         assert_eq!(mem.commits.get(), 0);
     }
-    let mem = evolve_store(3, 2, 0);
-    assert_eq!(evolve_once(&mem), Ok(None));
-    assert_eq!((mem.scans.get(), mem.commits.get()), (0, 0));
+    for (format, tail) in [(0, 0), (0, 1)] {
+        let mem = evolve_store(3, format, tail);
+        assert_eq!(evolve_once(&mem).unwrap_err().word(), "UNSUPPORTED");
+        assert_eq!(
+            (mem.commits.get(), mem.registers.get(), mem.scans.get()),
+            (0, 0, 0)
+        );
+        assert_eq!(manifest_of(&mem), manifest_bytes(format, tail));
+        for i in 0..3 {
+            assert_eq!(
+                mem.rows
+                    .borrow()
+                    .get(&(DATA_NS.0, format!("r{i:05}").into_bytes())),
+                Some(&b"v".to_vec())
+            );
+        }
+    }
+    assert!(mem.audit.borrow().is_empty());
 }
 
 fn attempt(nonce: u8, expires_at: u64) -> attempts::Attempt {
@@ -1084,59 +1085,6 @@ impl RecordStore for Capped<'_> {
     }
 }
 
-fn evolve_through(
-    store: &dyn RecordStore,
-    finalize: &dyn Fn(Candidate, u32) -> Result<Committed, StoreFail>,
-    mem: &Mem,
-) -> Result<Option<u64>, Refusal> {
-    let bytes = manifest_of(mem);
-    evolve(
-        store,
-        &Manifest {
-            ns: MANIFEST_NS,
-            key: b"active",
-            bytes: &bytes,
-            format: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            migrating_to: u32::from_le_bytes(bytes[72..76].try_into().unwrap()),
-        },
-    )
-    .and_then(|publication| {
-        publication
-            .map(|p| published(finalize(p.candidate, p.format), p.rows))
-            .transpose()
-    })
-}
-
-fn data_values(mem: &Mem) -> Vec<Vec<u8>> {
-    mem.rows
-        .borrow()
-        .iter()
-        .filter(|((ns, _), _)| *ns == DATA_NS.0)
-        .map(|(_, v)| v.clone())
-        .collect()
-}
-
-/// #319 r4 §7.3: the cursor is the versioned five-cell value. The prototype three-cell cursor, or
-/// any unknown version, is VERIFY before any write.
-#[test]
-fn a_prototype_or_unknown_cursor_is_verify_before_any_write() {
-    let prototype = cells::value(&[Cell::Int(0), Cell::Blob(b""), Cell::Int(0)]);
-    let unknown = cells::value(&[
-        Cell::Int(2),
-        Cell::Int(0),
-        Cell::Int(0),
-        Cell::Blob(b""),
-        Cell::Blob(&[0; 8]),
-    ]);
-    for cursor in [prototype, unknown] {
-        let mem = evolve_store(3, 1, 2);
-        mem.put(MANIFEST_NS, CURSOR_KEY.to_vec(), cursor);
-        assert_eq!(evolve_once(&mem).unwrap_err().word(), "VERIFY");
-        assert_eq!(mem.commits.get(), 0);
-        assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
-    }
-}
-
 /// #319 r4 §7.3 (and the same seam for R0): the closure pre-check reads IMPORT to its explicit
 /// end, not to the first page shorter than asked.
 #[test]
@@ -1151,85 +1099,6 @@ fn a_short_import_page_is_not_the_end_of_import() {
     assert!(mem.import().is_empty(), "IMPORT drained");
 }
 
-/// The initial v1 cursor of the step (it names no namespace), as the kernel's opening writes it.
-fn initial_cursor_bytes() -> Vec<u8> {
-    cells::value(&[
-        Cell::Int(1),
-        Cell::Int(0),
-        Cell::Int(0),
-        Cell::Blob(b""),
-        Cell::Blob(b""),
-    ])
-}
-
-/// A format-1 store the kernel's admission already opened for the step to 2: manifest (1, 2) and
-/// the step's initial cursor (#319 r4 §6).
-fn opened_store(rows: usize) -> Mem {
-    assert_eq!(initial_cursor(1), Some(initial_cursor_bytes()));
-    let mem = evolve_store(rows, 1, 2);
-    mem.put(MANIFEST_NS, CURSOR_KEY.to_vec(), initial_cursor_bytes());
-    mem
-}
-
-/// #319 r4 §6: opening a step is the kernel's one atomic transaction (dataset epoch, tail, cursor
-/// and migration owner together). The driver never registers or opens a step itself: an unopened
-/// older manifest is VERIFY before any call to the store.
-#[test]
-fn the_driver_never_opens_a_step_itself() {
-    let mem = evolve_store(3, 1, 0);
-    assert_eq!(evolve_once(&mem).unwrap_err().word(), "VERIFY");
-    assert_eq!(
-        (mem.commits.get(), mem.registers.get(), mem.scans.get()),
-        (0, 0, 0)
-    );
-    assert_eq!(manifest_of(&mem), manifest_bytes(1, 0));
-}
-
-/// #319 r4 §9: the final publication carries the kernel's fresh registrar and dataset epoch, so the
-/// driver never writes a Current manifest through an ordinary page commit.
-#[test]
-fn the_final_publication_is_not_an_ordinary_commit() {
-    let mem = opened_store(5);
-    let mut store = Capped::new(&mem, PAGE);
-    store.intermediate = Some(2);
-    assert_eq!(
-        evolve_through(&store, &|c, f| store.finalize(c, f), &mem),
-        Ok(Some(0))
-    );
-    assert!(
-        !store.published_intermediate.get(),
-        "an ordinary commit published the Current manifest"
-    );
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
-}
-
-/// #319 r4 §7.3: the step's one completion is a separate zero-payload commit. A fault in it leaves
-/// the tail kept and every row as it was; the next run publishes once, with one audit.
-#[test]
-fn a_fault_in_the_final_publication_is_resumed_and_publishes_once() {
-    let mem = opened_store(9000);
-    mem.crash_at.set(Some(1));
-    let bytes = manifest_of(&mem);
-    let step = evolve_once(&mem);
-    assert!(step.is_err());
-    assert_eq!(manifest_of(&mem), bytes);
-    assert_eq!(manifest_of(&mem), manifest_bytes(1, 2));
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
-    assert!(mem.audit.borrow().is_empty());
-    mem.crash_at.set(None);
-    assert_eq!(evolve_once(&mem), Ok(Some(0)));
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
-    assert_eq!(
-        *mem.audit.borrow(),
-        vec![Audit::RecordsEvolved {
-            from: 1,
-            to: 2,
-            rows: 0
-        }]
-    );
-}
-
 /// The final publication as the kernel applies it: the completion with the Current manifest.
 impl Mem {
     fn finalize(&self, mut c: Candidate, format: u32) -> Result<Committed, StoreFail> {
@@ -1239,12 +1108,6 @@ impl Mem {
             SecureVec::from(manifest_bytes(format, 0)),
         ));
         self.commit(c)
-    }
-}
-
-impl Capped<'_> {
-    fn finalize(&self, c: Candidate, format: u32) -> Result<Committed, StoreFail> {
-        self.mem.finalize(c, format)
     }
 }
 
