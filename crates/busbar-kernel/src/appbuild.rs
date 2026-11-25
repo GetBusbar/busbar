@@ -2457,12 +2457,19 @@ async fn build_app_native(
             // nor brings keys changes nothing, so it prepares no credential rotation.
             let signer = resolve_signing_keys(auth, &secret_resolver)?;
             // Removing or replacing the key the store's sealed state rests on, without a rotation,
-            // is refused here, before anything is installed: the running keys stay.
+            // is refused here, before anything is installed: the running keys stay. The marker is
+            // read only when the candidate changes the keys the node holds (Designer 2A-sec-A 16:17
+            // P4): an apply that keeps them does not depend on the store answering this read.
             let marker = at_rest_marker(
                 gs.core_store_handle().map_err(|error| error.to_string())?,
                 gs.is_storeless(),
             )?;
-            admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
+            if governance::at_rest::marker::changes_key(
+                gs.at_rest_keys().as_deref(),
+                signer.as_ref(),
+            ) {
+                admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
+            }
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
                 let kids = governance::at_rest::marker::config_kids(signer.as_ref());
                 rotate_gov_credentials = Some(Box::pin(async move {
