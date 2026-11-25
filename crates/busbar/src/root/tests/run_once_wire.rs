@@ -37,7 +37,7 @@ use busbar_kernel::host_services::{
     ServingGeneration,
 };
 use busbar_kernel::host_units::UnitRecord;
-use busbar_kernel::host_work::{parse_reference, RecoveryBinding};
+use busbar_kernel::host_work::{parse_reference, RecoveryBinding, WorkBounds};
 use busbar_kernel::persistence::facade::CoreStore;
 use busbar_kernel::plane_driver::port::Unit;
 use busbar_kernel::plane_driver::port_admission::{AdmittedUnit, Pending};
@@ -149,6 +149,11 @@ struct Host {
 }
 
 async fn host(core: &Arc<CoreStore>, book: Arc<TailBook>) -> Host {
+    host_bounded(core, book, WorkBounds::DEFAULT).await
+}
+
+/// [`host`] whose instances hold at most `bounds` (`max_live`: the live-run bound).
+async fn host_bounded(core: &Arc<CoreStore>, book: Arc<TailBook>, bounds: WorkBounds) -> Host {
     // `Shared::new`: the generation's custody, with the run sink the assembly decides.
     let runs = run_usage_sink(&book);
     let work = Arc::new(
@@ -157,6 +162,7 @@ async fn host(core: &Arc<CoreStore>, book: Arc<TailBook>) -> Host {
             standing(),
             Arc::new(busbar_kernel::store::now_ms),
         )
+        .with_bounds(bounds)
         .with_runs(Arc::clone(&runs)),
     );
     // The recovery scheduler runs (`min3_candidate`): ready only where the sink bills runs.
@@ -949,7 +955,12 @@ async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by
     priced();
     let faults = NativeFaults::open().await;
     let core = crate::root::real_store::core_over(faults.clone()).await;
-    let host = host(&core, bound_book(&core, 9_506).await).await;
+    // ONE live run per instance: a run held to its ceiling refuses every later create.
+    let one_live = WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    };
+    let host = host_bounded(&core, bound_book(&core, 9_506).await, one_live).await;
     let identity = alice();
     let admitted = pending_request(&core).await;
     let plane = Creates {
@@ -1037,10 +1048,26 @@ async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by
         "a run never dispatched releases its work (settled): its live-run slot and recovery poll are not held to \
          its ceiling"
     );
+    let mark = closed.map(|held| held.mark);
+    assert!(
+        matches!(
+            mark,
+            Some(RunMark::Unread(reason))
+                if !matches!(reason, UnreadReason::Expired | UnreadReason::Unreadable)
+        ),
+        "a run never dispatched is closed unread for its own reason (never billed, never expired): {mark:?}"
+    );
     let stats = host.stats().await;
     assert_eq!(
         stats.refused + stats.unbound + stats.late + stats.unwritable,
         0,
         "the close is taken, never refused: {stats:?}"
+    );
+    // Its live-run slot is released: at max_live 1, the next create is admitted (never R_RATE_LIMITED).
+    let next = host.create(&identity).await;
+    assert_eq!(
+        (next.status, next.state),
+        (0, WORK_LIVE),
+        "a later create at max_live is admitted once the unsent run is closed"
     );
 }
