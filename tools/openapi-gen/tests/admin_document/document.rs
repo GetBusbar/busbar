@@ -756,3 +756,39 @@ fn the_admin_document_publishes_no_store_restore() {
         "the detected restore's audit action stays published"
     );
 }
+
+/// A-33c (owner-locked row: adjust verbs removed from 1.6.0; 1.5.5 never had one): the document
+/// publishes no `POST /adjust`, none of the bodies only that operation read or answered, no
+/// `adjust` audit action and no `adjust` admin verb.
+#[test]
+fn the_admin_document_publishes_no_adjust() {
+    let doc = busbar_openapi_gen::openapi_doc();
+    assert!(
+        doc["paths"].get("/api/v1/admin/adjust").is_none(),
+        "the document still publishes POST /adjust"
+    );
+    for schema in [
+        "AdjustReq",
+        "AdjustView",
+        "ExactAdjustReq",
+        "AdjustmentActionView",
+        "AdjustmentActionInFlightError",
+        "AdjustmentResponse",
+    ] {
+        assert!(
+            doc["components"]["schemas"].get(schema).is_none(),
+            "the document still publishes the adjust schema {schema}"
+        );
+    }
+    assert!(
+        doc["components"]["x-busbar-audit-actions"]
+            .get("adjust")
+            .is_none(),
+        "the document still publishes the adjust audit action"
+    );
+    let text = serde_json::to_string(&doc).expect("the document serializes");
+    assert!(
+        !text.contains("\"x-busbar-verb\":\"adjust\""),
+        "an operation still names the adjust verb"
+    );
+}

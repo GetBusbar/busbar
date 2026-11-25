@@ -43,6 +43,10 @@ fn resolve_refuses_a_pair_the_table_does_not_declare() {
     assert!(crate::verb::TABLE
         .iter()
         .all(|row| row.name != "store_restore"));
+    // A-33c (owner-locked row: adjust verbs removed from 1.6.0): no adjust verb, so POST /adjust
+    // answers the unmounted 404 like any undeclared pair.
+    assert!(resolve("POST", "/api/v1/admin/adjust").is_none());
+    assert!(crate::verb::TABLE.iter().all(|row| row.name != "adjust"));
 }
 
 #[test]
