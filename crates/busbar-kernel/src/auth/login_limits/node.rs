@@ -397,25 +397,20 @@ impl AdminTable {
 /// throttles, the hosted flow's failure rows, the token-exchange refusals ([`AuditBudget::Shared`]).
 const AUDIT_BUDGET_PER_MINUTE: u32 = 60;
 
-/// The per-node budget of per-account throttle records a minute ([`AuditBudget::Account`]): its
-/// own, so sixty anonymous rows never hide an account lockout's row.
-const ACCOUNT_AUDIT_BUDGET_PER_MINUTE: u32 = 30;
-
-/// The subject-less latch an account throttle record its own budget holds back is counted under,
-/// apart from the shared budget's (`""`): no subject a writer names starts with a control byte.
-const ACCOUNT_BUCKET: &str = "\u{1}account";
-
 /// Which per-minute budget a login audit record spends, decided where the record is written (the
 /// writer knows what the row is).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AuditBudget {
-    /// None. A success (`auth.login_succeeded`): it already passed every limiter, which bound how
-    /// many there can be, and each is a real sign-in the operator must see. A node-wide row (a
-    /// node ceiling's refusal under `source:node`, the global alarm): its latch alone bounds it to
-    /// one a minute, and it is the one row the operator must get.
+    /// None, and a full gate never holds it under a subject-less latch. A node-wide row (a node
+    /// ceiling's refusal under `source:node`, the global alarm): its latch alone bounds it to one a
+    /// minute, its subjects are a fixed set, and it is the one row the operator must get.
     Exempt,
-    /// The per-account throttles' own budget ([`ACCOUNT_AUDIT_BUDGET_PER_MINUTE`]).
-    Account,
+    /// None: one row per subject per window by its latch, no count shared with other subjects
+    /// (2B-features 19:02 R2). An account lockout's row (no number of made-up usernames hides a
+    /// real account's) and a success (`auth.login_succeeded`, a real sign-in that already passed
+    /// every limiter). Their volume is bounded by the node's credential submission ceiling and the
+    /// per-source budgets; when the gate is full of live latches such a row is written unlatched.
+    Subject,
     /// The shared budget of every other rejection ([`AUDIT_BUDGET_PER_MINUTE`]).
     Shared,
 }
@@ -428,7 +423,8 @@ const MAX_SUBJECT: usize = 256;
 /// (written with the key's next record, or taken by a sweep once the key's window has passed) and
 /// in the gate's minute summary. A new subject the budget or a full gate holds back is counted
 /// under its action's one subject-less latch, so neither rows nor latches grow with a flood of
-/// distinct subjects; so is a subject past [`MAX_SUBJECT`] bytes. A spent budget counts without
+/// distinct subjects; so is a subject past [`MAX_SUBJECT`] bytes. A full gate holds back neither a
+/// node-wide row (it always latches) nor a per-subject row (written unlatched). A spent budget counts without
 /// moving a latch's window. The first record of a key's window is answered `first` whether or not
 /// its row fits the budget ([`AuditDecision::first`]), so the warn that follows it is never hidden
 /// by the budget and never repeated in the window.
@@ -440,7 +436,6 @@ pub(crate) struct AuditGate {
     pub(crate) latched: usize,
     minute: u64,
     spent: u32,
-    account_spent: u32,
     suppressed: u64,
 }
 
@@ -538,25 +533,29 @@ impl AuditGate {
             subject = "";
             decision.bucketed = true;
         }
-        if self.latched >= MAX_TRACKED && !self.holds(action, subject) {
+        // A node-wide row's subjects are a fixed set: it always latches, so a full gate never
+        // holds it under a subject-less latch another row already spent (2B-features 19:02 R1).
+        if self.latched >= MAX_TRACKED
+            && budget != AuditBudget::Exempt
+            && !self.holds(action, subject)
+        {
             // Full: the expired latches go (their counts owed) until the action's subject-less
             // latch exists; still full, the new subject is held under that latch.
             if !self.holds(action, "") {
                 decision.owed = self.take_expired(now);
             }
             if self.latched >= MAX_TRACKED {
+                if budget == AuditBudget::Subject {
+                    // Spends no shared count: written unlatched, and warned (R1, R2).
+                    decision.record = true;
+                    decision.first = true;
+                    return decision;
+                }
                 subject = "";
                 decision.bucketed = true;
             }
         }
-        let (spent, bucket) = match budget {
-            AuditBudget::Exempt => (false, ""),
-            AuditBudget::Account => (
-                self.account_spent >= ACCOUNT_AUDIT_BUDGET_PER_MINUTE,
-                ACCOUNT_BUCKET,
-            ),
-            AuditBudget::Shared => (self.spent >= AUDIT_BUDGET_PER_MINUTE, ""),
-        };
+        let spent = budget == AuditBudget::Shared && self.spent >= AUDIT_BUDGET_PER_MINUTE;
         match self
             .latches
             .get_mut(action)
@@ -582,11 +581,10 @@ impl AuditGate {
                 decision.record = true;
             }
             None if spent => {
-                // A new subject with no budget left: counted under the action's subject-less latch
-                // of its budget.
+                // A new subject with no budget left: counted under the action's subject-less latch.
                 self.suppressed = self.suppressed.saturating_add(1);
                 decision.bucketed = true;
-                match self.latches.get_mut(action).and_then(|s| s.get_mut(bucket)) {
+                match self.latches.get_mut(action).and_then(|s| s.get_mut("")) {
                     // Counted without moving the latch's window (as for a key).
                     Some(latch) => {
                         latch.owed = latch.owed.saturating_add(1);
@@ -597,7 +595,7 @@ impl AuditGate {
                     None => {
                         self.first_latch(
                             action,
-                            bucket,
+                            "",
                             Latch {
                                 window: window.saturating_sub(1),
                                 secs,
@@ -628,12 +626,10 @@ impl AuditGate {
         decision
     }
 
-    /// Spend one record of `budget`'s per-minute count (none for [`AuditBudget::Exempt`]).
+    /// Spend one record of `budget`'s per-minute count (only [`AuditBudget::Shared`] has one).
     fn spend(&mut self, budget: AuditBudget) {
-        match budget {
-            AuditBudget::Exempt => {}
-            AuditBudget::Account => self.account_spent += 1,
-            AuditBudget::Shared => self.spent += 1,
+        if budget == AuditBudget::Shared {
+            self.spent += 1;
         }
     }
 
@@ -655,7 +651,6 @@ impl AuditGate {
         }
         self.minute = minute;
         self.spent = 0;
-        self.account_spent = 0;
         let suppressed = std::mem::take(&mut self.suppressed);
         (suppressed > 0).then_some(suppressed)
     }
