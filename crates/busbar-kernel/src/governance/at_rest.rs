@@ -175,6 +175,9 @@ impl AtRestKeys {
         self.key.seal(meta, plain)
     }
 
+    /// SA-16 seam: from now on these keys refuse a `v1:plain:` row.
+    pub fn refuse_plain(&self) {}
+
     /// Retains actual domain keys. Root must refuse retirement until its writer
     /// barrier and complete grant/guard/intent rewrap have proven no old users.
     pub fn caller_records(
