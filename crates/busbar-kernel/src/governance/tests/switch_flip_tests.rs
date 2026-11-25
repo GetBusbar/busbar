@@ -105,6 +105,7 @@ async fn a_cell_changed_after_the_committed_watermark_survives_a_group_delete_un
     let kept = crate::off_path::governance::state::state_reclaim_group_cells(
         gov.budget.sweep_each(),
         "widgets",
+        |_, _| false,
     );
     assert_eq!(
         kept, 0,
@@ -123,6 +124,7 @@ async fn a_cell_changed_after_the_committed_watermark_survives_a_group_delete_un
     let dropped = crate::off_path::governance::state::state_reclaim_group_cells(
         gov.budget.sweep_each(),
         "widgets",
+        |_, _| false,
     );
     assert_eq!(dropped, 1);
 }
@@ -527,7 +529,11 @@ async fn a_key_deleted_while_a_fee_charged_request_is_in_flight_keeps_its_cell_u
     for mut map in gov.budget.sweep_each() {
         crate::off_path::governance::state::state_sweep_budget_shard(&mut map, &cost, far);
     }
-    crate::off_path::governance::state::state_reclaim_group_cells(gov.budget.sweep_each(), "any");
+    crate::off_path::governance::state::state_reclaim_group_cells(
+        gov.budget.sweep_each(),
+        "any",
+        |_, _| false,
+    );
     assert!(
         gov.budget.read(&id).get(id.as_str()).is_some(),
         "a cell is never removed while an admission charged on it is live"
