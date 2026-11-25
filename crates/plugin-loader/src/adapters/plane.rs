@@ -1146,6 +1146,10 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
     Ok(word)
 }
 
+/// The most D_PROTOCOL_CALLER_CARRIER items one describe may state, all words together (designer 2A-sec-B TC7):
+/// sixteen protocol words of `plane::CALLER_CARRIERS_PER_PROTOCOL` each. RED STUB: not yet judged.
+pub const CALLER_CARRIERS_PER_DESCRIBE: usize = 64;
+
 /// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
 /// the auth kind's carrier grammar ([`super::auth::decode_carrier`], the one function), a head field with no proof
 /// flag, on `authorization` the `Bearer` scheme stated and on any other field none
