@@ -117,12 +117,12 @@ pub fn sessions_publish() -> bool {
     }
 }
 
-fn finish(built: Built) {
+fn finish(built: Built, kept: bool) {
     if built.tail.is_err() {
         REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let empty = built.tail.as_ref().is_ok_and(MoneyTail::is_empty);
-    if empty {
+    if empty && !kept {
         return;
     }
     BUILT.with(|held| {
@@ -159,10 +159,13 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
         }
     });
     if let Some(tail) = alone {
-        finish(Built {
-            event: TailEvent::Alone,
-            tail,
-        });
+        finish(
+            Built {
+                event: TailEvent::Alone,
+                tail,
+            },
+            false,
+        );
     }
 }
 
@@ -179,6 +182,8 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
 #[must_use = "the unit's tail closes when this is dropped"]
 pub struct UnitEnd {
     open: bool,
+    /// Hand the tail on even when it nets to nothing ([`Self::kept`]).
+    kept: bool,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -186,8 +191,21 @@ impl UnitEnd {
     fn held(open: bool) -> Self {
         Self {
             open,
+            kept: false,
             _not_send: std::marker::PhantomData,
         }
+    }
+
+    /// M10 SW-A1 (R40490): this end hands its tail on when it closes EVEN IF what was applied in it
+    /// nets to nothing (a request released and its fee refunded inside the end that also reports the
+    /// admission's charge). The cold-path terminal's receipt is the commit of the batch that holds
+    /// its unit's tail (M10-SW-Q1 option 1), so an admitted unit whose money netted to zero still
+    /// needs its ONE tail: without it no batch would ever hold it and its entry could never retire.
+    /// A no-op when not building.
+    #[must_use = "the unit's tail closes when this is dropped"]
+    pub fn kept(mut self) -> Self {
+        self.kept = true;
+        self
     }
 
     /// Close this end WITHOUT handing its tail on, and give the tail back by value: an ordinary
@@ -293,10 +311,13 @@ impl Drop for UnitEnd {
         }
         let closed = OPEN.with(|held| held.borrow_mut().pop());
         if let Some(closed) = closed {
-            finish(Built {
-                event: closed.event,
-                tail: closed.tail,
-            });
+            finish(
+                Built {
+                    event: closed.event,
+                    tail: closed.tail,
+                },
+                self.kept,
+            );
         }
     }
 }

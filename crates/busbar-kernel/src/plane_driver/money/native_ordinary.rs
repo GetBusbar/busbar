@@ -362,7 +362,11 @@ impl PlaneMoney {
         drop(removed);
         // The local grant clone goes inside the end, too.
         drop(settling);
-        drop(tail);
+        // The ONE tail is handed on even when it nets to nothing (a request released and its fee
+        // refunded inside the end that reports the admission's charge): the cold receipt is the
+        // commit of the batch holding this tail, so a transferred unit always has one. Only here,
+        // on the transfer: a refused drive above applied nothing and hands nothing on.
+        drop(tail.kept());
         Ok(true)
     }
 }
