@@ -3501,3 +3501,6 @@ fn j1b_n_refused_run_statements_from_one_instance_in_one_window_log_one_line_and
         .count();
     assert_eq!(lines, 1, "one line for the window, not one per statement");
 }
+
+#[path = "accept_read_screen_tests.rs"]
+mod accept_read_screen_tests;
