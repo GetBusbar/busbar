@@ -1539,7 +1539,9 @@ crate::kind! {
             }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
-        /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
+        /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`), with at most ONE
+        /// WORK_OPEN beside it (held with the writes and made at the one admission on that walk, its P_WORK
+        /// answered before any upstream; any other intent, or a second WORK_OPEN, beside it = FAULT); intents alone
         /// (LOOKUP*, ENTITLE*, JUDGE*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
         /// before anything else, e.g. a protocol session, a task lookup, list filtering, a signalling door). With
         /// RQ_PROJECT it also carries PJ_* facts and one CONVERSATION. With FORWARD it may carry EXPECT* (this
@@ -1579,7 +1581,8 @@ crate::kind! {
         /// GET/DELETE/cancel of a stored resource and a create that names a previous stored resource
         /// (today's ROUTE_AUTHENTICATED + `authenticated_route`). Core proceeds exactly as after a FORWARD
         /// `request` answer (hooks, `rewrite`, candidates and pricing, `upstream`). A second FORWARD, FORWARD after
-        /// RESPOND, FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer, or FORWARD beside an intent = FAULT.
+        /// RESPOND, FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer, or FORWARD beside an intent (a WORK_OPEN
+        /// included: only a `request` answer's FORWARD may carry one) = FAULT.
         /// **Deferred FORWARD after the response (held rendezvous, MEDIA-ANSWER-FIRST):** a session that holds an
         /// accepted rendezvous exchange (RENDEZVOUS RV_ACCEPT, still open) and has not forwarded may state its one
         /// deferred FORWARD in a `piece(FROM_CORE)` answer after its client response has ended. A second FORWARD;
