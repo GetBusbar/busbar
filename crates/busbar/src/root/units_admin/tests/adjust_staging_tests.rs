@@ -168,7 +168,12 @@ impl Fixture {
                     .expect("a boot identity over the case's store");
             busbar_kernel::persistence::boot_identity::publish_live(
                 Arc::new(identity),
-                1,
+                busbar_kernel::persistence::node_identity::NodeIdentity {
+                    stable: busbar_kernel::persistence::node_identity::ephemeral()
+                        .expect("a stable node id"),
+                    source: busbar_kernel::persistence::node_identity::StableSource::Ephemeral,
+                    incarnation: 1,
+                },
                 "adjust-staging".to_string(),
             );
         }
