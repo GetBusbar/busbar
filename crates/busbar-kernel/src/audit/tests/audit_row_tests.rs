@@ -912,7 +912,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "admin.restart",
     "plane_record_write",
     "chain_break",
-    "store_restore",
     "commit_upgrade",
     "adjust",
     "amend_rate_history",

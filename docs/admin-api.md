@@ -36,7 +36,7 @@ A role may instead (or as well) be granted admin verbs ONE BY ONE with `verbs:` 
 | Class | Budget | Covers |
 |---|---|---|
 | config | 10/min | `POST /config/apply`, `PUT /config/settings`, `POST /config/reload`, `POST /config/rollback`, `PUT /admin-auth`, `DELETE /overlay/{section}`, `POST /plugins/reload`, `POST /plugins/rollback`, `POST /restart`, `PUT|DELETE /hooks/{name}/attachments/{target}`, the writes of every named-definition map a running plane declares (PUT, PATCH of its settings and DELETE on /&lt;section&gt;/{name}; served only when such a plane runs), plus `POST /{term}/{name}/approve` and every trust verb a running plane serves (the blast-radius set: each rebuilds and swaps the whole App. A trust verb does not rebuild it, but it reaches an operator-named endpoint on the estate and replaces the recorded observation, which can demote a definition or move a registration into service, so it takes the same 10/min budget rather than the 6x-looser CRUD one) |
-| CRUD | 60/min | every other mutation: hooks, keys, groups, cache flush, and the 1.6.0 mutating verbs (`adjust`, `ledger/amend-rate-history`, `ledger/recovery/list`, `ledger/recovery/resolve`, `plane-record-write`, `commit-upgrade`, `chain-break`, `store-restore`, `trust/approve`, `trust/revoke`), **and `/config/validate`** (a dry-run never contends with the config budget) |
+| CRUD | 60/min | every other mutation: hooks, keys, groups, cache flush, and the 1.6.0 mutating verbs (`adjust`, `ledger/amend-rate-history`, `ledger/recovery/list`, `ledger/recovery/resolve`, `plane-record-write`, `commit-upgrade`, `chain-break`, `trust/approve`, `trust/revoke`), **and `/config/validate`** (a dry-run never contends with the config budget) |
 | plugin-inspect | 30/min | `POST /plugins/inspect` ONLY. It gets its own dedicated bucket, not the shared CRUD budget (decompressing + parsing an attacker-controlled archive is a heavier, mutation-like cost profile per call than an ordinary CRUD mutation, and a fleet-wide upgrade preview would otherwise burn the same 60/min an operator needs for real mutating work in that window) and not unmetered either, despite being `read-only` scope |
 
 Over-budget is `429 rate_limited` with a **`Retry-After: 60`** header, and the event is audited. Reads are unmetered.
@@ -512,13 +512,13 @@ operations adds its own at runtime on top of that, so the total a given build se
 planes it carries. One mark says what a reader cannot tell from the path alone (the document
 explains it itself, under `info.x-busbar-marks`):
 
-- **`x-busbar-since: 1.6.0`** — one of the 31 operations in the shipped document that 1.6.0 adds. They
+- **`x-busbar-since: 1.6.0`** — one of the 30 operations in the shipped document that 1.6.0 adds. They
   are answered by the node's administrative loop or by the reads added alongside it: the kernel
   verbs and trust verbs below, `POST /{term}/{name}/approve`, the ledger views, the audit-chain reads,
   the `kinds` reads, `GET /whoami`, `GET /records`, `GET /config/tree`, `GET /operations/{key}` and
   `PUT|DELETE /hooks/{name}/attachments/{target}`.
 
-The 1.6.0 kernel verbs (each is served, `store_restore` only to refuse it; every mutation, applied or refused, is audited and spends the CRUD rate budget):
+The 1.6.0 kernel verbs (each is served; every mutation, applied or refused, is audited and spends the CRUD rate budget):
 
 | Operation | Path | Scope | Does |
 | --- | --- | --- | --- |
@@ -534,7 +534,6 @@ The 1.6.0 kernel verbs (each is served, `store_restore` only to refuse it; every
 | `amend_rate_history` | `POST /api/v1/admin/ledger/amend-rate-history` | `full` | Append an attributed, back-dated correction to the dated rate-card history (below) |
 | `commit_upgrade` | `POST /api/v1/admin/commit-upgrade` | `full` | Commit the fleet to the release this node runs; a release this node does not run is refused. Honors `Idempotency-Key` |
 | `chain_break` | `POST /api/v1/admin/chain-break` | `full` | Deliberately break the journal chain (disaster recovery). `204` |
-| `store_restore` | `POST /api/v1/admin/store-restore` | `full` | Always refused: the configured store has no restore operation, so nothing is restored or changed (an admitted call spends one unit of the CRUD budget first; then a body without `backup_ref` is `400`, and any other is `503 unavailable` and the node logs one error line naming the verb). Either refusal is audited: one `store_restore` row with outcome `rejected`. Restore off-node with the store's own tooling |
 | `get_trust` | `GET /api/v1/admin/trust` | `read-only` | Every trust key in the kernel's trust book and its state: what it is approved at and what it was last sighted at. Paged like every list (`{items, next_cursor}`, `cursor`, `limit`; see Pagination) |
 | `trust_approve` | `POST /api/v1/admin/trust/approve` | `full` | Approve one trust key at what it was last sighted at. Durable across restart; idempotent with the optional `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`, declared on the operation in the OpenAPI document) |
 | `trust_revoke` | `POST /api/v1/admin/trust/revoke` | `full` | Revoke one trust key: refused until approved again. Durable across restart; idempotent with the optional `Idempotency-Key` header (as approve) |

@@ -505,130 +505,54 @@ drain at once. Closing the console window starts the same drain, but Windows end
 
 ## Backup and restore
 
-Admin mutations persist in the configured Store; the Memory Store loses them on restart.
-`config.locked: true` selects configuration managed outside runtime mutation. A failed persistence
-operation is not a configuration update: keep ETag checks, and inspect the effective configuration
-after recovery. Durable MCP task records survive in a shared persistent Store; MCP transport
-sessions do not, so clients reconnect after a node restart.
+<a id="backup-set-and-order"></a>
+Busbar does not back up, restore, export or import Store data. Back up and restore the Store with
+your database's own tools:
 
-### Backup set and order
+- **SQLite** (`sqlite`): the online backup API (`sqlite3 <file> ".backup <copy>"`) or
+  `VACUUM INTO`; copy the database file itself only while no node has it open.
+- **PostgreSQL** (`postgres`): a base backup (`pg_basebackup`) with its WAL archive, or `pg_dump`.
+- **MySQL** (`mysql`): a consistent snapshot (`mysqldump --single-transaction`, or a physical
+  backup tool).
+- **Valkey** (`valkey`): an RDB snapshot (`BGSAVE`), with the AOF if you run one.
+- **Memory** (`memory`): holds nothing across a restart; there is nothing to back up.
 
-A deployment is recoverable only from a complete, consistent set. Back up, in this order:
-
-1. **Configuration.** `config.yaml`, the `config.yaml.1.5.5` backup if the upgrade left one, and the
-   providers catalog.
-2. **The Store dataset.** Use the backend's own consistent point-in-time backup, for example a
-   PostgreSQL base backup with its WAL archive, a MySQL consistent snapshot, the SQLite online
-   backup API, or a Valkey RDB snapshot. A copy of live database files taken while a node writes is
-   not a backup. The Memory Store holds nothing across a restart and cannot be backed up.
-3. **Signing material and at-rest keys**, by reference: record which secret source and key versions
-   the configuration names; each secret source backs up its own keys.
-4. **The exported audit stream.** No shipped `export:` plugin carries audit rows: the copy outside
-   the Store is the one you capture yourself from the admin API (`GET /audit/stream`, or
-   `GET /audit` and `GET /audit/range` read on a schedule) into storage you keep. Keep that copy's
-   retention covering the Store backup point. It is the only record of what changed in the Store
-   after the backup.
-5. **Plugin packages and the release keys document** the deployment runs.
-
-The restore witness (`BUSBAR_RESTORE_WITNESS`, see [restore detection](#restore-detection)) is not
-part of the set. It is node-local evidence of how far the Store has been: never back it up with the
-Store and never restore it, or it cannot see the restore.
-
-Take items 2 and 4 from the same point in time. To restore, stop **every** node that can reach the
-Store, restore in reverse order (packages and keys document, signing material, Store dataset,
-configuration), then start the nodes. `POST /api/v1/admin/store-restore` does not restore; it always
-refuses. Restore off-node with the backend's own tooling.
-
-### Restoring from a backup: what it undoes and what to do next
-
-A restore replaces the whole Store with the backup, so everything an administrator did after the
-backup point is gone. A node started with a restore witness detects the restore (below); it cannot
-tell how far back the backup went, so record the backup time yourself and treat every change after
-it as lost.
+Take the Store backup together with the configuration (`config.yaml`, `config.yaml.1.5.5` if the
+upgrade left one, the providers catalog) and your own copy of the admin audit (`GET /audit/stream`,
+or `GET /audit` and `GET /audit/range` read on a schedule): it is the only record of what changed
+after the backup. Note which secret-source key versions, plugin packages and release keys document
+the deployment runs. To restore, stop **every** node that can reach the Store, restore the Store
+and the configuration with the same tools, then start the nodes. Do not back up or restore the
+restore witness below.
 
 <a id="restore-detection"></a>
-**Restore detection.** Start every node with `BUSBAR_RESTORE_WITNESS` naming a file on that node's
-own persistent disk, one file per node, for example
-`BUSBAR_RESTORE_WITNESS=/var/lib/busbar/restore-witness`. The engine creates the file. It holds a
-high-water mark: the Store dataset it watches, a random witness id, a sequence and the restore epoch
-the node last saw. The engine writes the same sequence to the Store at start, at every node lease
-renewal (every 3 seconds) and at a clean stop, the Store first and the file second, so the file is
-never ahead of a Store that was not restored. At the next start, a Store whose mark is behind the
-file, holds no mark for it, or holds an older restore epoch than the file was restored to an older
-backup. The engine then:
+<a id="restoring-from-a-backup-what-it-undoes-and-what-to-do-next"></a>
+**What Busbar does when it starts on a restored Store.** Start every node with
+`BUSBAR_RESTORE_WITNESS` naming a file on that node's own persistent disk, one per node (for
+example `/var/lib/busbar/restore-witness`). The node keeps a high-water mark there and in the
+Store, the Store first, at start, every lease renewal (3 seconds) and a clean stop. A node that
+starts on a Store behind its witness, or one with an older restore epoch, knows the Store went back
+in time. Then:
 
-- bumps the dataset's **restore epoch** once (the first node to start after the restore does it;
-  the others adopt it) and records the Store second it was detected at;
-- moves the configuration generation to at least `restore_epoch << 40` (1,099,511,627,776 for the
-  first restore), so `config_generation` and the config ETag
-  `"<deployment_id>.<config_generation>"` never repeat a value served before the restore;
-- refuses, as already used, every replay claim (signed-request replay keys) whose window reaches back
-  before the detection, and every hosted login state issued before it. A replay-protected request is
-  refused for one replay window after the restore; a request signed after that is served;
-- writes one `StoreRestore` record on the journal of the node that bumped the epoch and one
-  `store.restored` row (severity `error`) to the admin audit, with `restore_epoch`, `detected_at`,
-  `witnessed_seq`, `witnessed_epoch`, `stored_seq` and `stored_epoch`, and logs the restore at
-  error level.
+- the first node to start bumps the dataset's **restore epoch** (the others adopt it);
+- the configuration generation jumps to at least `restore_epoch << 40`, so `config_generation` and
+  the config ETag never repeat a value served before the restore;
+- replay claims (signed-request replay keys) and hosted login states from before the restore are
+  refused as already used: a replay-protected request is refused for one replay window;
+- the node that bumped the epoch writes one `StoreRestore` journal record and one `store.restored`
+  audit row (severity `error`, with `restore_epoch`, `detected_at`, `witnessed_seq`,
+  `witnessed_epoch`, `stored_seq`, `stored_epoch`).
 
-A restore is detected only against what the witness saw: a backup taken in the last 3 seconds
-before a node stopped without a clean stop may not be. A witness of another dataset starts a new
-baseline. A witness file that does not read refuses the start and names the path; deleting it
-starts a new baseline, and a restore made before then is not detected. A witness that cannot be
-written at start refuses the start; one that cannot be written later is logged and catches up at the
-next renewal. If a running node finds the Store's mark is not the one it wrote, its lease renewal
-fails: the Store was restored or changed beneath it. OAuth authorization-server rows (DPoP proof
-ids, pushed request URIs, consent answers and authorization codes) and the plugin and keys-document
-floors are not banded: they rewind with the Store, so rely on their short lifetimes and the steps
-below.
+What you see: that audit row, an error line in each node's log, and a new `config_generation` in
+`GET /info`. A witness file that cannot be read refuses the start and names the path; deleting it
+starts a new baseline. Without a witness nothing is detected. A running node whose Store mark
+changed beneath it fails its lease renewal.
 
-**What a restore undoes.** Each of these returns to its state at the backup point:
-
-- **Keys.** A key revoked after the backup is active again; a rotated key has its earlier
-  credential again; a deleted key returns; a key minted after the backup does not exist.
-- **Configuration.** Admin-API changes after the backup are gone. The configuration generation
-  (in the config ETag and `GET /info` `config_generation`) comes from the Store. After a detected
-  restore it jumps to the restore epoch's band and never repeats a value served before; without a
-  witness the engine raises it by one at start, so it can be lower than the last value your tooling
-  saw. Either way, read a fresh ETag after a restore.
-- **Usage, ledger and budgets.** Spend and usage posted after the backup are gone, so an exhausted
-  budget can show room again. Rate-card history added or amended after the backup is gone too.
-- **Trust and floors.** Trust demotions and decisions, plugin version floors and the release-keys
-  document floor recorded after the backup are gone, as are consumed replay claims and redeemed
-  single-use tickets. With a witness, replay claims and login states that could have been spent
-  before the restore are refused (above); without one, a credential consumed after the backup can
-  be presented again until it expires.
-- **The admin audit history.** The engine continues the chain from the last record in the Store,
-  so the history ends at the backup point (a detected restore is marked by its `StoreRestore`
-  record and `store.restored` row), and sequence numbers issued after the backup can be
-  issued again for different records. Keep the audit export from before the restore apart from the
-  one after it, and do not merge them by sequence number. The engine holds the most recent 1,000
-  admin records in memory; the exported stream is the complete record.
-
-**What to do after a restore**, before the engine admits traffic:
-
-1. Note the backup time and the time you stopped the old engine. Every admin change between the two
-   is lost.
-2. List the admin changes made in that window from a record outside the Store: the Console's audit
-   log if the engine is connected to a Console, otherwise the exported audit stream (item 4 of the
-   [backup set](#backup-set-and-order)) and your own change records.
-3. Re-apply every key revocation first, then deletions, then rotations, then the rest.
-4. Rotate every credential that was revoked for cause, even after you re-revoke the key: it was
-   usable between the restore and the re-revocation.
-5. Compare `GET /info` `config_generation` and the effective configuration (`GET /config`) with what
-   was last applied, and re-apply the missing changes using a fresh ETag.
-6. Check budgets and usage for the lost window against your upstream invoices, and re-apply any
-   budget or rate-card change made in it.
-7. Load plugin packages and a keys document no older than the ones the deployment ran before the
-   restore.
-
-**What the Console tells you.** For an engine connected through the engine agent, the Console
-compares the engine's admin history with its own record and raises a finding naming each lost key
-change; use those findings as the list for step 3. For a directly connected engine it does not:
-work through the checklist from your own records and the exported audit stream.
-
-**What a restore cannot undo.** Requests already served stay served, and upstream charges already
-made stay charged. A key that was active again after the restore may also have served requests that
-no record shows.
+**Restoring from a backup** returns keys, configuration, usage, budgets, rate-card history, trust
+decisions and floors to the backup point; the admin audit history ends there. Requests already
+served and upstream charges already made stay. After a restore: re-apply every key revocation
+first (rotate credentials revoked for cause), then the other lost admin changes from your audit
+copy (or the Console's findings when the engine is connected to a Console), using a fresh ETag.
 
 ## Troubleshooting
 
