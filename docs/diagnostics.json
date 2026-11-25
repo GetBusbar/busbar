@@ -1432,7 +1432,7 @@
     "number": 3175,
     "class": "config",
     "slug": "config-path-claim-overlap",
-    "title": "Two plugin instances claim one route path",
+    "title": "Two route claims overlap on one path",
     "severity": "fatal",
     "summary": "Every plugin route (an export instance's scope or route, a hook's route) is judged when the configuration is assembled, before any listener mounts it. Two declarations overlap when they name one method on one path, the path compared with parameter names dropped (`{id}` and `{name}` are one parameter) and letter case ignored. The plugin route table is one table that both listeners read, so an operator route and a data route on one path and method overlap too. Two owners of one route would leave one of them silently unserved or make the mount fail, so the configuration is refused and nothing is mounted.",
     "action": "Keep one of the two instances the message names, or move one of the routes to another path. A hook's routes sit under `/hooks/<instance>/` and an export's under `/exports/<instance>/`; only the scrape sink claims a free path such as `/metrics`.",
