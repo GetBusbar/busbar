@@ -155,3 +155,48 @@ fn nothing_declared_reads_nothing() {
     assert_eq!(root, before);
     assert!(report.is_empty());
 }
+
+/// BND-OPERATOR-HOSTS-B h1 (designer 2A-sec 21:46): a comma host list is left as written and named, never
+/// half-rewritten.
+#[test]
+fn a_comma_host_list_is_left_as_written_and_named_never_half_rewritten() {
+    for url in [
+        "postgres://a,b/db",
+        "postgres://a,b:5433/db",
+        "mongodb://busbar:corpus-store-password@h1:27017,h2/app?replicaSet=rs0",
+        "redis://cache-a,[fd00::9]",
+    ] {
+        let text = format!("store:\n  module: valkey\n  settings:\n    url: \"{url}\"\n");
+        let (after, report) = upgraded(&text);
+        assert_eq!(
+            after.at("store").at("settings").at("url").as_str(),
+            Some(url),
+            "a comma host list is kept byte-identical"
+        );
+        assert_eq!(report.len(), 1, "{url}: {report:?}");
+        assert!(
+            report[0].starts_with("store.settings.url: a ")
+                && report[0].contains("URL listing more than one host"),
+            "{report:?}"
+        );
+        assert!(
+            !report[0].contains(PASSWORD)
+                && !report[0].contains("://")
+                && !report[0].contains("h1"),
+            "the URL is never printed: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comma_in_the_userinfo_alone_is_not_a_host_list() {
+    let (after, report) = upgraded(
+        "store:\n  module: valkey\n  settings:\n    url: \"redis://u:p,w@cache.internal/0\"\n",
+    );
+    assert_eq!(
+        after.at("store").at("settings").at("url").as_str(),
+        Some("redis://u:p,w@cache.internal:6379/0")
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(report[0].contains("a redis URL with no port"), "{report:?}");
+}
