@@ -571,6 +571,18 @@ pub fn build_route_table_beside(
             persistent.insert(decl.route.path.clone());
         }
     }
+    // Every claimant's pattern passes the one form check: a plane's as a plugin's ([`confine`]).
+    for route in planes {
+        if let Err(why) = crate::path_claims::claim_form(route.pattern) {
+            return Err(
+                crate::diagnostics::coded::config_path_unclaimable(format_args!(
+                    "plane instance {:?} cannot claim {:?} — {why}",
+                    route.instance, route.pattern
+                ))
+                .to_string(),
+            );
+        }
+    }
     // The table is one map both listeners read (dispatch is by path and method), so every plugin
     // claim is judged in one claim space, whichever listener mounts it; the seated planes' data and
     // upgrade routes are mounted on the data listeners beside it, so they are claims in it too.
