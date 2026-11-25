@@ -814,3 +814,100 @@ fn a_need_carrying_its_own_ca_trusts_that_ca_alone() {
         "without a CA of its own the private CA verifies nothing"
     );
 }
+
+/// SECRETS-AUDIT SA-2: the buffer a TLS source is read into (a client key's PEM among them) wipes
+/// itself when it drops, whichever way the source is written. Linux only (A23).
+#[test]
+fn a_tls_source_read_leaves_no_copy_once_dropped() {
+    use busbar_contract::canary_scan::WipeProof;
+    use busbar_kernel::config::tls::TlsSource;
+
+    fn read_and_drop(source: &TlsSource, env: crate::tls::store::EnvFn<'_>) {
+        let read = crate::off_path::tls::read_source(source, env).expect("the source reads");
+        drop(read);
+    }
+
+    let proof = WipeProof::text();
+    let dir = std::env::temp_dir().join(format!("busbar-trust-wipe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("key.pem");
+    {
+        let text = proof.text_payload();
+        std::fs::write(&path, text.as_str().as_bytes()).expect("write");
+    }
+    let file = TlsSource::File(path.display().to_string());
+    read_and_drop(&file, &no_env);
+    proof.assert_absent("a file source's read buffer");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let proof = WipeProof::text();
+    {
+        let text = proof.text_payload();
+        let env = |_: &str| Some(text.as_str().to_owned());
+        read_and_drop(&TlsSource::Env("CLIENT_KEY".into()), &env);
+    }
+    proof.assert_absent("an env source's read buffer");
+
+    let proof = WipeProof::text();
+    {
+        let text = proof.text_payload();
+        let inline = TlsSource::Inline(text.as_str().to_owned().into());
+        read_and_drop(&inline, &no_env);
+    }
+    proof.assert_absent("an inline source and its read buffer");
+}
+
+/// SECRETS-AUDIT SA-2: the one copy of a client key the trust store holds, and the buffer every
+/// source is read into, are types that wipe themselves when they drop; Debug shows no key.
+#[test]
+fn the_held_client_key_and_every_read_buffer_wipe_on_drop() {
+    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop + ?Sized>(_: &T) {}
+    let private = ca("Client CA");
+    let (chain, key) = private.issue("busbar-client");
+    let cert = pem_of("CERTIFICATE", chain[0].as_ref());
+    let key_pem = pem_of("PRIVATE KEY", key.secret_der());
+    let store = build(&format!(
+        "destinations:\n  - match: ccp.corp.example\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: {} }}\n",
+        inline(&private.pem()),
+        inline(&cert),
+        inline(&key_pem)
+    ))
+    .expect("identity accepted");
+    let (held_chain, held_key) = store.entries[0].identity.as_ref().expect("the identity");
+    assert_eq!(held_chain, &chain);
+    wipes_on_drop(&**held_key);
+    assert_eq!(
+        held_key.expose(&busbar_kernel::seal::lend()).secret_der(),
+        key.secret_der()
+    );
+    assert!(format!("{held_key:?}").contains("[REDACTED]"));
+
+    let source = busbar_kernel::config::tls::TlsSource::Inline(key_pem.clone().into());
+    let (read, _) = crate::off_path::tls::read_source(&source, &no_env).expect("reads");
+    wipes_on_drop(&read);
+    if let busbar_kernel::config::tls::TlsSource::Inline(text) = &source {
+        wipes_on_drop(text);
+    }
+}
+
+/// SECRETS-AUDIT SA-2 (designer review 15:27, iii): a serialized configuration writes `<redacted>`
+/// in place of an inline client key; written back as the key, that placeholder is refused with the
+/// cause named (the key must be supplied again), not as a PEM that holds no key.
+#[test]
+fn a_key_written_back_as_the_redaction_placeholder_is_refused_naming_the_cause() {
+    let private = ca("Client CA");
+    let (chain, _key) = private.issue("busbar-client");
+    let cert = pem_of("CERTIFICATE", chain[0].as_ref());
+    let why = refused_with(
+        &format!(
+            "destinations:\n  - match: ccp.corp.example\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: \"<redacted>\" }}\n",
+            inline(&private.pem()),
+            inline(&cert)
+        ),
+        "BUSBAR-3148",
+    );
+    assert!(
+        why.contains("client_identity") && why.contains("must be supplied again"),
+        "the refusal names the redacted key: {why}"
+    );
+}
