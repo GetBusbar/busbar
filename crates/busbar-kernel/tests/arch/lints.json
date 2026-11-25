@@ -70,7 +70,8 @@
       "crates/busbar-ports/src/hook.rs": ["HookPort"],
       "crates/busbar-ports/src/plane.rs": ["PlanePort"],
       "crates/busbar-ports/src/secret.rs": ["SecretPort"],
-      "crates/busbar-ports/src/transport.rs": ["TransportPort"]
+      "crates/busbar-ports/src/transport.rs": ["TransportPort"],
+      "tools/ci-checks/src/ratchets/fleet_pins.rs": ["Fleet"]
     },
     "macro_implemented": {
       "crates/busbar-contract/src/caps/capability.rs": ["Capability", "Sealed"],
@@ -100,5 +101,7 @@
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
   },
-  "admitted": {}
+  "admitted": {
+    "tools/ci-checks/src/ratchets/fleet_pins.rs Fleet": "1B RULING 25 Nov 04:50 (single_impl): Fleet is ADMITTED, its test fake stands for cargo run on fetched plugins, an external process boundary"
+  }
 }
