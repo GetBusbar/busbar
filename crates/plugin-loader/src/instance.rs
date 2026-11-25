@@ -144,6 +144,9 @@ impl ImagesBuilder {
                 link: None,
             });
         }
+        // Decided once here, beside D_RESOLVES_OFFLINE and apart from it: whether a value this image produces may
+        // name operator reach (R1 point 3). Stored on the entry; R1 reads it, never the arrival.
+        let names_operator_reach = signer.may_name_operator_reach();
         // E01-C4 (NEEDS ARCH-E01 385 b): an unqualified 1.5.5 lane belongs to the ONE plane that declares any
         // D_LEGACY_CLASS, so a second plane image declaring one is refused here, where every admitted image is seen.
         let legacy = |d: &Described| {
@@ -210,6 +213,7 @@ impl ImagesBuilder {
             identity: Arc::from(identity),
             former_names: former_names.iter().map(|w| Box::from(*w)).collect(),
             signer,
+            names_operator_reach,
             described,
             errors,
             ceilings: row.row,
@@ -485,6 +489,15 @@ impl Images {
             .is_some_and(crate::admit::Signer::trusted)
     }
 
+    /// Whether a value the image with this identity produces may name operator reach (R1 point 3), as its
+    /// admission decided it. False for an unknown identity.
+    pub fn may_name_operator_reach(&self, identity: &str) -> bool {
+        self.entries
+            .iter()
+            .find(|e| &*e.identity == identity)
+            .is_some_and(|e| e.names_operator_reach)
+    }
+
     /// Plugin describe facts for admin/health (never shown to another plugin).
     pub fn described(&self, identity: &str) -> Option<Described> {
         self.entries
@@ -538,6 +551,9 @@ pub(crate) struct ImageEntry {
     /// Who vouched for this image in its admission (DES-NATIVE-FIRST-PARTY r3 §2.3): `linked`, `first_party`
     /// and `trusted` are all read from it, so they cannot disagree.
     signer: crate::admit::Signer,
+    /// Whether a value this image produces may name operator reach (R1 point 3), decided at its admission
+    /// ([`crate::admit::Signer::may_name_operator_reach`]).
+    names_operator_reach: bool,
     pub(crate) described: Described,
     pub(crate) errors: &'static ErrorBook,
     pub(crate) ceilings: [u32; 64],
