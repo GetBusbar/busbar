@@ -22,7 +22,7 @@
 ///         tags   { $( $(#[doc = $td:literal])* $TAG:ident = $tv:literal ; )* }
 ///         consts { $( $(#[doc = $cd:literal])* $C:ident : $ct:ty = $cv:expr ; )* }
 ///         $( retired { $( $rt:literal ),* $(,)? } )?
-///         $( added {   // row 24 A: needs a `retired { .. }` before it, which may be empty
+///         $( added {   // row 24 A: needs a `retired { .. }` before it, which may be empty; since in 2..=REVISION (Z8)
 ///             tags   { $( $(#[doc = $atd:literal])* $ATAG:ident = $atv:literal, since = $ats:literal, absent = (not_stated | strict) ; )* }
 ///             consts { $( $(#[doc = $acd:literal])* $AC:ident : $act:ty = $acv:expr, since = $acs:literal ; )* }
 ///         } )?
@@ -317,16 +317,16 @@ macro_rules! kind {
                 let mut i = 0;
                 while i < tag::ADDED.len() {
                     assert!(
-                        tag::ADDED[i].since >= 1 && tag::ADDED[i].since <= REVISION,
-                        "an ADDED tag's since is not in 1..=REVISION"
+                        tag::ADDED[i].since >= 2 && tag::ADDED[i].since <= REVISION,
+                        "an ADDED tag's since is not in 2..=REVISION (revision 1 is the base)"
                     );
                     i += 1;
                 }
                 let mut i = 0;
                 while i < ADDED_CONST_SINCE.len() {
                     assert!(
-                        ADDED_CONST_SINCE[i] >= 1 && ADDED_CONST_SINCE[i] <= REVISION,
-                        "an ADDED constant's since is not in 1..=REVISION"
+                        ADDED_CONST_SINCE[i] >= 2 && ADDED_CONST_SINCE[i] <= REVISION,
+                        "an ADDED constant's since is not in 2..=REVISION (revision 1 is the base)"
                     );
                     i += 1;
                 }
@@ -478,7 +478,7 @@ macro_rules! kind {
             ($TAG >= 0x0100 && $TAG <= 0x01FF) || ($TAG >= 0x0200 && $TAG <= 0x4FFF),
             "a kind tag is outside 0x0100..=0x4FFF"
         ); )*
-        /// The ADDED tags with the revision each arrived in, in declaration order (none at revision 1).
+        /// The ADDED tags with the revision each arrived in, in declaration order (ADDED starts at 2).
         pub const ADDED: &[$crate::versions::Added] = &[
             $( $crate::versions::Added { tag: $TAG, since: $ts, absent: $crate::kind!(@absent $ab) } ),*
         ];
@@ -1745,21 +1745,23 @@ pub mod tests {
         );
     }
 
-    // `fp_a` with one ADDED tag and one ADDED const (row 24): the base fingerprint must not move.
+    // `fp_a` with one ADDED tag and one ADDED const (row 24): the base fingerprint must not move. It is
+    // declared at revision 2: ADDED starts there (Z8).
     pub mod fp_d {
         crate::kind! {
+            @at_revision 2
             pub trait B: kind = 2, abi = 2 {
                 views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
                 retired {}
                 added {
                     tags {
-                        /// An optional record introduced at revision 1.
-                        LATER = 0x0300, since = 1, absent = not_stated;
+                        /// An optional record introduced at revision 2.
+                        LATER = 0x0300, since = 2, absent = not_stated;
                         /// An added authority limit: absent reads strict (d2A binding b).
-                        LIMIT = 0x0301, since = 1, absent = strict;
+                        LIMIT = 0x0301, since = 2, absent = strict;
                     }
                     consts {
-                        FB_LATER: u32 = 0b10, since = 1;
+                        FB_LATER: u32 = 0b10, since = 2;
                     }
                 }
                 async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
@@ -1791,21 +1793,23 @@ pub mod tests {
             &[
                 crate::versions::Added {
                     tag: 0x0300,
-                    since: 1,
+                    since: 2,
                     absent: crate::versions::Absent::NotStated,
                 },
                 crate::versions::Added {
                     tag: 0x0301,
-                    since: 1,
+                    since: 2,
                     absent: crate::versions::Absent::Strict,
                 },
             ]
         );
         assert!(fp_a::secret::tag::ADDED.is_empty());
+        // A declaration's REVISION is the engine's; `@at_revision` (tests of ADDED items only, Z8) states its own.
         assert_eq!(
-            fp_d::secret::REVISION,
-            crate::versions::revision_of(fp_d::secret::KIND)
+            fp_a::secret::REVISION,
+            crate::versions::revision_of(fp_a::secret::KIND)
         );
+        assert_eq!(fp_d::secret::REVISION, 2);
         // Every real kind: revision 1, nothing ADDED (all current items are BASE).
         assert!(crate::plane::tag::ADDED.is_empty() && crate::plane::REVISION == 1);
     }
@@ -1814,18 +1818,19 @@ pub mod tests {
     // forbids, which the `.added` pin in `ci/abi.pin` must catch (d2A R1).
     pub mod fp_e {
         crate::kind! {
+            @at_revision 2
             pub trait B: kind = 2, abi = 2 {
                 views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
                 retired {}
                 added {
                     tags {
-                        /// An optional record introduced at revision 1.
-                        LATER = 0x0300, since = 1, absent = not_stated;
+                        /// An optional record introduced at revision 2.
+                        LATER = 0x0300, since = 2, absent = not_stated;
                         /// The same limit, its absence downgraded to `not_stated`.
-                        LIMIT = 0x0301, since = 1, absent = not_stated;
+                        LIMIT = 0x0301, since = 2, absent = not_stated;
                     }
                     consts {
-                        FB_LATER: u32 = 0b10, since = 1;
+                        FB_LATER: u32 = 0b10, since = 2;
                     }
                 }
                 async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
