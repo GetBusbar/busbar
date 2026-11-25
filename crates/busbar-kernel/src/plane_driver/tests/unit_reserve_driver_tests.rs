@@ -1289,6 +1289,7 @@ impl metrics::Recorder for Counted {
 async fn n_refused_forward_walks_count_n_in_the_refused_walk_counter() {
     const FAMILY: &str = "busbar_plane_forward_walk_refused_total";
     const N: u64 = 3;
+    assert_eq!(crate::snapshot::PLANE_FORWARD_WALK_REFUSED_TOTAL, FAMILY);
     let counted = Counted::default();
     let _recording = metrics::set_default_local_recorder(&counted);
     let rig = rig("vk_mcb_refused_counter", 1_000_000).await;
