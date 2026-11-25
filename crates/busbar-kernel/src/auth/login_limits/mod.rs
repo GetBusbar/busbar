@@ -167,9 +167,9 @@ impl LoginGuard {
         if let ClientSource::Unknown(why) = source {
             if !self.unknown_warned.swap(true, Ordering::Relaxed) {
                 diag_warn!(LOGIN_CLIENT_ADDRESS_UNKNOWN, reason = ?why,
-                    "the client address of a sign-in or admin request is unknown; a credential \
-                     submission skips the per-source limits and a sign-in begin shares one \
-                     bucket with every other unknown source (set client_address.trusted_proxies \
+                    "the client address of a sign-in or admin request is unknown; its sign-in begins, \
+                     callbacks and credential submissions share one per-source bucket with every \
+                     other unknown source (set client_address.trusted_proxies \
                      when an ingress forwards for clients)");
             } else {
                 diag_debug!(LOGIN_CLIENT_ADDRESS_UNKNOWN, reason = ?why,
@@ -537,7 +537,7 @@ impl LoginGuard {
     ///    credential form submissions a minute on this node, whatever their sources (also with the
     ///    per-source limiter disabled), its count apart from every begin and callback;
     /// 2. PER SOURCE: the sender's failure and submission budget ([`node::SourceTable::reserve`];
-    ///    an unknown source skips it, as before);
+    ///    an unknown source is charged to the one shared bucket, as its begin and callback are);
     /// 3. only then is the ceiling spent, so a source over its own budget (one cookie replayed for
     ///    its whole life) never spends the node's.
     ///
@@ -576,20 +576,25 @@ impl LoginGuard {
     }
 
     /// The per-source step of one credential submission from `source`: its failure reservation
-    /// (none for an unknown source, or with the per-source limiter disabled), or `Err(label of the
-    /// bucket)` when the source spent its failure or submission budget. Writes nothing.
+    /// (none with the per-source limiter disabled), or `Err(label of the bucket)` when the source
+    /// spent its failure or submission budget. A source busbar cannot tell is charged to the one
+    /// shared bucket's submission rate, as its begin and callback are (2B-features 19:10 C6: one
+    /// rule for the three doors), and reserves no failure. Writes nothing.
     fn source_admitted(
         &self,
         policy: &LoginLimitsPolicy,
         source: ClientSource,
         now: u64,
     ) -> Result<SourceAdmission, String> {
-        let ClientSource::Known(ip) = source else {
-            return Ok(SourceAdmission(None));
-        };
         if !policy.source.enabled {
             return Ok(SourceAdmission(None));
         }
+        let ClientSource::Known(ip) = source else {
+            return match self.source_spent(policy, None, now) {
+                Some(label) => Err(label),
+                None => Ok(SourceAdmission(None)),
+            };
+        };
         let tightened = self.tightened(policy, now);
         let reserved = lock(&self.sources).reserve(ip, policy, tightened, now);
         match reserved {
