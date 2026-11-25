@@ -559,7 +559,7 @@ fn install(source: &'static source::Source, bucket: Duration) -> Option<&'static
 
             metrics::counter!(BILLING_TRUNCATED_TOTAL).absolute(0);
 
-            spawn_maintenance(source, bucket);
+            spawn_maintenance(source, drain_interval(bucket));
             Some(source)
         }
         Err(e) => {
@@ -603,6 +603,14 @@ pub fn drain_pending() {
     crate::telemetry::flush_to_recorder();
 
     source.drain();
+}
+
+/// How often the maintenance thread drains the recorder histograms' raw sample queues: every
+/// second, or every bucket when a bucket is narrower. A queue holds every sample until it is
+/// drained and keeps that capacity, so the cadence bounds it to about a second of requests; each
+/// sample carries its own instant, so the cadence moves no summary window.
+fn drain_interval(bucket: Duration) -> Duration {
+    bucket.min(Duration::from_secs(1))
 }
 
 fn spawn_maintenance(source: &source::Source, interval: Duration) {
