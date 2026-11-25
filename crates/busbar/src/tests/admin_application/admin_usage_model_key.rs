@@ -207,7 +207,10 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
         body["total"]["tokens_input"].is_null(),
         "no token field on the wire"
     );
-    assert_eq!(body["total"]["spend_micros"], 1_030_000);
+    // R12-FILED-REQ (reviewer 1 08:25): a plane row's metered request count is no fee; a served
+    // unit's kept `per_request` is filed on the plane's fee-lane row by its admission, and these
+    // rows are metered without one. The spend is the token classes alone.
+    assert_eq!(body["total"]["spend_micros"], 1_000_000);
 
     // PS-4 (c61379306e): a row is reported under its member, less the plane of its qualified lane.
     let by_member = body["by_member"].as_array().unwrap();
@@ -217,15 +220,15 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     assert_eq!(x["requests"], 2);
     assert_eq!(x["classes"]["input"]["count"], 1400);
 
-    assert_eq!(x["spend_micros"], 1_020_000);
+    assert_eq!(x["spend_micros"], 1_000_000);
     let z = by_member.iter().find(|m| m["member"] == "model-2").unwrap();
     assert_eq!(
         z["requests"], 1,
         "a flat (zero-token) response still counts"
     );
     assert_eq!(
-        z["spend_micros"], 10_000,
-        "1 req x 1 cent = 10_000 micro-units"
+        z["spend_micros"], 0,
+        "a metered request on a plane row is no fee: its admission files the per_request it keeps"
     );
 
     let by_key = body["by_key"].as_array().unwrap();

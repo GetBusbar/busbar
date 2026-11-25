@@ -549,9 +549,36 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
             requests: CALLS,
             billable_requests: CALLS,
             key_group_at_use: String::new(),
-            pricing_version: old_version,
+            pricing_version: old_version.clone(),
             priced_from_ms: old_era,
             usage_units: BTreeMap::from([(TOOL_CLASS.to_string(), i128::from(CALLS))]),
+        })
+        .await
+        .unwrap();
+    // R12-FILED-REQ: the calls' kept `per_request` units, filed on the plane's fee-lane row in the
+    // same era (as their admissions' last participants file them): a row's request count is no fee.
+    app.governance
+        .as_ref()
+        .unwrap()
+        .core_store_handle()
+        .unwrap()
+        .ledger()
+        .add_metering(&busbar_contract::records::MeteringDelta {
+            pricing: None,
+            scale: 0,
+            key_id: KEY.to_string(),
+            bucket,
+            lane: String::new(),
+            provider: fee_plane.to_string(),
+            requests: 0,
+            billable_requests: 0,
+            key_group_at_use: String::new(),
+            pricing_version: old_version,
+            priced_from_ms: old_era,
+            usage_units: BTreeMap::from([(
+                busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
+                i128::from(CALLS),
+            )]),
         })
         .await
         .unwrap();
@@ -561,7 +588,12 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let request_cost = call_count * OLD_REQUEST_MINOR * MICROS_PER_MINOR;
     assert_eq!(view.total.spend_micros, class_cost + request_cost);
     assert_eq!(view.total.classes[TOOL_CLASS].cost, class_cost);
-    assert_eq!(view.by_member[0].usage.classes[TOOL_CLASS].cost, class_cost);
+    let served = view
+        .by_member
+        .iter()
+        .find(|r| r.member == TOOL_SUBJECT)
+        .expect("the served row");
+    assert_eq!(served.usage.classes[TOOL_CLASS].cost, class_cost);
     assert_eq!(view.rate_card_version, Some(old_seq.hex()));
 }
 
@@ -579,19 +611,21 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
         .unwrap();
     let now = busbar_kernel::store::now();
     let pools_lane = pools_lane();
+    // R12-FILED-REQ: each call keeps the fee units its admission charged, filed once on its plane's
+    // fee lane as a served unit's last participant files them; its metered request is no fee.
     for _ in 0..pool_calls {
-        assert!(
-            gov.try_admit(&app.cost, &key(), &pools_lane, now).is_ok(),
-            "a pools call"
-        );
+        let grant = gov
+            .try_admit(&app.cost, &key(), &pools_lane, now)
+            .expect("a pools call");
+        gov.record_kept_fee_units(&key(), &grant, now);
         gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
     }
     for _ in 0..calls {
         let pool = format!("{plane}{PLANE_LANE_SEP}srv.read");
-        assert!(
-            gov.try_admit(&app.cost, &key(), &pool, now).is_ok(),
-            "a plane call"
-        );
+        let grant = gov
+            .try_admit(&app.cost, &key(), &pool, now)
+            .expect("a plane call");
+        gov.record_kept_fee_units(&key(), &grant, now);
         gov.record_metering(KEY, "srv.read", plane, None, now);
     }
     let book = gov
@@ -759,10 +793,19 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
     // A pools unit is the pools plane's: its lane is that plane's, and its classes (its tokens
     // among them) are metered on that lane's row, which its request count rides.
     let pools_lane = pools_lane();
+    // R12-FILED-REQ: an admitted call keeps the fee units its admission charged, filed once on its
+    // plane's fee lane as a served unit's last participant files them; its metered request is no
+    // fee.
+    let admit = |lane: &str| {
+        let grant = gov
+            .try_admit(&cost, &key, lane, now)
+            .expect("an unbudgeted call is admitted");
+        gov.record_kept_fee_units(&key, &grant, now);
+    };
     for call in calls {
         match call {
             Call::Tokens { input, output } => {
-                assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
+                admit(&pools_lane);
                 gov.record_usage_served(
                     &cost,
                     &key,
@@ -775,7 +818,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                 gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Rerank { search_units } => {
-                assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
+                admit(&pools_lane);
                 gov.record_usage_served(
                     &cost,
                     &key,
@@ -798,7 +841,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                 );
             }
             Call::Tool => {
-                assert!(gov.try_admit(&cost, &key, &tool_lane, now).is_ok());
+                admit(&tool_lane);
                 gov.record_metering(KEY, "srv.read", fee_plane, None, now);
                 gov.record_usage(
                     &cost,
@@ -935,13 +978,47 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
             cost: 21 * MICROS_PER_MINOR,
         },
     )]);
+    // R12-FILED-REQ: the plane's served row (member `srv.read`) carries its class; the fee units the
+    // three admissions kept (`try_admit` charges every unit: `per_request` at 3, `per_session` at
+    // 0) ride the plane's fee-lane row (member "").
     let row = view
         .by_member
         .iter()
-        .find(|r| r.upstream == fee_plane)
+        .find(|r| r.upstream == fee_plane && r.member == "srv.read")
         .expect("the plane's row");
     assert_eq!(row.usage.classes, want, "the row carries its class");
-    assert_eq!(view.total.classes, want, "the total sums it");
+    let fee = |cost| ClassUsage { count: 3, cost };
+    let fees = std::collections::BTreeMap::from([
+        (
+            busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
+            fee(9 * MICROS_PER_MINOR),
+        ),
+        (busbar_kernel_ledger::cost::PER_SESSION.to_string(), fee(0)),
+    ]);
+    let fee_row = view
+        .by_member
+        .iter()
+        .find(|r| r.upstream == fee_plane && r.member.is_empty())
+        .expect("the plane's fee-lane row");
+    assert_eq!(
+        fee_row.usage.classes, fees,
+        "the fee-lane row carries the kept fee units"
+    );
+    let total = std::collections::BTreeMap::from([
+        (
+            "tool_calls".to_string(),
+            ClassUsage {
+                count: 3,
+                cost: 21 * MICROS_PER_MINOR,
+            },
+        ),
+        (
+            busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
+            fee(9 * MICROS_PER_MINOR),
+        ),
+        (busbar_kernel_ledger::cost::PER_SESSION.to_string(), fee(0)),
+    ]);
+    assert_eq!(view.total.classes, total, "the total sums them");
     assert_eq!(
         view.total.spend_micros,
         30 * MICROS_PER_MINOR,
@@ -966,7 +1043,14 @@ async fn a_token_only_row_serves_its_tokens_as_classes() {
         output: 500_000,
     };
     let (_, view) = serve_calls_view(|| carded_prices(70_000, 3, 0), &[t]).await;
-    let row = view.by_member.first().expect("the pools row");
+    // R12-FILED-REQ: the pools row is its model's; the fee units its admission kept (`try_admit`
+    // charges every unit) ride the pools plane's fee-lane row (member ""), so the total also counts
+    // them.
+    let row = view
+        .by_member
+        .iter()
+        .find(|r| r.member == POOLS_MODEL)
+        .expect("the pools row");
     let counts = |classes: &BTreeMap<String, ClassUsage>| {
         classes
             .iter()
@@ -982,7 +1066,14 @@ async fn a_token_only_row_serves_its_tokens_as_classes() {
         want,
         "the row's token counts are its classes"
     );
-    assert_eq!(counts(&view.total.classes), want, "the total sums them");
+    let mut total = want.clone();
+    total.insert(busbar_kernel_ledger::cost::PER_REQUEST.to_string(), 1);
+    total.insert(busbar_kernel_ledger::cost::PER_SESSION.to_string(), 1);
+    assert_eq!(
+        counts(&view.total.classes),
+        total,
+        "the total sums them, beside the kept fee units"
+    );
     for wire in [
         json::to_value(row).expect("the row serializes"),
         json::to_value(&view.total).expect("the total serializes"),
@@ -1048,11 +1139,23 @@ async fn a_pools_open_class_is_priced_and_itemized_on_every_usage_read() {
         610 * MICROS_PER_MINOR,
         "the model rows still price the open class"
     );
+    // R12-FILED-REQ: the two kept fee units ride the pools plane's fee-lane row (member ""), priced
+    // at the pools fee, 5 each; the model rows carry the open class.
+    let fee_row = view
+        .by_member
+        .iter()
+        .find(|r| r.member.is_empty())
+        .expect("the pools plane's fee-lane row");
+    assert_eq!(
+        fee_row.usage.spend_micros,
+        10 * MICROS_PER_MINOR,
+        "the two kept per_request units at the pools fee"
+    );
     let mut wires = vec![(
         "total".to_string(),
         json::to_value(&view.total).expect("the total serializes"),
     )];
-    for r in &view.by_member {
+    for r in view.by_member.iter().filter(|r| !r.member.is_empty()) {
         wires.push((
             format!("member row {}/{}", r.member, r.upstream),
             json::to_value(r).expect("the row serializes"),
@@ -1174,7 +1277,27 @@ mod dated_pricing {
         };
         let tools = format!("{FEE_PLANE}{PLANE_LANE_SEP}srv.read");
         let free = format!("{FREE_PLANE}{PLANE_LANE_SEP}srv.read");
-        assert_eq!(price(&tools, 3), 9 * MICROS_PER_MINOR, "3 × tools fee 3");
+        // R12-FILED-REQ: a plane row's request count is no fee; the plane's fee lane prices the
+        // `per_request` units its admissions kept, at its own fee.
+        assert_eq!(
+            price(&tools, 3),
+            0,
+            "3 metered requests on the tools row are no fee"
+        );
+        let fee_lane = format!("{FEE_PLANE}{PLANE_LANE_SEP}");
+        let kept = std::collections::BTreeMap::from([(
+            busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
+            3u64,
+        )]);
+        let none = UsageBreakdown::default();
+        assert_eq!(
+            busbar_core_admin::v1::service::derive_spend_micros_row_classes_at_rate_card(
+                &view, 0, card, &cost, &fee_lane, &none, &kept,
+            )
+            .expect("priced"),
+            9 * MICROS_PER_MINOR,
+            "3 kept per_request × tools fee 3"
+        );
         assert_eq!(
             price(POOLS_MODEL, 2),
             10 * MICROS_PER_MINOR,
@@ -1191,8 +1314,16 @@ mod dated_pricing {
                 }
             )
             .expect("priced"),
+            0,
+            "the no-history fallback agrees: a request count is no fee"
+        );
+        assert_eq!(
+            busbar_core_admin::v1::service::derive_spend_micros_row_classes(
+                &cost, &fee_lane, &none, &kept,
+            )
+            .expect("priced"),
             9 * MICROS_PER_MINOR,
-            "the no-history fallback agrees"
+            "the no-history fallback agrees on the kept fee units"
         );
     }
 
@@ -1210,8 +1341,18 @@ mod dated_pricing {
         let fee_row = format!("{FEE_PLANE}{PLANE_LANE_SEP}");
         let tool_row = format!("{FEE_PLANE}{PLANE_LANE_SEP}srv.read");
         for (lane, requests, units, minor) in [
-            (fee_row.as_str(), 0, classes(&[(PER_SESSION, 2)]), 80),
-            (tool_row.as_str(), 3, classes(&[("tool_calls", 3)]), 30),
+            // R12-FILED-REQ: the fee row prices its kept fee units (2 × 40 + 3 × 3); the tool row's
+            // 3 requests are no fee (3 × tool_calls 7).
+            (
+                fee_row.as_str(),
+                0,
+                classes(&[
+                    (PER_SESSION, 2),
+                    (busbar_kernel_ledger::cost::PER_REQUEST, 3),
+                ]),
+                89,
+            ),
+            (tool_row.as_str(), 3, classes(&[("tool_calls", 3)]), 21),
             (POOLS_MODEL, 1, classes(&[("search_units", 1_000_000)]), 305),
         ] {
             let b = UsageBreakdown {
