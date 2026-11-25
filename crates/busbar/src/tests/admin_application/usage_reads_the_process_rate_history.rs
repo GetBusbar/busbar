@@ -25,19 +25,23 @@ pub(super) fn llm_lane(model: &str) -> String {
 /// An llm card entry pricing the plane's four per-token classes at the given exact nano-unit rates
 /// per token, every class written (a `units` entry leaves nothing to a default: an unwritten class
 /// is unpriced). What a 1.5.5 entry's `*_utok` fields became, an absent write rate spelled at the
-/// input rate 1.5.5 priced it at.
+/// input rate 1.5.5 priced it at. Every other class the linked plane declares is written at an
+/// explicit 0 (`native_admin::the_rest_free`): a present card leaving a price-required class
+/// unpriced is refused (BUSBAR-3118).
 pub(super) fn token_entry(
     input: u64,
     output: u64,
     cache_read: u64,
     cache_write: u64,
 ) -> busbar_kernel::config::RateEntryCfg {
-    busbar_kernel::config::RateEntryCfg::of([
-        (busbar_contract::test_units::UNIT_INPUT, input),
-        (busbar_contract::test_units::UNIT_OUTPUT, output),
-        (busbar_contract::test_units::UNIT_CACHE_READ, cache_read),
-        (busbar_contract::test_units::UNIT_CACHE_WRITE, cache_write),
-    ])
+    crate::distribution::rig::native_admin::the_rest_free(busbar_kernel::config::RateEntryCfg::of(
+        [
+            (busbar_contract::test_units::UNIT_INPUT, input),
+            (busbar_contract::test_units::UNIT_OUTPUT, output),
+            (busbar_contract::test_units::UNIT_CACHE_READ, cache_read),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, cache_write),
+        ],
+    ))
 }
 
 /// A card entry's `units:` mapping, created empty when the entry names none.
@@ -70,23 +74,6 @@ pub(super) fn complete_usage_fixture(
     directory: &std::path::Path,
     model_providers: &[(&str, &str)],
 ) -> std::collections::HashMap<String, busbar_kernel::config::ProviderDef> {
-    const UNUSED_CLASSES: &[&str] = &[
-        "search_units",
-        "classifications",
-        "web_fetch_requests",
-        "unitemized_tokens",
-        "images",
-        "audio_ms",
-        "guardrail_automated_reasoning_policies",
-        "guardrail_automated_reasoning_policy_units",
-        "guardrail_content_policy_image_units",
-        "guardrail_content_policy_units",
-        "guardrail_contextual_grounding_policy_units",
-        "guardrail_sensitive_information_policy_free_units",
-        "guardrail_sensitive_information_policy_units",
-        "guardrail_topic_policy_units",
-        "guardrail_word_policy_units",
-    ];
     let credential = directory.join("usage-upstream-credential");
     std::fs::write(&credential, b"unused-usage-fixture-upstream-credential")
         .expect("the usage fixture writes its file-backed upstream credential");
@@ -113,9 +100,12 @@ pub(super) fn complete_usage_fixture(
             .as_object_mut()
             .expect("a rate entry is an object");
         let units = units_of(row);
-        for class in UNUSED_CLASSES {
+        // Every class the linked plane image declares and the test does not price, explicitly
+        // free: read from the image, never listed here (a present card prices every
+        // price-required class or is refused, BUSBAR-3118).
+        for class in crate::distribution::rig::native_admin::declared_lane_classes() {
             units
-                .entry((*class).to_string())
+                .entry(class.clone())
                 .or_insert_with(|| serde_json::json!(0));
         }
     }
