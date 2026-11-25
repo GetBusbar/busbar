@@ -409,6 +409,40 @@ async fn a_reload_that_changes_the_operator_credential_applies_it_and_writes_one
     );
 }
 
+/// Publish `next` over `running` as a reload publishes it: a handle serving `running` swapped to
+/// `next` (`AppHandle::swap`, the publication every rebuild's transaction ends in).
+async fn go_live(running: &Arc<App>, next: &Arc<App>) {
+    let handle = busbar_kernel::state::AppHandle::new(Arc::clone(running));
+    handle.swap(Arc::clone(next)).await;
+}
+
+/// Q4-RELOAD-CRED c2 (2A-sec): the operator row of a reload that changes the credential is written
+/// when the new configuration GOES LIVE, not when its candidate is built. A built candidate that is
+/// never published writes nothing; publishing it writes its one row.
+#[tokio::test]
+async fn the_operator_reload_row_is_written_when_the_reload_goes_live_and_only_then() {
+    let test = OperatorReload::new();
+    let operator = test.operator;
+    let rules = &test.rules;
+    let before = serving_with(|| test.deployment(Some(TOKEN_A)), rules).await;
+    let after = reload_serving(|| test.deployment(Some(TOKEN_B)), &before.app, rules)
+        .await
+        .unwrap_or_else(|refusal| panic!("the changed reload builds: {refusal}"));
+    assert!(
+        reload_rows().is_empty(),
+        "a built, unpublished candidate writes no operator row: {:?}",
+        reload_rows()
+    );
+    go_live(&before.app, &after.app).await;
+    assert_eq!(
+        reload_rows(),
+        vec![format!(
+            "auth.operator.accepted operator:reloaded/{operator}#changed"
+        )],
+        "publishing the reload writes its one operator row"
+    );
+}
+
 /// Q4-RELOAD-CRED, the other two changes a reload can make to the operator credential: adding one
 /// where the process started with none, and removing the one it started with. Each is applied (the
 /// admin listener judges by the reloaded definitions) and writes exactly one operator row naming
