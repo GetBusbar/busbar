@@ -1245,7 +1245,6 @@ fn unpriced_required_refusal(
 struct UnpricedLane {
     lane: String,
     classes: String,
-    rate_card_present: bool,
     message: String,
 }
 
@@ -1278,7 +1277,6 @@ fn raise_unpriced(
                 section = section,
                 lane = gap.lane.as_str(),
                 classes = %gap.classes,
-                rate_card_present = gap.rate_card_present,
                 "{}",
                 gap.message
             )
@@ -1402,7 +1400,6 @@ fn judge_plane_rate_card(
             ),
             lane: lane.to_owned(),
             classes,
-            rate_card_present: false,
         });
     }
     if !unnamed.is_empty() {
