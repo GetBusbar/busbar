@@ -12,10 +12,6 @@ version = 2
 ignore = [
     # RUSTSEC-2024-0449 (`unsafe-libyaml`, via serde_yaml_ng) left the graph with serde-saphyr (forbid(unsafe_code),
     # no advisory); the ban below keeps it out.
-    # RUSTSEC-2024-0436: `paste`, unmaintained, a proc-macro with no unsafe and no runtime code. It comes only
-    # through tikv-jemalloc-ctl, a dev-dependency of busbar-kernel and busbar that reads the per-thread
-    # allocation counters in tests (UNSAFE-MIN QJ, rung 3). Tracking: the owner-approved UNSAFE-MIN r3.1.
-    "RUSTSEC-2024-0436",
 ]
 
 [licenses]
@@ -87,7 +83,7 @@ deny = [
     { crate = "yaml_serde", reason = "rests on libyaml-rs, a c2rust translation; YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "libyaml-rs", reason = "c2rust translation of libyaml (renamed unsafe-libyaml); YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "tikv-jemalloc-ctl", wrappers = ["busbar", "busbar-kernel"], reason = "test-only per-thread counters (UNSAFE-MIN QJ); dev-dependencies of those two crates alone" },
-    { crate = "paste", wrappers = ["tikv-jemalloc-ctl"], reason = "unmaintained (RUSTSEC-2024-0436); only tikv-jemalloc-ctl carries it, a recorded exception" },
+    { crate = "paste", reason = "unmaintained (RUSTSEC-2024-0436); tikv-jemalloc-ctl takes its maintained successor pastey (third_party/tikv-jemalloc-ctl, busbar#474)" },
     # THE CRYPTO SEAM (CRYPTO-SEAM r15 §2.7, decisions 210, 224, 229): one backend, reached only through
     # the facade; AWS-LC (aws-lc-rs) is the one provider. Wrappers are the third-party parents allowed
     # to carry a banned crate. A row whose reason says `tracked: <repo>#<n>` is a recorded exception that
