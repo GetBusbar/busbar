@@ -450,6 +450,9 @@ crate::kind! {
         /// Round 10, "write this on line carrier `carrier`" (§12.23), outside any response. Tail = bytes (one
         /// or more `\n`-separated lines, no trailing terminator needed). Core writes the tail and one `\n` to
         /// that carrier, in answer order and, in a request answer, before that request's own response line.
+        /// Core never releases an EMIT or to-client byte of an answer before that same answer's
+        /// STORE/DELETE/COMMIT are applied (visible to the next LOOKUP); a failed write means its EMITs
+        /// never leave.
         /// A carrier that has ended or that another instance owns drops it (`plane_emit_dropped_total`); the
         /// plane learns that a carrier ended only from admin(ADMIN_CARRIER_END).
         pub struct EmitRec {
