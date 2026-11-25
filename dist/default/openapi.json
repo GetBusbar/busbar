@@ -151,7 +151,7 @@
             "type": "string"
           },
           "recovery": {
-            "const": "reconcile_ledger_recovery"
+            "const": "read_usage"
           }
         },
         "required": [
@@ -163,7 +163,7 @@
         "type": "object"
       },
       "AdjustmentActionView": {
-        "description": "Durable caller-action receipt. A known rejection can have a non-2xx status with this body; unknown is HTTP 409. Effect and recovery are authoritative, not the HTTP status alone. applied is true exactly when effect=applied. Unknown effects require ledger recovery and never authorize a second delta. This projection intentionally does not echo raw counts or reason.",
+        "description": "Durable caller-action receipt. A known rejection can have a non-2xx status with this body; unknown is HTTP 409. Effect and recovery are authoritative, not the HTTP status alone. applied is true exactly when effect=applied. An unknown effect is reconciled by reading the target's usage (GET /usage, which includes adjustments) before any new action; it never authorizes a second delta. This projection intentionally does not echo raw counts or reason.",
         "properties": {
           "actor": {
             "type": "string"
@@ -209,7 +209,7 @@
             "x-busbar-extensible-enum": true,
             "x-busbar-known-values": [
               "receipt",
-              "reconcile_ledger_recovery"
+              "read_usage"
             ]
           },
           "retry": {
@@ -2783,112 +2783,6 @@
               "concurrent"
             ],
             "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "enforcement": {
-                "const": "process"
-              },
-              "id": {
-                "maxLength": 128,
-                "minLength": 1,
-                "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                "type": "string"
-              },
-              "per": {
-                "const": "minute"
-              },
-              "per_key": {
-                "const": true
-              },
-              "requests": {
-                "format": "uint64",
-                "maximum": 18446744073709551615,
-                "minimum": 0,
-                "type": "integer",
-                "x-busbar-exact-number": {
-                  "bits": 64,
-                  "representation": "json-integer-token",
-                  "signed": false
-                },
-                "x-busbar-integer-token": "unsigned"
-              },
-              "upstream_resource": {
-                "maxLength": 257,
-                "minLength": 3,
-                "pattern": "^[^/\\u0000-\\u001F\\u007F-\\u009F]+/[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "requests",
-              "per",
-              "id",
-              "upstream_resource",
-              "per_key",
-              "enforcement"
-            ],
-            "type": "object",
-            "x-busbar-runtime-validation": [
-              "Each id, instance and resource is at most 128 UTF-8 bytes; maxLength counts characters",
-              "Instance/resource exists in this generation's actual configured targets",
-              "Rule ids are unique within each group across metrics; at most 32 applicable ancestor rows",
-              "Selected token rules require admitted attempt accounting and token declarations"
-            ]
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "enforcement": {
-                "const": "process"
-              },
-              "id": {
-                "maxLength": 128,
-                "minLength": 1,
-                "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                "type": "string"
-              },
-              "per": {
-                "const": "minute"
-              },
-              "per_key": {
-                "const": true
-              },
-              "tokens": {
-                "format": "uint64",
-                "maximum": 18446744073709551615,
-                "minimum": 0,
-                "type": "integer",
-                "x-busbar-exact-number": {
-                  "bits": 64,
-                  "representation": "json-integer-token",
-                  "signed": false
-                },
-                "x-busbar-integer-token": "unsigned"
-              },
-              "upstream_resource": {
-                "maxLength": 257,
-                "minLength": 3,
-                "pattern": "^[^/\\u0000-\\u001F\\u007F-\\u009F]+/[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "tokens",
-              "per",
-              "id",
-              "upstream_resource",
-              "per_key",
-              "enforcement"
-            ],
-            "type": "object",
-            "x-busbar-runtime-validation": [
-              "Each id, instance and resource is at most 128 UTF-8 bytes; maxLength counts characters",
-              "Instance/resource exists in this generation's actual configured targets",
-              "Rule ids are unique within each group across metrics; at most 32 applicable ancestor rows",
-              "Selected token rules require admitted attempt accounting and token declarations"
-            ]
           }
         ],
         "x-busbar-runtime-validation": [
@@ -7216,7 +7110,7 @@
         "type": "object"
       },
       "LimitView": {
-        "description": "One limit inside a `GroupView`: an explicit `{ metric, amount, per, pool }` projection of a\nconfig `LimitCfg`. The config file's compact `{ budget: 3000, per: month }` form is\ndeserialize-only sugar; the read API projects it explicitly so a consumer never has to know\nthe metric is the map key. `per` is `None` only for `concurrent` (an instantaneous gauge, no\nwindow); `pool` is present only on a pool-scoped limit.",
+        "description": "One limit inside a `GroupView`: an explicit metric, amount, window and scope projection of a\nconfig `LimitCfg`. The config file's compact `{ budget: 3000, per: month }` form is\ndeserialize-only sugar; the read API projects it explicitly so a consumer never has to know\nthe metric is the map key. `per` is `None` only for `concurrent` (an instantaneous gauge, no\nwindow); the scope is present only on a member-set-scoped limit.",
         "properties": {
           "amount": {
             "description": "The cap amount (requests, the named unit's count, minor units of the cost unit for a money\n`budget`, whole units of `of` for a budget of a unit, or the in-flight gauge for\n`concurrent`).",
@@ -7231,18 +7125,6 @@
           },
           "downgrade_to": {
             "description": "Where `on_exhaust: downgrade` sends exhausted traffic. Present iff downgrading.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "enforcement": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
             "type": [
               "string",
               "null"
@@ -7282,18 +7164,6 @@
           },
           "per": {
             "description": "The accounting window: `minute` | `hour` | `day` | `month` | `total`. Absent for `concurrent`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "per_key": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "upstream_resource": {
             "type": [
               "string",
               "null"
@@ -12402,14 +12272,6 @@
           "type": "object"
         },
         "http": 400,
-        "retryable": false
-      },
-      "recovery_conflict": {
-        "code": "conflict",
-        "details_schema": {
-          "type": "object"
-        },
-        "http": 409,
         "retryable": false
       },
       "request_too_large": {
@@ -50065,112 +49927,6 @@
                 "concurrent"
               ],
               "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "enforcement": {
-                  "const": "process"
-                },
-                "id": {
-                  "maxLength": 128,
-                  "minLength": 1,
-                  "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                  "type": "string"
-                },
-                "per": {
-                  "const": "minute"
-                },
-                "per_key": {
-                  "const": true
-                },
-                "requests": {
-                  "format": "uint64",
-                  "maximum": 18446744073709551615,
-                  "minimum": 0,
-                  "type": "integer",
-                  "x-busbar-exact-number": {
-                    "bits": 64,
-                    "representation": "json-integer-token",
-                    "signed": false
-                  },
-                  "x-busbar-integer-token": "unsigned"
-                },
-                "upstream_resource": {
-                  "maxLength": 257,
-                  "minLength": 3,
-                  "pattern": "^[^/\\u0000-\\u001F\\u007F-\\u009F]+/[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "requests",
-                "per",
-                "id",
-                "upstream_resource",
-                "per_key",
-                "enforcement"
-              ],
-              "type": "object",
-              "x-busbar-runtime-validation": [
-                "Each id, instance and resource is at most 128 UTF-8 bytes; maxLength counts characters",
-                "Instance/resource exists in this generation's actual configured targets",
-                "Rule ids are unique within each group across metrics; at most 32 applicable ancestor rows",
-                "Selected token rules require admitted attempt accounting and token declarations"
-              ]
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "enforcement": {
-                  "const": "process"
-                },
-                "id": {
-                  "maxLength": 128,
-                  "minLength": 1,
-                  "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                  "type": "string"
-                },
-                "per": {
-                  "const": "minute"
-                },
-                "per_key": {
-                  "const": true
-                },
-                "tokens": {
-                  "format": "uint64",
-                  "maximum": 18446744073709551615,
-                  "minimum": 0,
-                  "type": "integer",
-                  "x-busbar-exact-number": {
-                    "bits": 64,
-                    "representation": "json-integer-token",
-                    "signed": false
-                  },
-                  "x-busbar-integer-token": "unsigned"
-                },
-                "upstream_resource": {
-                  "maxLength": 257,
-                  "minLength": 3,
-                  "pattern": "^[^/\\u0000-\\u001F\\u007F-\\u009F]+/[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "tokens",
-                "per",
-                "id",
-                "upstream_resource",
-                "per_key",
-                "enforcement"
-              ],
-              "type": "object",
-              "x-busbar-runtime-validation": [
-                "Each id, instance and resource is at most 128 UTF-8 bytes; maxLength counts characters",
-                "Instance/resource exists in this generation's actual configured targets",
-                "Rule ids are unique within each group across metrics; at most 32 applicable ancestor rows",
-                "Selected token rules require admitted attempt accounting and token declarations"
-              ]
             }
           ],
           "x-busbar-runtime-validation": [
