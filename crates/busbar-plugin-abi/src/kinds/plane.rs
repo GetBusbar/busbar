@@ -1503,6 +1503,25 @@ crate::kind! {
             0x013B, 0x013C, 0x013D, 0x013E, 0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0144, 0x0145,
             0x0160, 0x0161, 0x0162, 0x0163, 0x0164, 0x0198,
         }
+        // Plane revision 2 (ABI-CHANGE-FLOW 2 A-C; the first routine ADDED item after the interface move, 2A-sec
+        // DESIGN-RULING XD-MCP-4): hashed into ADDITIONS_FP, never FP, so images built at revision 1 keep loading
+        // and never state it.
+        added {
+            tags {
+                /// Plane revision 2, call record: an empty record standing RIGHT AFTER an exchange's H_PATH (in the
+                /// `upstream`/`probe` answer's exchange 0 or after an UP_NEW), at most once per exchange: that path is
+                /// ORIGIN-RELATIVE. Core resolves it against the member's own origin (its configured url's scheme
+                /// and authority), never under the member's url: a `2024-11-05` HTTP+SSE server's `endpoint` event
+                /// names `/messages?sessionId=X` on the endpoint's origin. The path must be one
+                /// `plane::origin_path_ok` accepts (path-absolute: no scheme, no authority, no `//`, no `.`/`..`
+                /// segment spelled or percent-encoded, no `..` anywhere, no encoded `/` or `\`, no `\`, no `#`,
+                /// printable ASCII only); any other path with it, the record anywhere else, twice, or with a body,
+                /// is FAULT BadRecords. The member's credential is presented exactly as for its own url: the dial
+                /// never leaves the member's origin. Absent = the path joins under the member's url, as always.
+                UP_ORIGIN_PATH = 0x0205, since = 2, absent = not_stated;
+            }
+            consts {}
+        }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
         /// (LOOKUP*, ENTITLE*, JUDGE*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
@@ -1636,6 +1655,55 @@ crate::kind! {
             /// in (see the tag).
             pub fn upstream_carrier(d: &mut crate::plugin::Describe<'_>, name: &str) {
                 d.item(tag::D_UPSTREAM_CARRIER, name.as_bytes());
+            }
+
+            /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2; 2A-sec
+            /// DESIGN-RULING XD-MCP-4): path-absolute (it begins with `/`), so it names no scheme and no authority;
+            /// printable ASCII only (no space, control or non-ASCII byte); no `\` and no `#`; nowhere `//` or
+            /// `..`; and in its path (before any `?`) no `.` or `..` segment (each `%2e` read as `.`) and no
+            /// encoded `/` or `\` (`%2f`, `%5c`), in any letter case. The plane states only such a path with
+            /// the flag; the loader and core refuse any other as a plane fault, and core resolves it against
+            /// the member's own origin alone.
+            pub fn origin_path_ok(target: &[u8]) -> bool {
+                if target.first() != Some(&b'/')
+                    || !target
+                        .iter()
+                        .all(|&b| (0x21..=0x7E).contains(&b) && b != b'\\' && b != b'#')
+                    || target.windows(2).any(|w| w == b"//" || w == b"..")
+                {
+                    return false;
+                }
+                let path = match target.iter().position(|&b| b == b'?') {
+                    Some(query) => &target[..query],
+                    None => target,
+                };
+                let encoded_separator = path.windows(3).any(|w| {
+                    w[0] == b'%'
+                        && ((w[1] == b'2' && w[2].eq_ignore_ascii_case(&b'f'))
+                            || (w[1] == b'5' && w[2].eq_ignore_ascii_case(&b'c')))
+                });
+                !encoded_separator && !path.split(|&b| b == b'/').any(dot_segment)
+            }
+
+            /// Whether `segment` is `.` or `..`, each dot spelled or percent-encoded (`%2e`, any case).
+            fn dot_segment(segment: &[u8]) -> bool {
+                let mut rest = segment;
+                let mut dots = 0;
+                while let Some(&first) = rest.first() {
+                    if first == b'.' {
+                        rest = &rest[1..];
+                    } else if rest.len() >= 3
+                        && first == b'%'
+                        && rest[1] == b'2'
+                        && rest[2].eq_ignore_ascii_case(&b'e')
+                    {
+                        rest = &rest[3..];
+                    } else {
+                        return false;
+                    }
+                    dots += 1;
+                }
+                dots == 1 || dots == 2
             }
 
             /// States D_HELD_PUSH: this plane's sessions state PUSH_TARGET and the held PUSH (see the tag).

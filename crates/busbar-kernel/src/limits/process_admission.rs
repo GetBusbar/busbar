@@ -18,6 +18,9 @@ use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 pub const BODY_BYTES: u32 = 256 * 1024 * 1024;
 /// The part of BODY_BYTES unavailable to data listeners.
 pub const OPERATOR_BODY_BYTES: u32 = 32 * 1024 * 1024;
+/// Most count places the Operator reserve adds above the Data limit (clipped only where the total
+/// would pass `Semaphore::MAX_PERMITS`).
+pub const OPERATOR_RESERVE_MAX: usize = 32;
 /// Most Data credit one core draws from the process budget at once (BYTE-CREDIT).
 const CREDIT_BATCH: u32 = 64 * 1024;
 
@@ -46,7 +49,6 @@ struct Counts {
     #[cfg(any(test, feature = "test-support"))]
     total_limit: usize,
     data: Arc<Semaphore>,
-    data_limit: usize,
 }
 
 /// Construct once at boot; pass the same Arc to every ingress service and retain it on reload.
@@ -67,9 +69,11 @@ pub struct ProcessAdmission {
 }
 
 impl ProcessAdmission {
-    /// `max_requests` has already passed configuration's Semaphore::MAX_PERMITS validation.
-    /// Zero leaves count unlimited. A limit of one admits exactly one request of either class (no
-    /// Operator reserve is carved out of a single slot); from two up, the reserve keeps room for Operator.
+    /// `max_requests` is the Data requests in flight (`limits.max_inbound_concurrent`, as in 1.5.5,
+    /// where it capped the data router alone); configuration validated it against
+    /// Semaphore::MAX_PERMITS (1.5.5's ceiling). The Operator reserve sits above it, never inside
+    /// it: the total is `max_requests + operator_reserve(max_requests)`, clipped to
+    /// Semaphore::MAX_PERMITS at the extreme. Zero leaves count unlimited.
     #[must_use]
     pub fn new(max_requests: usize) -> Arc<Self> {
         Self::build(max_requests, BODY_BYTES, OPERATOR_BODY_BYTES)
@@ -89,19 +93,16 @@ impl ProcessAdmission {
     fn build(max_requests: usize, byte_limit: u32, operator_bytes: u32) -> Arc<Self> {
         assert!(byte_limit > 0 && operator_bytes <= byte_limit);
         let counts = (max_requests != 0).then(|| {
-            // A reserve never takes the only slot: a limit of 1 must admit one Data request.
-            let reserved = if max_requests > 1 {
-                (max_requests / 16).clamp(1, 32)
-            } else {
-                0
-            };
-            let data_limit = max_requests - reserved;
+            // The reserve is added above the Data limit, never carved out of it; only a Data
+            // limit within 32 of Semaphore::MAX_PERMITS clips it.
+            let total_limit = max_requests
+                .saturating_add(operator_reserve(max_requests))
+                .min(Semaphore::MAX_PERMITS);
             Counts {
-                total: Arc::new(Semaphore::new(max_requests)),
+                total: Arc::new(Semaphore::new(total_limit)),
                 #[cfg(any(test, feature = "test-support"))]
-                total_limit: max_requests,
-                data: Arc::new(Semaphore::new(data_limit)),
-                data_limit,
+                total_limit,
+                data: Arc::new(Semaphore::new(max_requests)),
             }
         });
         let data_byte_limit = byte_limit - operator_bytes;
@@ -177,9 +178,6 @@ impl ProcessAdmission {
             return Ok(self.lease(class, Permits::default()));
         };
         let data = if class == AdmissionClass::Data {
-            if counts.data_limit == 0 {
-                return Err(denied("inbound"));
-            }
             Some(
                 Arc::clone(&counts.data)
                     .acquire_owned()
@@ -385,6 +383,11 @@ impl CoreLine {
     }
 }
 
+/// Count places held for Operator above a nonzero Data limit: one per sixteen Data places, at
+/// least one, at most OPERATOR_RESERVE_MAX.
+fn operator_reserve(max_requests: usize) -> usize {
+    (max_requests / 16).clamp(1, OPERATOR_RESERVE_MAX)
+}
 fn pack(total: u32, data: u32) -> u64 {
     u64::from(total) | (u64::from(data) << 32)
 }
