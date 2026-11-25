@@ -718,6 +718,8 @@ impl NativeDataRoute {
             }
             let chain = &self.owners.chain;
             let audience = self.audience.as_deref();
+            // The seat's stored answer (BYOK B5a): its ticket verifier reads `authorization` where its desk is open.
+            let authorization = self.withheld_names.contains("authorization");
             // The sender constraint first ([`judge_sender`]). A chain that names `keys` lets a
             // core-signed token through to core's own verifier below.
             let (snapshot, proven) = judge_sender(
@@ -727,10 +729,11 @@ impl NativeDataRoute {
                 None,
                 self.proof_url(),
                 chain.admits_keys(),
+                authorization,
             )
             .await?;
             if let Some(audience) = audience {
-                refuse_foreign_audience(&snapshot, chain, audience)?;
+                refuse_foreign_audience(&snapshot, chain, authorization, audience)?;
             }
             // The engine's own credentials, judged by the engine alone ([`judge_by_core`]): no
             // instance of the chain is handed one.
@@ -1038,9 +1041,13 @@ pub(crate) fn governed_key(
 /// (`auth::carried_credential`): the bearer on `authorization`, and the value of every header a
 /// chain instance reads (its header D_CARRIER), so a plain key or a foreign token is never admitted
 /// by moving it to another carrier. Every occurrence is scanned, not a decoy first one.
+/// `authorization`: whether the gate of the SEAT the head is judged on consumes `authorization` (its stored set,
+/// BYOK B5a: a seat whose ticket desk is open reads it though its chain does not); where it does not, a
+/// caller's own key may ride the field and it is not scanned.
 pub(crate) fn refuse_foreign_audience(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
+    authorization: bool,
     audience: &str,
 ) -> Result<(), DataRefused> {
     // An open chain reads no credential, so there is none to bind.
@@ -1051,9 +1058,9 @@ pub(crate) fn refuse_foreign_audience(
         .with_auth_input(|request| {
             for field in request.headers {
                 let name = field.name.get();
-                // `authorization` is scanned where the chain's gate consumes it (BYOK B5: the one consumed set); a
-                // chain that reads none never admits through it, and a caller's own key may ride it there.
-                let token = if name.eq_ignore_ascii_case("authorization") && chain.consumes(name) {
+                // `authorization` is scanned where the seat's gate consumes it (BYOK B5/B5a: the seat's one stored
+                // set); a seat that reads none never admits through it, and a caller's own key may ride it there.
+                let token = if name.eq_ignore_ascii_case("authorization") && authorization {
                     let Ok(value) = std::str::from_utf8(field.value.get()) else {
                         continue;
                     };
@@ -1097,11 +1104,13 @@ pub(crate) fn refuse_foreign_audience(
 /// proof-of-possession presentation ([`judge_sender`]); a DATA route whose chain names `keys`
 /// runs [`refuse_sender_bound`] and hands a core-signed token to core's own verifier
 /// (`native_keys::judge`), never to an instance.
+/// `authorization`: as [`refuse_foreign_audience`], the seat's stored answer.
 pub(crate) fn refuse_bound_carriers(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
+    authorization: bool,
 ) -> Result<(), DataRefused> {
-    scan_bound_carriers(snapshot, chain, true)
+    scan_bound_carriers(snapshot, chain, authorization, true)
 }
 
 /// The sender constraint of one request (`native_sender::judge`), judged the one way at
@@ -1115,6 +1124,8 @@ pub(crate) fn refuse_bound_carriers(
 /// sender-constrained presentation is never accepted unproven. Answers the head everything after
 /// judges, and, for a proven presentation, what core's issuer asserts about its grant: that
 /// credential is core's alone to admit ([`judge_by_core`]), never a chain instance's.
+/// `authorization`: whether the gate of the seat the head is judged on consumes `authorization` (its stored set, BYOK
+/// B5a; [`refuse_foreign_audience`]).
 pub(crate) async fn judge_sender(
     app: &App,
     snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
@@ -1124,6 +1135,7 @@ pub(crate) async fn judge_sender(
     _cred_header: Option<&str>,
     proof_url: Option<&str>,
     core_tokens_verified: bool,
+    authorization: bool,
 ) -> Result<
     (
         Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
@@ -1135,9 +1147,9 @@ pub(crate) async fn judge_sender(
         super::native_sender::Sender::Proven(proven, issued) => Ok((proven, Some(issued))),
         super::native_sender::Sender::Unconstrained(snapshot) => {
             if core_tokens_verified {
-                refuse_sender_bound(&snapshot, chain, None)?;
+                refuse_sender_bound(&snapshot, chain, None, authorization)?;
             } else {
-                refuse_bound_carriers(&snapshot, chain)?;
+                refuse_bound_carriers(&snapshot, chain, authorization)?;
             }
             Ok((snapshot, None))
         }
@@ -1202,19 +1214,22 @@ pub(crate) async fn judge_by_core(
 /// presentation (the owner's proof scheme, a token bound to a key) is still refused, on every
 /// occurrence of every carrier. Only a data route's preparation proves a proof (`native_sender`);
 /// a presentation that reaches this check unproven is never accepted.
+/// `authorization`: as [`refuse_foreign_audience`], the seat's stored answer.
 pub(crate) fn refuse_sender_bound(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
     // Retired (1.6.0, D_ROUTE_CRED_HEADER is gone): every caller passes `None`; the carriers are
     // the chain's own (D_CARRIER). Kept only until the callers outside this file drop it.
     _cred_header: Option<&str>,
+    authorization: bool,
 ) -> Result<(), DataRefused> {
-    scan_bound_carriers(snapshot, chain, false)
+    scan_bound_carriers(snapshot, chain, authorization, false)
 }
 
 fn scan_bound_carriers(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
+    authorization: bool,
     refuse_core_signed: bool,
 ) -> Result<(), DataRefused> {
     // The open relay (`anonymous` alone) reads no credential, so no carrier is judged.
@@ -1228,9 +1243,9 @@ fn scan_bound_carriers(
                 let Ok(value) = std::str::from_utf8(field.value.get()) else {
                     continue;
                 };
-                // `authorization` is scanned where the chain's gate consumes it (BYOK B5: the one consumed set); a
-                // chain that reads none never admits through it, and a caller's own key may ride it there.
-                let token = if name.eq_ignore_ascii_case("authorization") && chain.consumes(name) {
+                // `authorization` is scanned where the seat's gate consumes it (BYOK B5/B5a: the seat's one stored
+                // set); a seat that reads none never admits through it, and a caller's own key may ride it there.
+                let token = if name.eq_ignore_ascii_case("authorization") && authorization {
                     let Some((scheme, token)) = value.split_once(' ') else {
                         continue;
                     };
@@ -1810,6 +1825,7 @@ pub async fn judge_unrouted(
         None,
         app.public_url.as_deref(),
         chain.admits_keys(),
+        chain.consumes("authorization"),
     )
     .await
     {
@@ -2550,6 +2566,7 @@ pub async fn verify_core_key_for(
         None,
         app.public_url.as_deref(),
         chain.admits_keys(),
+        chain.consumes("authorization"),
     )
     .await?;
     let judged = if audiences.is_empty() {
@@ -2649,10 +2666,18 @@ pub async fn judge_head(
     {
         return Err(DataRefused::Binding);
     }
-    let (snapshot, proven) =
-        judge_sender(app, snapshot, chain, None, proof_url, chain.admits_keys()).await?;
+    let (snapshot, proven) = judge_sender(
+        app,
+        snapshot,
+        chain,
+        None,
+        proof_url,
+        chain.admits_keys(),
+        chain.consumes("authorization"),
+    )
+    .await?;
     if let Some(audience) = audience {
-        refuse_foreign_audience(&snapshot, chain, audience)?;
+        refuse_foreign_audience(&snapshot, chain, chain.consumes("authorization"), audience)?;
     }
     let now_s = snapshot.now_s();
     let snapshot = match judge_by_core(app, chain, cx, snapshot, proven, audience).await? {
