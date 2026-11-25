@@ -2212,7 +2212,10 @@ bounded (65,536 subjects): when it is full of live latches a new failing subject
 its action's one subject-less latch, a node row still latches and an account or success row is
 written unlatched; a throttle's first refusal is
 logged at warn whether or not its row fits. The rest are counted in one
-`auth.login_throttled.suppressed` row, written once the minute has passed, whether or not another
+`auth.login_throttled.suppressed` row: every row the gate held back, of any kind, so the count
+includes success rows (a second success for one subject inside its latch's window) and the repeats of the
+node ceilings', the global alarm's and the account throttle rows, not only failure and throttle
+rows over the budget. It is written once the minute has passed, whether or not another
 sign-in follows (by the node's audit sweep, within a minute), and at
 an orderly stop before the last audit drain, so a count held at exit is not lost.
 On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
