@@ -149,3 +149,27 @@ async fn the_refusal_is_audited_naming_who_tried() {
         "one refusal row, naming who tried"
     );
 }
+
+/// Designer 2A-sec-A 16:17 B2: the rotation procedure waits until the re-seal is complete; the
+/// marker says when: `keep` reports the previous key dropped, once, and the node logs it.
+#[tokio::test]
+async fn a_completed_rotation_is_reported_once() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    assert!(
+        !marker.keep(&old, true).await.unwrap(),
+        "a first key drops nothing"
+    );
+    assert!(
+        !marker.keep(&new, false).await.unwrap(),
+        "a pass still pending drops nothing"
+    );
+    assert!(
+        marker.keep(&new, true).await.unwrap(),
+        "the completed pass drops the previous key and says so"
+    );
+    assert!(
+        !marker.keep(&new, true).await.unwrap(),
+        "said once: a later pass drops nothing"
+    );
+}
