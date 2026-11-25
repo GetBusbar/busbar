@@ -807,6 +807,127 @@ fn body_member(bytes: &[u8]) -> Option<Value> {
     }
 }
 
+/// The boundary of the `multipart/form-data` bodies a caller sends.
+const FORM_BOUNDARY: &str = "xdialect-form-boundary";
+
+/// A multipart request's envelope: `{route, query, form}`, empty members left out. The `form` is
+/// spelled as a case spells one: a text part its text, a file part `{filename, content_type,
+/// base64}`.
+fn form_envelope(route: Map, query: Map, form: Value) -> Value {
+    let mut out = Map::new();
+    if !route.is_empty() {
+        out.insert("route", Value::from(route));
+    }
+    if !query.is_empty() {
+        out.insert("query", Value::from(query));
+    }
+    out.insert("form", form);
+    Value::from(out)
+}
+
+/// A `form` spelling as a `multipart/form-data` body (RFC 7578) under [`FORM_BOUNDARY`]: a text
+/// member is a part, a file member (`{filename, content_type, base64}`) a file part of its bytes.
+fn multipart(form: &Value) -> Result<Vec<u8>, String> {
+    let members = form
+        .as_object()
+        .ok_or_else(|| "a `form` spelling is an object".to_owned())?;
+    let mut out = Vec::new();
+    for (name, value) in members.iter() {
+        out.extend_from_slice(format!("--{FORM_BOUNDARY}\r\n").as_bytes());
+        if value.is_object() {
+            let filename = value["filename"]
+                .as_str()
+                .ok_or_else(|| format!("the form file `{name}` names its `filename`"))?;
+            let media = value["content_type"]
+                .as_str()
+                .unwrap_or("application/octet-stream");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(value["base64"].as_str().unwrap_or_default())
+                .map_err(|_| format!("the form file `{name}` is not base64"))?;
+            out.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n\
+                     Content-Type: {media}\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            out.extend_from_slice(&bytes);
+        } else {
+            let text = match value.as_str() {
+                Some(text) => text.to_owned(),
+                None => json::to_string(value).map_err(|e| e.to_string())?,
+            };
+            out.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{text}").as_bytes(),
+            );
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{FORM_BOUNDARY}--\r\n").as_bytes());
+    Ok(out)
+}
+
+/// Where `needle` first sits in `haystack`.
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// A `multipart/form-data` body (RFC 7578) read back into a case's `form` spelling, its bytes kept
+/// exact (a file part's bytes base64, never read as text); `None` when it is not one.
+fn form_of(content_type: &str, body: &[u8]) -> Option<Value> {
+    let boundary = content_type
+        .split(';')
+        .find_map(|param| param.trim().strip_prefix("boundary="))?
+        .trim_matches('"');
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut rest = body.get(find_bytes(body, &delimiter)? + delimiter.len()..)?;
+    let mut form = Map::new();
+    while !rest.starts_with(b"--") {
+        rest = rest.strip_prefix(b"\r\n")?;
+        let end = find_bytes(rest, &delimiter)?;
+        let part = &rest[..end];
+        let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+        let split = find_bytes(part, b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&part[..split]).into_owned();
+        let content = &part[split + 4..];
+        let mut name: Option<String> = None;
+        let mut filename: Option<String> = None;
+        let mut media = "application/octet-stream".to_owned();
+        for line in head.split("\r\n") {
+            let Some((header, value)) = line.split_once(':') else {
+                continue;
+            };
+            if header.trim().eq_ignore_ascii_case("content-disposition") {
+                for param in value.split(';').map(str::trim) {
+                    if let Some(v) = param.strip_prefix("name=") {
+                        name = Some(v.trim_matches('"').to_owned());
+                    } else if let Some(v) = param.strip_prefix("filename=") {
+                        filename = Some(v.trim_matches('"').to_owned());
+                    }
+                }
+            } else if header.trim().eq_ignore_ascii_case("content-type") {
+                media = value.trim().to_owned();
+            }
+        }
+        let name = name?;
+        let member = match filename {
+            Some(filename) => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(content);
+                json!({ "filename": filename, "content_type": media, "base64": encoded })
+            }
+            None => Value::from(String::from_utf8_lossy(content)),
+        };
+        form.insert(name.as_str(), member);
+        rest = &rest[end + delimiter.len()..];
+    }
+    Some(Value::from(form))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Faults
 // ---------------------------------------------------------------------------------------------
@@ -896,6 +1017,20 @@ impl Received {
         })
     }
 
+    /// Its `content-type` when that is `multipart/form-data` (RFC 7578).
+    fn multipart_type(&self) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(name, _)| name == "content-type")
+            .map(|(_, value)| value.as_str())
+            .filter(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|media| media.trim().eq_ignore_ascii_case("multipart/form-data"))
+            })
+    }
+
     fn proto_request(&self, shapes: &Shapes, cell: &Cell) -> Result<Value, String> {
         let decoded = Framing::Grpc.decode(&self.body);
         if let Some(why) = decoded.cut {
@@ -950,7 +1085,13 @@ impl Received {
             .unwrap_or((self.target.as_str(), ""));
         let route = route_params(template, path).unwrap_or_default();
         if !self.session {
-            envelope(route, query_object(query), body_member(&self.body), None)
+            match self
+                .multipart_type()
+                .and_then(|media| form_of(media, &self.body))
+            {
+                Some(form) => form_envelope(route, query_object(query), form),
+                None => envelope(route, query_object(query), body_member(&self.body), None),
+            }
         } else {
             let frames = self
                 .frames
@@ -1686,9 +1827,103 @@ impl FarEnd {
 // The checks: pure functions over what was captured
 // ---------------------------------------------------------------------------------------------
 
+/// The messages no pinned document defines as JSON (the llm corpus's `shapes.tsv` header says why),
+/// each with the NEEDS row that holds it: the plane's own guard passes over these, by name, and
+/// nothing else (busbar-plane-models `plane-models-plugin/tests/xdialect_table.rs` `UNPINNED`), and so
+/// does this harness. Bedrock's InvokeModel bodies are a `blob` in botocore, defined only by each
+/// model's prose page; an OpenAI transcription request is `multipart/form-data`; an OpenAI speech
+/// answer is audio bytes. Every other fact, route, status, content type and bill of such a cell is
+/// still judged.
+const UNPINNED: &[(&str, &str, MessageKind, &str)] = &[
+    (
+        "bedrock",
+        "embeddings",
+        MessageKind::Request,
+        "XD-2-BEDROCK-INVOKE",
+    ),
+    (
+        "bedrock",
+        "embeddings",
+        MessageKind::Answer,
+        "XD-2-BEDROCK-INVOKE",
+    ),
+    (
+        "bedrock",
+        "image",
+        MessageKind::Request,
+        "XD-2-BEDROCK-INVOKE",
+    ),
+    (
+        "bedrock",
+        "image",
+        MessageKind::Answer,
+        "XD-2-BEDROCK-INVOKE",
+    ),
+    (
+        "bedrock",
+        "rerank",
+        MessageKind::Request,
+        "XD-2-BEDROCK-INVOKE",
+    ),
+    (
+        "bedrock",
+        "rerank",
+        MessageKind::Answer,
+        "XD-2-BEDROCK-INVOKE",
+    ),
+    (
+        "openai",
+        "transcription",
+        MessageKind::Request,
+        "XD-2-MULTIPART",
+    ),
+    ("openai", "speech", MessageKind::Answer, "XD-2-AUDIO-BYTES"),
+];
+
+/// Whether no pinned document defines this message ([`UNPINNED`]).
+pub fn unpinned(protocol: &str, op: &str, kind: MessageKind) -> bool {
+    UNPINNED
+        .iter()
+        .any(|(p, o, k, _)| *p == protocol && *o == op && *k == kind)
+}
+
+/// A message held to its pinned shape, as [`Shapes::check`] holds it, but for the one requirement a
+/// pinned document contradicts itself on, struck as the plane's guard strikes it (busbar-plane-models
+/// `tests/vendor_spec.rs` `cohere_document`, `tests/xdialect_table.rs` `amend`): Cohere's
+/// `EmbedByTypeResponse` lists `api_version` among its required members yet declares no such member,
+/// and every `/v2/embed` example the document gives carries the version only as `meta.api_version`,
+/// where `ApiMeta` defines it (as Cohere's service answers). The schema is open and constrains no
+/// top-level `api_version`, so an answer without one is checked with that one requirement met;
+/// everything else is checked as published.
+pub fn documented(
+    shapes: &Shapes,
+    protocol: &str,
+    op: &str,
+    kind: MessageKind,
+    message: &Value,
+) -> Result<String, String> {
+    if protocol == "cohere" && op == "embeddings" && kind == MessageKind::Answer {
+        if let Some(members) = message
+            .as_object()
+            .filter(|_| json::pointer(message, "/api_version").is_none())
+        {
+            let mut struck = Map::new();
+            for (name, member) in members.iter() {
+                struck.insert(name, member.clone());
+            }
+            struck.insert("api_version", Value::from("struck"));
+            return shapes.check(protocol, op, kind, &Value::from(struck));
+        }
+    }
+    shapes.check(protocol, op, kind, message)
+}
+
 /// CHECK 1. Every message the caller sends is valid against the caller's pinned request shape. A
 /// failure is a bad case.
 pub fn caller_request_valid(shapes: &Shapes, cell: &Cell, messages: &[Value]) -> Vec<Fault> {
+    if unpinned(&cell.caller, &cell.op, MessageKind::Request) {
+        return Vec::new();
+    }
     messages
         .iter()
         .enumerate()
@@ -1777,6 +2012,12 @@ pub fn upstream_request_valid(
                     Vec::new()
                 }
             }
+        } else if request.multipart_type().is_some()
+            && unpinned(&cell.upstream, &cell.op, MessageKind::Request)
+        {
+            // A `multipart/form-data` request (RFC 7578) no pinned document defines as JSON: its
+            // facts are read from its `form` (check 4).
+            Vec::new()
         } else if !request.session {
             match json::parse_value(&request.body) {
                 Ok(body) => vec![body],
@@ -1796,9 +2037,15 @@ pub fn upstream_request_valid(
                 .filter_map(|frame| json::parse_value(frame).ok())
                 .collect()
         };
-        for message in &messages {
-            if let Err(why) = shapes.check(&cell.upstream, &cell.op, MessageKind::Request, message)
-            {
+        let pinned = !unpinned(&cell.upstream, &cell.op, MessageKind::Request);
+        for message in messages.iter().filter(|_| pinned) {
+            if let Err(why) = documented(
+                shapes,
+                &cell.upstream,
+                &cell.op,
+                MessageKind::Request,
+                message,
+            ) {
                 faults.push(Fault::product(
                     2,
                     format!(
@@ -1878,8 +2125,9 @@ pub fn answer_valid(
 ) -> Vec<Fault> {
     let (scripted_kind, read_kind) = (scripted.kind, caller_read.kind);
     let mut faults = Vec::new();
-    for message in scripted.items {
-        if let Err(why) = shapes.check(&cell.upstream, &cell.op, scripted_kind, message) {
+    let scripted_pinned = !unpinned(&cell.upstream, &cell.op, scripted_kind);
+    for message in scripted.items.iter().filter(|_| scripted_pinned) {
+        if let Err(why) = documented(shapes, &cell.upstream, &cell.op, scripted_kind, message) {
             faults.push(Fault::case(
                 3,
                 format!(
@@ -1914,8 +2162,9 @@ pub fn answer_valid(
             ));
         }
     }
-    for message in caller_read.items {
-        if let Err(why) = shapes.check(&cell.caller, &cell.op, read_kind, message) {
+    let read_pinned = !unpinned(&cell.caller, &cell.op, read_kind);
+    for message in caller_read.items.iter().filter(|_| read_pinned) {
+        if let Err(why) = documented(shapes, &cell.caller, &cell.op, read_kind, message) {
             faults.push(Fault::product(
                 3,
                 format!(
@@ -2166,10 +2415,11 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
     faults
 }
 
-/// Where a dialect's error body holds its kind and its words.
+/// Where a dialect's error body holds its kind and its words (no kind pointer for a dialect whose
+/// error body carries no kind: the table's `-`).
 #[derive(Debug, Clone)]
 pub struct ErrorAt {
-    pub kind: String,
+    pub kind: Option<String>,
     pub words: String,
 }
 
@@ -2256,18 +2506,34 @@ fn error_words_hold(
         ));
         return;
     };
-    let kind = json::pointer(body, &at.kind).and_then(|v| v.as_str());
     // The table's `-` kind: the caller dialect's error document states no kind
     // (nanojev's `{"error": ...}`), so the refusal must carry none.
     let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
-    if kind != stated {
-        faults.push(Fault::product(
-            4,
-            format!(
-                "the refusal's kind is {kind:?}, the table's is {}",
-                refusal.kind
-            ),
-        ));
+    match at.kind.as_deref() {
+        // No kind pointer: only a `-` row's dialect states none.
+        None => {
+            if let Some(stated) = stated {
+                faults.push(Fault::case(
+                    4,
+                    format!(
+                        "the case states no `error.kind` pointer for {}, whose refusal's kind is {stated}",
+                        cell.caller
+                    ),
+                ));
+            }
+        }
+        Some(kind_at) => {
+            let kind = json::pointer(body, kind_at).and_then(|v| v.as_str());
+            if kind != stated {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the refusal's kind is {kind:?}, the table's is {}",
+                        refusal.kind
+                    ),
+                ));
+            }
+        }
     }
     let words = json::pointer(body, &at.words).and_then(|v| v.as_str());
     if words != Some(refusal.words.as_str()) {
@@ -3287,6 +3553,16 @@ fn outgoing(
             }
             out.grpc = Framing::Grpc.encode(&frames);
             out.envelope = envelope(route, query, out.messages.first().cloned(), None);
+        }
+        Transport::Http | Transport::SigV4 if !side["form"].is_null() => {
+            // A `form` spelling is sent as `multipart/form-data` (RFC 7578), as its document
+            // defines it; its envelope is the `form` as spelled.
+            out.body = multipart(&side["form"])?;
+            out.headers.push((
+                "Content-Type".to_owned(),
+                format!("multipart/form-data; boundary={FORM_BOUNDARY}"),
+            ));
+            out.envelope = form_envelope(route, query, side["form"].clone());
         }
         Transport::Http | Transport::SigV4 => {
             if !side["body"].is_null() {
@@ -4680,6 +4956,33 @@ impl<'t> Matrix<'t> {
                         body: Framing::Grpc.encode(&[frame]).concat(),
                     });
                 }
+                (_, Run::Whole) if answer["raw"].is_str() => {
+                    // A whole answer of bytes no JSON document defines (an OpenAI speech answer's
+                    // audio): sent as written, with the case's content type.
+                    let raw = answer["raw"].as_str().unwrap_or_default();
+                    let body = match base64::engine::general_purpose::STANDARD.decode(raw) {
+                        Ok(body) => body,
+                        Err(_) => {
+                            return [
+                                faults,
+                                vec![Fault::case(
+                                    3,
+                                    format!(
+                                        "{}'s scripted `raw` answer is not base64",
+                                        cell.upstream
+                                    ),
+                                )],
+                            ]
+                            .concat()
+                        }
+                    };
+                    scripted_env = json!({ "body": { "raw": raw } });
+                    far.set(Script::Whole {
+                        status,
+                        headers,
+                        body,
+                    });
+                }
                 (_, Run::Whole) => {
                     let body = json::to_vec(&answer["body"]).unwrap_or_default();
                     scripted_messages.push(answer["body"].clone());
@@ -4871,13 +5174,12 @@ impl<'t> Matrix<'t> {
 
         // A refused row.
         if let Expect::Refused(refusal) = &cell.expect {
-            let error_at = caller["error"]["kind"]
-                .as_str()
-                .zip(caller["error"]["words"].as_str())
-                .map(|(kind, words)| ErrorAt {
-                    kind: kind.to_owned(),
-                    words: words.to_owned(),
-                });
+            // A dialect whose error body carries no kind (the table's `-`, Cohere's: its status is
+            // the kind) states only where its words are.
+            let error_at = caller["error"]["words"].as_str().map(|words| ErrorAt {
+                kind: caller["error"]["kind"].as_str().map(str::to_owned),
+                words: words.to_owned(),
+            });
             let actions: BTreeSet<String> = refusal.audit.iter().cloned().collect();
             let audit = self.audit(&actions, unit.as_deref());
             let after = Aftermath {
@@ -5035,6 +5337,13 @@ impl<'t> Matrix<'t> {
                 let env = json!({ "frames": frames.clone() });
                 (frames, MessageKind::Event, Some(env))
             }
+            // An answer of bytes no pinned document defines as JSON ([`UNPINNED`]): its status and
+            // content type are still the caller's (check 3).
+            (_, None) if unpinned(&cell.caller, &cell.op, MessageKind::Answer) => (
+                Vec::new(),
+                MessageKind::Answer,
+                body_member(&read.body).map(|body| json!({ "body": body })),
+            ),
             (_, None) => match json::parse_value(&read.body) {
                 Ok(body) => (
                     vec![body.clone()],
