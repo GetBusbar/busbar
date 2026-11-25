@@ -75,6 +75,11 @@ struct Lease {
     /// metric key ([`CarriedMetric`]): kept in memory until the window rolls, so a cap removed and
     /// restored inside the window comes back with its node's base and grant ([`Lease::reopened`]).
     dropped: Carry,
+    /// A claim on this lease has been answered over the fleet's floor (the store's figures for the
+    /// window) since the lease opened or restarted. Until then its next claim reads that floor,
+    /// whatever the lease already holds: a restarted lease can keep one metric's grant and judge
+    /// another newly, and the new one's entry must open at the FLEET's count, never this node's.
+    floored: bool,
 }
 
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
@@ -367,11 +372,11 @@ impl GovState {
             let Some(current) = current else {
                 continue;
             };
-            let (base, granted) = {
+            let (base, granted, floored) = {
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
-                let (base, granted, exhausted, refused) = match leases.get_mut(bucket_id) {
+                let (base, granted, floored, exhausted, refused) = match leases.get_mut(bucket_id) {
                     Some(lease) => {
                         if !lease.serves(window, caps, unit, &extras) {
                             // A new window, or a changed cap list: the lease restarts. In the
@@ -389,6 +394,7 @@ impl GovState {
                         (
                             lease.base.clone(),
                             lease.granted.clone(),
+                            lease.floored,
                             lease.exhausted,
                             lease.refused,
                         )
@@ -405,6 +411,7 @@ impl GovState {
                         let opened = (
                             lease.base.clone(),
                             lease.granted.clone(),
+                            lease.floored,
                             lease.exhausted,
                             lease.refused,
                         );
@@ -415,7 +422,7 @@ impl GovState {
                 if exhausted || refused {
                     continue;
                 }
-                (base, granted)
+                (base, granted, floored)
             };
             let used = mask(&caps, &extras, &current.less(&base));
             let need_total = demand(&caps, &extras, &used, fee);
@@ -427,9 +434,12 @@ impl GovState {
                 want: need.plus(&used),
                 need,
             };
-            // Only an absent record reads its floor; a node already holding credit has one. An
-            // entry the record lacks opens at the same floor.
-            let floor = if granted.is_zero() {
+            // A lease's first claim since it opened or restarted reads the fleet's floor, whatever
+            // it already holds: a restarted lease may keep one metric's grant and judge another
+            // newly, and an entry the record lacks opens at this floor, so it must be the FLEET's
+            // count, never this node's own (FC-r1). Later claims of the lease pass its base: the
+            // record already holds an entry for every metric the lease judges.
+            let floor = if !floored {
                 match self.stored_cell_async(bucket_id, window).await {
                     Ok(stored) => figures_with(&caps, unit, &extras, Some(&stored), window, cost)
                         .unwrap_or_else(|| current.clone())
@@ -468,6 +478,7 @@ impl GovState {
                     lease.exhausted = false;
                     lease.exhausted_on = None;
                     lease.room_spend = Some(room.spend);
+                    lease.floored = true;
                 }
                 Ok((Claimed::Exhausted(_), room)) => {
                     lease.exhausted = true;
@@ -475,6 +486,7 @@ impl GovState {
                     // `short_metric`'s order, under the unit's name; read here the same way.
                     lease.exhausted_on = short_metric(&caps, unit, &extras, &ask.need, &room);
                     lease.room_spend = Some(room.spend);
+                    lease.floored = true;
                 }
                 Err(error) if error.refuses_bucket() => refuse_bucket(lease, bucket_id, &error),
                 Err(error) => {
@@ -648,8 +660,8 @@ impl GovState {
             else {
                 continue;
             };
-            // Only a lease holding nothing reads its floor, as a top-up does.
-            let floor = if lease.granted.is_zero() {
+            // A lease's first claim since it opened or restarted reads its floor, as a top-up does.
+            let floor = if !lease.floored {
                 match self.stored_cell_async(&bucket_id, lease.window).await {
                     Ok(stored) => figures_with(
                         &lease.caps,
@@ -758,6 +770,7 @@ fn adopt(
             lease.exhausted = false;
             lease.exhausted_on = None;
             lease.room_spend = Some(room.spend);
+            lease.floored = true;
             usize::from(!more.is_zero())
         }
         Ok((Claimed::Exhausted(_), room)) => {
@@ -765,6 +778,7 @@ fn adopt(
             lease.exhausted_on =
                 short_metric(&held.caps, held.unit, &held.extras, &ask.need, &room);
             lease.room_spend = Some(room.spend);
+            lease.floored = true;
             0
         }
         Err(error) if error.refuses_bucket() => {
@@ -842,6 +856,7 @@ impl Lease {
             room_spend: None,
             refused: false,
             dropped: Carry::new(),
+            floored: false,
         }
     }
 
@@ -862,8 +877,12 @@ impl Lease {
     /// node cross a spent cap once more. The metric keeps its whole grant only under the SAME cap
     /// value (the window's ledger record still holds it under the same key); under a changed cap
     /// it keeps no more than it has consumed, so credit granted under a higher cap is never spent
-    /// under a lower one, and any further need is claimed against the new cap. A metric no lease
-    /// of the window judged opens at `current`, granted nothing (its first claim reads the floor).
+    /// under a lower one, and any further need is claimed against the new cap. A metric restored
+    /// from [`Lease::dropped`] (its cap removed, then restored) keeps no more than it has consumed
+    /// under any cap: while it was removed other nodes' work of it reached no ledger entry, and
+    /// the restarted lease's first claim charges that work through the fleet's floor. A metric no
+    /// lease of the window judged opens at `current`, granted nothing (its first claim reads the
+    /// floor).
     /// Whatever a lease drops stays counted against the fleet, unspent; the metrics the new lease
     /// does not judge are kept as [`Lease::dropped`] until the window rolls.
     fn reopened(
@@ -880,16 +899,26 @@ impl Lease {
             return lease;
         }
         // This lease's own metrics first: a key found here is newer than one it dropped.
-        let mut carry = self.judged();
-        carry.extend(self.dropped.iter().copied());
+        let judged = self.judged();
         let keep = |key: &str, cap: u128, current: u128| -> Option<(u128, u128)> {
-            let carried = carry.iter().find(|carried| carried.key == key)?;
-            let granted = if carried.cap == cap {
-                carried.granted
-            } else {
-                carried.granted.min(current.saturating_sub(carried.base))
-            };
-            Some((carried.base, granted))
+            if let Some(carried) = judged.iter().find(|carried| carried.key == key) {
+                let granted = if carried.cap == cap {
+                    carried.granted
+                } else {
+                    carried.granted.min(current.saturating_sub(carried.base))
+                };
+                return Some((carried.base, granted));
+            }
+            // A metric restored from the carry was uncapped for a while: other nodes' work of it
+            // then reached no ledger entry, so this node's unspent credit no longer fits the cap
+            // as granted. It keeps its base and no more grant than it has consumed, whatever the
+            // cap; any further need is claimed against the record raised to the fleet's floor
+            // (FC-r3). The credit dropped stays counted, unspent.
+            let carried = self.dropped.iter().find(|carried| carried.key == key)?;
+            Some((
+                carried.base,
+                carried.granted.min(current.saturating_sub(carried.base)),
+            ))
         };
         lease.granted.units = UnitFigures::from_elem(0, lease.extras.len());
         if let Some(cap) = caps.requests {
@@ -926,7 +955,7 @@ impl Lease {
                 lease.granted.spend = granted;
             }
         }
-        for carried in &carry {
+        for carried in judged.iter().chain(self.dropped.iter()) {
             if !lease.judges(carried.key) && !lease.dropped.iter().any(|d| d.key == carried.key) {
                 lease.dropped.push(*carried);
             }
