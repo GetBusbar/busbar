@@ -135,7 +135,7 @@ deny = [
     # its public `seal` module, so the crates that list the kernel are the rest of who can. Both lists are held
     # to every manifest by tools/ci-checks `only_the_named_crates_may_depend_on_the_seal_and_the_kernel`.
     { crate = "busbar-seal", wrappers = ["busbar-contract", "busbar-kernel"], reason = "the capability mint: the kernel mints; the contract re-exports the two seal types only" },
-    { crate = "busbar-kernel", wrappers = ["busbar", "busbar-core-admin", "busbar-core-connector", "busbar-core-oauth2", "busbar-default", "busbar-migrate", "busbar-plugin-test"], reason = "a crate that depends on the kernel can obtain a capability seal (busbar_kernel::seal); only the composition roots, core's own crates and the test harnesses may" },
+    { crate = "busbar-kernel", wrappers = ["busbar", "busbar-core-admin", "busbar-core-connector", "busbar-core-oauth2", "busbar-default", "busbar-migrate", "busbar-openapi-gen", "busbar-plugin-test"], reason = "a crate that depends on the kernel can obtain a capability seal (busbar_kernel::seal); only the composition roots, core's own crates, the test harnesses and busbar-openapi-gen (the build-time admin OpenAPI generator, publish = false: it schemas the kernel's config types and its tests author them with a seal) may" },
     # Never in any graph: C-backed crypto, other Ed25519s, other RustCrypto algorithms, other str0m providers.
     { crate = "openssl", reason = "TLS is rustls; no OpenSSL" },
     { crate = "openssl-sys", reason = "TLS is rustls; no OpenSSL (C)" },
