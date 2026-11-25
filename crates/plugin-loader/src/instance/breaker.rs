@@ -204,7 +204,7 @@ impl SlotTable {
             .clone();
         match installed {
             Some(cfgs) => cfgs(kind, name),
-            None => busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::kind_of(kind)),
+            None => busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::abi_kind_of(kind)),
         }
     }
 
