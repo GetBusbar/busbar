@@ -28,9 +28,20 @@ struct Written {
     data: u16,
 }
 
+/// The default export instance as the default distribution writes it (busbar-migrate former_builtins.rs, the
+/// 1.6.0 upgrade of a 1.5.5 `metrics` exporter; docs/migration-1.6.md, docs/configuration.md#export): the
+/// `prometheus` word, which the default build links no export plugin for (dist/default/Cargo.toml
+/// `installed-exporters`), kept as written with its reasoned `uninstalled` acceptance, so the node boots and
+/// skips the instance with one warning.
+const EXPORT: &str = "export:\n  metrics:\n    module: prometheus\n    settings: { buffer_seconds: 60 }\n    \
+                      uninstalled: { accept: skip, reason: \"prometheus was built in; install busbar-export-prometheus\" }\n";
+
+/// The warning the boot gives the skipped default export instance (config/mod.rs `resolve_export_in`).
+const EXPORT_SKIPPED: &str = "export.metrics: no installed export plugin answers to";
+
 /// A stamped deployment stating `public_url`, a library of one A2A entry and one realtime entry, and the
-/// plane sections `agents` and `streams` asks for.
-fn written(tag: &str, agents: bool, streams: bool) -> Written {
+/// plane sections `agents`, `streams` and `export` ask for.
+fn written(tag: &str, agents: bool, streams: bool, export: bool) -> Written {
     let dir = std::env::temp_dir().join(format!(
         "busbar-e6-public-url-{tag}-{}-{}",
         std::process::id(),
@@ -61,6 +72,9 @@ fn written(tag: &str, agents: bool, streams: bool) -> Written {
             "streams:\n  models:\n    stream-model:\n      provider: lib-streaming\n  session:\n    \
              model: stream-model\n  context_window_tokens: 16384\n",
         );
+    }
+    if export {
+        sections.push_str(EXPORT);
     }
     let config = dir.join("config.yaml");
     std::fs::write(
@@ -98,9 +112,9 @@ providers:
     Written { dir, config, data }
 }
 
-/// Boot: `Ok(())` once the data listener answers `/healthz` (the node is then stopped), `Err(log)` when the
+/// Boot: `Ok(log)` once the data listener answers `/healthz` (the node is then stopped), `Err(log)` when the
 /// process exits first.
-fn boot(node: &Written) -> Result<(), String> {
+fn boot(node: &Written) -> Result<String, String> {
     let log = node.dir.join("node.log");
     let out = std::fs::File::create(&log).expect("the node's log");
     let mut child = Command::new(common::boot::exe())
@@ -126,7 +140,7 @@ fn boot(node: &Written) -> Result<(), String> {
                 !log.contains("BUSBAR-6020"),
                 "a served node logged 6020: {log}"
             );
-            return Ok(());
+            return Ok(log);
         }
         assert!(
             Instant::now() < deadline,
@@ -138,18 +152,37 @@ fn boot(node: &Written) -> Result<(), String> {
 
 #[test]
 fn the_library_config_with_agents_a2a_and_public_url_boots_whole() {
-    let node = written("a2a", true, false);
+    let node = written("a2a", true, false, false);
     boot(&node).unwrap_or_else(|log| panic!("agents.a2a with public_url boots: {log}"));
 }
 
 #[test]
 fn the_library_config_with_streaming_and_public_url_boots_whole() {
-    let node = written("streaming", false, true);
+    let node = written("streaming", false, true, false);
     boot(&node).unwrap_or_else(|log| panic!("streams with public_url boots: {log}"));
 }
 
 #[test]
 fn the_library_config_with_agents_a2a_and_streaming_and_public_url_boots_whole() {
-    let node = written("both", true, true);
+    let node = written("both", true, true, false);
     boot(&node).unwrap_or_else(|log| panic!("agents.a2a and streams with public_url boot: {log}"));
+}
+
+/// Reviewer 2A-move 22:01 (on JOIN-RESIT 7c96701807): the default boot test includes a default export
+/// instance. One node boots the default A2A plane, its streaming plane and the default export instance and
+/// serves; the export instance is read and skipped with its warning, never refused (BUSBAR-3131).
+#[test]
+fn the_library_config_with_agents_a2a_streaming_and_a_default_export_instance_boots_whole() {
+    let node = written("export", true, true, true);
+    let log = boot(&node).unwrap_or_else(|log| {
+        panic!("agents.a2a, streams and the default export instance with public_url boot: {log}")
+    });
+    assert!(
+        !log.contains("BUSBAR-3131"),
+        "the default export instance is not refused: {log}"
+    );
+    assert!(
+        log.contains(EXPORT_SKIPPED),
+        "the default export instance is read and skipped with its warning: {log}"
+    );
 }
