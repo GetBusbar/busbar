@@ -122,6 +122,7 @@ fn issue(
             &mut Default::default(),
             &mut Default::default(),
         ))
+        .0
         .into_iter()
         .map(|p| crate::k10_rig::Piece {
             flags: p.flags,
