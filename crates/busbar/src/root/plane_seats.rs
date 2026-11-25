@@ -1341,7 +1341,7 @@ fn section_targets(
     })
 }
 
-/// The seat's Caller-source routes (BYOK-MODEL rules 5 and 8), from the one source each catalog member's association
+/// The seat's Caller-source routes (CALLER-KEY rules 5 and 8), from the one source each catalog member's association
 /// fixed at assembly, by the member set (walk group) the association is of: what a walk of that set captures of the
 /// admitted head, and the set's own refusal latch. Only a provider catalog's members can be Caller sources (a
 /// section set or a registration never is), so a seat with no catalog, or none of whose members is a Caller
@@ -1527,7 +1527,7 @@ fn section_member(
 }
 
 /// Every probe retains the selected group/member pair, including repeated members across groups. A member with no
-/// credential of its own (a Caller source: the caller brings the key, BYOK-MODEL rule 6) is not assembled into the
+/// credential of its own (a Caller source: the caller brings the key, CALLER-KEY rule 6) is not assembled into the
 /// probe set: a probe would hold no key to present, and none is skipped at run time.
 fn probe_targets(seat: &SeatMemberSet, catalog: Option<&CatalogSeat>) -> Vec<ProbeTarget> {
     // By member (its walk group and qualified name, its association's key), never by destination: an Operator

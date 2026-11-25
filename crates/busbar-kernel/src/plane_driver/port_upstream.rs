@@ -74,7 +74,7 @@ pub struct Wants {
     pub needs: Needs,
     /// W_PROVIDER (plane revision 3): the configured provider the request names. A member-selection constraint:
     /// the walk takes only the members that provider serves, and refuses the request before any dial when none
-    /// of its member set is (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    /// of its member set is (2A-sec W_PROVIDER ruling).
     pub provider: Option<Box<str>>,
 }
 
@@ -368,7 +368,7 @@ pub trait Members: Send {
     }
     /// Asked once the request's walk is selected ([`Self::select_request`]), before its money: whether the
     /// provider the request names (W_PROVIDER) serves no member of that walk. `true` = the request is refused
-    /// there as a name no route serves, audited once, nothing billed (2A-sec RULING S-LLM-PROVIDER-MISMATCH,
+    /// there as a name no route serves, audited once, nothing billed (2A-sec W_PROVIDER ruling,
     /// 1A RULING (m)). Default: `false` (a walk with no candidates to show is confined by its own grants).
     fn provider_unserved(&mut self, _wants: &Wants) -> bool {
         false
@@ -449,7 +449,7 @@ pub trait Members: Send {
         None
     }
     /// Once `next` answered `None`: the carrier of the last attempt, a Caller-source member whose carrier held no
-    /// key (BYOK-MODEL rule 7), which the exhausted 401 names. `None` = it was not (the default).
+    /// key (CALLER-KEY rule 7), which the exhausted 401 names. `None` = it was not (the default).
     fn caller_carrier(&self) -> Option<Box<str>> {
         None
     }
@@ -737,7 +737,7 @@ fn take<K: Calls + ?Sized>(
         // An upgrade session: what the answer asks of its message exchange is kept for the relay.
         fed.asked.take(&mut answer);
     } else if answer.wake_at.is_some() {
-        // REALTIME-CUT: kept for the held session after the walk, as `port_serve::absorb` keeps a request
+        // HELD-CUT: kept for the held session after the walk, as `port_serve::absorb` keeps a request
         // answer's: dropped here, a call's checkpoint wake never comes and its running usage is never judged.
         fed.wake_at = answer.wake_at;
     }
@@ -1160,6 +1160,8 @@ pub(super) async fn dial_leg<K: Calls + ?Sized>(
     // awaited against the walk's cut, as the open's wait is, so a unit cut while its leg is dialled
     // holds neither money nor place until the carrier gives up: the dial is dropped (nothing is held
     // under the exchange) and the session ends at the cut, settled once by its owner.
+    // GEMLEAK c1: every datagram dial reaches the far end: a run the session opened is never closed unsent.
+    resolver.reached();
     let piece = tokio::select! {
         biased;
         () = cut_fired(cut) => return Err(SessionError::Cut),
@@ -1282,6 +1284,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 break 'sent fed;
             };
             effects.dialled();
+            // GEMLEAK: the create may reach the far end now: a run it opened is never closed unsent.
+            resolver.reached();
             // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
             // before its far end answered (its preparation dropped, its request ended) is not
             // held until that far end next speaks: the far end is let go (the open is dropped)
@@ -1362,6 +1366,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // reply in hand closed its window, not the unit's screening, so it opens a new one.
                 fed.window.ended = false;
                 effects.dialled();
+                resolver.reached();
                 fed.on = next.id;
                 // A further exchange's reply is awaited against the cut as the first one is;
                 // what the replies before it fed stays the unit's, as for a client gone.

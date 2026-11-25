@@ -45,3 +45,10 @@ pub(crate) fn stated() -> &'static [Box<str>] {
     });
     busbar_contract::conn::codes::stated_credential_fields()
 }
+
+/// The header the default distribution states the operator credential was retired from
+/// (`[package.metadata.busbar.operator-auth] retired_header`), as the root reads it once.
+pub(crate) fn retired_header() -> &'static str {
+    packaging("package.metadata.busbar.operator-auth", "retired_header")
+        .expect("the default distribution states the operator credential's retired header")
+}

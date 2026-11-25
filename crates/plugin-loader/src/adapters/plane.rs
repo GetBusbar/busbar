@@ -1275,7 +1275,7 @@ struct Seen {
     /// place its T_PROTOCOL may stand.
     protocol_slot: bool,
     /// The record before this one was an H_PATH of the origin-relative form (`plane::origin_path_ok`): the one
-    /// place its UP_ORIGIN_PATH may stand (plane revision 2, DESIGN-RULING XD-MCP-4).
+    /// place its UP_ORIGIN_PATH may stand (plane revision 2, the UP_ORIGIN_PATH ruling).
     origin_slot: bool,
     /// W_PROVIDER was stated after the FORWARD (at most once, plane revision 3).
     provider: bool,
@@ -2068,7 +2068,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                         s.accept_keys |= bit;
                     }
                 }
-                // W_PROVIDER (plane revision 3, RULING S-LLM-PROVIDER-MISMATCH): the walk's one provider
+                // W_PROVIDER (plane revision 3, W_PROVIDER ruling): the walk's one provider
                 // constraint, stated after its FORWARD (beside an accept it is no want core reads, above), once,
                 // as text: never resolved to the first or the last word.
                 if key == p::W_PROVIDER

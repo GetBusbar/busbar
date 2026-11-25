@@ -218,7 +218,10 @@ pub(crate) struct FleetCaps {
     /// Keyed by the bucket id; one lease per bucket, for the window it last served.
     leases: Mutex<HashMap<String, Lease>>,
     /// One preparation through admission at a time: credit seen by a preparation must still
-    /// cover that request when its synchronous admission runs.
+    /// cover that request when its synchronous admission runs. The tick's renewal holds it
+    /// too, from its first lease read through the adoption of its answers
+    /// ([`GovState::renew_fleet_grants`]), so no preparation reads a lease between the store commit
+    /// of a grant to this node and its adoption.
     claiming: Arc<tokio::sync::Mutex<()>>,
     /// M10 cold path: the tick's renewal left in doubt, with the asks it was planned for, re-driven
     /// identically by the next tick before anything new is planned
@@ -237,6 +240,26 @@ pub(crate) struct FleetCaps {
     /// test runs several nodes in one process with no boot identity.
     #[cfg(test)]
     nodes: std::sync::atomic::AtomicUsize,
+    /// TEST ONLY: run once by the tick's renewal after its grants are committed to the fleet
+    /// ledger and before they are adopted into the leases ([`RenewalGap`]).
+    #[cfg(test)]
+    committed: RenewalGap,
+}
+
+/// TEST ONLY: an async hook run once inside the tick's renewal, between the store commit of its
+/// grants and their adoption into this node's leases: the instant a request's top-up must not see
+/// (FLAKE-MCP-STDIO).
+#[cfg(test)]
+#[derive(Default)]
+struct RenewalGap(
+    Mutex<Option<Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>>>,
+);
+
+#[cfg(test)]
+impl std::fmt::Debug for RenewalGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RenewalGap")
+    }
 }
 
 /// TEST ONLY: a hook run once at the point a lease opens or restarts, after the bucket cell's
@@ -271,6 +294,27 @@ impl FleetCaps {
         let hook = self.gap.0.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(hook) = hook {
             hook();
+        }
+    }
+
+    /// Run `hook` once, in the next renewal, after its grants are committed and before they are
+    /// adopted.
+    pub(crate) fn on_renewal_committed(
+        &self,
+        hook: impl FnOnce() -> futures::future::BoxFuture<'static, ()> + Send + 'static,
+    ) {
+        *self.committed.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
+    }
+
+    async fn renewal_committed(&self) {
+        let hook = self
+            .committed
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook().await;
         }
     }
 }
@@ -1283,6 +1327,14 @@ impl GovState {
         if !self.fleet.enabled() {
             return Ok(0);
         }
+        // FLAKE-MCP-STDIO: the ONE claim lock, held from the first lease read through the adoption
+        // of every answer. A request-path top-up (the stdio line admission,
+        // `prepare_fleet_admission`) claims under the same lock, so it never reads a lease whose
+        // grant this renewal has committed to the fleet ledger but not yet adopted: it would find
+        // the lease short, claim, be answered "exhausted" by room this node already holds, and
+        // refuse. It waits for this renewal instead and judges the lease as adopted. Outermost,
+        // as on the request path: shard locks and the leases are taken under it, never around it.
+        let _claiming = self.fleet.claiming.lock().await;
         // R10-LEASE (FLEET-FIRST-LEASE (i)): every capped bucket of the scheme holds a lease of the
         // current window before anything is planned, so this tick claims for each: a bucket no
         // request reached yet is warm before its first request.
@@ -1502,6 +1554,8 @@ impl GovState {
         let answers = ledger
             .renew_retaining(&self.fleet.renewal, &renewals, asked)
             .await?;
+        #[cfg(test)]
+        self.fleet.renewal_committed().await;
         let mut renewed = 0;
         let mut leases = self.fleet.leases();
         for ((bucket_id, held, ask, _), answer) in asks.iter().zip(answers) {

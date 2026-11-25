@@ -11,7 +11,7 @@
 //!
 //! A value at a `fetch` position is read as an IP literal, a `host:port`, or an absolute URL (its host, at its
 //! explicit port or else, for an http, https, ws or wss URL only, its scheme's default port; a URL's comma host
-//! list names each listed host so, as 1.5.5's postgres store dialled each). It must state its
+//! list names each listed host so, as 1.5.5's SQL store dialled each). It must state its
 //! port: when the instance declares a private-reach endpoint, a value at a `fetch` position that names a host with
 //! no port refuses the check with the remedy, "state the port" (point 2). DNS names compare without case and
 //! without one trailing dot, stripped once on each side (the frozen dest is read as frozen); IP literals compare
@@ -686,7 +686,7 @@ fn written_authority(raw: &str) -> Option<Vec<(Host, Option<u16>)>> {
 /// (Host, None) is the point 2 case: refused by the caller.
 ///
 /// PT1 MULTIHOST (reviewer 2A-sec 21:53): a URL whose authority lists hosts separated by commas after its last
-/// `@` (`postgres://u@a:5432,b:5433/db`, as 1.5.5's postgres store dialled it) names each listed host, each read
+/// `@` (`scheme://u@a:5432,b:5433/db`, as 1.5.5's SQL store dialled it) names each listed host, each read
 /// exactly as a single host is; when any one of them is not a `host[:port]`, the whole value names nothing. A
 /// comma in the userinfo is no list. One host is a list of one.
 fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<Vec<(Host, Option<u16>)>> {

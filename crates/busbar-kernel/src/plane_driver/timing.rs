@@ -847,6 +847,13 @@ struct Watched {
 }
 
 impl ClientSink for Watched {
+    // The end core decided (REALTIME-CLOSE-REASON): a held session reads its reason here, as it reads the cut.
+    fn ending(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<super::port_session::SessionEnding>>> {
+        self.inner.ending()
+    }
+
     fn poll_items(&self, cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
         self.summary.note_streamed(items);
         self.inner.poll_items(cx, items)

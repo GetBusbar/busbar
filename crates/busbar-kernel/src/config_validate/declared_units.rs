@@ -74,12 +74,12 @@ pub(super) fn admitted_units(cfg: &RootCfg) -> Option<Result<Vec<PlaneUnits>, St
 /// present must price each price-required class that plane's image declared (a price-optional one may
 /// stay unpriced and is free, INTERFACE-MOVE row 10). A lane the rate card is silent on refuses the
 /// configuration (validate, apply and boot), naming the plane, the classes and the rate card entry;
-/// an entry the card names that is silent on a price-required class is `judge_plane_rate_card`'s
+/// an entry the rate card names that is silent on a price-required class is `judge_plane_rate_card`'s
 /// one refusal, not judged twice here (one judge per fact): a session whose usage cannot be priced is
 /// never served. A plane whose rate card is absent is not judged (usage pricing off, as in 1.5.5; its
 /// usage is the accepted-usage rule's, never priced at 0). `admitted` is [`admitted_units`] of the
 /// read; `judged` are the rate card keys (`<plane>` of `<plane><SEP><lane>`, `""` for unqualified
-/// lanes) whose lanes `judge_plane_rate_card` judged, so a lane of theirs the card leaves out is
+/// lanes) whose lanes `judge_plane_rate_card` judged, so a lane of theirs the rate card leaves out is
 /// its one BUSBAR-3118 line with the paste-ready stub, never judged again here; `lanes` are the
 /// configured lanes.
 pub(super) fn judge_declared_units(
@@ -127,9 +127,9 @@ fn judge_owner(
     errors: &mut Vec<String>,
 ) {
     // One judge per fact (designer 1A review 22:12, r5, r1 covers it): `judge_plane_rate_card`
-    // refuses every lane of `own` the present card leaves out, over the same configured lanes and
+    // refuses every lane of `own` the present rate card leaves out, over the same configured lanes and
     // the same presence rule, in one BUSBAR-3118 line carrying the paste-ready stub; the lanes the
-    // card names are its alone (r1, below). Nothing of `own` is left for this judge.
+    // rate card names are its alone (r1, below). Nothing of `own` is left for this judge.
     if judged {
         return;
     }
@@ -151,10 +151,10 @@ fn judge_owner(
         })
         .collect();
     for key in keys {
-        // One judge per fact (designer 1A review 21:51, r1): a lane the card NAMES is
+        // One judge per fact (designer 1A review 21:51, r1): a lane the rate card NAMES is
         // `judge_plane_rate_card`'s, which reads the plane's price-optional classes once at config
         // apply and refuses a price-required class the lane leaves unpriced. This judge refuses
-        // only a lane the present card leaves out.
+        // only a lane the present rate card leaves out.
         if rate_card.contains_key(key) {
             continue;
         }
