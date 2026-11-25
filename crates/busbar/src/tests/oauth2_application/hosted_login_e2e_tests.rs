@@ -25,6 +25,7 @@ use base64::Engine as _;
 use reqwest::header;
 
 use busbar_contract::json;
+use busbar_contract::json::JsonContainerTrait as _;
 
 use crate::distribution::rig::native_admin;
 use crate::root::test_plugins as plugins;
@@ -114,10 +115,33 @@ async fn serve(
         "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
     });
     edit(&mut document);
-    let served = Box::pin(native_admin::serve(native_admin::AdminServing::new(
-        document,
-        trusted(),
-    )))
+    // The deployment boots from its configuration file, as `main` boots it: a hosted sign-in's
+    // key mint provisions the user's personal group by building a fresh generation over that file
+    // (8df037790e, T193), so a deployment with no file issues no key. The file states the very
+    // document served: its plugin policy, the plaintext data listener's acceptance the fixture
+    // gives the served configuration, and the `anonymous` data chain the fixture serves for an
+    // empty one (as `auth_dpop_tests` writes its file).
+    document["plugins"] = plugins::trusted_config_document(&directory);
+    document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture data listener" });
+    if document["auth"]["chain"]
+        .as_array()
+        .is_some_and(|chain| chain.is_empty())
+    {
+        document["auth"]["chain"] = json::json!(["anonymous"]);
+    }
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
+    let served = Box::pin(native_admin::serve(
+        native_admin::AdminServing::new(document, trusted())
+            .config_paths(Some(config_path), Some(providers_path)),
+    ))
     .await;
     (format!("http://{}", served.data_addr), served)
 }
