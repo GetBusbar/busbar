@@ -1192,9 +1192,14 @@ async fn the_admin_listener_is_exempt_from_the_cap_the_data_listener_is_refused_
     assert_eq!(admitted.key(), key);
     assert_eq!(full.len(), 1, "the admitted unit is actually retained");
     let answer = request.answered_by(&node).await;
+    // Every 503 on this path is a different gate (audit place, audit Store, auth no-verdict, claim,
+    // audit publication, dispatch): the body names which one refused.
     assert_eq!(
-        answer.status, 200,
-        "the admin listener answers while shedding"
+        answer.status,
+        200,
+        "the admin listener answers while shedding; it answered headers {:?} body {}",
+        answer.headers,
+        String::from_utf8_lossy(&answer.body)
     );
     assert_ne!(answer, unavailable_answer());
     assert_ne!(
