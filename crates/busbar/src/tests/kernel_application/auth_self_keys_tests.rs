@@ -1362,7 +1362,7 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         "subject",
         &["eng"],
         "api://auth-self-groups",
-        serde_json::json!({ "jti": "headless-mint-audit-1" }),
+        json::json!({ "jti": "headless-mint-audit-1" }),
     );
     let (status, body) = exchange_once(router.clone(), &first).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
@@ -1414,7 +1414,7 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         "subject",
         &["eng"],
         "api://auth-self-groups",
-        serde_json::json!({ "jti": "headless-mint-audit-2" }),
+        json::json!({ "jti": "headless-mint-audit-2" }),
     );
     let (status, body) = exchange_once(router, &second).await;
     assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
