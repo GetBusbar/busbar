@@ -790,3 +790,108 @@ async fn judge(run: Run) {
         all.join("\n")
     );
 }
+
+/// Q7 (2A-sec c2): under `advanced.wait_for_commit`, a data answer cut before its release froze (the
+/// caller drops the stream after its first event, the far end silent) seals exactly ONE response
+/// line (`RESPONSE_OP_CLASS`, `Node::response_line`), Failed and finishing in error, beside the
+/// unit's own line, and no second response line: the response line no release took is sealed at
+/// its response scope's end, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_wait_for_commit_a_cut_answer_seals_one_failed_response_line_and_its_unit_line() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let mode = Arc::new(std::sync::Mutex::new(Upstream::Hold));
+    let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (url, upstream_task) = upstream(mode, Arc::clone(&released), gate).await;
+    let port = url
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse::<u16>().ok())
+        .expect("the loopback upstream's port");
+    let mut deployment = crate::native_listener_fixture::plane_deployment(
+        &crate::native_listener_fixture::ScriptedUpstream {
+            port,
+            posts: Arc::default(),
+        },
+    );
+    deployment
+        .sections
+        .push_str("advanced:\n  wait_for_commit: true\n");
+    crate::native_listener_fixture::with_native_fixture(deployment, |fixture| async move {
+        let audit = fixture.book.audit.as_ref().expect("the audit notary runs");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !audit.boot_ready() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the boot audit line settles before the request");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = chain(&fixture).len();
+        let mut response = reqwest::Client::new()
+            .post(format!("http://{addr}/v1/chat/completions"))
+            .json(&busbar_contract::json::json!({
+                "model": crate::native_listener_fixture::POOL,
+                "stream": true,
+                "messages": [{"role": "user", "content": "ping"}],
+            }))
+            .send()
+            .await
+            .expect("the stream opens");
+        assert_eq!(response.status(), 200, "the stream is served");
+        let first = response.chunk().await;
+        assert!(
+            matches!(first, Ok(Some(_))),
+            "the stream carries its first event: {first:?}"
+        );
+        // The caller goes before the answer completes: its release never freezes.
+        drop(response);
+        let findings = Findings::default();
+        assert!(retire_all(&fixture, &findings, "wait_for_commit cut").await);
+        let records = chain_after(&fixture, before).await;
+        let grown: Vec<_> = records.iter().skip(before).collect();
+        let response_lines: Vec<_> = grown
+            .iter()
+            .filter(|record| {
+                record.what.op_class.as_str() == crate::root::plane_node::RESPONSE_OP_CLASS
+            })
+            .collect();
+        assert_eq!(
+            response_lines.len(),
+            1,
+            "exactly one response line for the cut answer: {grown:#?}"
+        );
+        let line = response_lines[0];
+        assert!(
+            matches!(line.outcome.unit_end, Outcome::Failed(..)),
+            "the cut answer's response line is Failed, never Completed: {:?}",
+            line.outcome.unit_end
+        );
+        assert_eq!(
+            line.outcome.finish,
+            busbar_kernel_audit::FinishClass::Error,
+            "and finishes in error"
+        );
+        assert_eq!(
+            grown.len(),
+            2,
+            "the response line and the unit's own line, nothing else: {grown:#?}"
+        );
+        assert!(
+            grown.iter().any(|record| {
+                record.what.op_class.as_str() != crate::root::plane_node::RESPONSE_OP_CLASS
+                    && record.what.unit_key == line.what.unit_key
+            }),
+            "the unit's own line is sealed beside it: {grown:#?}"
+        );
+        assert!(findings.all().is_empty(), "{:?}", findings.all());
+        shutdown_tx.send(()).expect("stop the listener");
+        tokio::time::timeout(std::time::Duration::from_secs(10), serving)
+            .await
+            .expect("the listener stops")
+            .expect("the listener task joins");
+    })
+    .await;
+    upstream_task.abort();
+}
