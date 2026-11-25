@@ -2482,6 +2482,7 @@ fn openapi_every_mutating_operation_declares_a_request_body() {
     const BODYLESS: &[(&str, &str)] = &[
         ("post", "/config/reload"),
         ("post", "/plugins/reload"),
+        ("post", "/plugins/{kind}/{name}/reopen"),
         ("post", "/keys/{id}/revoke"),
         ("post", "/keys/{id}/rotate"),
         ("post", "/chain-break"),
