@@ -796,6 +796,69 @@ fn the_login_client_moves_from_browser_login_into_settings() {
     );
 }
 
+/// v40654 (busbar `an_issuer_only_1_5_5_hosted_login_document_boots_whole_with_its_login_unserved`):
+/// an issuer-only 1.5.5 hosted login (no `authorization_endpoint` among its flow `settings`) whose
+/// `browser_login.client_secret` names a file at a path longer than the emitter's 80-column fold is
+/// written by the patch writer with every authored byte of `settings` kept and the moved secret
+/// reference on the flow mapping's one line. The facade's emitter folds such a string into a `>-`
+/// block scalar, which a flow mapping cannot hold; the writer refused VERIFY at
+/// `identity-providers.corp.settings.client_secret.file`.
+#[test]
+fn an_issuer_only_hosted_login_with_a_long_secret_path_is_written_keeping_its_text() {
+    let secret = format!(
+        "/var/lib/busbar/{}/oidc-client-secret",
+        "deployment-".repeat(8)
+    );
+    assert!(secret.len() > 80, "the path is past the emitter's fold");
+    let settings = "{ issuer: \"https://idp.example\", audience: corp-client, token_endpoint: \
+                    \"https://idp.example/token\", jwks_url: \"https://idp.example/jwks\" }";
+    let source = format!(
+        "public_url: \"https://busbar.example.com\"\n\
+         identity-providers:\n  \
+           corp:\n    \
+             module: idp-ref\n    \
+             settings: {settings}\n    \
+             browser_login: {{ client_id: corp-client, client_secret: {{ file: \"{secret}\" }} }}\n\
+         auth:\n  \
+           chain: [keys]\n  \
+           signing_key: {{ file: /var/lib/busbar/signing.key }}\n"
+    );
+    let before: Value = yaml::from_str(&source).expect("fixture parses");
+    let (after, _) = passes(&source, &facts()).expect("the passes accept it");
+    let corp = after.at("identity-providers").at("corp");
+    assert_eq!(
+        corp.at("settings").at("client_secret").at("file").as_str(),
+        Some(secret.as_str())
+    );
+    let written = crate::patch::rewrite(&source, &before, &after, "config.yaml")
+        .unwrap_or_else(|refusal| panic!("the patch writer keeps the authored text: {refusal}"));
+    let reread: Value = yaml::from_str(&written).expect("the written document parses");
+    assert!(yaml::same_tree(&reread, &after), "{written}");
+    let line = written
+        .lines()
+        .find(|line| line.trim_start().starts_with("settings:"))
+        .unwrap_or_else(|| panic!("settings stays one flow line: {written}"));
+    for entry in [
+        "issuer: \"https://idp.example\"",
+        "audience: corp-client",
+        "token_endpoint: \"https://idp.example/token\"",
+        "jwks_url: \"https://idp.example/jwks\"",
+    ] {
+        assert!(
+            line.contains(entry),
+            "the authored settings entry `{entry}` is kept byte for byte: {line}"
+        );
+    }
+    assert!(
+        line.contains("client_secret: {file: ") && line.contains(&secret),
+        "the moved secret reference is on the flow line: {line}"
+    );
+    assert!(
+        written.contains("  signing_key: { file: /var/lib/busbar/signing.key }\n"),
+        "an untouched line is copied: {written}"
+    );
+}
+
 /// The same value already under `settings` is kept; a different one is refused, naming the key and
 /// never either value.
 #[test]
