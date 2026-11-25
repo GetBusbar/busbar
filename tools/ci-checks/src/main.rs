@@ -43,6 +43,8 @@
 //! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or the repo's utility crates, no `#[ignore` in crates/ beyond the named
 //!   cost-measurement tests (RULES A.5/A.6, busbar#284; `no_stubs.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
+//! - `openapi-additive`, `openapi-breaking --since-tag`: the served OpenAPI only grows (`openapi.rs`).
+//! - `size --baseline <tsv>`, `fork-pins`, `fleet-compile`: the nightly ratchets (`ratchets.rs`).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
 //!   `plugin-rules` and `c-alias`, run from a plugin repo's CI against the repo or its files.
 //!
@@ -70,6 +72,8 @@ mod migrate_overlay;
 mod migrate_size;
 mod no_serde_json;
 mod no_stubs;
+mod openapi;
+mod ratchets;
 mod record_op_source;
 mod spdx;
 mod uncompiled_tests;
@@ -99,7 +103,12 @@ const CHECKS: [&str; 21] = [
     "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 11] = [
+const ARG_CHECKS: [&str; 16] = [
+    "openapi-additive",
+    "openapi-breaking",
+    "size",
+    "fork-pins",
+    "fleet-compile",
     "core-lines",
     "core-bytes",
     "template-drift",
@@ -196,6 +205,11 @@ fn main() -> ExitCode {
             "core-boundary" => boundary::core_boundary(&root, rest),
             "protocol-opaque" => protocol_opaque::protocol_opaque(&root),
             "plugin-boundary" => boundary::plugin_boundary(&root, rest),
+            "openapi-additive" => openapi::additive(&root, rest),
+            "openapi-breaking" => openapi::breaking(&root, rest),
+            "size" => ratchets::size(&root, rest),
+            "fork-pins" => ratchets::fork_pins(&root, rest),
+            "fleet-compile" => ratchets::fleet_compile(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
