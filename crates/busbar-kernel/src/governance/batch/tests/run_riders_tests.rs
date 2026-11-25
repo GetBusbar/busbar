@@ -30,6 +30,7 @@ use crate::governance::batch::{CellKey, MoneyTail, Segment};
 use crate::governance::persistence::node_cells::{read_bucket, UsageCell};
 use crate::governance::{cohort_tag, BudgetEra, MeterKey};
 use crate::persistence::facade::{CoreStore, Limits};
+use crate::plane_driver::port_intents::DurableWork;
 use crate::real_store::memory_backend::MemoryBackend;
 
 const NOW: u64 = 1_700_000_000;
