@@ -2485,7 +2485,9 @@ fn openapi_every_mutating_operation_declares_a_request_body() {
         ("delete", "/overlay/{section}"),
         ("delete", "/plugins/{file}"),
     ];
-    const BODIED: usize = 28;
+    // 26 since the money switch deleted the two ledger recovery verbs (POST /ledger/recovery/list
+    // and /resolve, both bodied): no other mutating operation changed.
+    const BODIED: usize = 26;
     let doc = served_document();
     let schemas = doc["components"]["schemas"].as_object().expect("schemas");
     let mut declared = 0usize;

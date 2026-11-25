@@ -23,8 +23,14 @@ pub const RETIRED_PARTITIONS: &str =
 pub(crate) enum RetiredSelectedPartitions {}
 
 impl<'de> Deserialize<'de> for RetiredSelectedPartitions {
+    /// Refused in the one form the JSON facade names (an unknown member, with its path: RULING
+    /// NO-SERDE-JSON-LEFTOVERS (b)); every other refusal reaches its reader as the input-free
+    /// "does not match the expected type", which would not name the retired member. The reason
+    /// after `expected` is [`RETIRED_PARTITIONS`], a fixed text: no input is quoted.
     fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom(RETIRED_PARTITIONS))
+        Err(serde::de::Error::custom(format_args!(
+            "unknown field `partitions`, expected no such member: {RETIRED_PARTITIONS}"
+        )))
     }
 }
 
