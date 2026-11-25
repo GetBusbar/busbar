@@ -460,6 +460,7 @@ impl SlotTable {
             return;
         };
         let mut until = 0;
+        let mut stopped = 0u32;
         let mut slot = 0;
         while let Some(e) = self.entry(slot) {
             slot += 1;
@@ -477,8 +478,12 @@ impl SlotTable {
             if rec.kind == kind && open {
                 until = until.max(breaker.cell.cooldown_until().max(1));
             }
+            if rec.kind == kind && cell.state(cell.epoch()) == Some(SlotCell::STOPPED) {
+                stopped = stopped.saturating_add(1);
+            }
         }
         self.open_until[at].store(until, Ordering::Release);
+        self.stopped[at].store(stopped, Ordering::Release);
     }
 
     /// The breaker of the instance leasing `slot` now, as the operator view reads it.
@@ -512,10 +517,13 @@ impl SlotTable {
         })
     }
 
-    /// Every leased slot's breaker, in slot order.
+    /// Every leased slot's breaker, in slot order. No lock (designer 2A-sec-B K3): the slot entries are read as the
+    /// call gate reads them (one load each), so an operator view never contends with the watchdog or the fault path.
     pub fn breakers(&self) -> Vec<BreakerView> {
-        let next = self.cold.lock().unwrap_or_else(PoisonError::into_inner).1;
-        (0..next).filter_map(|slot| self.breaker(slot)).collect()
+        (0..)
+            .map_while(|slot| self.entry(slot).map(|_| slot))
+            .filter_map(|slot| self.breaker(slot))
+            .collect()
     }
 }
 
@@ -803,9 +811,13 @@ impl SlotTable {
         (until != 0).then(|| until.saturating_sub(now))
     }
 
-    /// RED STUB (K2): no stopped instance is ever reported yet.
-    pub fn kind_stopped(&self, _kind: KindCode) -> bool {
-        false
+    /// Designer 2A-sec-B K2: whether a leased instance of `kind` is STOPPED (integrity evidence: it does not recover
+    /// by itself, so a refusal it causes states no wait). One Acquire load, no lock, like [`Self::open_cooldown`].
+    pub fn kind_stopped(&self, kind: KindCode) -> bool {
+        KindCode::ALL
+            .iter()
+            .position(|code| *code == kind)
+            .is_some_and(|at| self.stopped[at].load(Ordering::Acquire) != 0)
     }
 }
 

@@ -2496,6 +2496,10 @@ pub struct SlotTable {
     /// none open), written under `cold` at every transition and release, read with one load and no lock when a
     /// refusal states its `Retry-After` ([`SlotTable::open_cooldown`]).
     open_until: [std::sync::atomic::AtomicU64; KindCode::ALL.len()],
+    /// Per kind (`KindCode::ALL` order): how many of its leased instances are STOPPED, written with `open_until`, read
+    /// with one load and no lock where a refusal decides it states no wait ([`SlotTable::kind_stopped`], designer
+    /// 2A-sec-B K2).
+    stopped: [std::sync::atomic::AtomicU32; KindCode::ALL.len()],
 }
 
 impl Default for SlotTable {
@@ -2519,6 +2523,7 @@ impl SlotTable {
             breaker_cfgs: Mutex::new(None),
             store_probers: Mutex::new(Vec::new()),
             open_until: core::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            stopped: core::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)),
         }
     }
 
@@ -3218,6 +3223,12 @@ pub fn faulted_instance_for_test(kind: KindCode, name: &str, stopped: bool) -> O
 /// installs it as the auth door's `Retry-After` source. Cold.
 pub fn open_cooldown_remaining(kind: KindCode) -> Option<u64> {
     ACTIVE.get()?.open_cooldown(kind, unix_now())
+}
+
+/// Whether an instance of `kind` of this process is STOPPED ([`SlotTable::kind_stopped`], designer 2A-sec-B K2): the
+/// root installs it as the admin door's reading of a stopped auth provider. Cold: read only where a refusal is built.
+pub fn kind_stopped(kind: KindCode) -> bool {
+    ACTIVE.get().is_some_and(|table| table.kind_stopped(kind))
 }
 
 /// The core flusher's tick (`advanced.usage_flush_interval_ms`): start the background `clock` probe of every
