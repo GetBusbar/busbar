@@ -1223,3 +1223,91 @@ async fn a_refused_forward_walk_line_bounds_the_planes_member_text() {
         "the plane's member text is bounded in the line: {logged}"
     );
 }
+
+/// The counters recorded, by metric name (the refused-walk family carries no labels).
+#[derive(Default)]
+struct Counted(Mutex<BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Counted {
+    fn get(&self, name: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(name)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for Counted {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(key.name().to_owned())
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// MCb: a refused FORWARD walk is counted where an operator reads it, not only in the window's line: N refused
+/// walks are N in `busbar_plane_forward_walk_refused_total` (no labels), the held ones included; a FORWARD that
+/// restates its walk counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn n_refused_forward_walks_count_n_in_the_refused_walk_counter() {
+    const FAMILY: &str = "busbar_plane_forward_walk_refused_total";
+    const N: u64 = 3;
+    assert_eq!(crate::snapshot::PLANE_FORWARD_WALK_REFUSED_TOTAL, FAMILY);
+    let counted = Counted::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let rig = rig("vk_mcb_refused_counter", 1_000_000).await;
+    for unit in 0..N {
+        let (ran, _, _) = answer_first(&rig, 860 + unit, b"forward p").await;
+        assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    }
+    assert_eq!(
+        rig.refusals.count(),
+        N,
+        "each refusal is counted on the instance"
+    );
+    assert_eq!(
+        counted.get(FAMILY),
+        N,
+        "N refused walks are N in the counter, the held ones included"
+    );
+    let (_, request, _) = answer_first(&rig, 870, b"forward m").await;
+    assert!(admitted(&request));
+    assert_eq!(counted.get(FAMILY), N, "a restated walk counts nothing");
+}

@@ -816,7 +816,7 @@ fn point_carrier(carrier: Option<&CarrierSession>, forward: Option<&Forward>) {
         return;
     };
     if let Some(member) = forward
-        .wants
+        .wants()
         .iter()
         .rev()
         .find_map(|(key, value)| match value {
