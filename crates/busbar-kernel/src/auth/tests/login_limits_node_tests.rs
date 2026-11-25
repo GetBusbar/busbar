@@ -303,7 +303,7 @@ fn a_success_record_is_never_budgeted_against_rejections() {
             "auth.login_succeeded",
             "login:idp:alice",
             60,
-            AuditBudget::Exempt,
+            AuditBudget::Subject,
             now + 1
         )
         .record,
@@ -649,8 +649,8 @@ fn a_full_source_table_never_evicts_a_live_source_and_judges_newcomers_together(
 }
 
 /// FIX ROUND 6 A: with the shared budget spent, an exempt (node-wide) row is still written, an
-/// account throttle row spends its own budget, and a record over its budget is still the first of
-/// its window (it latches and is counted, so its warn is never hidden and never repeated).
+/// account throttle row is latched per account and spends no shared count, and a record over its
+/// budget is still the first of its window (it latches and is counted, so its warn is never hidden and never repeated).
 #[test]
 fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches() {
     let mut g = AuditGate::default();
@@ -704,30 +704,32 @@ fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches(
         (true, true),
         "a node ceiling's row is outside every budget"
     );
-    for i in 0..ACCOUNT_AUDIT_BUDGET_PER_MINUTE {
+    // 2B-features 19:02 R2: an account lockout's row spends no count shared with other accounts:
+    // its latch is per account, so the thirty-first (or any later) account's row is written too.
+    for i in 0..31u32 {
         assert!(
             g.admit(
                 "auth.login_throttled",
                 &format!("fp:{i:08}"),
                 900,
-                AuditBudget::Account,
+                AuditBudget::Subject,
                 now
             )
             .record,
-            "account row {i} spends the accounts' own budget"
+            "account row {i} is written: no other account's row hides it"
         );
     }
-    let spent = g.admit(
+    let repeat = g.admit(
         "auth.login_throttled",
-        "fp:spent",
+        "fp:00000000",
         900,
-        AuditBudget::Account,
+        AuditBudget::Subject,
         now,
     );
     assert_eq!(
-        (spent.record, spent.first),
-        (false, true),
-        "the accounts' own budget is spent in its turn"
+        (repeat.record, repeat.first),
+        (false, false),
+        "one row per account per window: its latch"
     );
     let next = g.admit(
         "auth.login_failed",
@@ -786,4 +788,72 @@ fn seventy_thousand_failing_subjects_in_one_window_keep_the_latch_table_bounded(
         now + 2,
     );
     assert!(!again.record, "and once a minute");
+}
+
+/// 2B-features 19:02 R1 and R2 on dev's gate (20:15 P1): a gate full of live latches holds a new
+/// rejection under its action's subject-less latch, but holds back neither a node-wide row (its
+/// subjects are a fixed set: it latches) nor an account row (it spends no shared count: written
+/// unlatched, and warned).
+#[test]
+fn a_full_gate_holds_back_no_node_row_and_no_account_row() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 900;
+    for i in 0..MAX_TRACKED {
+        assert!(
+            g.admit(
+                "auth.login_succeeded",
+                &format!("p:{i:08x}"),
+                900,
+                AuditBudget::Subject,
+                now
+            )
+            .record
+        );
+    }
+    assert_eq!(g.latched, MAX_TRACKED, "the gate is full of live latches");
+    let first = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(
+        first.record && first.bucketed,
+        "a rejection is held under the action's latch"
+    );
+    let held = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.10",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(!held.record && held.bucketed, "and counted there");
+    let node = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt,
+        now,
+    );
+    assert_eq!(
+        (node.record, node.first, node.bucketed),
+        (true, true, false),
+        "the node row latches of its own though the gate is full"
+    );
+    let latched = g.latched;
+    let account = g.admit(
+        "auth.login_throttled",
+        "fp:real",
+        900,
+        AuditBudget::Subject,
+        now,
+    );
+    assert_eq!(
+        (account.record, account.first, account.bucketed),
+        (true, true, false),
+        "the account row is written and warned"
+    );
+    assert_eq!(g.latched, latched, "unlatched: the table does not grow");
 }

@@ -659,7 +659,7 @@ impl LoginGuard {
     pub fn admit_audit(&self, action: &str, subject: &str, now: u64) -> bool {
         // The hosted flow writes a success row or a failure row: a success spends no budget.
         let budget = if action == "auth.login_succeeded" {
-            node::AuditBudget::Exempt
+            node::AuditBudget::Subject
         } else {
             node::AuditBudget::Shared
         };
@@ -1061,13 +1061,14 @@ async fn judge_inner(
             Ok(account::Reserved::Full) => {
                 guard.store_answered();
                 refund_source(guard);
-                // Its own budget: sixty anonymous rows a minute never hide an account lockout.
+                // Its own latch per account and no shared count: no number of other lockouts
+                // (made-up usernames) hides this one (2B-features 19:02 R2).
                 let first = guard.audit(
                     "auth.login_throttled",
                     method,
                     principal,
                     window,
-                    node::AuditBudget::Account,
+                    node::AuditBudget::Subject,
                     now,
                 );
                 if first {
@@ -1127,7 +1128,7 @@ async fn judge_inner(
                 method,
                 principal,
                 window,
-                node::AuditBudget::Exempt,
+                node::AuditBudget::Subject,
                 now,
             );
             CredentialVerdict::Identified(principal_id)
