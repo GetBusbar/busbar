@@ -166,13 +166,15 @@ impl SecretResolver {
                 ),
             ));
         };
+        // The plugin's free refusal text is dropped here: it is plugin-authored and a plugin that
+        // echoes the value would print it into the boot/apply error. Only its class survives.
         let bytes = f(module, &source.settings, scope).map_err(|r| {
             refusal(
                 r.error_kind,
                 format!(
                     "secret module '{module}' (a kind: secret plugin) failed to resolve {}: {}",
                     secret.describe(),
-                    r.text
+                    SecretRefused::class_text(r.error_kind)
                 ),
             )
         })?;

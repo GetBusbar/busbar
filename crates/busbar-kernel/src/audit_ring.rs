@@ -548,6 +548,10 @@ pub struct AuditPage {
     /// A re-read chain holds more forks than a reader is re-read past one by one (32): it is
     /// served complete, its line too, in `(seq, hash)` order, so the reader can rebuild it whole.
     pub overflow: bool,
+    /// Rows of ended chains the reader was already handed are no longer held (removed by retention
+    /// or deleted) since its last page. Nothing unread is skipped; the ended chains still held are
+    /// re-read, flagged `late`.
+    pub missing: bool,
     /// More matching rows existed in this observation.
     pub truncated: bool,
 }
