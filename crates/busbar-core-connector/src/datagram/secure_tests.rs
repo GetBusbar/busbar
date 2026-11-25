@@ -9,8 +9,8 @@ use std::time::Duration;
 
 /// Two associations wired to each other, as two sessions' verified paths.
 struct Pair {
-    c: Box<dyn PathSecurity>,
-    s: Box<dyn PathSecurity>,
+    c: DtlsAssociation,
+    s: DtlsAssociation,
     /// Every step each side produced that was not a record for the other.
     c_seen: Vec<SecureStep>,
     s_seen: Vec<SecureStep>,
