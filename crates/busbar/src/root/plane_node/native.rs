@@ -165,8 +165,6 @@ impl Node {
         if self.dial_storage().is_none() {
             return Err(failure(InputError::Invalid));
         }
-        // The book that will own this entry's fee observer receives original captures: it is the
-        // fee-debt owner every root-built GovState is given (`fee_debt_owner`).
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let ready = self
             .book
@@ -475,45 +473,16 @@ pub(crate) fn deliver_original_page(
 /// THE MONEY JOIN of one native entry's retirement, read under the entry lock: the facts an
 /// admitted entry must hold before it may leave the Node book. An entry that was never admitted
 /// holds no money and has nothing to join.
-// THE SWITCH: the custody join is test-only until D2 deletes it with its tests.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct MoneyJoin {
-    /// The entry's terminal carries an admission: money was opened for it.
-    pub(super) admitted: bool,
-    /// The ordinary checkpoint's removal was acknowledged by the Store
-    /// (`PortBilling::ordinary_checkpoint_confirmed`).
-    pub(super) checkpoint_confirmed: bool,
-    /// Every original fee target is Applied or honestly CancelledBeforeSend
-    /// (`NativeOrdinaryTerminalSlot::fee_join_complete`, FEE-DEBT r1).
-    pub(super) fee_join_complete: bool,
-}
-
-#[cfg(test)]
-impl MoneyJoin {
-    /// Whether the money side lets the entry retire.
-    pub(super) fn complete(self) -> bool {
-        if !self.admitted {
-            return true;
-        }
-        // The fee receipt is FEE-DEBT r1's: the budget flusher freezes a capture per original cell,
-        // this Node offers it to each installed entry's observer (`FeeDebtAssociate for Node`) and
-        // the flusher finishes it Applied or CancelledBeforeSend. No checkpoint receipt, FeeAccount
-        // completion or global zero stands in for it.
-        self.checkpoint_confirmed && self.fee_join_complete
-    }
-}
-
+///
 /// M10 SW-A3, THE COLD-PATH MONEY JOIN (designer M10-SW-Q1 option 1): once the switch carries a
 /// native unit's money in the batch, an admitted entry retires when the batch that holds its
 /// unit's money tail is COMMITTED. The outbox line is the only thing ever re-sent, so nothing
 /// after the commit can need the entry; before it, the entry stays (a tail handed off but not yet
 /// committed is not a receipt). The fee rides the same tail, so no separate fee receipt joins.
 ///
-/// Wired at SW in place of [`MoneyJoin`] in `join_native`:
-/// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
-/// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
-/// THE SWITCH: wired, one-way (the custody [`MoneyJoin`] goes with D2).
+/// `join_native` builds `ColdMoneyJoin { admitted, tail_committed: admitted &&
+/// native.ordinary.tail_committed() }` (`NativeOrdinaryTerminalSlot::tail_committed`, set by
+/// `mark_tail_committed`); the custody join it replaced is deleted (DEL6R D3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColdMoneyJoin {
     /// The entry's terminal carries an admission: money was opened for it.
@@ -1510,51 +1479,6 @@ impl Node {
         Self::release_retired(key, removed);
         true
     }
-}
-
-use busbar_kernel::governance::fee_debt::{
-    FeeAssociation, FeeCapture, FeeCursor, FeeDebtAssociate, ASSOCIATION_CANDIDATES,
-};
-
-/// FEE-DEBT r1: the original observer owner. One slice examines at most the adopted 64
-/// candidates within the capture's finite UnitKey horizon; it performs no Store I/O and is
-/// entered by the flusher only after every budget, money and checkpoint lock is released.
-impl FeeDebtAssociate for Node {
-    fn associate(&self, capture: &Arc<FeeCapture>, cursor: FeeCursor) -> FeeAssociation {
-        let guard = self
-            .lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(book) = guard.as_ref() else {
-            return FeeAssociation::Complete;
-        };
-        let upper = cursor.upper.unwrap_or_else(|| book.max_key());
-        let mut last = cursor.last;
-        for _ in 0..ASSOCIATION_CANDIDATES {
-            let Some((class, key)) = book.next(last, upper) else {
-                return FeeAssociation::Complete;
-            };
-            last = Some(key.get());
-            if let Some(RetainedUnit {
-                state: RetainedState::Native(native),
-                ..
-            }) = book.get(class, key)
-            {
-                native.ordinary.offer_fee_capture(capture);
-            }
-        }
-        FeeAssociation::Pending(FeeCursor {
-            last,
-            upper: Some(upper),
-        })
-    }
-}
-
-/// The process Node book as the original fee-debt observer owner, weakly: what every GovState the
-/// composition root builds is given (`RootRules::fee_debt_owner`).
-pub(crate) fn fee_debt_owner() -> std::sync::Weak<dyn FeeDebtAssociate> {
-    let owner: Arc<dyn FeeDebtAssociate> = super::node();
-    Arc::downgrade(&owner)
 }
 
 /// A real retained table for the original notary's tests: reserved entries and originals.

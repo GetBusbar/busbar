@@ -25,7 +25,6 @@ use crate::cost::CostBasis;
 use crate::governance::batch::build::era_tag;
 use crate::governance::batch::seam::{self, Built, TailEvent};
 use crate::governance::batch::{CellKey, MeterDelta, MoneyTail, Segment, TailError};
-use crate::governance::fee_debt::{FeeDebtObserver, FeeDebtStatus};
 use crate::governance::unit_checkpoint::UnitTarget;
 use crate::governance::{
     metering_bucket, BudgetEra, FeeCharge, GovState, MeterIdentity, VirtualKey,
@@ -659,95 +658,6 @@ async fn a_dated_fee_unit_refund_emits_the_cohort_it_took_back_and_a_clamp_emits
             (1, 0, Count::ONE.micros()),
         ),
         "the old path's fee-unit refunds"
-    );
-    assert_eq!(
-        held(&dark, buckets.iter().map(String::as_str)),
-        held(&lit, buckets.iter().map(String::as_str)),
-        "the capture changes nothing it observes"
-    );
-}
-
-// ---- fee debt (a native admission's observed fee) --------------------------------------------
-
-fn source() -> busbar_contract::storage::StorageSource {
-    crate::limits::process_admission::ProcessAdmission::new(0)
-        .try_enter(crate::limits::process_admission::AdmissionClass::Data)
-        .expect("a lease")
-        .storage()
-}
-
-fn observed(
-    g: &Arc<GovState>,
-    cost: &CostBasis,
-    key: &VirtualKey,
-) -> (Arc<FeeDebtObserver>, FeeCharge) {
-    let plan = cost.plan_chain(key).expect("a chain");
-    let observer = FeeDebtObserver::reserve(g, &source()).expect("funded");
-    let grant = match g.try_admit_observed(cost, key, "", NOW, Some(&plan), &observer) {
-        Ok(grant) => grant,
-        Err(_) => panic!("an observed admission"),
-    };
-    let charge = grant.charge().clone();
-    (observer, charge)
-}
-
-/// The observed charge, its observed refund and release, and a refund that finds a foreign
-/// incarnation on its first leg (that leg keeps its count). Answers every bucket touched and that
-/// first leg's bucket.
-fn fee_debt(
-    g: &Arc<GovState>,
-    cost: &CostBasis,
-    key: &VirtualKey,
-    mut seen: impl FnMut(&str, BTreeMap<CellKey, i128>),
-) -> (BTreeSet<String>, String) {
-    let (observer, a) = observed(g, cost, key);
-    seen("an observed admission", on_charged(&a, 1, 1));
-    g.refund_charge_observed(&a, Some(&observer));
-    seen("an observed refund", on_charged(&a, 0, -1));
-    g.release_request_observed(&a, Some(&observer));
-    seen("an observed release", on_charged(&a, -1, 0));
-    assert_ne!(observer.status(), FeeDebtStatus::Unresolved);
-
-    let (observer, b) = observed(g, cost, key);
-    seen("an observed admission", on_charged(&b, 1, 1));
-    let (first, _) = &b.cells[0];
-    g.budget
-        .write(first.as_str())
-        .get_mut(first.as_str())
-        .expect("the charged cell")
-        .fee_incarnation = 0;
-    g.refund_charge_observed(&b, Some(&observer));
-    let mut rest = on_charged(&b, 0, -1);
-    rest.retain(|cell, _| cell.bucket != first.as_str());
-    seen("a foreign incarnation keeps its count", rest);
-    assert_eq!(observer.status(), FeeDebtStatus::Unresolved);
-    let mut buckets = buckets_of(&a);
-    buckets.extend(buckets_of(&b));
-    (buckets, String::from(first.as_str()))
-}
-
-#[tokio::test]
-async fn an_observed_fee_emits_one_tail_per_applied_mutation_and_none_for_a_foreign_cell() {
-    let (cost, key) = (cost(), key());
-    let lit = gov().await;
-    let capture = seam::capture();
-    let (buckets, _) = fee_debt(&lit, &cost, &key, |at, expected| {
-        alone(&capture, at, expected)
-    });
-    drop(capture);
-
-    let dark = gov().await;
-    let (_, foreign) = fee_debt(&dark, &cost, &key, |_, _| {});
-    let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing is kept uncaptured");
-    drop(capture);
-    // THE OLD PATH'S OBSERVED FEE, LITERAL, per bucket (requests, flat fees, plane fee units): the
-    // first admission was refunded and released (nothing stands); the second's request stands on
-    // every bucket and its fee only on the foreign-incarnation leg the refund could not take.
-    assert_eq!(
-        by_bucket(&held(&dark, buckets.iter().map(String::as_str))),
-        literal(&buckets, &BTreeSet::from([foreign]), (1, 0, 0), (1, 1, 0)),
-        "the old path's observed fee"
     );
     assert_eq!(
         held(&dark, buckets.iter().map(String::as_str)),

@@ -261,14 +261,11 @@ struct OrdinaryRig {
 
 /// One actual native ordinary admission owned by its funded slot.
 async fn ordinary_rig(unit: u64) -> OrdinaryRig {
-    ordinary_rig_owned(unit, None).await
+    ordinary_rig_owned(unit).await
 }
 
-/// [`ordinary_rig`] whose GovState is built with `fee_owner` as its fee-debt observer owner.
-async fn ordinary_rig_owned(
-    unit: u64,
-    fee_owner: Option<std::sync::Weak<dyn crate::governance::fee_debt::FeeDebtAssociate>>,
-) -> OrdinaryRig {
+/// [`ordinary_rig`] (its fee-debt owner parameter went with the observer, D3).
+async fn ordinary_rig_owned(unit: u64) -> OrdinaryRig {
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
     impl EndPost for Posted {
@@ -299,13 +296,11 @@ async fn ordinary_rig_owned(
         .unwrap()
         .registration(&routes, None, "command")
         .unwrap();
-    let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
-        .await
-        .unwrap();
-    let gov = Arc::new(match fee_owner {
-        Some(owner) => gov.with_fee_debt_owner(owner),
-        None => gov,
-    });
+    let gov = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap(),
+    );
     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
     let process = crate::limits::process_admission::ProcessAdmission::new(0);
     let lease = process

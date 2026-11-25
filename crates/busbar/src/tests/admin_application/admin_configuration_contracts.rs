@@ -684,11 +684,6 @@ impl busbar_kernel::appbuild::RootRules for RefusedPublication {
     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
         self.inner.unloaded_plane_refusal(keys)
     }
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
-        self.inner.fee_debt_owner()
-    }
 }
 
 /// PLUGIN-FAULT-POLICY N3 point 3 (security doctor): a refused apply changes nothing. The judged breaker

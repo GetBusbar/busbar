@@ -3059,15 +3059,15 @@ A group referenced by a key was gone by the time usage was accrued (the group wa
 **What to do:** None — self-heals; tokens are preserved on the key bucket. Frequent occurrence for one key means a group is being deleted out from under active keys; reconcile the key's group assignment.
 
 <a id="metering-flush-partial-failure"></a>
-### BUSBAR-8008 — Metering flush: some keys failed to persist this tick (retained for retry)
+### BUSBAR-8008 — Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `metering-flush-partial-failure`
 
-A metering flush tick could not persist one or more keys' usage deltas to the store. busbar retains the failed deltas and retries them on the next tick, so no usage is lost. This is already collapsed to ONE aggregate warning per tick (per-key detail is at debug), so it fires at a human cadence, not per key.
+RETIRED. Nothing emits this code: metering rows are committed by the cold-path batch, in the same candidate as the audit lines that carry them; there is no separate metering flush that can partly fail.
 
-**What to do:** Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.
+**What to do:** Nothing emits this code. See BUSBAR-2060.
 
 <a id="delete-key-cache-reconcile-failed"></a>
 ### BUSBAR-8009 — delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED *(retired)*
@@ -3092,15 +3092,15 @@ RETIRED. Nothing emits this code: an admin key rotation publishes the identity c
 **What to do:** Nothing emits this code.
 
 <a id="budget-flush-partial-failure"></a>
-### BUSBAR-8011 — Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)
+### BUSBAR-8011 — Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `budget-flush-partial-failure`
 
-A budget flush tick could not persist one or more group-budget buckets to the store. busbar re-marks those buckets dirty and retries them on the next tick, so no spend is lost. This is already collapsed to ONE aggregate warning per tick (per-bucket detail is at debug), so it fires at a human cadence, not per bucket.
+RETIRED. Nothing emits this code: budget counts are committed by the cold-path batch as each node's own rows, in the same candidate as the audit lines that carry them; there is no separate budget flush that can partly fail.
 
-**What to do:** Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.
+**What to do:** Nothing emits this code. See BUSBAR-2060.
 
 <a id="safe-mode-overlay-quarantined"></a>
 ### BUSBAR-8012 — CONFIG ONLY: config overlay not merged (running on base config alone)

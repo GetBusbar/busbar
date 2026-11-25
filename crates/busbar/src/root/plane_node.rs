@@ -61,9 +61,7 @@ mod native;
 pub(crate) use native::retained_fixture;
 #[cfg(test)]
 pub(crate) use native::RETAINED_UNIT_BYTES;
-pub(crate) use native::{
-    deliver_original_page, fee_debt_owner, fund_original_page, NativeNodeHandle,
-};
+pub(crate) use native::{deliver_original_page, fund_original_page, NativeNodeHandle};
 
 /// The op class of the one aggregate line per (listener, reason) of refused requests that had no
 /// identity, per flush interval (design 2, A5).

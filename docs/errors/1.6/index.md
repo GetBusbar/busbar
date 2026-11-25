@@ -323,10 +323,10 @@ The thousands digit is the area.
 | [BUSBAR-8005](/docs/1.6/errors/BUSBAR-8005/) | Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8006](/docs/1.6/errors/BUSBAR-8006/) | Self-serve refresh: cache reconcile failed after tombstoning the prior binding — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8007](/docs/1.6/errors/BUSBAR-8007/) | Group missing at accrual (tokens ledgered to the key bucket only) | 1.6.0 |
-| [BUSBAR-8008](/docs/1.6/errors/BUSBAR-8008/) | Metering flush: some keys failed to persist this tick (retained for retry) | 1.6.0 |
+| [BUSBAR-8008](/docs/1.6/errors/BUSBAR-8008/) | Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8009](/docs/1.6/errors/BUSBAR-8009/) | delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8010](/docs/1.6/errors/BUSBAR-8010/) | rotate_key: new generation committed, but cache reconcile failed (new secret not returned) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-8011](/docs/1.6/errors/BUSBAR-8011/) | Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) | 1.6.0 |
+| [BUSBAR-8011](/docs/1.6/errors/BUSBAR-8011/) | Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8012](/docs/1.6/errors/BUSBAR-8012/) | CONFIG ONLY: config overlay not merged (running on base config alone) | 1.6.0 |
 | [BUSBAR-8013](/docs/1.6/errors/BUSBAR-8013/) | Provider api_key did not resolve (degraded to an empty key) — RETIRED, see BUSBAR-8020 *(retired)* | 1.6.0 |
 | [BUSBAR-8014](/docs/1.6/errors/BUSBAR-8014/) | auth.chain is empty — OPEN RELAY (every request admitted unauthenticated) | 1.6.0 |

@@ -208,9 +208,6 @@ impl LimitsGuard {
     }
 }
 
-#[path = "ordinary_flush_unknown_cases.rs"]
-mod ordinary_flush_unknown_cases;
-
 #[path = "group_limit_removed_keys_cases.rs"]
 mod group_limit_removed_keys_cases;
 
@@ -1750,11 +1747,6 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
         dirtied: 0,
         live: Default::default(),
         last_touch: now,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     {
@@ -1831,11 +1823,6 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
         dirtied: 0,
         live: Default::default(),
         last_touch,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     {
@@ -3541,11 +3528,6 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
         dirtied: 0,
         live: Default::default(),
         last_touch,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     {
@@ -4522,8 +4504,14 @@ fn scans_fail_after_the_tombstone(faults: &NativeIdentityFaults, gov: &Arc<GovSt
     let gov = Arc::downgrade(gov);
     let id = id.to_owned();
     *faults.scans_fail_after_commit_when.lock().unwrap() = Some(Box::new(move || {
-        gov.upgrade()
-            .is_some_and(|gov| gov.budget_bucket_deleting(&id))
+        // `budget_bucket_deleting` went with the flights (D3); its set is read directly. Nothing
+        // inserts into it since UNWIRE (the deletion hold lost its caller), so this never holds.
+        gov.upgrade().is_some_and(|gov| {
+            gov.deleting_budget_buckets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&id)
+        })
     }));
     faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
 }
@@ -4728,11 +4716,6 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
         dirtied: 0,
         live: Default::default(),
         last_touch: now - max_window - 1,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
     {
         let mut map = gov.budget.write("survivor3");
@@ -4799,11 +4782,6 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
         dirtied: 0,
         live: Default::default(),
         last_touch: now,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
 
     for id in [
@@ -4961,11 +4939,6 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
         dirtied: 0,
         live: Default::default(),
         last_touch: now - max_window - 1,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
     {
         let mut map = gov.budget.write("survivor-delim");
@@ -5018,11 +4991,6 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
         dirtied: 0,
         live: Default::default(),
         last_touch: now,
-        fee_incarnation: 0,
-        fee_sequence: 0,
-        fee_captured: 0,
-        fee_obligations: 0,
-        fee_deferred: Default::default(),
     };
     for (id, owner) in [
         ("group:user:alice@total", "user:alice"),

@@ -3,7 +3,7 @@
 
 //! `governance::state` off-path code (see `crate::off_path::governance`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -286,7 +286,6 @@ pub(crate) fn state_sweep_budget_shard(
     map.retain(|id, c| {
         if c.window_start != 0 {
             return c.correction.is_some()
-                || c.fee_obligations != 0
                 || !c.live.idle()
                 || c.dirty
                 || c.flushing != 0
@@ -294,7 +293,6 @@ pub(crate) fn state_sweep_budget_shard(
         }
 
         c.correction.is_some()
-            || c.fee_obligations != 0
             || cost.bucket_enforces_a_cap(id)
             || !c.live.idle()
             || c.dirty
@@ -315,11 +313,6 @@ impl crate::governance::GovState {
     /// (`root::shutdown`), the upgrade candidate at boot (`root::boot_app`) and tests.
     pub fn has_unsettled_persistence(&self) -> bool {
         if self.budget_flush_runner.is_running()
-            || !self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
             || !self
                 .deleting_budget_buckets
                 .lock()
@@ -343,13 +336,7 @@ impl crate::governance::GovState {
             }
         }
         let metering = &self.pending_metering;
-        if metering.flush_runner.is_running()
-            || !metering
-                .flight
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-        {
+        if metering.flush_runner.is_running() {
             return true;
         }
         // Each retained correction is judged on a copy taken under the lock, so the judgement
@@ -366,30 +353,6 @@ impl crate::governance::GovState {
             .any(|correction| correction.has_unsettled_persistence())
             || self.has_unsettled_ticket_operations()
     }
-}
-
-/// `state`: the budget flush's second walk over the selected shards. `visit` captures one dirty
-/// cell's flights into the list and answers whether the cell is left dirty; a shard holding a
-/// cell left dirty is handed to `reflag` while its lock is held.
-pub(crate) fn state_flush_walk<G, T>(
-    shards: impl Iterator<Item = (usize, G)>,
-    mut visit: impl FnMut(&Text, &mut BudgetCell, &mut Vec<T>) -> bool,
-    mut reflag: impl FnMut(usize),
-) -> Vec<T>
-where
-    G: DerefMut<Target = foldhash::HashMap<Text, BudgetCell>>,
-{
-    let mut flights = Vec::new();
-    for (index, mut map) in shards {
-        let mut left_dirty = false;
-        for (id, cell) in map.iter_mut() {
-            left_dirty |= visit(id, cell, &mut flights);
-        }
-        if left_dirty {
-            reflag(index);
-        }
-    }
-    flights
 }
 
 /// `state`: a bucket's cell rebuilt from its durable rows (hydration, recovery, corrections and
@@ -553,55 +516,6 @@ pub(crate) fn sharded_take_flags<'a>(flags: impl Iterator<Item = &'a AtomicBool>
             mask
         }
     })
-}
-
-/// `metering_flush`: open one flush tick: the keys of the writes the flight still retains from an
-/// earlier tick, and whether the flight was empty, in which case `capture` fills it now (`true`).
-/// Off the request path: once per background metering flush tick (and the final flush).
-pub(crate) fn metering_flush_open<K, T>(
-    flight: &Mutex<VecDeque<T>>,
-    key: impl Fn(&T) -> &K,
-    capture: impl FnOnce(&mut VecDeque<T>),
-) -> (foldhash::HashSet<K>, bool)
-where
-    K: Clone + Eq + std::hash::Hash,
-{
-    let mut flight = flight.lock().unwrap_or_else(|p| p.into_inner());
-    let retained: foldhash::HashSet<K> = flight.iter().map(key).cloned().collect();
-    let captured = flight.is_empty();
-    if captured {
-        capture(&mut flight);
-    }
-    (retained, captured)
-}
-
-/// `metering_flush`: the flush tick moves every pending cell whose key the flight does not retain
-/// into the flight, shard by shard.
-pub(crate) fn metering_flush_take_unretained<K, V, T>(
-    shards: &[Mutex<foldhash::HashMap<K, V>>],
-    retained: &foldhash::HashSet<K>,
-    flight: &mut VecDeque<T>,
-    mut make: impl FnMut((K, V)) -> Option<T>,
-) where
-    K: Eq + std::hash::Hash,
-{
-    for shard in shards {
-        let mut map = shard.lock().unwrap_or_else(|p| p.into_inner());
-        let kept: Vec<(K, V)> = retained
-            .iter()
-            .filter_map(|key| map.remove_entry(key))
-            .collect();
-        flight.extend(map.drain().filter_map(&mut make));
-        map.extend(kept);
-    }
-}
-
-/// `metering_flush`: the fresh pending cells a failed shutdown flush leaves behind.
-pub(crate) fn metering_flush_fresh_cells<K, V>(shards: &[Mutex<foldhash::HashMap<K, V>>]) -> usize {
-    shards
-        .iter()
-        .map(|shard| shard.lock().unwrap_or_else(|p| p.into_inner()).len())
-        .sum()
 }
 
 /// `identity_runtime`: re-read the identity snapshot and swap it into the key caches in ticket
@@ -822,7 +736,7 @@ pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
 }
 
 impl crate::governance::PendingMetering {
-    /// Metering cells pending in the shards plus writes in flight: a count only, for the
+    /// Metering cells pending in the shards: a count only, for the
     /// shutdown drain's progress line (SHUTDOWN-HANG F4 "Progress"). Never on the request path.
     #[must_use]
     pub fn pending_cells(&self) -> usize {
@@ -830,6 +744,6 @@ impl crate::governance::PendingMetering {
         for shard in self.shards.iter() {
             len += shard.lock().unwrap_or_else(|e| e.into_inner()).len();
         }
-        len + self.flight.lock().unwrap_or_else(|p| p.into_inner()).len()
+        len
     }
 }

@@ -492,8 +492,6 @@ struct FeeState {
 struct FeeAccount {
     gov: Arc<GovState>,
     money: Arc<UnitMoney>,
-    // FEE-DEBT r1: the original native observer. Not a participant; never refunds or charges.
-    observer: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
     state: Mutex<FeeState>,
     /// Where the final fee result is published (read by the native ordinary terminal without participating).
     completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
@@ -577,20 +575,12 @@ impl Drop for FeeParticipation {
         // before its charge and be repaired away). Only the money release is here; the grant's
         // concurrency slots and drain hold are released as before (below, and at its drop).
         if release {
-            // SEG3 NEEDS: observed, so an owed release (the owner ended while a child lived) still
-            // sends its fee-debt marker to the admission's observer.
-            self.account.gov.release_request_observed(
-                &self.account.money.charge,
-                self.account.observer.as_deref(),
-            );
+            self.account.gov.release_request(&self.account.money.charge);
         }
         if result == Some(FeeResult::Refunded) {
             // Fee reports decide whether this admission earned its charge. Only the charge
             // receipt identifies which counts this owner actually paid on each wallet.
-            self.account.gov.refund_charge_observed(
-                &self.account.money.charge,
-                self.account.observer.as_deref(),
-            );
+            self.account.gov.refund_charge(&self.account.money.charge);
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
@@ -947,7 +937,6 @@ impl PlaneMoney {
         let account = Arc::new(FeeAccount {
             gov: self.gov.clone(),
             money: money.clone(),
-            observer: None,
             state: Mutex::new(FeeState {
                 children: 0,
                 parent_refund: None,

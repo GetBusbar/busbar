@@ -372,12 +372,8 @@ impl GovState {
                     .unwrap_or_else(|p| p.into_inner())
                     .len(),
             ),
-            budget_flights: count(
-                self.budget_flushes
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .len(),
-            ),
+            // No budget flight after D3: the counts ride the money tails.
+            budget_flights: 0,
             metering: count(self.pending_metering.pending_cells()),
         }
     }

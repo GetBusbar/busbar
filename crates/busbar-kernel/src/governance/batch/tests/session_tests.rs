@@ -749,8 +749,6 @@ async fn a_negative_remainder_never_leaves_a_negative_class_for_today_s_metering
             "no negative class is left for the metering flusher: {identity:?} {:?}",
             counts.usage_units
         );
-        // The flusher chunks every pending row; it must not panic.
-        let _ = crate::governance::metering_flush::metering_chunk(&identity, &counts);
         for (class, n) in &counts.usage_units {
             *left.entry(class.clone()).or_default() += n.micros();
         }

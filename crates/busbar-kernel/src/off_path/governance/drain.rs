@@ -45,17 +45,6 @@ impl GovState {
                 }
             }
         }
-        for (bucket, window) in self
-            .budget_flushes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .keys()
-        {
-            out.in_doubt.push(item(
-                "budget_flight",
-                format_args!("bucket={bucket} window={window}"),
-            ));
-        }
         if self.budget_flush_runner.is_running() {
             out.in_doubt.push(item(
                 "budget_flush",
@@ -64,17 +53,6 @@ impl GovState {
         }
         let metering = &self.pending_metering;
         // THE SWITCH (E4, one-way): a pending metering count left in a money tail when accrued.
-        let flights = metering
-            .flight
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .len();
-        if flights != 0 {
-            out.in_doubt.push(item(
-                "metering_flight",
-                format_args!("{flights} metering write(s) unconfirmed"),
-            ));
-        }
         if metering.flush_runner.is_running() {
             out.in_doubt.push(item(
                 "metering_flush",
