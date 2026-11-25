@@ -160,3 +160,27 @@ fn installed_breaker_settings_reach_a_running_instances_cell() {
         "the running instance's cell trips at the installed count (1), not the kind default it was leased with"
     );
 }
+
+/// Designer 2A-sec M1a: a call's own fault accepts only the RIPE answers (those the watchdog has seen on a tick),
+/// never an answer whose judge has not decided yet. Round: call X answered, call Y's own fault, X's judge refused
+/// X's answer. Taking X's unjudged answer as accepted at Y's fault cleared the streak each round (clear, 1, 2), so
+/// a plugin failing every call never reached the trip count. X's answer stays counted until its verdict.
+#[test]
+fn an_own_fault_does_not_accept_another_calls_unjudged_answer() {
+    let table = Arc::new(SlotTable::new());
+    let lease = leased(&table, "m1a-unripe");
+    let epoch = lease.epoch();
+    table.fault(lease.slot(), false, FaultReason::Panic);
+    for _ in 0..3 {
+        table.answered(lease.slot(), epoch, true);
+        table.fault(lease.slot(), false, FaultReason::Panic);
+        table.refused(lease.slot(), FaultReason::MissingFail);
+    }
+    assert_eq!(
+        lease.cell().state(epoch),
+        Some(SlotCell::OPEN),
+        "every call failed (a panic or a refused answer): the instance opens"
+    );
+    let view = table.breaker(lease.slot()).expect("leased");
+    assert_eq!((view.state, view.trips), ("open", 1));
+}
