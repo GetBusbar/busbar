@@ -478,16 +478,15 @@ impl NativeChain {
         }))
     }
 
-    /// Whether the request's head carries a credential this chain would read: `authorization`,
-    /// or a header one of its instances declares. A request that carries one and that no member
-    /// accepts is not anonymous: it is not verified.
+    /// Whether the request's head carries a credential this chain would read ([`Self::consumes`]). A request
+    /// that carries one and that no member accepts is not anonymous: it is not verified.
     fn presents_credential(&self, request: &ChargedRequestSnapshot) -> bool {
         request
             .with_auth_input(|input| {
-                input.headers.iter().any(|field| {
-                    let name = field.name.get();
-                    name.eq_ignore_ascii_case("authorization") || self.reads_header(name)
-                })
+                input
+                    .headers
+                    .iter()
+                    .any(|field| self.consumes(field.name.get()))
             })
             // A head that cannot be read is not the head of a caller presenting nothing.
             .unwrap_or(true)
@@ -569,6 +568,12 @@ impl NativeChain {
     /// fields do not show (a client certificate, the peer), and nothing is concluded for it.
     pub fn reads_only_declared_headers(&self) -> bool {
         self.facts.all_declare_headers
+    }
+
+    /// Whether the gate of this chain consumes head field `name` (any case). RED STUB (BYOK B5): the old reading,
+    /// `authorization` whatever the chain reads, or a header the chain reads.
+    pub(crate) fn consumes(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case("authorization") || self.reads_header(name)
     }
 
     /// Whether the chain reads a credential from header `name`: one its instances declare

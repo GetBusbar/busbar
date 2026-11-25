@@ -201,3 +201,91 @@ fn an_apply_with_no_prepared_read_never_skips_the_caller_source_judgement() {
         "an apply that could not judge a passthrough member must refuse it"
     );
 }
+
+// ---- B5 as ruled (designer 2A-sec-B 16:12, 2A-sec-A 16:12): what a seat's gate consumes is read from the seat's
+// real readers, once; `authorization` is consumed only where one of them reads it ----
+
+/// B5 ruling (a), the 1.5.5 passthrough recipe: an open relay (`[anonymous]`, nothing reads a credential) whose
+/// protocol declares only `Authorization: Bearer` for the caller's key is admitted at every door, and assembly fixes
+/// `authorization` as the carrier: the shipped capability stays (charter rule 2).
+#[test]
+fn b5_the_1_5_5_recipe_names_authorization_as_the_caller_carrier_at_every_door() {
+    let planes = planes(vec![header("authorization", Some("Bearer"))]);
+    let (deploy, defs) = read(ONE_PROVIDER, OPEN, &planes, true);
+    for (door, verdict) in doors(&deploy, &defs, &planes) {
+        assert!(verdict.is_ok(), "{door}: {verdict:?}");
+    }
+    let resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes)
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let plan = &resolved.catalogs[SEAT];
+    let byok = plan.select("byok").expect("the set routes");
+    let fixed: Vec<Option<&str>> = plan
+        .targets()
+        .iter()
+        .filter(|((walk, _), _)| walk == byok)
+        .map(|(_, target)| target.caller_carrier.as_ref().map(|c| c.field()))
+        .collect();
+    assert_eq!(fixed, [Some("authorization")], "the recipe's carrier");
+}
+
+/// B5 ruling (b): the same protocol on a seat whose gate reads `authorization` is refused 3414: the `keys` member
+/// (its default carrier) and core's ticket verifier (a configured `auth.signing_key` opens a ticket desk on every
+/// seat, and it reads `authorization`).
+#[test]
+fn b5_a_seat_whose_keys_carrier_or_ticket_verifier_reads_authorization_still_refuses_it() {
+    for auth in [
+        KEYS.to_owned(),
+        format!("{OPEN}signing_key: {{ env: BUSBAR_TEST_SIGNING_KEY }}\n"),
+    ] {
+        refused_at_every_door(
+            "BUSBAR-3414",
+            ONE_PROVIDER,
+            &auth,
+            vec![header("authorization", Some("Bearer"))],
+        );
+    }
+}
+
+/// B5 ruling (c), fail closed: a data-chain position whose image declares no carrier at all may read any field
+/// (a client certificate, a field it never named), so it consumes everything: a passthrough member is refused 3414
+/// whatever field its protocol declares.
+#[test]
+fn b5_a_chain_position_declaring_no_carrier_is_refused_3414() {
+    let planes = planes(vec![header("x-api-key", None)]);
+    crate::config::secret::install_normal_root_metadata();
+    let grammar = crate::tests::pools_grammar(SEAT);
+    let defs = config::providers::catalog_from_str(
+        "a:\n  protocol: wire\n  base_url: https://a.example\n",
+        &grammar,
+    )
+    .expect("the catalog reads");
+    let mut deploy = config::deploy_from_yaml_str(
+        &format!("identity-providers:\n  sso: {{ module: sso }}\n{ONE_PROVIDER}"),
+        &grammar,
+    )
+    .expect("the document reads");
+    deploy.auth = Some(
+        busbar_contract::yaml::from_str(
+            "chain: [sso, anonymous]\nrole_bindings:\n  anonymous:\n    \"*\":\n      allow_caller_credential: [\"*\"]\n",
+        )
+        .expect("the auth block reads"),
+    );
+    let declares_nothing: config::grammar::AuthCarriers =
+        Arc::new(|module: &str| (module == "sso").then(|| Box::<[DeclaredCarrier]>::from([])));
+    Arc::new(
+        config::grammar::PreparedConfigRead::new(grammar)
+            .with_provider_planes(planes.clone())
+            .with_auth_carriers(declares_nothing),
+    )
+    .attach(&mut deploy)
+    .expect("the read is this document's");
+    for (door, verdict) in doors(&deploy, &defs, &planes) {
+        let errors = verdict
+            .err()
+            .unwrap_or_else(|| panic!("{door}: an undeclared position consumes everything"));
+        assert!(
+            errors.iter().any(|e| e.starts_with("BUSBAR-3414:")),
+            "{door}: refused with BUSBAR-3414: {errors:?}"
+        );
+    }
+}
