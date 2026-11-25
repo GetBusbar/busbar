@@ -523,6 +523,19 @@ impl GovState {
                 Err(_) => pass.pending += 1,
             }
         }
+        // Every owner of state sealed under the at-rest key answers in this pass before the pass
+        // is complete and the previous key may be dropped (Designer 2A-sec-A 16:17 B1): the
+        // identity credential rows above; the deployment keyset row above, which is the seal of the
+        // audit chain's key certificate (its signing keys come from that keyset; the certificate
+        // line itself is signed, not sealed); and the issuer's kept signing key, which its owner
+        // re-seals through the seam. One that has not finished leaves the pass pending.
+        if let Some(keys) = self.at_rest_keys() {
+            match crate::issuer::seam::rewrap(self.core.clone(), keys).await {
+                Ok(true) => pass.resealed += 1,
+                Ok(false) => {}
+                Err(_) => pass.pending += 1,
+            }
+        }
         Ok(pass)
     }
 }
