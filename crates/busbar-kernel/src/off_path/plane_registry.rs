@@ -285,6 +285,8 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     let member_paths = leaked_list(plane.member_paths);
     let member_set_paths = leaked_list(plane.set_paths);
     let want_keys = leaked_list(plane.want_keys);
+    // The classes it declared price-optional (INTERFACE-MOVE row 10), read once at config apply.
+    let price_optional = leaked_list(plane.price_optional);
     let words = stated_words(metric_labels);
     let declaration = PlaneDeclaration {
         key: leaked(plane.instance),
@@ -297,6 +299,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
+        price_optional,
         billable_classes,
         class_parents: &[],
         fee_units,
