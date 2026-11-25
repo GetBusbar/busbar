@@ -63,3 +63,9 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_mcp)'
 slow-timeout = { period = "120s", terminate-after = 4 }
+
+# The LLM cross-dialect table was split into parts; part_00 carries the slowest rows.
+# Marked slow at 120 s, stopped at 240 s.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_llm_part_00)'
+slow-timeout = { period = "120s", terminate-after = 2 }
