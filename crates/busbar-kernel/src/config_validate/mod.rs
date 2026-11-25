@@ -2053,6 +2053,7 @@ pub fn metadata_enforced_entries() -> Vec<String> {
     entries
 }
 
+pub mod authorization_origin;
 pub mod deal;
 mod declared_units;
 mod destinations;
@@ -2060,7 +2061,6 @@ pub mod instance_ids;
 mod media_hooks;
 mod member_sets;
 pub mod private_reach;
-pub mod authorization_origin;
 pub(crate) mod scoped_units;
 pub use member_sets::judge_member_set;
 pub mod schemes;
