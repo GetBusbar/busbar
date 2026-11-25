@@ -398,6 +398,15 @@ pub trait Members: Send {
         let _ = (member, failure, reason);
     }
     fn served(&mut self, member: &Candidate);
+    /// The far end answered `member`'s handshake on an upgrade session (its client side takes messages).
+    /// Committed, the rest of this attempt IS the session: every usage report its plane states from here
+    /// is judged against the budgets, and published, while the relay runs, long before the walk records
+    /// the member served. The unit's money (its lane and provider) follows this member from now, as
+    /// [`Self::served`] has it follow the member of an ordinary answer, so no session report is priced on
+    /// the instance's fee lane; a refused handshake's next member moves it again. Default: nothing.
+    fn answered_session(&mut self, member: &Candidate) {
+        let _ = member;
+    }
     /// Once `next` answered `None`: how long the walk says the client should wait before asking again (the
     /// exhaustion's Retry-After, IF §12.3), in whole seconds. `None` = it states none (the default).
     fn retry_after(&self) -> Option<u32> {
@@ -1144,7 +1153,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     // An upgrade request's session (its client side takes messages, §12.27): from its first attempt on the
     // plane's answers may carry messages for the far end and, once it commits, for the caller. The unit and
     // its money were admitted before this walk began, exactly as for any forwarded request.
-    if effects.client().and_then(|sink| sink.messages()).is_some() {
+    let message_session = effects.client().and_then(|sink| sink.messages()).is_some();
+    if message_session {
         task.message_session();
     }
     let mut attempts = 0_u32;
@@ -1219,6 +1229,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 continue 'attempts;
             };
             routed(effects, Some(&*member.upstream));
+            // An upgrade session's usage is stated, and judged, inside the relay this reply may
+            // commit to: its money follows the member before any of it is read.
+            if message_session {
+                members.answered_session(&member);
+            }
             let mut fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
             // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
             // each goes out once the one in hand has ended, and its reply is fed on its own id.

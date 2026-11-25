@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::seam::{
     admission_of, install, judge, Constraint, ConstraintRefusal, ConstraintTexts, Issued,
-    IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict, Presentation,
+    IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict, LineVerdict, Presentation,
 };
 use crate::auth::native_data::DataRefused;
 use crate::core_routes::CoreRouter;
@@ -86,10 +86,13 @@ fn same(router: CoreRouter) -> CoreRouter {
 /// The test owner's sender-constraint reading, as the real owner reads a head
 /// (`busbar-core-oauth2` `sender::seam_constraint`): a key-bound token presented as a bearer on any
 /// carrier the route reads is refused; a `DPoP` presentation must be the head's one credential and
-/// carry exactly one `dpop` proof; anything else is unbound.
+/// carry exactly one `dpop` proof; anything else is unbound. Each bearer line's verdict is its key
+/// binding from the same decode, marked bound for the one disagreeing token
+/// ([`disagrees`]), whose head constraint stays `Unbound`: the two answers DISAGREE.
 fn owner_constraint<'h>(
     headers: &mut dyn Iterator<Item = (&'h str, &'h [u8])>,
     reads: &dyn Fn(&str) -> bool,
+    verdict: &mut dyn FnMut(LineVerdict),
 ) -> Constraint<'h> {
     let bound = |token: &str| crate::auth::audience::Bearer::read(token).key_bound();
     let mut scheme: Option<(&'h str, &'h str)> = None;
@@ -98,10 +101,18 @@ fn owner_constraint<'h>(
     let mut bound_bearer = false;
     let mut proof: Option<&'h str> = None;
     let mut proof_lines = 0usize;
-    for (name, value) in headers {
+    for (at, (name, value)) in headers.enumerate() {
         if name.eq_ignore_ascii_case("dpop") {
             proof_lines += 1;
             proof = std::str::from_utf8(value).ok();
+            // A route that reads the proof field (a member's proof carrier) gets its verdict too.
+            if let Some(text) = proof.filter(|_| reads(name)) {
+                let key_bound = bound(text.trim());
+                verdict(LineVerdict {
+                    at,
+                    bound: key_bound || disagrees(text.trim()),
+                });
+            }
             continue;
         }
         let authorization = name.eq_ignore_ascii_case("authorization");
@@ -114,7 +125,12 @@ fn owner_constraint<'h>(
         };
         if !authorization {
             other_lines += 1;
-            bound_bearer |= bound(value.trim());
+            let key_bound = bound(value.trim());
+            verdict(LineVerdict {
+                at,
+                bound: key_bound || disagrees(value.trim()),
+            });
+            bound_bearer |= key_bound;
             continue;
         }
         match value.split_once(' ') {
@@ -124,7 +140,12 @@ fn owner_constraint<'h>(
             }
             Some((name, token)) if name.eq_ignore_ascii_case("Bearer") => {
                 other_lines += 1;
-                bound_bearer |= bound(token.trim());
+                let key_bound = bound(token.trim());
+                verdict(LineVerdict {
+                    at,
+                    bound: key_bound || disagrees(token.trim()),
+                });
+                bound_bearer |= key_bound;
             }
             _ => other_lines += 1,
         }
@@ -180,6 +201,25 @@ static OWNER: std::sync::Once = std::sync::Once::new();
 /// handle it judges with. It names its sender constraint as the real owner does (a `cnf.jkt` binds,
 /// the `DPoP` scheme, the `dpop` proof field), so the door's judgement reads in kernel tests as it
 /// does in a build. Every kernel test that needs an issuer uses this one.
+/// The signature segment of a token this owner's line verdict (and its `bound`) call key-bound
+/// while its head constraint ([`owner_constraint`]) answers `Unbound`: an owner whose two answers
+/// DISAGREE (CRED-ONCE designer ruling, 2026-11-24). Core must still refuse it: the bound-carrier
+/// scan consumes the line's verdict and never takes the constraint's `Unbound` as its answer.
+pub(crate) const DISAGREEING_SIGNATURE: &str = "owner-bound-disagrees";
+
+/// The test owner's `bound`: what [`owner_constraint`] reads, and also the one disagreeing token.
+fn owner_bound(token: &str) -> bool {
+    crate::auth::audience::Bearer::read(token).key_bound() || disagrees(token)
+}
+
+/// Whether `token` is the one this owner's line verdict (and `bound`) call key-bound while its
+/// head constraint does not ([`DISAGREEING_SIGNATURE`]).
+fn disagrees(token: &str) -> bool {
+    token
+        .rsplit_once('.')
+        .is_some_and(|(_, signature)| signature == DISAGREEING_SIGNATURE)
+}
+
 pub(crate) fn owner() -> IssuerHandle {
     OWNER.call_once(|| {
         install(IssuerSeam {
@@ -194,12 +234,14 @@ pub(crate) fn owner() -> IssuerHandle {
             no_route: |_, _| false,
             protects: |_, _| false,
             constraint: owner_constraint,
-            bound: |token| crate::auth::audience::Bearer::read(token).key_bound(),
+            bound: owner_bound,
             proof_scheme: "DPoP",
             proof_field: "dpop",
             constraint_texts: TEXTS,
             // The test owner's every built handle issues: a generation with no handle serves nothing.
             serves: |_| true,
+            // The test owner keeps nothing sealed.
+            rewrap: |_, _| Box::pin(async { Ok(false) }),
         });
     });
     Arc::new(())

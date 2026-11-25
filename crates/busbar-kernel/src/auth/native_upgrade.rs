@@ -181,7 +181,7 @@ impl NativeUpgradeRoute {
         // (else the plane's audience). This path hands no token to core's own verifier, and a
         // credential core's issuer issued is core's alone to judge (`native_data::judge_by_core`):
         // proven or presented as a bearer, it is refused here, never handed to an instance.
-        let (snapshot, proven) = judge_sender(
+        let (head, proven) = judge_sender(
             binding.app(),
             snapshot,
             &self.chain,
@@ -191,15 +191,16 @@ impl NativeUpgradeRoute {
         )
         .await?;
         if proven.is_some()
-            || super::native_keys::issued(binding.app(), &snapshot, &self.chain, None)
+            || super::native_keys::issued(binding.app(), &head, &self.chain, None)
                 .await?
                 .is_some()
         {
             return Err(DataRefused::Credential);
         }
         if let Some(audience) = self.audience.as_deref() {
-            super::native_data::refuse_foreign_audience(&snapshot, &self.chain, audience)?;
+            super::native_data::refuse_foreign_audience(&head, &self.chain, audience)?;
         }
+        let snapshot = head.into_snapshot();
         let prepared = self
             .chain
             .prepare_snapshot(cx, snapshot)

@@ -112,7 +112,6 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
         Some("{}"),
     ),
     ("chain_break", "POST", "/chain-break", Some("{}")),
-    ("store_restore", "POST", "/store-restore", Some("{}")),
     ("commit_upgrade", "POST", "/commit-upgrade", Some("{}")),
     ("adjust", "POST", "/adjust", Some("{}")),
     (

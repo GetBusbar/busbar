@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use busbar_contract::count::Count;
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, OwnTotals};
-use busbar_kernel::governance::batch::final_flush::Pass;
+use busbar_kernel::governance::batch::final_flush::FlushPass;
 use busbar_kernel::governance::batch::MeterDelta;
 use busbar_kernel::governance::MeterIdentity;
 
@@ -185,7 +185,7 @@ async fn committed(book: &TailBook) -> OwnTotals {
     let mut ticks = 0;
     loop {
         ticks += 1;
-        if matches!(book.commit().await, Pass::Applied) && !book.holds() {
+        if matches!(book.commit().await, FlushPass::Applied) && !book.holds() {
             break;
         }
         assert!(ticks < 8, "no tick applied the handed tails");
@@ -246,7 +246,7 @@ async fn what_the_writer_commits_does_not_depend_on_which_worker_held_a_tail_or_
         });
         faults.refusing.store(true, Ordering::SeqCst);
         for _ in 0..3 {
-            assert!(!matches!(many.commit().await, Pass::Applied));
+            assert!(!matches!(many.commit().await, FlushPass::Applied));
         }
         faults.refusing.store(false, Ordering::SeqCst);
         assert_eq!(
@@ -359,7 +359,7 @@ async fn a_tail_handed_reads_no_clock_its_unsaved_age_runs_from_the_last_committ
     let (_faults, book) = bound_book(9530).await;
     let latch = Arc::clone(book.latch().expect("bound"));
     assert!(
-        matches!(book.commit().await, Pass::Applied),
+        matches!(book.commit().await, FlushPass::Applied),
         "a batch commits"
     );
     // No tick runs after it (a dead flusher); a tail comes just under one limit later.
@@ -433,7 +433,7 @@ mod run_book_commit {
 
     use busbar_contract::persistence::{Failure, Read};
     use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
-    use busbar_kernel::governance::batch::final_flush::Pass;
+    use busbar_kernel::governance::batch::final_flush::FlushPass;
     use busbar_kernel::governance::batch::run_tail::RunTail;
     use busbar_kernel::governance::batch::run_tail::{
         binding_address, RunBinding, RunId, RunReading, RunUsage,
@@ -519,7 +519,7 @@ mod run_book_commit {
         let limit = book.latch().expect("bound").limit();
         let pass = tokio::time::timeout(limit, book.commit()).await;
         assert!(
-            matches!(pass, Ok(Pass::Applied)),
+            matches!(pass, Ok(FlushPass::Applied)),
             "a hung binding read must not hold the money tick past the stall limit ({limit:?})"
         );
         assert!(!book.holds(), "the handed tail committed");
@@ -549,7 +549,7 @@ mod run_book_commit {
         let run_reads = reads(&run_faults);
         for book in [&bare, &with_runs] {
             hand_one(book);
-            assert!(matches!(book.commit().await, Pass::Applied));
+            assert!(matches!(book.commit().await, FlushPass::Applied));
         }
         // The lane beside the writer is woken with nothing queued: give it its turn.
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -585,7 +585,7 @@ mod run_book_commit {
             assert!(ticker.runs.bind(run, binding), "the binding is held");
         }
         let pass = node.final_pass().await;
-        assert!(matches!(pass, Pass::Applied), "{pass:?}");
+        assert!(matches!(pass, FlushPass::Applied), "{pass:?}");
         assert!(
             !node.tails.holds(),
             "the final pass committed everything held"
@@ -691,7 +691,7 @@ mod run_book_commit {
         book.attach_runs(published, gov);
         drop(draining);
         hand_one(&book);
-        assert!(matches!(book.commit().await, Pass::Applied));
+        assert!(matches!(book.commit().await, FlushPass::Applied));
         assert_eq!(
             book.runs.lock().unwrap().len(),
             1,
@@ -724,7 +724,7 @@ mod run_book_commit {
                 "the binding is held"
             );
         }
-        assert!(matches!(book.commit().await, Pass::Applied));
+        assert!(matches!(book.commit().await, FlushPass::Applied));
         {
             // Only the store knows the binding now (as after a restart); its final is stated.
             let mut ticker = book.bound.get().expect("bound").writer.lock().await;
@@ -756,7 +756,7 @@ mod run_book_commit {
         }));
         hand_one(&book);
         let started = tokio::time::Instant::now();
-        assert!(matches!(book.commit().await, Pass::Applied));
+        assert!(matches!(book.commit().await, FlushPass::Applied));
         let took = started.elapsed();
         assert!(
             took < slow,
@@ -764,7 +764,7 @@ mod run_book_commit {
         );
         // Once the read answered, a later tick bills the final to the binding it read.
         tokio::time::sleep(slow * 2).await;
-        assert!(matches!(book.commit().await, Pass::Applied));
+        assert!(matches!(book.commit().await, FlushPass::Applied));
         let ticker = book.bound.get().expect("bound").writer.lock().await;
         assert_eq!(
             ticker.runs.stated(),
@@ -830,7 +830,7 @@ mod run_book_commit {
             hand_one(&book);
             let pass = tokio::time::timeout(limit, book.commit()).await;
             assert!(
-                matches!(pass, Ok(Pass::Applied)),
+                matches!(pass, Ok(FlushPass::Applied)),
                 "the money tick goes on while the work store hangs: {pass:?}"
             );
             assert!(
@@ -880,7 +880,7 @@ mod run_book_commit {
             let mut ticker = book.bound.get().expect("bound").writer.lock().await;
             ticker.runs.close(fin);
         }
-        assert!(matches!(book.commit().await, Pass::Applied));
+        assert!(matches!(book.commit().await, FlushPass::Applied));
         {
             let ticker = book.bound.get().expect("bound").writer.lock().await;
             assert_eq!(ticker.runs.stats().billed, 1, "the final billed once");

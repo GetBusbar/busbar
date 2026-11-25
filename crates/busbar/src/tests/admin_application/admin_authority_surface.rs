@@ -131,8 +131,6 @@ fn authority_of(verb: KernelVerb) -> Authority {
         V::PostKeysIdRevoke => Changes(&[REVOKE]),
         V::PostKeysIdRotate => Changes(&[ROTATE]),
         V::DeleteKeysId => Changes(&[DELETE]),
-        // A restored store holds the keys as they stood: each is re-read on the next request.
-        V::StoreRestore => Changes(&[REVOKE, SCOPE_AND_GROUP]),
         // What a trust ruling moves into or out of service reaches admission only as declared
         // grant kinds, whose every writer advances the kinds epoch (the kinds sites below).
         V::TrustApprove | V::TrustRevoke | V::MemberApprove => Changes(KINDS_PINS),
