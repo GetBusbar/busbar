@@ -340,4 +340,5 @@ BUSBAR-4060	caller-key-absent	1.6.0
 BUSBAR-3184	config-caller-fallback-crosses-source	1.6.0
 BUSBAR-3185	config-auth-instance-name-shared	1.6.0
 BUSBAR-3186	plane-declares-reserved-credential-word	1.6.0
+BUSBAR-3187	caller-key-refused	1.6.0
 BUSBAR-3188	key-caller-grant-unknown	1.6.0

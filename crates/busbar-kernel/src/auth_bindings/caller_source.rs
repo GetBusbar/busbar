@@ -4,9 +4,10 @@
 //! BYOK-MODEL (pm/designs/BYOK-MODEL.md): every member has ONE upstream credential SOURCE, a value fixed
 //! when configuration is applied ([`UpstreamCredentialSource`]). `upstream_credentials: passthrough` is the
 //! config spelling of [`UpstreamCredentialSource::Caller`]. Everything here runs at config assembly (boot,
-//! `--validate`, every admin apply: all resolve through `config::resolve_advised`), except [`presented`],
-//! the reading point the ONE resolution point (`native::NativeBinding::credential`) calls for a Caller
-//! source only. Nothing on the request path asks "is this passthrough": a seat with no Caller-source
+//! `--validate`, every admin apply: all resolve through `config::resolve_advised`), except [`AdmittedHead`]:
+//! a Caller-source walk's wiped carrier line and the reading point ([`AdmittedHead::presented`], the grammar
+//! [`presented`] states over a whole head) the ONE resolution point (`native::NativeBinding::credential`) calls
+//! for a Caller source only. Nothing on the request path asks "is this passthrough": a seat with no Caller-source
 //! member executes nothing of this (rule 9).
 //!
 //! Core holds no header names here: the carriers are the ones a plane declares for its protocol word
@@ -292,31 +293,64 @@ fn tally_caller_work() {
     CALLER_WORK.with(|work| work.set(work.get() + 1));
 }
 
-/// The lines of the admitted head a Caller-source member may read (rule 5): every line of each carrier
-/// assembly fixed for the seat's Caller-source members ([`caller_fields`]), as the head holds them, in order,
-/// duplicates kept, so the one grammar ([`presented`]) gives them the gate's one reading. Captured once per
-/// request, only on a seat with a Caller-source member (rule 9: a seat with none captures nothing), never
-/// lent to the plane (every declared caller carrier is withheld from the plane's head), and read only at
-/// the one resolution point. Shared by the request's attempts; dropped with the unit. Its `Debug` prints
-/// presence only.
+/// What a Caller-source walk holds of the admitted head (rule 5; designer 2A-sec P1): for each carrier its route
+/// reads (fixed at assembly, `plane_driver::CallerRoutes`), the one line the gate's grammar reads (the first line
+/// of the field that is a header line, as `http::HeaderMap::get` gives it), copied ONCE out of the head into wiped
+/// secret bytes. Captured only for a walk whose member set is Caller-source (a walk of any other set holds none:
+/// rule 9), never lent to the plane (every declared caller carrier is withheld from the plane's head), read in
+/// place at the one resolution point ([`Self::presented`]: no second copy), shared by the walk's attempts (one
+/// holder, never a copy) and wiped when the unit's walk drops it. It also holds the unit's one-time audit latch
+/// (rule 8: a fact of the unit, held on it). Its `Debug` prints presence only.
 #[derive(Clone)]
 pub struct AdmittedHead(std::sync::Arc<AdmittedInner>);
 
-/// The captured lines, and the unit's one-time audit latch (a fact of the unit, held on it).
+/// The held carrier lines (lowercase field, the line's value as wiped secret bytes), and the unit's one-time
+/// audit latch.
 struct AdmittedInner {
-    head: http::HeaderMap,
+    lines: Vec<(Box<str>, busbar_contract::secure::SecureVec)>,
     audited: std::sync::atomic::AtomicBool,
 }
 
 impl AdmittedHead {
-    /// The captured lines, held as `head` holds them.
+    /// The lines of `fields` (lowercase) that `each` hands over (each head field, name and value, in the head's
+    /// order): the first header line of each field, its value copied once into wiped bytes; any later line of
+    /// the field is not kept (the grammar reads the first).
     #[must_use]
-    pub fn new(head: http::HeaderMap) -> Self {
+    pub fn capture(fields: &[Box<str>], each: impl FnOnce(&mut dyn FnMut(&str, &[u8]))) -> Self {
         tally_caller_work();
+        let mut lines: Vec<(Box<str>, busbar_contract::secure::SecureVec)> =
+            Vec::with_capacity(fields.len());
+        each(&mut |name: &str, value: &[u8]| {
+            let Some(field) = fields.iter().find(|field| field.eq_ignore_ascii_case(name)) else {
+                return;
+            };
+            // A value that is not a header line is passed over, as the header map the gate reads leaves it out.
+            let line = value
+                .iter()
+                .all(|&b| (b >= 0x20 && b != 0x7f) || b == b'\t');
+            if line && !lines.iter().any(|(kept, _)| **kept == **field) {
+                lines.push((
+                    field.clone(),
+                    busbar_contract::secure::SecureVec::from(value),
+                ));
+            }
+        });
         Self(std::sync::Arc::new(AdmittedInner {
-            head,
+            lines,
             audited: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// A test's admitted head: every field of `head`, captured as a walk captures its carriers.
+    #[cfg(test)]
+    #[must_use]
+    pub fn new(head: http::HeaderMap) -> Self {
+        let fields: Vec<Box<str>> = head.keys().map(|name| name.as_str().into()).collect();
+        Self::capture(&fields, |keep| {
+            for (name, value) in &head {
+                keep(name.as_str(), value.as_bytes());
+            }
+        })
     }
 
     /// Whether this is the first time the unit asks to be audited (sets the latch; no lock).
@@ -328,10 +362,21 @@ impl AdmittedHead {
             .swap(true, std::sync::atomic::Ordering::AcqRel)
     }
 
-    /// The captured lines, for the one resolution point.
+    /// Rule 5, THE READING POINT: the value of `carrier` in the held line, read in place by the gate's grammar
+    /// ([`crate::auth::carried_field`]: one grammar, so a doubled space or a case variant has the one reading the
+    /// gate gives it). `None` (absent, empty, or no such line held): the attempt has no credential (rule 7);
+    /// an empty credential is never sent.
     #[must_use]
-    pub fn head(&self) -> &http::HeaderMap {
-        &self.0.head
+    pub fn presented(&self, carrier: &CallerCarrier) -> Option<&[u8]> {
+        tally_caller_work();
+        let (_, line) = self
+            .0
+            .lines
+            .iter()
+            .find(|(field, _)| field.eq_ignore_ascii_case(carrier.field()))?;
+        crate::auth::carried_field(carrier.field(), line.as_slice())
+            .filter(|value| !value.is_empty())
+            .map(str::as_bytes)
     }
 }
 
@@ -339,27 +384,6 @@ impl std::fmt::Debug for AdmittedHead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AdmittedHead(<withheld>)")
     }
-}
-
-/// The carriers a seat's Caller-source members read (each fixed at assembly, once each, lowercase): what a
-/// request on that seat captures of its admitted head ([`AdmittedHead`]). `None` for a seat with no
-/// Caller-source member: such a seat captures nothing (rule 9).
-#[must_use]
-pub fn caller_fields<'s>(
-    sources: impl IntoIterator<Item = &'s UpstreamCredentialSource>,
-) -> Option<std::sync::Arc<[Box<str>]>> {
-    let mut fields: Vec<Box<str>> = Vec::new();
-    for source in sources {
-        if let UpstreamCredentialSource::Caller(carrier) = source {
-            if !fields
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(carrier.field()))
-            {
-                fields.push(carrier.field().to_ascii_lowercase().into());
-            }
-        }
-    }
-    (!fields.is_empty()).then(|| fields.into())
 }
 
 /// The fingerprint of a caller's upstream key for the unit audit row (rule 8, audit half; never a money row, a

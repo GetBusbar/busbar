@@ -396,9 +396,9 @@ struct Walk {
     wait: Option<u32>,
     /// Why the walk sent nothing (a `FACT_UNSENT` value), once it is exhausted.
     unsent: Option<u32>,
-    /// The refusal the walk's own judgement gives the unit once it is exhausted ([`Members::refusal`]).
+    /// The refusal the walk's own judgement gives the unit once it is exhausted.
     refusal: Option<u32>,
-    /// The carrier the last member, a Caller source, found no key on ([`Members::caller_carrier`]).
+    /// The carrier the walk's last member, a Caller source, read (BYOK-MODEL rule 7), once it is exhausted.
     carrier: Option<Box<str>>,
     /// The walk an admitted request resolves against (the egress walk's own, made for its unit).
     request: Option<crate::plane_driver::request_admission::RequestWalk>,
@@ -1750,6 +1750,61 @@ fn a_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_a
         None,
         "no Retry-After on a missing caller key"
     );
+}
+
+/// BYOK-MODEL rule 7 (designer 2A-sec P2): a walk that ends 401 for the caller's own upstream key never carries a
+/// Retry-After, whatever wait the walk states (a retry meets the same refusal), and each cause has its own
+/// published code and one sentence naming the carrier: no key on it (BUSBAR-4060), or the key on it refused
+/// (BUSBAR-3187). Read from the answer the client gets.
+#[test]
+fn a_401_for_the_callers_own_key_names_its_cause_and_carrier_and_carries_no_retry_after() {
+    let body_of = |client: &[ToClient]| {
+        client
+            .iter()
+            .filter_map(|item| match item {
+                ToClient::Body(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    for (code, published) in [
+        (
+            busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
+            "BUSBAR-4060",
+        ),
+        (
+            busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL,
+            "BUSBAR-3187",
+        ),
+    ] {
+        let silent = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        let mut walk = Walk {
+            wait: Some(30),
+            refusal: Some(code),
+            carrier: Some("x-api-key".into()),
+            ..Walk::default()
+        };
+        let ran = run(&silent, Some(&mut walk), &Log::default()).unwrap();
+        assert!(ran.exhausted);
+        assert_eq!(
+            statuses(&ran.client).first().map(String::as_str),
+            Some("head 401"),
+            "{published}: a 401-class answer"
+        );
+        assert_eq!(
+            retry_after_of(&ran.client),
+            None,
+            "{published}: a 401 for the caller's key carries no Retry-After"
+        );
+        let body = body_of(&ran.client);
+        assert!(
+            body.contains("`x-api-key`") && body.contains(published),
+            "{published}: the one sentence names the carrier and the code: {body}"
+        );
+    }
 }
 
 #[test]

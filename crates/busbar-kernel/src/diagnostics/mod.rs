@@ -324,6 +324,12 @@ diagnostics! {
         "A role binding's `allow_caller_credential` names a member set none of whose members is `upstream_credentials: passthrough`. The grant would admit nothing, so it is refused rather than left inert. It is refused at startup, on `--validate` and on every configuration apply. The message names the set.",
         "Name a member set whose members are `upstream_credentials: passthrough`, or `*` for every such set.";
 
+    /// BYOK-MODEL rule 7: the key a caller presented on a passthrough member's carrier was refused (by the upstream or the member's outbound auth); the request is answered 401 naming the carrier.
+    CALLER_KEY_REFUSED = 3187, Config, Actionable, "caller-key-refused", "1.6.0", false,
+        "The key a caller brought on its passthrough carrier was refused",
+        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), and the key the caller presented on the carrier assembly fixed for it was refused, by the upstream (401 or 403) or by the member's outbound auth. The upstream's own answer is not relayed: the request is answered 401 (`the credential was not accepted`), naming the carrier and never the key, with no Retry-After, and nothing is charged to the member. Another member of the same set may be tried with the same key before the answer.",
+        "Have the caller present a valid key for the member's provider on the named carrier. The key is the caller's own: no Busbar setting makes a refused key valid.";
+
     /// BYOK K4: a key mint or PATCH names, in `allow_caller_credential`, a set that is no passthrough member set of the live configuration.
     KEY_CALLER_GRANT_UNKNOWN = 3188, Config, Actionable, "key-caller-grant-unknown", "1.6.0", false,
         "A key's caller-credential grant names no passthrough member set",
@@ -1906,7 +1912,7 @@ diagnostics! {
     /// BYOK-MODEL rule 7: a Caller-source attempt whose carrier held no key; the request is answered 401 naming the carrier.
     CALLER_KEY_ABSENT = 4060, Auth, Actionable, "caller-key-absent", "1.6.0", false,
         "A caller brought no upstream key on its passthrough carrier",
-        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per plane instance per minute, with the repeats counted.",
+        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per member set per minute, with that set's repeats counted.",
         "Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.";
 
     /// A login limiter is disabled by config.

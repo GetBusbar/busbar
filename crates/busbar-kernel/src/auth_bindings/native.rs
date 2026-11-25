@@ -17,7 +17,7 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::{AuthPort, FrameIn, FrameOut, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
-use super::caller_source::{presented, UpstreamCredentialSource};
+use super::caller_source::{AdmittedHead, UpstreamCredentialSource};
 use super::OwnedUpstreamIn;
 use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
 use crate::custody::{CredCache, CredGet, CredKey, CredOutcome, CredentialCache, CONFIRM_AFTER};
@@ -370,44 +370,45 @@ impl NativeBinding {
         else {
             return;
         };
-        if let Some(value) = presented(carrier, admitted.head()) {
+        if let Some(value) = admitted.presented(carrier) {
             if admitted.first_audit() {
-                super::caller_source::audit_unit(unit, value.as_bytes(), principal);
+                super::caller_source::audit_unit(unit, value, principal);
             }
         }
     }
 
     /// THE ONE RESOLUTION POINT (BYOK-MODEL rule 5): one native port call per mint, matched on the member's
     /// source. Operator: the binding's own credential, cached as its style allows. Caller: the value of the
-    /// carrier assembly fixed, read from the admitted head `admitted` once, here (`caller_source::presented`),
-    /// held as wiped secret bytes for this one call, never cached, never given to the plane; an absent or
-    /// empty value (or no admitted head: a probe, an operator egress) refuses the attempt, so an empty
-    /// credential is never sent (rule 7). Direct styles allocate only the port's own future.
+    /// carrier assembly fixed, read in place from the walk's held carrier line `admitted`, here
+    /// ([`AdmittedHead::presented`]): the wiped bytes the walk captured are lent for this one call as they are
+    /// (no second copy), never cached, never given to the plane; an absent or empty value (or no held line: a
+    /// probe, an operator egress, a walk of another set) refuses the attempt before anything is called, so an
+    /// empty credential is never sent (rule 7). Every refusal states its cause ([`CredentialRefusal`]). Direct
+    /// styles allocate only the port's own future.
     pub async fn credential(
         &self,
         cx: CallCx,
         req: &UpstreamIn<'_>,
-        admitted: Option<&http::HeaderMap>,
-    ) -> Result<NativeCredential, PortError> {
+        admitted: Option<&AdmittedHead>,
+    ) -> Result<NativeCredential, CredentialRefusal> {
         if !req.caller_cred.is_empty()
             || req.caller_grant.is_some()
             || (self.framed() && !req.framed)
         {
-            return Err(refused());
+            return Err(refused().into());
         }
         let carrier = match &self.spec.source {
             UpstreamCredentialSource::Operator => None,
             UpstreamCredentialSource::Caller(carrier) => Some(carrier),
-            UpstreamCredentialSource::Connection => return Err(refused()),
+            UpstreamCredentialSource::Connection => return Err(refused().into()),
         };
         if let Some(carrier) = carrier {
             let value = admitted
-                .and_then(|head| presented(carrier, head))
-                .ok_or_else(no_caller_key)?;
-            let value = SecureVec::from(value.as_bytes());
+                .and_then(|head| head.presented(carrier))
+                .ok_or(CredentialRefusal::NoCallerKey)?;
             let lent = [busbar_plugin_abi::types::Pair {
                 name: busbar_plugin_abi::types::Str::new(carrier.field()),
-                value: busbar_plugin_abi::types::Bytes::new(value.as_slice()),
+                value: busbar_plugin_abi::types::Bytes::new(value),
             }];
             let input = UpstreamIn {
                 method: req.method,
@@ -420,9 +421,26 @@ impl NativeBinding {
                 min_valid_s: self.cache.policy().refresh_ahead_s,
                 framed: false,
             };
-            return complete(self.port.outbound(cx, &input).await?, None)
-                .map(NativeCredential::Direct);
+            let answer = self
+                .port
+                .outbound(cx, &input)
+                .await
+                .map_err(caller_outbound_refusal)?;
+            return complete(answer, None)
+                .map(NativeCredential::Direct)
+                .map_err(CredentialRefusal::Port);
         }
+        self.operator_credential(cx, req)
+            .await
+            .map_err(CredentialRefusal::Port)
+    }
+
+    /// An Operator source's credential ([`Self::credential`]): the binding's own, cached as its style allows.
+    async fn operator_credential(
+        &self,
+        cx: CallCx,
+        req: &UpstreamIn<'_>,
+    ) -> Result<NativeCredential, PortError> {
         let input = UpstreamIn {
             method: req.method,
             url: req.url,
@@ -467,14 +485,40 @@ impl NativeBinding {
     }
 }
 
-/// A Caller-source attempt's carrier held no key (absent or empty), or the unit holds no admitted head (BYOK-MODEL
-/// rule 7): `R_AUTH_REQUIRED`, the one refusal the far end ends 401 naming the carrier. Fixed text: never a
-/// value, a header line or caller data.
-fn no_caller_key() -> PortError {
-    PortError::Refused {
-        code: busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
-        text: "no caller upstream key on the carrier".into(),
-        error: None,
+/// Why the one resolution point gave an attempt no credential (BYOK-MODEL rule 7: the cause is stated where it is
+/// known, never read back from a refusal code). Carries no value, no header line and no caller data.
+#[derive(Debug)]
+pub enum CredentialRefusal {
+    /// A Caller source's carrier held no key (absent or empty), or the walk holds no carrier line: nothing was
+    /// asked of the member's outbound auth. The far end ends the walk 401 naming the carrier (BUSBAR-4060).
+    NoCallerKey,
+    /// The member's outbound auth refused the key the caller presented on its carrier: the far end ends the walk
+    /// 401 naming the carrier (BUSBAR-3187).
+    CallerKeyRefused,
+    /// Any other refusal or failure, the caller's key not in question.
+    Port(PortError),
+}
+
+impl From<PortError> for CredentialRefusal {
+    fn from(error: PortError) -> Self {
+        Self::Port(error)
+    }
+}
+
+/// What a Caller source's outbound auth answering `error` to the key the caller presented means: an
+/// authentication refusal (`R_AUTH_REQUIRED`, `R_BAD_CREDENTIAL`, `R_EXPIRED`) is that key refused, never "no
+/// key on the carrier" (only [`NativeBinding::credential`] knows that, before any call); anything else is no
+/// fact about the caller's key.
+#[must_use]
+pub fn caller_outbound_refusal(error: PortError) -> CredentialRefusal {
+    use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED};
+    match &error {
+        PortError::Refused { code, .. }
+            if matches!(*code, R_AUTH_REQUIRED | R_BAD_CREDENTIAL | R_EXPIRED) =>
+        {
+            CredentialRefusal::CallerKeyRefused
+        }
+        _ => CredentialRefusal::Port(error),
     }
 }
 

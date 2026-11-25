@@ -153,3 +153,33 @@ fn rate_limit_keeps_transient_health_but_a_distinct_retry_cause() {
         }
     );
 }
+
+/// BYOK-MODEL rule 6 (designer 2A-sec P3): a 429 answered to an attempt that presented the caller's OWN key is the
+/// caller's quota, not the member's: the owner column reads it as the caller's fault, so it records nothing and one
+/// caller's exhausted key never benches a member every BYOK caller shares. The control: on the operator's key a
+/// 429 is still the member's rate limit.
+#[test]
+fn a_rate_limit_answered_to_a_callers_own_key_charges_nothing_to_the_member() {
+    use crate::classify::{owned_fault, CredentialOwner};
+    let read = |owner| {
+        classify_upstream(UpstreamStatus {
+            reading: Reading::Answered(owned_fault(Some(WireFault::RateLimit), owner)),
+            retry_after: Some(7),
+        })
+    };
+    assert_eq!(
+        owned_fault(Some(WireFault::RateLimit), CredentialOwner::Caller),
+        Some(WireFault::Caller),
+        "a 429 to the caller's own key is the caller's"
+    );
+    let caller = read(CredentialOwner::Caller);
+    assert_eq!(caller.outcome, Outcome::RecordNothing);
+    assert_eq!(caller.disposition, Disposition::ClientFault);
+    assert_eq!(
+        read(CredentialOwner::Operator).outcome,
+        Outcome::RateLimit {
+            retry_after: Some(7)
+        },
+        "control: on the operator's key a 429 is the member's rate limit"
+    );
+}

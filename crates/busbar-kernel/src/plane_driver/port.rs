@@ -102,10 +102,10 @@ struct ServeEffects<'a> {
     /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
     /// issued for a member of the route's walk kind admitted it.
     issued_member: Option<Box<str>>,
-    /// The admitted head's lines the walk's Caller-source members read their carriers from (BYOK-MODEL rule 5),
-    /// captured once when the request is served, only on a seat with a Caller-source member
-    /// ([`PortUpstream::caller_head`]); a line or a recovery poll has none.
-    caller_head: Option<crate::auth_bindings::caller_source::AdmittedHead>,
+    /// The request's admitted head as it arrived, borrowed for the walk (BYOK-MODEL rule 5): nothing is captured
+    /// of it here; only a walk of a Caller-source member set copies its carrier lines out, once, into wiped bytes
+    /// (`PortEgress::far_end_bound`). A line or a recovery poll has none.
+    http: Option<&'a HttpIn>,
 }
 
 impl ServeEffects<'_> {
@@ -1301,7 +1301,7 @@ impl Seated<'_> {
             // A line carries no bearer: no issued credential admits it.
             issued_member: None,
             // A line or a recovery poll is no admitted head: no Caller-source member is given a key.
-            caller_head: None,
+            http: None,
         }
     }
 
@@ -1997,25 +1997,18 @@ impl HttpIn {
         });
     }
 
-    /// BYOK-MODEL rule 5: every line of the caller carriers `fields` (lowercase) as the head holds them, in
-    /// order, duplicates kept, so the one resolution point's grammar reads them as the gate would read the
-    /// head itself. Core's own read for the one resolution point; never lent to a plane (each declared caller
-    /// carrier is withheld from [`Self::each_header`]). A line whose name or value is not a header line is
-    /// left out.
-    pub(crate) fn caller_lines(&self, fields: &[Box<str>]) -> http::HeaderMap {
-        let mut lines = http::HeaderMap::new();
-        self.each_field(|name, value| {
-            if !fields.iter().any(|field| field.eq_ignore_ascii_case(name)) {
-                return;
-            }
-            if let (Ok(name), Ok(value)) = (
-                http::HeaderName::from_bytes(name.as_bytes()),
-                http::HeaderValue::from_bytes(value),
-            ) {
-                lines.append(name, value);
-            }
-        });
-        lines
+    /// BYOK-MODEL rule 5 (designer 2A-sec P1): what a walk of a Caller-source member set holds of this head: for
+    /// each of its route's carriers `fields` (lowercase), the line the gate's grammar reads, copied once, here,
+    /// into wiped bytes ([`crate::auth_bindings::caller_source::AdmittedHead`]); nothing else is copied. Core's
+    /// own read for the one resolution point; never lent to a plane (each declared caller carrier is withheld
+    /// from [`Self::each_header`]).
+    pub(crate) fn caller_head(
+        &self,
+        fields: &[Box<str>],
+    ) -> crate::auth_bindings::caller_source::AdmittedHead {
+        crate::auth_bindings::caller_source::AdmittedHead::capture(fields, |keep| {
+            self.each_field(|name, value| keep(name, value));
+        })
     }
 
     /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
@@ -2367,9 +2360,7 @@ async fn serve_session(
         summary,
         line_key: None,
         issued_member,
-        caller_head: upstream
-            .as_ref()
-            .and_then(|upstream| upstream.caller_head(&http)),
+        http: Some(&http),
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -2598,6 +2589,7 @@ async fn drive_session(
             effects,
             books,
             carrier: session.as_ref(),
+            head: effects.http,
         };
         match upstream {
             Some(upstream) => {
@@ -2611,7 +2603,6 @@ async fn drive_session(
                     subject: principal
                         .filter(|subject| *subject != crate::auth::native_chain::ANONYMOUS)
                         .map(Arc::from),
-                    admitted: effects.caller_head.clone(),
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }
