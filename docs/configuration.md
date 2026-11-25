@@ -904,12 +904,17 @@ A delegated token stands on its root key. It never carries admin authority: it i
 Three steps; no delegate fails in any step, including a fleet that is mid-rollout:
 
 1. Add the NEW key to `auth.signing_keys_verify_only` on every node.
-2. Swap: put the new key in `auth.signing_key` and the OLD key in `auth.signing_keys_verify_only`, on every node.
-3. After `delegated_mint.max_ttl` has passed, remove the old key from `auth.signing_keys_verify_only`.
+2. Swap: put the new key in `auth.signing_key` and the OLD key FIRST in `auth.signing_keys_verify_only`, on every node. Applying it re-seals, under the new key, the state the store keeps sealed under the old one (recoverable credentials, the deployment keyset row, the core issuer's kept signing key). When the re-seal is complete, one node logs `auth.signing_key rotation complete: every state the store kept sealed under the previous key is re-sealed under the current one; ...`. If a node logs BUSBAR-8024 (re-seal pending) instead, apply the same configuration again.
+3. After `delegated_mint.max_ttl` has passed, and once that line was logged, remove the old key from `auth.signing_keys_verify_only`.
 
-Dropping the old key at once (emergency rotation) invalidates every live delegated token. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
+A configuration that removes `auth.signing_key`, or replaces it without naming the old key FIRST in `auth.signing_keys_verify_only`, or removes the old key before the re-seal is complete, while the store holds state sealed under the old key, is refused with BUSBAR-8040 and the running keys are unchanged: that state would be lost. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
 
-After a signing-key compromise, do NOT keep the old key in `auth.signing_keys_verify_only`: a verify-only key still verifies every delegated token signed with it, so whoever holds the leaked key could mint delegates the fleet accepts until you remove it. Rotate as an emergency rotation instead: put the new key in `auth.signing_key`, leave the old one out of `auth.signing_keys_verify_only` on every node, and restart every node. Every delegated token signed by the old key is refused at once, every stored `bbk_` key is revoked and must be minted again, and callers mint new delegates. The endpoints and their refusal codes are in [delegated credentials](delegated-credentials.md).
+After a signing-key compromise, rotate in two applies minutes apart, not `delegated_mint.max_ttl` apart:
+
+1. On every node, put the new key in `auth.signing_key` and the leaked key FIRST in `auth.signing_keys_verify_only`, and apply it. Wait for the re-seal to complete: one node logs `auth.signing_key rotation complete: ...` (if a node logs BUSBAR-8024 instead, apply the same configuration again).
+2. At once, remove the leaked key from `auth.signing_keys_verify_only` on every node, and apply it. Do not wait for `delegated_mint.max_ttl`.
+
+The exposure is the length of the re-seal: between the two applies the leaked key is still a verify-only key, and a verify-only key verifies every delegated token signed with it, so whoever holds the leaked key can mint delegates the fleet accepts until step 2. Removing the leaked key in one apply instead is refused (BUSBAR-8040), because the state sealed under it would be lost. After step 2 every delegated token signed by the leaked key is refused, every stored `bbk_` key is revoked and must be minted again, and callers mint new delegates. The endpoints and their refusal codes are in [delegated credentials](delegated-credentials.md).
 
 #### `auth.role_bindings`: provider-scoped role policy
 
