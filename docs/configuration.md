@@ -2214,6 +2214,14 @@ callback) and also held with `per_source.enabled: false`: the next callback is a
 its single-use claim reaches the core store (BUSBAR-4071, audited under `source:node`). With
 `per_source.enabled: false` that ceiling is the only bound, so one replayed login cookie can spend
 it for every honest sign-in on the node: the per-source limiter is the remedy.
+Credential sign-in starts and credential form submissions each have a node ceiling of their own at
+the same cap, counted apart from the redirect starts and callbacks and from each other, and also
+held with `per_source.enabled: false`: the next start is answered 429 before its form is served
+(BUSBAR-4070, `limiter=credential_begin_ceiling`), the next submission before its single-use claim
+reaches the core store, the per-account limiter or the plugin (BUSBAR-4071,
+`limiter=credential_submit_ceiling`), each refusal audited under `source:node`. A credential start
+then spends the per-source budget like a redirect start; a submission's per-source step follows its
+claim.
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 
