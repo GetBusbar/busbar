@@ -1786,6 +1786,7 @@ impl BookPreparation {
             now,
         )
         .await?;
+        busbar_kernel::auth_bindings::caller_source::warn_if_no_fingerprint_key();
         // Preserve the genuinely verified Bootstrap public half before transferring signing
         // authority. The exact Bootstrap signer key selects it; no active-key/cardinality
         // fallback. The live Notary holds this boot's delegated key, certified by that signer.
