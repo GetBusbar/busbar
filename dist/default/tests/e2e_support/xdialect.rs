@@ -6354,6 +6354,19 @@ impl<'t> Matrix<'t> {
                 let env = json!({ "frames": frames.clone() });
                 (frames, MessageKind::Event, Some(env))
             }
+            // A far end scripted to answer empty (`raw: ""`: an Interactions DELETE's 200) answers
+            // the caller empty under its status, as the plane's own table holds it
+            // (`xdialect_table.rs`: "expected an empty response"); there is no JSON to read.
+            (_, None)
+                if run == Run::Whole
+                    && read.status == expect.status
+                    && up["answer"]["raw"].as_str() == Some("") =>
+            {
+                if !read.body.is_empty() {
+                    faults.push(Fault::product(3, "expected an empty response"));
+                }
+                (Vec::new(), MessageKind::Answer, None)
+            }
             // An answer of bytes no pinned document defines as JSON ([`UNPINNED`]): its status and
             // content type are still the caller's (check 3).
             (_, None) if unpinned(&cell.caller, &cell.op, MessageKind::Answer) => (
