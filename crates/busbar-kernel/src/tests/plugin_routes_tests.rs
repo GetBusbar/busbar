@@ -1034,11 +1034,12 @@ fn path_claim_one_instance_parameter_beside_its_own_catch_all_is_refused_at_asse
     .is_ok());
 }
 
-/// Every path the installed issuer mounts is core's (`confine` reads them from the issuer's own
+/// PIN (green before and after S-PATH-CLAIMS: it guards a refusal that already held). Every path
+/// the installed issuer mounts is core's (`confine` reads them from the issuer's own
 /// mounts, lower-cased): a plugin route there, in any letter case, is refused under BUSBAR-3176;
 /// with no issuer linked the same path is claimable.
 #[test]
-fn path_claim_issuer_paths_are_refused() {
+fn pin_path_claim_issuer_paths_are_refused() {
     let issuer = vec!["/.well-known/oauth-authorization-server".to_string()];
     for path in [
         "/.well-known/oauth-authorization-server",
