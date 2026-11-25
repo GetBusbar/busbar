@@ -700,3 +700,45 @@ fn ab1_a_plane_selecting_the_caller_credential_kind_is_refused_and_declares_noth
         "core's grant kind is never declared as a plane's"
     );
 }
+
+/// TC2/AC1 (designer 2A-sec-B 16:19, 16:20): ONE closed list of the fields no plane may declare as a caller carrier,
+/// judged at load (3186): a field that frames or routes the upstream request (lending it would be request smuggling
+/// by declaration), a hop-by-hop field, any proxy or forwarding field, and the fields that carry a credential to
+/// Busbar. Provider key fields stay declarable.
+#[test]
+fn tc2_a_framing_hop_by_hop_proxy_or_forwarding_field_is_never_a_caller_carrier() {
+    let declaring = |field: &str| {
+        describe_refusal(
+            "models",
+            &[busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: "wire".into(),
+                carrier: header(field, None),
+            }],
+        )
+    };
+    for field in [
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "te",
+        "upgrade",
+        "trailer",
+        "keep-alive",
+        "forwarded",
+        "x-forwarded-for",
+        "X-Forwarded-Host",
+        "proxy-connection",
+        "proxy-authorization",
+        "cookie",
+        "x-admin-token",
+    ] {
+        assert!(
+            declaring(field).is_some_and(|t| t.contains("BUSBAR-3186")),
+            "{field} is never a caller carrier"
+        );
+    }
+    for field in ["x-api-key", "authorization", "x-goog-api-key", "api-key"] {
+        assert_eq!(declaring(field), None, "{field} stays declarable");
+    }
+}
