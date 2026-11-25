@@ -159,6 +159,23 @@ thread_local! {
     static OUTBOX: RefCell<Mine> = const { RefCell::new(Mine(Vec::new())) };
 }
 
+/// A cut hook: called with an outbox's place in the cut.
+#[cfg(test)]
+type CutHook = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
+thread_local! {
+    /// TEST ONLY (row c3): run by [`TailBook::take`] on the taking thread BETWEEN the cut's locks
+    /// and each outbox's swap, with that outbox's place in the cut. Not compiled in production.
+    static CUT_HOOK: RefCell<Option<CutHook>> = const { RefCell::new(None) };
+}
+
+/// TEST ONLY (row c3): set (or clear, `None`) this thread's cut hook (see `CUT_HOOK`).
+#[cfg(test)]
+pub(crate) fn on_cut(hook: Option<CutHook>) {
+    CUT_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
 /// The node's money writer and its RUN BOOK (IX-J): the run book's entries ride the writer's
 /// candidate, so both are held together for one tick.
 struct Ticker {
@@ -562,7 +579,19 @@ impl TailBook {
                 .iter()
                 .map(|outbox| outbox.held.lock().unwrap_or_else(PoisonError::into_inner))
                 .collect();
+            #[cfg(test)]
+            let mut at = 0;
             for held in &mut held {
+                // TEST ONLY (row c3): every outbox locked, this one not yet swapped.
+                #[cfg(test)]
+                {
+                    CUT_HOOK.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().as_mut() {
+                            hook(at);
+                        }
+                    });
+                    at += 1;
+                }
                 taken.push(std::mem::take(&mut held.tails));
                 reached.push(held.next);
             }
@@ -862,3 +891,7 @@ mod binding_read_tests;
 #[cfg(test)]
 #[path = "../tests/money_tails_unit_order.rs"]
 mod unit_order_tests;
+
+#[cfg(test)]
+#[path = "../tests/money_tails_one_cut.rs"]
+mod one_cut_tests;
