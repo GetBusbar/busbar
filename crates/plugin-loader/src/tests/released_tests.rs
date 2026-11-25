@@ -89,18 +89,135 @@ fn frozen(text: &str, word: &str) -> (u32, u64) {
     found[0]
 }
 
-/// Designer 2A-move (15:55): every `pins/<contract>.pin`'s last line is the value `ci/abi.frozen` states for that
-/// contract (its first number and its wire fingerprint), at a second number the source has reached; the lines
-/// ascend; `pins/` holds exactly the eight contracts.
+/// How a pin file's lines stand against `frozen`: the version the source speaks with the fingerprint
+/// `ci/abi.frozen` states for that contract. `bound` is an rc or final build.
+fn frozen_against_pins(_bound: bool, lines: &[Line], frozen: Line) -> Result<(), String> {
+    let last = lines.last().ok_or("no released line")?;
+    if last.version.first != frozen.version.first
+        || last.wire != frozen.wire
+        || last.version.second > frozen.version.second
+    {
+        return Err(format!(
+            "the last line {} {:#018x} is not the frozen value {} {:#018x}",
+            last.version, last.wire, frozen.version, frozen.wire
+        ));
+    }
+    Ok(())
+}
+
+/// Designer 2B-console 22:03 (RULED), frozen vs the last pin. Off a tag: the frozen value equals the last pin
+/// or is a strictly higher version; an empty pin file passes. On an rc or final: equal, never empty. The same
+/// version with another fingerprint is always refused.
 #[test]
-fn every_pin_s_last_line_is_the_frozen_value() {
+fn a_pin_file_stands_against_the_frozen_value_as_ruled() {
+    const fn l(first: u32, second: u32, wire: u64) -> Line {
+        Line {
+            version: Version { first, second },
+            wire,
+        }
+    }
+    let frozen = l(3, 1, 0xA);
+    let table: [(&str, &[Line], bool, bool); 16] = [
+        // (case, pin lines, off a tag passes, on an rc/final passes)
+        ("empty", &[], true, false),
+        ("last equals frozen", &[l(3, 1, 0xA)], true, true),
+        (
+            "earlier lines, last equals frozen",
+            &[l(2, 0, 0x1), l(3, 0, 0x2), l(3, 1, 0xA)],
+            true,
+            true,
+        ),
+        (
+            "frozen a higher second, other fingerprint",
+            &[l(3, 0, 0xB)],
+            true,
+            false,
+        ),
+        (
+            "frozen a higher second, same fingerprint",
+            &[l(3, 0, 0xA)],
+            true,
+            false,
+        ),
+        ("frozen a higher first", &[l(2, 7, 0xC)], true, false),
+        (
+            "frozen a higher first, same fingerprint",
+            &[l(2, 7, 0xA)],
+            true,
+            false,
+        ),
+        (
+            "same version, other fingerprint",
+            &[l(3, 1, 0xB)],
+            false,
+            false,
+        ),
+        (
+            "same version, other fingerprint, after earlier lines",
+            &[l(3, 0, 0xA), l(3, 1, 0xB)],
+            false,
+            false,
+        ),
+        ("frozen below the last line", &[l(3, 2, 0xA)], false, false),
+        (
+            "frozen below the last line, other fingerprint",
+            &[l(3, 2, 0xD)],
+            false,
+            false,
+        ),
+        ("frozen below the last first", &[l(4, 0, 0xA)], false, false),
+        (
+            "frozen released earlier, a later line after it",
+            &[l(3, 1, 0xA), l(3, 2, 0xE)],
+            false,
+            false,
+        ),
+        (
+            "frozen released earlier at another fingerprint, a later line after it",
+            &[l(3, 1, 0xB), l(3, 2, 0xE)],
+            false,
+            false,
+        ),
+        (
+            "last equals frozen after a lower first",
+            &[l(1, 0, 0x9), l(3, 1, 0xA)],
+            true,
+            true,
+        ),
+        (
+            "same version, fingerprint one bit off",
+            &[l(3, 1, 0xA ^ 0x1)],
+            false,
+            false,
+        ),
+    ];
+    for (case, lines, off_tag, on_tag) in table {
+        assert_eq!(
+            frozen_against_pins(false, lines, frozen).is_ok(),
+            off_tag,
+            "off a tag: {case}: {:?}",
+            frozen_against_pins(false, lines, frozen)
+        );
+        assert_eq!(
+            frozen_against_pins(true, lines, frozen).is_ok(),
+            on_tag,
+            "on an rc or final: {case}: {:?}",
+            frozen_against_pins(true, lines, frozen)
+        );
+    }
+}
+
+/// Designer 2A-move (15:55), designer 2B-console 22:03 (RULED): every `pins/<contract>.pin` stands against the
+/// value `ci/abi.frozen` states for that contract at the version the source speaks as ruled
+/// ([`frozen_against_pins`]; an rc or final build per `RELEASE_KIND`); the lines ascend; `pins/` holds exactly
+/// the eight contracts.
+#[test]
+fn every_pin_file_stands_against_the_frozen_value() {
     let frozen_text = read("ci/abi.frozen");
+    let bound = super::binds(option_env!("RELEASE_KIND"));
     for (word, frozen_word, contract) in contracts() {
         let path = format!("pins/{word}.pin");
         let lines = lines_of(&path, &read(&path));
-        let last = *lines
-            .last()
-            .unwrap_or_else(|| panic!("{path} has a released line"));
         // Designer 2B-console 19:41 B2: 0x0 is the move pin commit's placeholder, never a released fingerprint.
         for line in &lines {
             assert_ne!(
@@ -114,18 +231,16 @@ fn every_pin_s_last_line_is_the_frozen_value() {
             first, contract.speaks.first,
             "ci/abi.frozen `{frozen_word}` is the first number the source speaks"
         );
-        assert_eq!(
-            last.version.first, first,
-            "{path}: the last line's first number is ci/abi.frozen's"
-        );
-        assert_eq!(
-            last.wire, wire,
-            "{path}: the last line's fingerprint is ci/abi.frozen's `{frozen_word}`"
-        );
-        assert!(
-            last.version.second <= contract.speaks.second,
-            "{path}: a released second number the source has not reached"
-        );
+        let at_frozen = Line {
+            version: contract.speaks,
+            wire,
+        };
+        if let Err(why) = frozen_against_pins(bound, &lines, at_frozen) {
+            panic!(
+                "{path} against ci/abi.frozen `{frozen_word}` (RELEASE_KIND {:?}): {why}",
+                option_env!("RELEASE_KIND")
+            );
+        }
         for pair in lines.windows(2) {
             assert!(
                 pair[0].version < pair[1].version,
@@ -313,22 +428,33 @@ fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
     );
 }
 
-/// Designer 2B-console 19:41 B1: the own-contract assertion of a `release-engine` build binds a TAG build only.
-/// Dev compiles and tests every feature (`release-engine` included), and at the next interface change dev
-/// speaks a version no release has yet: binding it there would fail dev at compile, curable only by a released
-/// line for an unreleased version. The kind is busbar-release's one decision (`PIPELINE_KIND`).
+/// Designer 2B-console 19:41 B1, 22:03 P2: the own-contract assertion of a `release-engine` build binds an rc or
+/// final build only. Dev compiles and tests every feature (`release-engine` included), and at the next interface
+/// change dev speaks a version no release has yet: binding it there would fail dev at compile, curable only by a
+/// released line for an unreleased version. The kind is busbar-release admit's one decision, `RELEASE_KIND`
+/// (admit.env: `qa`, `main`, `nightly`, `rc` or `final`; unset outside a release pipeline). The table, as
+/// the build sees the variable:
 #[test]
-fn the_own_contract_assertion_binds_tag_builds_only() {
-    assert!(super::binds(Some("tag")), "a tag build is bound");
-    for kind in [
-        None,
-        Some(""),
-        Some("dev"),
-        Some("rehearsal"),
-        Some("TAG"),
-        Some("tags"),
-    ] {
-        assert!(!super::binds(kind), "{kind:?} is not a tag build");
+fn the_own_contract_assertion_binds_rc_and_final_builds_only() {
+    let table: [(Option<&str>, bool); 14] = [
+        (Some("rc"), true),
+        (Some("final"), true),
+        (None, false),
+        (Some(""), false),
+        (Some("qa"), false),
+        (Some("main"), false),
+        (Some("nightly"), false),
+        // PIPELINE_KIND's word is no RELEASE_KIND: it binds nothing.
+        (Some("tag"), false),
+        (Some("RC"), false),
+        (Some("Final"), false),
+        (Some("rc "), false),
+        (Some("finals"), false),
+        (Some("r"), false),
+        (Some("rc.1"), false),
+    ];
+    for (kind, bound) in table {
+        assert_eq!(super::binds(kind), bound, "RELEASE_KIND {kind:?}");
     }
 }
 
