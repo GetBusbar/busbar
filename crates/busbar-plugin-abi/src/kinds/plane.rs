@@ -1659,6 +1659,7 @@ crate::kind! {
                 field: &str,
                 scheme: Option<&str>,
             ) {
+                use crate::records::Writer as _;
                 d.item_pod_nested(
                     tag::D_PROTOCOL_CALLER_CARRIER,
                     &crate::auth::CarrierRec {
