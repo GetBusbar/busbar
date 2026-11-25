@@ -963,35 +963,15 @@ fn rc2_an_egress_with_a_caller_set_it_holds_no_route_for_is_refused_at_assembly(
 #[test]
 fn rc4_a_connection_source_429_is_its_callers_never_a_member_fault() {
     use busbar_kernel_breaker::classify::{classify, owned_fault, Disposition, Reading};
-    let cache = Arc::new(CredCache::new(
-        CredPolicy::DEFAULT,
-        |_, _| crate::retry::Retry::Stop,
-        |_, _| {},
-    ));
-    let binding = NativeBinding::new(
-        NativeBindingSpec {
-            key: SelectedRouteKey {
-                plane: "plane".into(),
-                member_set: POOL.into(),
-                member: "m0".into(),
-            },
-            destination: DestinationId::new(1),
-            upstream: "provider".into(),
-            auth_instance: 31,
-            credential_namespace: 1,
-            style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
-            source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Connection,
-            cache_max_s: None,
-        },
-        Arc::new(NativePort::caller_lending()),
-        cache,
-    )
-    .unwrap();
-    assert_eq!(binding.owner(), CredentialOwner::Caller);
+    // A native binding never holds a Connection source (`NativeBinding::new` refuses it: grant provenance is a
+    // separately held activation; the caller-mode route binding serves it), so the owner column is read from the
+    // source itself, as every binding of a source reads it (`NativeBinding::owner`).
+    let source = crate::auth_bindings::caller_source::UpstreamCredentialSource::Connection;
+    assert_eq!(source.owner(), CredentialOwner::Caller);
     assert_eq!(
         classify(Reading::Answered(owned_fault(
             Some(WireFault::RateLimit),
-            binding.owner()
+            source.owner()
         ))),
         Disposition::ClientFault,
         "a Connection-source 429 is its caller's grant's throttle"
