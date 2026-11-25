@@ -508,7 +508,9 @@ pub fn layer_replays(method: &str, matched: Option<&VerbRow>) -> bool {
 /// The verbs the composition root answers itself (busbar `root/units_admin`: the
 /// `execute_new_verb` arms and the recovery verb), never handing the request to the admin
 /// router, so its preconditions layer never sees them. A key such a verb honours, it honours on
-/// its own: the self-idempotent verbs, and the trust verdicts through the root's replay wrapper.
+/// its own: the self-idempotent verbs, and through the root's replay wrapper the trust verdicts,
+/// `plane-record-write`, `commit-upgrade`, `amend-rate-history`, `chain-break` and the plugin
+/// reopen (each declares the header in the OpenAPI document itself).
 const fn answered_by_root(verb: KernelVerb) -> bool {
     matches!(
         verb,
