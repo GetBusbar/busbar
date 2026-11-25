@@ -204,3 +204,14 @@ fn a_scheme_is_only_bearer_and_only_on_authorization() {
         );
     }
 }
+
+/// Designer 2A-sec-B TC3: the scheme fact is ONE rule, judged at load: `authorization` is a caller carrier only with
+/// the `Bearer` scheme stated (core's carrier parser reads that field's bearer token, never the whole line); a bare
+/// `authorization` is refused here, as assembly would never read it, never admitted at load and refused later.
+#[test]
+fn a_bare_authorization_carrier_is_refused_at_load() {
+    assert_eq!(
+        describe(&[("alpha", a::CF_HEADER, 0, "authorization", None)]).err(),
+        Some(BAD)
+    );
+}
