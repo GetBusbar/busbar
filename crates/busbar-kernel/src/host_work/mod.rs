@@ -46,7 +46,7 @@ pub const RUN_CLOSE_MARGIN_MS: u64 = 10 * 60 * 1_000;
 /// ceiling plus [`RUN_CLOSE_MARGIN_MS`].
 #[must_use]
 pub fn run_close_ms(opened_ms: u64, lifetime_s: u32) -> u64 {
-    run_ceiling_ms(opened_ms, lifetime_s)
+    run_ceiling_ms(opened_ms, lifetime_s).saturating_add(RUN_CLOSE_MARGIN_MS)
 }
 
 pub type Reference = [u8; 16];
@@ -377,6 +377,9 @@ struct Book {
     /// RUN-ONCE B: the live RUN rows of each instance this book does not count itself (other
     /// nodes', or an earlier process's), as the tick's last complete read found them.
     peer_runs: HashMap<Arc<str>, usize>,
+    /// The instances whose live runs a complete read has counted at least once: no run of an
+    /// instance is written before it (IX-C REVIEW 15:30 CHANGE 5).
+    counted: HashSet<Arc<str>>,
 }
 
 impl Book {
@@ -599,7 +602,23 @@ impl WorkBook {
     /// RUN-ONCE B: the tick's complete read found `live` live run rows of `instance` that this
     /// book does not count itself. Only a complete read sets it; a failed one keeps the last.
     pub(crate) fn observe_peer_runs(&self, instance: &Arc<str>, live: usize) {
-        self.lock().peer_runs.insert(Arc::clone(instance), live);
+        let mut book = self.lock();
+        book.peer_runs.insert(Arc::clone(instance), live);
+        book.counted.insert(Arc::clone(instance));
+    }
+
+    /// Whether a complete read has counted `instance`'s live runs at least once.
+    pub(crate) fn peers_counted(&self, instance: &str) -> bool {
+        self.lock().counted.contains(instance)
+    }
+
+    /// The live runs this book counts against `instance`'s bound (its own, in flight included).
+    pub(crate) fn live_runs(&self, instance: &str) -> usize {
+        self.lock()
+            .handles
+            .values()
+            .filter(|w| w.live && w.opened_by.is_some() && w.instance.as_ref() == instance)
+            .count()
     }
 
     /// Whether this book counts `reference` against `instance`'s live bound itself.

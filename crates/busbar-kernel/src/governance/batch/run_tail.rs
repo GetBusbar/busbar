@@ -79,7 +79,9 @@ use crate::persistence::keys;
 pub const RUN_MONEY: NamespaceId = NamespaceId(*b"busbar.moneyrun1");
 const BINDING_TAG: u8 = b'B';
 const RECEIPT_TAG: u8 = b'R';
-const BINDING_VERSION: u8 = 1;
+/// Version 2: the binding carries its run's ceiling (IX-C REVIEW 15:30 CHANGE 2). No version-1 row was
+/// ever written outside tests (dark until the switch).
+const BINDING_VERSION: u8 = 2;
 const RECEIPT_VERSION: u8 = 1;
 /// version | mark | reason | digest 32 | evidence 32 | node be8.
 const RECEIPT_BYTES: usize = 1 + 1 + 1 + 32 + 32 + 8;
@@ -316,7 +318,8 @@ impl RunBinding {
         &self.member
     }
 
-    /// The row value: version, the chain count and buckets, the lane, the member.
+    /// The row value: version, the chain count and buckets, the lane, the member, the ceiling
+    /// (be8 wall ms; `u64::MAX` = none stated).
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.push(BINDING_VERSION);
@@ -330,6 +333,7 @@ impl RunBinding {
         }
         push_part(&mut bytes, self.lane.as_bytes());
         push_part(&mut bytes, self.member.as_bytes());
+        bytes.extend_from_slice(&self.ceiling_ms.to_be_bytes());
         bytes
     }
 
@@ -350,8 +354,12 @@ impl RunBinding {
         }
         let lane = cursor.text()?;
         let member = cursor.text()?;
+        let ceiling_ms =
+            u64::from_be_bytes(cursor.take(8)?.try_into().map_err(|_| RunError::Corrupt)?);
         cursor.end()?;
-        Self::new(chain, &lane, &member).map_err(|_| RunError::Corrupt)
+        Self::new(chain, &lane, &member)
+            .map(|binding| binding.until(ceiling_ms))
+            .map_err(|_| RunError::Corrupt)
     }
 }
 
@@ -843,19 +851,87 @@ pub enum Rode {
 
 /// THE RUN BOOK of one node's money writer: the run entries waiting for the next candidate, and
 /// the decided ones waiting for the settle hook. One per writer; the writer owns it (`&mut`).
+///
+/// BOUNDED (IX-D REVIEW 15:26 CHANGE 4): stated finals, held and riding entries together are at
+/// most [`MAX_BOOK_RUNS`] for a request's final or binding (past it the request is refused and
+/// counted, [`RunStats::full`]); a held or riding row is found by key, never by a scan; the
+/// decided entries drain every tick ([`Self::settle`]); the bound set holds the runs still open (a
+/// receipted run leaves it, an unwritten binding is closed at its ceiling, [`Self::expire_bound`]).
 #[derive(Debug, Default)]
 pub struct RunBook {
     held: Vec<RunEntry>,
     /// Entries on the money candidate, by rider id, until their end is told ([`RunBook::rode`]).
     riding: BTreeMap<u64, RunEntry>,
+    /// Every HELD or RIDING row by (run, is a binding), with the value it writes: the keyed lookup
+    /// a second binding or close of the same row is judged against.
+    pending: BTreeMap<(RunId, bool), Vec<u8>>,
     /// The next rider id, below [`RUN_RIDER_IDS`] (the id handed out is `RUN_RIDER_IDS | next`).
     next_ride: u64,
     /// Finals waiting for their binding to be looked up ([`RunBook::resolve`]).
     stated: Vec<(RunUsage, RunReading)>,
-    /// Bindings known COMMITTED (by this book's own commit, or read back equal): the `bound` answer.
+    /// Bindings known COMMITTED (by this book's own commit, or read back equal) of runs not yet
+    /// receipted: the `bound` answer.
     bound: BTreeMap<RunId, RunBinding>,
     decided: Vec<(RunId, RunEnd, bool)>,
     stats: RunStats,
+}
+
+/// The key of the one row `entry` writes: its run, and whether it is the binding.
+fn row_key(entry: &RunEntry) -> (RunId, bool) {
+    (entry.run().clone(), matches!(entry, RunEntry::Bind { .. }))
+}
+
+/// The value of the one row `entry` writes.
+fn row_value(entry: &RunEntry) -> Vec<u8> {
+    match entry {
+        RunEntry::Bind { binding, .. } => binding.encode(),
+        RunEntry::Close(tail) => tail.receipt.encode(),
+    }
+}
+
+/// Whether `entry` is a FINAL meeting the run's EXPIRED receipt `seen` (IX-C CHANGE 6).
+fn late_final(entry: &RunEntry, seen: &[u8]) -> bool {
+    let RunEntry::Close(tail) = entry else {
+        return false;
+    };
+    tail.receipt.mark == RunMark::Billed
+        && RunReceipt::decode(seen)
+            .is_ok_and(|held| held.mark == RunMark::Unread(UnreadReason::Expired))
+}
+
+/// What `entry` would have written, for a correction: the binding's payer, or the receipt and
+/// every cell (bucket, window, segment, delta) and metering row (key with its pricing version,
+/// usage) of the run tail.
+fn bill_of(entry: &RunEntry) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    match entry {
+        RunEntry::Bind { binding, .. } => {
+            let _ = write!(
+                text,
+                "binding chain {:?} lane {} member {} ceiling {}",
+                binding.chain, binding.lane, binding.member, binding.ceiling_ms
+            );
+        }
+        RunEntry::Close(tail) => {
+            let _ = write!(text, "receipt {:?}", tail.receipt.mark);
+            for (key, delta) in tail.tail.cells() {
+                let _ = write!(
+                    text,
+                    "; cell {} window {} {:?} delta {delta}",
+                    key.bucket, key.window, key.segment
+                );
+            }
+            for (identity, delta) in tail.tail.meters() {
+                let _ = write!(
+                    text,
+                    "; meter {:?} pricing {} usage {:?}",
+                    identity.common, identity.common.6, delta.usage_units
+                );
+            }
+        }
+    }
+    text
 }
 
 impl RunBook {
@@ -863,11 +939,29 @@ impl RunBook {
         Self::default()
     }
 
+    /// Stated finals, held and riding entries: what [`MAX_BOOK_RUNS`] bounds.
+    fn is_full(&self) -> bool {
+        self.stated.len() + self.held.len() + self.riding.len() >= MAX_BOOK_RUNS
+    }
+
+    /// The full-book rule: refused, counted, never dropped silently.
+    fn refuse_full(&mut self, run: &RunId, what: &str) {
+        self.stats.full = self.stats.full.saturating_add(1);
+        tracing::warn!(
+            run = %run,
+            "the run book is full ({MAX_BOOK_RUNS} entries): this {what} is not held; nothing is billed or settled by it"
+        );
+    }
+
     /// Hold a create's binding for the next candidate. A second binding of a run already held is
     /// judged against the held one (same: already applied; other: refused), never held twice.
     /// `false`: the book is full ([`MAX_BOOK_RUNS`]); nothing is held, the create's binding never
     /// commits and the create answers the durability refusal (nothing dispatched).
     pub fn bind(&mut self, run: RunId, binding: RunBinding) -> bool {
+        if self.is_full() {
+            self.refuse_full(&run, "binding");
+            return false;
+        }
         self.hold(RunEntry::Bind { run, binding });
         true
     }
@@ -880,28 +974,20 @@ impl RunBook {
 
     /// Hold `entry`, judged against an entry of the same run row already HELD or RIDING (one
     /// candidate never names a row twice: a second Put on one address invalidates the whole
-    /// candidate and would stop the node's money writer).
+    /// candidate and would stop the node's money writer). The lookup is by key.
     fn hold(&mut self, entry: RunEntry) {
-        let same_row = |held: &&RunEntry| {
-            held.run() == entry.run()
-                && matches!(held, RunEntry::Bind { .. }) == matches!(entry, RunEntry::Bind { .. })
-        };
-        let held = self
-            .held
-            .iter()
-            .find(same_row)
-            .or_else(|| self.riding.values().find(same_row));
-        let Some(held) = held else {
+        let key = row_key(&entry);
+        let Some(seen) = self.pending.get(&key).cloned() else {
+            self.pending.insert(key, row_value(&entry));
             self.held.push(entry);
             return;
         };
-        let seen = match held {
-            RunEntry::Bind { binding, .. } => binding.encode(),
-            RunEntry::Close(tail) => tail.receipt.encode(),
-        };
         // The held entry is the one written; its own end settles the run (so `false` here).
         let end = match entry.judge(Some(seen.as_slice())) {
-            Verdict::Fresh | Verdict::AlreadyApplied => RunEnd::AlreadyApplied,
+            Verdict::Fresh | Verdict::AlreadyApplied => {
+                self.late(&entry, &seen);
+                RunEnd::AlreadyApplied
+            }
             Verdict::Refused(conflict) => {
                 refused_report(
                     entry.run(),
@@ -913,11 +999,31 @@ impl RunBook {
         self.end(entry.run(), end, false);
     }
 
+    /// A final that met the run's expired receipt (IX-C REVIEW 15:30 CHANGE 6): already applied,
+    /// nothing billed, counted [`RunStats::late`] and coded once with its bill.
+    fn late(&mut self, entry: &RunEntry, seen: &[u8]) {
+        if !late_final(entry, seen) {
+            return;
+        }
+        self.stats.late = self.stats.late.saturating_add(1);
+        refused_report(
+            entry.run(),
+            format_args!(
+                "a final met the run's expired receipt (closed past its ceiling and margin): nothing billed; a correction may bill it ({})",
+                bill_of(entry)
+            ),
+        );
+    }
+
     /// Hold a run's FINAL as stated (IX-B's RUN_USAGE answer and the stating request's reading),
     /// until [`Self::resolve`] finds its binding. Never billed to the stating caller. `false`: the
     /// book is full ([`MAX_BOOK_RUNS`]); the final is NOT billed and NOT settled (the stating
     /// request settles nothing; the next GET or poll states it again), counted [`RunStats::full`].
     pub fn state(&mut self, usage: RunUsage, reading: RunReading) -> bool {
+        if self.is_full() {
+            self.refuse_full(&usage.run, "final");
+            return false;
+        }
         self.stated.push((usage, reading));
         true
     }
@@ -929,8 +1035,27 @@ impl RunBook {
     /// no scan); a run with a row is closed by whichever comes first, the receipt decides. Returns
     /// the closes held.
     pub fn expire_bound(&mut self, now_ms: u64, node: u64) -> usize {
-        let _ = (now_ms, node);
-        0
+        let due: Vec<RunId> = self
+            .bound
+            .iter()
+            .filter(|(run, binding)| {
+                binding
+                    .ceiling_ms
+                    .saturating_add(crate::host_work::RUN_CLOSE_MARGIN_MS)
+                    <= now_ms
+                    && !self.pending.contains_key(&((*run).clone(), false))
+            })
+            .map(|(run, _)| run.clone())
+            .collect();
+        for run in &due {
+            self.close(RunTail::closed(
+                run.clone(),
+                UnreadReason::Expired,
+                [0; 32],
+                node,
+            ));
+        }
+        due.len()
     }
 
     /// The finals waiting for their binding.
@@ -1036,6 +1161,7 @@ impl RunBook {
                 // Never lost silently: refused, coded, counted, and its end told.
                 Err(error) => {
                     let close = matches!(entry, RunEntry::Close(_));
+                    self.pending.remove(&row_key(&entry));
                     refused_report(entry.run(), format_args!("{error}"));
                     self.end(entry.run(), RunEnd::Refused(RunConflict::Corrupt), close);
                 }
@@ -1047,7 +1173,9 @@ impl RunBook {
     /// THE END OF ONE BOARDED ENTRY (MW's `RiderEnd` for rider `id`). Committed: bound or
     /// receipted. Conflicted: judged with what was read (same row: already applied; other row:
     /// refused, coded; absent: held again); the loser is out of the batch, which commits without
-    /// it. Refused alone: refused (`Unwritable`), coded. An id not riding is ignored.
+    /// it. Refused alone: `Unwritable`, its own counter, coded with the bill it would have written
+    /// (a close's cells, deltas and pricing version: a lost bill is correctable, IX-D REVIEW 15:26
+    /// CHANGE 2). An id not riding is ignored.
     pub fn rode(&mut self, id: u64, end: Rode) {
         let Some(entry) = self.riding.remove(&id) else {
             return;
@@ -1060,9 +1188,13 @@ impl RunBook {
             }
             Rode::Refused(why) => {
                 let close = matches!(entry, RunEntry::Close(_));
+                self.pending.remove(&row_key(&entry));
                 refused_report(
                     entry.run(),
-                    format_args!("the money candidate refused the run row alone ({why})"),
+                    format_args!(
+                        "the money candidate refused the run row alone ({why}); nothing of it is written; a correction may write it ({})",
+                        bill_of(&entry)
+                    ),
                 );
                 self.end(entry.run(), RunEnd::Refused(RunConflict::Unwritable), close);
             }
@@ -1077,6 +1209,11 @@ impl RunBook {
 
     /// Give entries of a candidate that did not apply back, ahead of anything held since.
     fn restore(&mut self, mut entries: Vec<RunEntry>) {
+        for entry in &entries {
+            self.pending
+                .entry(row_key(entry))
+                .or_insert_with(|| row_value(entry));
+        }
         entries.append(&mut self.held);
         self.held = entries;
     }
@@ -1084,6 +1221,7 @@ impl RunBook {
     /// The candidate carrying `entries` APPLIED: each binding is bound, each close receipted.
     fn committed(&mut self, entries: Vec<RunEntry>) {
         for entry in entries {
+            self.pending.remove(&row_key(&entry));
             let end = match &entry {
                 RunEntry::Bind { .. } => RunEnd::Bound,
                 RunEntry::Close(tail) => match tail.receipt.mark {
@@ -1111,13 +1249,18 @@ impl RunBook {
             match entry.judge(row) {
                 Verdict::Fresh => fresh.push(entry),
                 Verdict::AlreadyApplied => {
+                    self.pending.remove(&row_key(&entry));
                     // The same binding is stored: it is committed.
                     if let RunEntry::Bind { run, binding } = &entry {
                         self.bound.insert(run.clone(), binding.clone());
                     }
+                    if let Some(row) = row {
+                        self.late(&entry, row);
+                    }
                     self.end(entry.run(), RunEnd::AlreadyApplied, close);
                 }
                 Verdict::Refused(conflict) => {
+                    self.pending.remove(&row_key(&entry));
                     refused_report(
                         entry.run(),
                         format_args!("{conflict:?}: another binding or final is stored; nothing billed twice"),
@@ -1137,9 +1280,14 @@ impl RunBook {
             RunEnd::Closed(_) => &mut stats.closed,
             RunEnd::AlreadyApplied => &mut stats.already_applied,
             RunEnd::Refused(RunConflict::Unbound) => &mut stats.unbound,
+            RunEnd::Refused(RunConflict::Unwritable) => &mut stats.unwritable,
             RunEnd::Refused(_) => &mut stats.refused,
         };
         *slot = slot.saturating_add(1);
+        // A receipted run is closed: its binding is no longer an open run's (CHANGE 4's bound).
+        if end.receipted(close) {
+            self.bound.remove(run);
+        }
         self.decided.push((run.clone(), end, close));
     }
 
