@@ -316,3 +316,22 @@ async fn failed_delivery_does_not_resurrect_a_forgotten_push() {
     assert_eq!(q.deliver_due(&who, &sink).await.unwrap(), Round::default());
     assert_eq!(fetch.calls.load(Ordering::Relaxed), 0);
 }
+
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): push rows are born in 1.6.0, so the row this build writes is
+/// version 1 and it is the only version read. The development builds' rows (their version 1 with
+/// a seconds schedule, their version 2) never reach this build: a store a development build wrote
+/// is refused at boot by its retired manifest namespace.
+#[test]
+fn a_push_row_is_version_one_and_no_other_version_is_read() {
+    let row = super::envelope(5, 7_000, 3, None, b"recs");
+    let bytes = row.expose(&crate::seal::lend()).clone();
+    assert_eq!(bytes[0], 1, "the row this build writes is version 1");
+    let read = super::decode(b"k".to_vec(), busbar_contract::Secret::new(bytes.clone()))
+        .expect("its own row reads");
+    assert_eq!((read.expires_at, read.next_at, read.attempt), (5, 7_000, 3));
+    assert!(read.pinned.is_none());
+    assert_eq!(read.recs, b"recs".to_vec());
+    let mut other = bytes;
+    other[0] = 2;
+    assert!(super::decode(b"k".to_vec(), busbar_contract::Secret::new(other)).is_none());
+}
