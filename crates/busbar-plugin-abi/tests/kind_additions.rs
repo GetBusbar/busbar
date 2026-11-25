@@ -135,3 +135,15 @@ fn every_kinds_revision_and_additions_hash_are_pinned() {
         );
     }
 }
+
+/// Z5 (designer 2A-move 15:52): `code_additions` is hand-written; it is every `KindCode`, in order, so a new
+/// kind with no entry (and so no `.added` line demanded) fails.
+#[test]
+fn code_additions_is_every_kind_code() {
+    let codes: Vec<KindCode> = code_additions().iter().map(|kind| kind.0).collect();
+    assert_eq!(
+        codes,
+        KindCode::ALL,
+        "every KindCode, in order, has its additions line demanded"
+    );
+}
