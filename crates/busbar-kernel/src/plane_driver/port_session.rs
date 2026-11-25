@@ -652,9 +652,8 @@ pub struct Answer {
     /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
     pub usage: Vec<UsageItem>,
     /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
-    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). Decoded and kept here; the money's reading of it
-    /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
-    /// is the money doctor's step (money/MET), keyed by these UR_* words.
+    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). `Task::checked` keeps it on the session's usage
+    /// ([`SessionUsage::state_unread`]); the session's end marks the unit unread from it, once (BUSBAR-5046).
     pub usage_unread: Option<u8>,
     pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
@@ -3390,6 +3389,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
         self.usage = usage;
+        // Row 11: the plane's USAGE_UNREAD rides the session's usage, the one set every end hands
+        // its books: the money marks the unit unread from it (`PortMoney::ended_taken`).
+        if let Some(reason) = answer.usage_unread {
+            self.usage.state_unread(reason);
+        }
         self.session_class_refused = session_class_refused;
         // MEDIA-OWNED: an answer that ends the client response of a session
         // that holds an accepted media session and has not forwarded (MEDIA-ANSWER-FIRST: its walk
