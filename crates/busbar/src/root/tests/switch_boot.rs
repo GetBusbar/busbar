@@ -82,8 +82,10 @@ const CUSTODY_RS: &str = include_str!(
 const MIGRATION_MD: &str = include_str!("../../../../../docs/migration-1.6.md");
 
 /// THE SWITCH point 1 (D1): boot runs the pre-release custody scan and refuses on its answer
-/// BEFORE the journal opens, before the money writer and the seam's sink are bound and before the
-/// book is Ready; main serves (the listeners bind) only from the Ready book.
+/// BEFORE the book writes anything (B6, designer full read 23:00 area 6: before it takes its node,
+/// keeps the deployment id and advances the config generation), before the journal opens, before
+/// the money writer and the seam's sink are bound and before the book is Ready; main serves (the
+/// listeners bind) only from the Ready book.
 #[test]
 fn boot_refuses_leftover_custody_before_the_cold_path_writes_and_before_any_listener() {
     let scan = at(
@@ -91,6 +93,10 @@ fn boot_refuses_leftover_custody_before_the_cold_path_writes_and_before_any_list
         "super::boot_app::refuse_leftover_custody(\n            busbar_kernel::governance::persistence::custody_leftover::leftover_custody(&self.core)",
     );
     for later in [
+        "super::durability::take_node(",
+        "self.identity.keep_deployment_id()",
+        "publish_live(",
+        ".advance_generation(",
         "RuntimeJournal::open(",
         "MoneyWriter::open(",
         "seam::install_sink(",
