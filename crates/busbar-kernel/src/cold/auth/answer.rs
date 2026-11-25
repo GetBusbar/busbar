@@ -94,12 +94,30 @@ pub(crate) fn core_answer(
     text: &str,
     challenge: Option<&str>,
 ) -> CoreAnswer {
+    let retry_after_s = match refusal {
+        // Row 2a (ruling 16:09): the open auth provider's remaining cooldown, read here only.
+        Refusal::VerifierUnavailable => {
+            crate::auth::data_auth_wait(crate::auth::open_auth_cooldown())
+        }
+        _ => row.retry_after_s,
+    };
+    core_answer_after(refusal, row, text, challenge, retry_after_s)
+}
+
+/// [`core_answer`] with its `Retry-After` seconds decided (`None`: no field).
+pub(crate) fn core_answer_after(
+    refusal: Refusal,
+    row: &Row,
+    text: &str,
+    challenge: Option<&str>,
+    retry_after_s: Option<u32>,
+) -> CoreAnswer {
     let mut fields: HeadFields = Vec::with_capacity(3);
     fields.push((CONTENT_TYPE.to_vec(), JSON.to_vec()));
     if let Some(value) = challenge_field(refusal, row, challenge) {
         fields.push((WWW_AUTHENTICATE.to_vec(), value));
     }
-    if let Some(seconds) = row.retry_after_s {
+    if let Some(seconds) = retry_after_s {
         fields.push((RETRY_AFTER.to_vec(), seconds.to_string().into_bytes()));
     }
     if let Some(methods) = row.allow {
