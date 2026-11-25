@@ -140,6 +140,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         secrets: Default::default(),
         advanced: AdvancedCfg::default(),
         shutdown: Default::default(),
+        node: Default::default(),
         client_address: Default::default(),
         outbound: Default::default(),
         carried: Vec::new(),
