@@ -294,36 +294,25 @@ fn place_held(node: &Node, ticket: &str, caller: &Caller) -> (u16, String, TcpSt
     (answer.status, answer.text(), stream)
 }
 
-/// How long a key's ticket mint takes to seal its own record (as `e2e_realtime_media` waits).
-const SETTLE: Duration = Duration::from_secs(2);
+/// The answer status a placed call states (`POST /v1/realtime/calls`, `201 Created`); its key's
+/// ticket mint is answered `200`. A record's `status` is the answer's HTTP status it sealed.
+const PLACED: u64 = 201;
 
-/// The key's records sealed so far, by digest: read once its ticket is minted (and [`SETTLE`]d),
-/// before its call is placed.
-fn sealed(node: &Node, key: &Key) -> Vec<String> {
-    node.records_of(key)
-        .iter()
-        .filter_map(|record| record["hash"].as_str().map(str::to_owned))
-        .collect()
-}
-
-/// The key's records of its placed call: every one sealed beyond `before` ([`sealed`] once its
-/// ticket was minted). The call is one unit, so there is at most one. Its session fee is a fee
-/// unit: the record states it in `usage.fee_count`, never as a usage class (#21; the record
-/// contract `e2e_live_dialects` and `e2e_websocket_upgrade` hold for a live session).
-fn call_records(node: &Node, key: &Key, before: &[String]) -> Vec<Value> {
+/// The key's records of its placed call: those whose sealed answer `status` is the call's
+/// ([`PLACED`]), whatever else of the key sealed and whenever (its ticket mint is a `200`). The
+/// call is one unit, so there is at most one. Its session fee is a fee unit: the record states it
+/// in `usage.fee_count`, never as a usage class (#21; the record contract `e2e_live_dialects` and
+/// `e2e_websocket_upgrade` hold for a live session).
+fn call_records(node: &Node, key: &Key) -> Vec<Value> {
     node.records_of(key)
         .into_iter()
-        .filter(|record| {
-            record["hash"]
-                .as_str()
-                .is_none_or(|hash| !before.iter().any(|seen| seen == hash))
-        })
+        .filter(|record| record["status"].as_u64() == Some(PLACED))
         .collect()
 }
 
 /// The key's sealed record of its placed call ([`call_records`]), once there is one.
-fn call_record(node: &Node, key: &Key, before: &[String]) -> Option<Value> {
-    call_records(node, key, before).into_iter().next()
+fn call_record(node: &Node, key: &Key) -> Option<Value> {
+    call_records(node, key).into_iter().next()
 }
 
 /// SESSION-BUDGET-CUT on the SDP door: a placed call is a session busbar holds (its media bridges,
@@ -345,8 +334,6 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
     // was dialled.
     let open = node.mint(&json!({ "name": "e2e-open", "allowed_streams": ["test-model"] }));
     let ticket = mint_ticket_for(&node, &open.token);
-    std::thread::sleep(SETTLE);
-    let open_before = sealed(&node, &open);
     let mut open_caller = Caller::new(CHANNEL);
     let (status, answer, _open_call) = place_held(&node, &ticket, &open_caller);
     assert_eq!(
@@ -368,7 +355,7 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
     );
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(
-        call_record(&node, &open, &open_before),
+        call_record(&node, &open),
         None,
         "an unbudgeted placed call is held, not sealed; log:\n{}",
         node.log()
@@ -380,8 +367,6 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
         "name": "e2e-capped", "group": "capped", "allowed_streams": ["test-model"]
     }));
     let ticket = mint_ticket_for(&node, &capped.token);
-    std::thread::sleep(SETTLE);
-    let capped_before = sealed(&node, &capped);
     let mut capped_caller = Caller::new(CHANNEL);
     let (status, answer, _capped_call) = place_held(&node, &ticket, &capped_caller);
     assert_eq!(
@@ -434,7 +419,7 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(
-        call_records(&node, &capped, &capped_before).len(),
+        call_records(&node, &capped).len(),
         1,
         "the cut call sealed once"
     );
