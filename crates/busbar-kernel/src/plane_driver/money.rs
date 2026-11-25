@@ -474,6 +474,10 @@ struct FeeState {
     children: usize,
     parent_refund: Option<bool>,
     child_incurred: bool,
+    /// SW-SEG: the fee owner ended refused with nothing spent, so the request its admission took
+    /// is released; the release is a reversal of the admission's charge, so it is applied by the
+    /// LAST participant, inside the end that reports the charge ([`FeeParticipation`]'s drop).
+    release_owed: bool,
 }
 
 struct FeeAccount {
@@ -499,7 +503,7 @@ struct FeeParticipation {
 impl Drop for FeeParticipation {
     fn drop(&mut self) {
         use crate::governance::unit_checkpoint::partitions::FeeResult;
-        let result = {
+        let (result, release) = {
             let mut state = locked(&self.account.state);
             if self.owner {
                 state.parent_refund = Some(self.refundable);
@@ -507,13 +511,16 @@ impl Drop for FeeParticipation {
                 state.children -= 1;
                 state.child_incurred |= !self.refundable;
             }
-            (state.children == 0 && state.parent_refund.is_some()).then(|| {
+            let result = (state.children == 0 && state.parent_refund.is_some()).then(|| {
                 if state.parent_refund == Some(true) && !state.child_incurred {
                     FeeResult::Refunded
                 } else {
                     FeeResult::Charged
                 }
-            })
+            });
+            // SW-SEG: the owner's owed release, taken once, by the last participant only.
+            let release = result.is_some() && std::mem::take(&mut state.release_owed);
+            (result, release)
         };
         // M10 net at end: the admission's last participant ended here, inside its end: its charge
         // rides that ONE tail now, netted with the refund below, even when a holder (a native
@@ -523,6 +530,13 @@ impl Drop for FeeParticipation {
         let grant = result.and_then(|_| self.account.grant.upgrade());
         if let Some(grant) = &grant {
             grant.end_charge_in_tail();
+        }
+        // SW-SEG: the request the refused-unspent owner released, in this same end, after the
+        // charge it reverses: the two always net in one tail (a release can never commit a batch
+        // before its charge and be repaired away). Only the money release is here; the grant's
+        // concurrency slots and drain hold are released as before (below, and at its drop).
+        if release {
+            self.account.gov.release_request(&self.account.money.charge);
         }
         if result == Some(FeeResult::Refunded) {
             // Fee reports decide whether this admission earned its charge. Only the charge
@@ -855,6 +869,7 @@ impl PlaneMoney {
                 children: 0,
                 parent_refund: None,
                 child_incurred: false,
+                release_owed: false,
             }),
             completion: Arc::default(),
             grant: grant
@@ -1298,14 +1313,12 @@ impl PlaneMoney {
         // Only the charge's owner releases its request count: a child or reservation shares
         // the parent's admission (and a copy of its charge) but took no request of its own.
         if open.fee.owner && open.releases_request(end) {
-            // SW-SEG: the release reverses the admission's request, so it rides the tail of the
-            // charge it reverses: the charge is reported into THIS tail first (once; a child that
-            // ends later reports it no more). Else, with a child still live, the release could
-            // commit a batch before the charge, read below zero, and be repaired away for good.
-            if let Some(grant) = &open.grant {
-                grant.end_charge_in_tail();
-            }
-            self.gov.release_request(&open.money.charge);
+            // SW-SEG: the release reverses the admission's request, so it rides the ONE tail of
+            // the charge it reverses: it is OWED here and applied by the admission's last
+            // participant, beside the charge and the refund ([`FeeParticipation`]'s drop). With
+            // no child that is this unit's own participation, dropped below inside this end;
+            // with a child still live, the in-memory request count drops when the child ends.
+            locked(&open.fee.account.state).release_owed = true;
         }
         if !open.ledgered {
             let delivered = (200..=299).contains(&caller_status);

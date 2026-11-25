@@ -635,6 +635,7 @@ impl PlaneMoney {
                         children: 0,
                         parent_refund: None,
                         child_incurred: false,
+                        release_owed: false,
                     }),
                     completion: Arc::default(),
                     grant: Arc::downgrade(grant),
