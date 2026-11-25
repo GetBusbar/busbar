@@ -224,19 +224,25 @@ impl crate::governance::GovState {
     }
 }
 
-/// `state`: an operator's group delete reclaims the clean cells only that group owned.
-pub(crate) fn state_reclaim_group_cells<G>(shards: impl Iterator<Item = G>, group: &str) -> usize
+/// `state`: an operator's group delete reclaims the clean cells only that group owned, except a
+/// cell `leased(bucket, window)` names: a fleet lease of its window measures it.
+pub(crate) fn state_reclaim_group_cells<G>(
+    shards: impl Iterator<Item = G>,
+    group: &str,
+    leased: impl Fn(&str, u64) -> bool,
+) -> usize
 where
     G: DerefMut<Target = foldhash::HashMap<Text, BudgetCell>>,
 {
     let mut dropped = 0usize;
     for mut shard in shards {
         let before = shard.len();
-        shard.retain(|_, cell| {
+        shard.retain(|bucket, cell| {
             if cell.dirty
                 || cell.flushing != 0
                 || !cell.live.idle()
                 || !cell.group_owners.contains(group)
+                || leased(bucket, cell.window_start)
             {
                 return true;
             }
