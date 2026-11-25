@@ -1833,6 +1833,244 @@ async fn an_owner_and_a_child_both_keeping_per_session_meter_it_once() {
     );
 }
 
+/// R12-FILED-REQ: what `/admin/usage` prices the day's metering rows at, in micro-units: each row
+/// as `price_metering_row` (busbar-core-admin `service_operations.rs`) prices an unselected row, a
+/// `MeteredRow` of its lane, its request count and its classes at the current rate card. Every row
+/// here is plane `sp`'s: with the plane installed `metering_lane` names it `"sp\u{1f}<lane>"`
+/// (spelled out here, as no plane registry is loaded in this crate's tests).
+fn usage_page_micros(rows: &[busbar_contract::records::MeteringRow], cost: &CostBasis) -> i64 {
+    use crate::cost::{MeteredRow, PLANE_LANE_SEP};
+    rows.iter()
+        .map(|row| {
+            assert_eq!(row.provider, "sp", "every row is the plane's: {row:?}");
+            assert!(row.pricing.is_none(), "an unselected row: {row:?}");
+            assert!(
+                row.usage_units.is_empty() || row.scale == 6,
+                "counts at micro scale: {row:?}"
+            );
+            let lane = format!("sp{PLANE_LANE_SEP}{}", row.lane);
+            let classes = row
+                .usage_units
+                .iter()
+                .map(|(class, n)| (class.clone(), Count::from_micros(*n)))
+                .collect();
+            MeteredRow::exact(
+                cost.resolve_lane_alias(&lane),
+                BTreeMap::new(),
+                row.requests,
+                classes,
+            )
+            .spend_micros_at_rate_card(cost.rate_card())
+            .expect("the plane's rows price")
+        })
+        .sum()
+}
+
+/// R12-FILED-REQ (reviewer 1 08:25, direction (a)): a `per_request` the admission KEEPS is priced on
+/// `/admin/usage` even where its end meters no request. Plane `sp` charges `per_request` 3 and its
+/// unit reports `per_request` 1, so under the plane's fee-unit rule the fee is kept whatever the
+/// caller status: the budget book holds 3. Two ends meter no request: an undelivered (503) end, and
+/// a session whose end bill carries only the fee unit (`session_ended` meters a request only for
+/// usage beyond fee units; its settle skips the ledgered bill). The usage page must price the kept
+/// fee once: 3 cents, as the budget book does. Executor: `#[tokio::test]` (a current-thread tokio
+/// runtime with its reactor: the real store and the cold commit run on it), never a bare `block_on`.
+#[tokio::test]
+async fn a_kept_per_request_on_an_end_that_meters_no_request_is_priced_once_on_usage() {
+    use busbar_contract::plane::PER_REQUEST;
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees, MICROS_PER_CENT};
+    for session in [false, true] {
+        let why = if session {
+            "a session whose end bill is its fee unit alone"
+        } else {
+            "an undelivered (503) end"
+        };
+        let fees = crate::config::PlaneFeesMap::from([(
+            "sp".to_string(),
+            PlaneFees {
+                per_request: 3,
+                per_session: 0,
+            },
+        )]);
+        let cost = Arc::new(cost_model(None, 0).with_plane_fees(&fees));
+        let pool = plane_fee_lane("sp");
+        let key = key();
+        let store = crate::real_store::core().await;
+        let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
+        let gov = Arc::new(
+            GovState::new_with_core(store, None, None)
+                .await
+                .expect("gov"),
+        );
+        let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
+        let grant = gov
+            .try_admit(&cost, &key, &pool, NOW)
+            .expect("an unbudgeted admission is admitted");
+        money.open_admitted(
+            UnitKey::new(1),
+            UnitMoney {
+                key: key.clone(),
+                cost: cost.clone(),
+                member_set: pool.clone(),
+                lane: "sp\u{1f}m".into(),
+                classes: Arc::from(vec![
+                    "input".to_string(),
+                    "output".to_string(),
+                    PER_REQUEST.to_string(),
+                ]),
+                arrived: NOW,
+                fee: plane_fees(),
+                charge: Default::default(),
+            },
+            Arc::new(grant),
+        );
+        if session {
+            assert_eq!(money.session_opened(&ctx(1)), Ok(()), "{why}");
+        }
+        let _ = money.checkpoint(&ctx(1), &[fee_reported(1)]);
+        if session {
+            money.session_ended(&ctx(1));
+            money.settle_end(UnitKey::new(1), 200);
+        } else {
+            money.settle_end(UnitKey::new(1), 503);
+        }
+        assert_eq!(
+            spent(&gov, &cost, &key).await,
+            3,
+            "{why}: the reported per_request is kept in the budget book"
+        );
+
+        cold.commit().await;
+        let rows = gov
+            .metering_for_async(crate::governance::metering_bucket(NOW))
+            .await
+            .expect("metering read");
+        assert_eq!(
+            usage_page_micros(&rows, &cost),
+            3 * MICROS_PER_CENT,
+            "{why}: /admin/usage prices the kept per_request once, as the budget book holds it: \
+             {rows:?}"
+        );
+    }
+}
+
+/// R12-FILED-REQ (reviewer 1 08:25, direction (b)): `/admin/usage` never prices a plane row's
+/// request count as `per_request`; it prices exactly the fee units the admission kept. Two
+/// admissions on plane `sp` (`per_request` 3, `per_session` 40), every end delivered (200):
+/// - an owner and a child sharing one admission, both reporting `per_request`: the admission
+///   charged and kept ONE `per_request` (3), yet each end meters a request (two on the plane row);
+/// - a route charging `per_session` alone: the admission charged and kept 40 and no `per_request`,
+///   yet its delivered end meters a request.
+///
+/// The usage page must price what the budget book holds: 3 and 40, not 6 and 43. Executor:
+/// `#[tokio::test]`, never a bare `block_on`.
+#[tokio::test]
+async fn usage_prices_a_plane_admission_at_the_fee_units_it_kept_not_per_metered_request() {
+    use busbar_contract::plane::{PER_REQUEST, PER_SESSION};
+    use busbar_kernel_ledger::cost::{plane_fee_lane, FeeUnits, PlaneFees, MICROS_PER_CENT};
+    for (units, fee_class, child, kept, why) in [
+        (
+            FeeUnits::EVERY,
+            PER_REQUEST,
+            true,
+            3,
+            "an owner and a child keeping one per_request",
+        ),
+        (
+            FeeUnits::SESSION,
+            PER_SESSION,
+            false,
+            40,
+            "a route charging per_session alone",
+        ),
+    ] {
+        let fees = crate::config::PlaneFeesMap::from([(
+            "sp".to_string(),
+            PlaneFees {
+                per_request: 3,
+                per_session: 40,
+            },
+        )]);
+        let cost = Arc::new(cost_model(None, 0).with_plane_fees(&fees));
+        let pool = plane_fee_lane("sp");
+        let key = key();
+        let store = crate::real_store::core().await;
+        let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
+        let gov = Arc::new(
+            GovState::new_with_core(store, None, None)
+                .await
+                .expect("gov"),
+        );
+        let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
+        let grant = gov
+            .try_admit_route(&cost, &key, &pool, NOW, None, units, true, &[])
+            .expect("an unbudgeted admission is admitted");
+        let classes: Arc<[String]> = Arc::from(vec![
+            "input".to_string(),
+            "output".to_string(),
+            fee_class.to_string(),
+        ]);
+        money.open_admitted(
+            UnitKey::new(1),
+            UnitMoney {
+                key: key.clone(),
+                cost: cost.clone(),
+                member_set: pool.clone(),
+                lane: "sp\u{1f}m".into(),
+                classes: classes.clone(),
+                arrived: NOW,
+                fee: plane_fees(),
+                charge: Default::default(),
+            },
+            Arc::new(grant),
+        );
+        let mut units_open = vec![1];
+        if child {
+            let parent = money
+                .parent_money(UnitKey::new(1), &key)
+                .expect("live admitted parent");
+            money
+                .open_child(
+                    &parent,
+                    UnitKey::new(2),
+                    "sp\u{1f}m".into(),
+                    classes.clone(),
+                    plane_fees(),
+                )
+                .expect("a child shares the owner's admission");
+            drop(parent);
+            units_open.push(2);
+        }
+        for &unit in &units_open {
+            let _ = money.checkpoint(&ctx(unit), &[fee_reported(1)]);
+        }
+        for &unit in &units_open {
+            money.settle_end(UnitKey::new(unit), 200);
+        }
+        assert_eq!(
+            spent(&gov, &cost, &key).await,
+            kept,
+            "{why}: the budget book holds what the admission kept"
+        );
+
+        cold.commit().await;
+        let rows = gov
+            .metering_for_async(crate::governance::metering_bucket(NOW))
+            .await
+            .expect("metering read");
+        assert_eq!(
+            rows.iter().map(|row| row.requests).sum::<u64>(),
+            units_open.len() as u64,
+            "{why}: every delivered end still meters its request: {rows:?}"
+        );
+        assert_eq!(
+            usage_page_micros(&rows, &cost),
+            kept * MICROS_PER_CENT,
+            "{why}: /admin/usage prices what the admission kept, not one per_request per \
+             metered request: {rows:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn red_a_book_with_no_signing_key_lends_every_principal_its_own_reference() {
     let node = async |material: Option<[u8; 32]>| {
