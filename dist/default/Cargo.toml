@@ -216,6 +216,10 @@ openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-sch
 loom = ["busbar-kernel/loom"]
 # The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
 crossing-witness = ["busbar-plugin-loader/crossing-witness"]
+# An engine built for release (opt-in; RELEASE-ENGINE): at load it admits released contract lines only, compiled
+# in from pins/ (scripts/release/released-pins.sh), so a dev-stamped plugin is refused. busbar-release passes it
+# for the tag builds (vN.N.N, vN.N.N-rc.N) and their rehearsal; every other build is a dev engine.
+release-engine = ["busbar-plugin-loader/release-engine"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
 # `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the
@@ -712,7 +716,7 @@ busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-a
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
 busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "0737122e096c4ad9de521896e1a9bd4c043f6ba9" }
-busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "a2f9a60dfdd869d894753647820bfb15809e156f" }
+busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "f428ab9b3d3b1612c023a3418cba54a980eb4c13" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
 # the root admits. The pin is the transport 1.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 1.0 is refused at load by its version.
@@ -728,7 +732,7 @@ busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-h
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "d7606ffc84405362091a760ed85b6d68f22e3194" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "9faf9b86a4bb93b3ba10064c3384faaff614616e" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -754,8 +758,8 @@ busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", re
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
 # `linked_hook_ranking` tests prove the double states what this door states.
-busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "a9d678dfe60e07484c2aaf7aa35a4375cabfdc17" }
-busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "037654cdc651b363eeda74634c0976ea366c15b5" }
+busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "2512bbb1796a6819c6fc8542ace00edf9ae3848e" }
+busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "4687c7f1e36e1ec014c786e8a7104b9de278b803" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
