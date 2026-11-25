@@ -93,6 +93,7 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
         plane_sections: Default::default(),
         grammar: config::GrammarField::bound(grammar),
         min3: Default::default(),
+        plugin_breakers: Default::default(),
         listen: busbar_kernel::config::DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
 

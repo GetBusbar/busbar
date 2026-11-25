@@ -239,6 +239,79 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
     std::fs::remove_dir_all(&directory).expect("remove the validate fixture");
 }
 
+/// PLUGIN-FAULT-POLICY N3 point 3 (charter rule 8): `--validate` judges a `plugins.breakers.<instance>` name by
+/// the walk's one enumerator of configured plugin instances, as boot and every apply do, so a block naming a
+/// transport DROPPED INTO the plugin folder validates (a transport has no config section: its instance is its
+/// admitted image), and a name no instance answers to is still refused under BUSBAR-3110.
+#[cfg(distribution_root)]
+#[test]
+fn validate_accepts_a_breaker_block_naming_a_dropped_in_transport_and_refuses_an_unknown_name() {
+    use crate::root::test_plugins as plugins;
+    use busbar_contract::json;
+    crate::dist_root_install::install();
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    crate::root::native_secrets::linked_for_tests();
+    let library_path = plugins::application_store_library();
+    let module = plugins::native_image(&library_path).name;
+    let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
+    let library = std::fs::read(&library_path).expect("the application Store image reads");
+    let directory = plugins::scratch("validate-breaker-dropped-transport");
+    std::fs::write(
+        directory.join("store.tar.gz"),
+        plugins::signed(&crate::dist_root_install::release_key(), manifest, &library),
+    )
+    .expect("stage the signed application Store");
+    let transport =
+        plugins::stage_dropped_in(&directory, "transport", "BUSBAR_TEST_TRANSPORT_WS_CDYLIB");
+    let key = directory.join("signing.key");
+    std::fs::write(&key, "5a".repeat(32)).expect("write the signing key file");
+    let providers = directory.join("providers.yaml");
+    std::fs::write(&providers, "{}\n").expect("write providers.yaml");
+    let plain = json::json!({ "accept": ["plaintext"], "reason": "validate fixture" });
+    let validate = |instance: &str| -> Result<(), String> {
+        let config = directory.join("config.yaml");
+        let mut plugin_block = plugins::trusted_config_document(&directory);
+        plugin_block["breakers"] = json::json!({});
+        plugin_block["breakers"][instance] = json::json!({ "base_cooldown_secs": 4 });
+        let document = json::json!({
+            "providers": {},
+            "listen_insecure_transport": plain,
+            "admin_listen_insecure_transport": plain,
+            "auth": { "chain": [], "signing_key": { "file": key } },
+            "store": { "module": module, "settings": plugins::application_store_settings(&directory) },
+            "plugins": plugin_block,
+        });
+        std::fs::write(
+            &config,
+            json::to_string(&document).expect("the document encodes"),
+        )
+        .expect("write config.yaml");
+        busbar_kernel::rt::multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the validation runtime")
+            .block_on(super::validate_judged(&config, Some(&providers), false))
+            .map(drop)
+            .map_err(|refused| refused.render())
+    };
+
+    let dropped_in = validate(&transport);
+    assert!(
+        dropped_in.is_ok(),
+        "a block naming the dropped-in transport `{transport}` validates, as it boots: {dropped_in:?}"
+    );
+    let unknown = validate("nosuch");
+    assert!(
+        unknown
+            .as_ref()
+            .is_err_and(|refused| refused.contains("BUSBAR-3110")
+                && refused.contains("plugins.breakers.nosuch")),
+        "a block naming no configured plugin instance is refused under its code: {unknown:?}"
+    );
+    std::fs::remove_dir_all(&directory).expect("remove the validate fixture");
+}
+
 /// UD-63: a 1.5.5 launcher's `BUSBAR_PROVIDERS` names the catalog but is not the `--providers` flag
 /// (1.5.5 had none); only the command line gives the flag.
 #[test]

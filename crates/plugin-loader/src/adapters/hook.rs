@@ -144,7 +144,8 @@ impl<N: Needs> HookPort for HookAdapter<N> {
 
     fn on<'a>(&'a self, cx: CallCx, point: u32, view: &'a HookView<'a>) -> HookCall<'a> {
         let inst = self.proxy.instance();
-        if !inst.is_live() {
+        // LIVE, or PROBE: the call gate lets the one probe in (PLUGIN-FAULT-POLICY v3).
+        if !inst.may_enter() {
             return HookCall::Done(Err(PortError::Call(CallError::Quarantined)));
         }
         if !self.io {
