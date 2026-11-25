@@ -663,7 +663,7 @@ fn a_forward_with_its_wants_is_one_forward() {
     let (task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     let forward = first.forward.unwrap();
     assert!(forward.stream);
-    assert_eq!(forward.wants, vec![(0x100, FactVal::U(7))]);
+    assert_eq!(forward.wants().to_vec(), vec![(0x100, FactVal::U(7))]);
     assert!(first.client.is_empty());
     assert!(task.open());
 }
@@ -741,7 +741,10 @@ fn a_deferred_forward_in_a_from_core_answer_is_the_first_forward() {
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     assert!(first.forward.is_none());
     let answer = task.piece(FROM_CORE, 0, 0, b"", &fx).unwrap();
-    assert_eq!(answer.forward.unwrap().wants, vec![(0x104, FactVal::U(3))]);
+    assert_eq!(
+        answer.forward.unwrap().wants().to_vec(),
+        vec![(0x104, FactVal::U(3))]
+    );
 }
 
 /// C-PLANE-DEFERRED-FORWARD (ABI-MIN3-INTERFACE §14; the arm busbar-plugin-test `c_plane_deferred_forward.rs`
