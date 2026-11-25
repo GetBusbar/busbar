@@ -702,7 +702,7 @@ async fn inbound_capacity_blocks_the_next_line_until_a_unit_finishes() {
                 )
             },
             1024,
-            ProcessAdmission::new(3),
+            ProcessAdmission::new(2),
         )
         .await
     });
@@ -749,7 +749,7 @@ async fn stop_wakes_an_input_loop_waiting_for_capacity() {
                 )
             },
             1024,
-            ProcessAdmission::new(2),
+            ProcessAdmission::new(1),
         )
         .await
     });
@@ -858,7 +858,7 @@ async fn an_explicit_zero_inbound_limit_keeps_concurrency_unlimited() {
 
 #[tokio::test]
 async fn network_retirement_wakes_stdio_without_a_local_unit_completion() {
-    let budget = ProcessAdmission::new(2);
+    let budget = ProcessAdmission::new(1);
     let network = budget.try_enter(AdmissionClass::Data).unwrap();
     let operator = budget.try_enter(AdmissionClass::Operator).unwrap();
     let service_budget = Arc::clone(&budget);
@@ -938,7 +938,7 @@ async fn cancelling_a_partial_actual_line_returns_its_payload_credit() {
 
 #[tokio::test]
 async fn stopping_stdio_waiting_on_network_capacity_has_no_local_task_dependency() {
-    let budget = ProcessAdmission::new(2);
+    let budget = ProcessAdmission::new(1);
     let network = budget.try_enter(AdmissionClass::Data).unwrap();
     let service_budget = Arc::clone(&budget);
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -978,8 +978,9 @@ async fn stopping_stdio_waiting_on_network_capacity_has_no_local_task_dependency
 
 #[tokio::test]
 async fn one_slot_stdio_admits_its_one_line_and_holds_no_waiter_after_it() {
-    // PM ruling D-ADMIT: a limit of one carves no Operator reserve out of its only slot, so the
-    // stdio read loop admits exactly one Data line, and the slot is free again once the session ends.
+    // PM ruling D-ADMIT: a limit of one admits exactly one Data line on the stdio read loop (the
+    // Operator reserve sits above it, CAPACITY-SHED-b), and the slot is free again once the
+    // session ends.
     let budget = ProcessAdmission::new(1);
     let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&answered);
@@ -1068,7 +1069,7 @@ async fn a_unit_completion_does_not_discard_an_actual_partial_line() {
 
 #[tokio::test]
 async fn output_failure_cancels_a_global_waiter_without_local_units() {
-    let budget = ProcessAdmission::new(2);
+    let budget = ProcessAdmission::new(1);
     let network = budget.try_enter(AdmissionClass::Data).unwrap();
     let probe = Arc::new(OutputProbe::default());
     let writer = ProbeWriter::new(&probe, IoOutcome::Error, IoOutcome::Ready);

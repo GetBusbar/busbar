@@ -32,6 +32,12 @@
 //   [package.metadata.busbar.installed-carriers] <carrier> = "<image identity>"  (a carrier supplied
 //                                            by a separately installed transport image, when it is
 //                                            installed; see [`installed_carrier_rows`])
+//   [package.metadata.busbar.client-credentials] fields = "<field> <field> …"  (the request head fields
+//                                            beyond core's own a client presents a credential in;
+//                                            `STATED_CLIENT_CREDENTIALS`, every build)
+//   [package.metadata.busbar.operator-auth] retired_header = "<header>"         (the header the operator
+//                                            credential was presented in before 1.6.0: refused naming
+//                                            Bearer, never a carrier; `OPERATOR_RETIRED_HEADER`)
 //
 // and this turns the rows whose feature is ENABLED into `extern crate <crate> as _;` lines, one table
 // per registration axis over each entry module's item for that axis (the `LINKED` value), the cfgs
@@ -261,6 +267,64 @@ pub fn installed_exporter_role_rows(manifest: &str) -> Vec<(String, String)> {
             "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` role `{role}` names `{word}`, no installed exporter's word"
         );
         out.push((role, word));
+    }
+    out
+}
+
+/// The manifest table where each plugin's distribution entry states the default port of its URL schemes as
+/// migration data (DEFAULT-PORTS, 2A-move 22:38): what the upgrade writes into a portless URL of the scheme.
+pub const SCHEME_PORTS_TABLE: &str = "package.metadata.busbar.scheme-ports";
+
+/// THE SCHEME PORT TABLE: `(identity, scheme, port)` for each `<scheme>:<port>` of each row of
+/// [`SCHEME_PORTS_TABLE`], in manifest order. A row is `<identity> = "<scheme>:<port> ..."`: the plugin's identity
+/// and, for each URL scheme its entry states, the port its 1.5.5 module dialled when a URL of that scheme stated
+/// none. Refused: an empty identity or pair list, a pair that is not `<scheme>:<port>` (a scheme as RFC 3986
+/// spells one, in lower case; a port 1-65535 in decimal digits), and one scheme stated twice. No table, or one with no
+/// row, is zero rows (2A-sec+2A-move 23:01): allowed, never refused; the upgrade then leaves a portless URL of
+/// each scheme as written and names it in the report. The rows are read whatever the build links or enables: they
+/// are upgrade data for any 1.5.5 config.
+pub fn scheme_port_rows(manifest: &str) -> Vec<(String, String, u16)> {
+    let mut out: Vec<(String, String, u16)> = Vec::new();
+    // Upgrade data for any 1.5.5 config (DEFAULT-PORTS d2): read from its table alone, never filtered by what this
+    // build links or enables, and an absent or empty table is zero rows, never refused.
+    for (identity, stated) in metadata_rows(manifest, SCHEME_PORTS_TABLE).1 {
+        assert!(
+            !identity.is_empty(),
+            "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` has a row with no identity"
+        );
+        let pairs: Vec<&str> = stated.split_whitespace().collect();
+        assert!(
+            !pairs.is_empty(),
+            "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states no scheme port"
+        );
+        for pair in pairs {
+            let (scheme, port) = pair.split_once(':').unwrap_or_else(|| {
+                panic!("Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states `{pair}`, not `<scheme>:<port>`")
+            });
+            let spelled = scheme
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase())
+                && scheme.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
+                });
+            assert!(
+                spelled,
+                "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states `{scheme}`, not a lower-case URL scheme"
+            );
+            let port = Some(port)
+                .filter(|port| !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|port| port.parse::<u16>().ok())
+                .filter(|port| *port != 0)
+                .unwrap_or_else(|| {
+                    panic!("Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states `{pair}`, its port not 1-65535")
+                });
+            assert!(
+                !out.iter().any(|(_, known, _)| known == scheme),
+                "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` states the scheme `{scheme}` twice"
+            );
+            out.push((identity.clone(), scheme.to_string(), port));
+        }
     }
     out
 }
@@ -630,6 +694,18 @@ pub fn linked_source(
     }
     out.push_str("];\n");
 
+    // THE SCHEME PORT TABLE: in every build (a 1.5.5 config may write a portless URL of a scheme whatever this
+    // build links): the default port each plugin's distribution entry states for its URL schemes.
+    out.push_str(
+        "/// The default port each plugin's distribution entry states for its URL schemes\n\
+         /// (`[package.metadata.busbar.scheme-ports]`): each scheme and the port the upgrade writes.\n\
+         static SCHEME_PORTS: &[(&str, u16)] = &[\n",
+    );
+    for (_, scheme, port) in scheme_port_rows(manifest) {
+        out.push_str(&format!("    ({scheme:?}, {port}),\n"));
+    }
+    out.push_str("];\n");
+
     // THE RETIRED TABLE: in every build that loads plugin images (a deployment may name a retired plugin
     // whatever this build links); `root::retired_carriers`, its only reader, is Linux and test only.
     out.push_str(
@@ -646,6 +722,34 @@ pub fn linked_source(
         ));
     }
     out.push_str("];\n");
+
+    // THE CLIENT CREDENTIAL FIELDS AND THE OPERATOR CREDENTIAL'S RETIRED HEADER: packaging data, in EVERY build
+    // whatever it links (designer 2A-sec-A 16:22 B1). Empty and `None` when the manifest states none: the root
+    // then refuses to start (`root::min3_auth::state_client_credentials`), never withholding an empty set.
+    let stated: Vec<String> = metadata_value(
+        manifest,
+        "package.metadata.busbar.client-credentials",
+        "fields",
+    )
+    .unwrap_or_default()
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect();
+    let retired_header = metadata_value(
+        manifest,
+        "package.metadata.busbar.operator-auth",
+        "retired_header",
+    );
+    out.push_str(&format!(
+        "/// The request head fields beyond core's own a client presents a credential in\n\
+         /// (`[package.metadata.busbar.client-credentials] fields`): stated by the root before any\n\
+         /// configuration is read, withheld from every plane, kept by no keep list, never a record label.\n\
+         static STATED_CLIENT_CREDENTIALS: &[&str] = &{stated:?};\n\
+         /// The header the operator credential was presented in before 1.6.0 retired it\n\
+         /// (`[package.metadata.busbar.operator-auth] retired_header`): never a carrier of the operator\n\
+         /// credential, refused naming Bearer, and stated a client credential field by the root.\n\
+         static OPERATOR_RETIRED_HEADER: ::std::option::Option<&str> = {retired_header:?};\n"
+    ));
 
     out.push_str(
         "/// Every enabled root unit, in manifest order.\n\

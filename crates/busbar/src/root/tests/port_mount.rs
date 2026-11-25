@@ -1389,7 +1389,6 @@ mod native_route_plan {
             }),
             signed_authority: None,
             principal: None,
-            caller_credential: None,
             ticket: None,
             host_ticket_admission: None,
             engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,
@@ -1631,6 +1630,7 @@ mod native_route_plan {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
         let plan = resolved.catalogs.remove("chat").unwrap();

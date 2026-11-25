@@ -14,16 +14,6 @@ pub(crate) fn ledger_adjust_billable_count_refusal(e: CountError) -> RecordStore
     RecordStoreError::from(format!("billable request count: {e}"))
 }
 
-/// `ledger_correction`: one retained correction the flush tick's retry could not settle, `key:
-/// error`.
-#[cold]
-pub(crate) fn ledger_correction_retry_failure(
-    key_id: &str,
-    error: &dyn std::fmt::Display,
-) -> String {
-    format!("{key_id}: {error}")
-}
-
 /// `ledger_correction`: a downward correction with no segment of its lane and entry in the window
 /// holding its epoch, refused.
 #[cold]

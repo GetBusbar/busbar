@@ -624,7 +624,22 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     facts.moves.legacy_required = true;
     facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     facts.exporter_roles = exporter_roles(crate::INSTALLED_EXPORTER_ROLES);
+    facts.moves.scheme_ports = scheme_ports(crate::SCHEME_PORTS);
     Ok(facts)
+}
+
+/// `table` (`[package.metadata.busbar.scheme-ports]`, generated into `SCHEME_PORTS` by `src/linked_gen.rs`: the
+/// default port each plugin's distribution entry states for its URL schemes) as the upgrade reads it
+/// ([`busbar_migrate::Moves::scheme_ports`]), its one source of a scheme's port (DEFAULT-PORTS, 2A-move 22:38).
+/// The root names no scheme: packaging states it.
+fn scheme_ports(table: &[(&str, u16)]) -> Vec<busbar_migrate::SchemePort> {
+    table
+        .iter()
+        .map(|(scheme, port)| busbar_migrate::SchemePort {
+            scheme: (*scheme).to_owned(),
+            port: *port,
+        })
+        .collect()
 }
 
 /// `table` (`[package.metadata.busbar.installed-exporter-roles]`, generated into `INSTALLED_EXPORTER_ROLES` by
@@ -1238,6 +1253,10 @@ mod migrate_plane_carry;
 #[cfg(test)]
 #[path = "tests/migrate_admitted.rs"]
 mod migrate_admitted;
+
+#[cfg(test)]
+#[path = "tests/migrate_open_window.rs"]
+mod migrate_open_window;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {

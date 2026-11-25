@@ -5,7 +5,7 @@
 //! every upstream request from the head fields core lends it (`HttpIn::each_header`, a selector's
 //! `FrozenRequest::with_selection_input`), so a field it is never lent never reaches an upstream.
 //! The upstream gets only what core seals for it; a caller's own credential reaches an upstream only
-//! through core's configured passthrough (the lent `CallerCredential`), never through the plane.
+//! through a Caller source read at its one resolution point, never through the plane.
 //! Each test sends every carrier a client credential travels in, on each data path and chain, and
 //! asserts the plane is lent none of them.
 
@@ -13,8 +13,10 @@ use super::*;
 use crate::auth::native_chain::BuiltIn;
 use crate::plane_driver::port::{HttpHead, HttpIn};
 
-/// A request head carrying the client's credential in every carrier, beside one ordinary field.
+/// A request head carrying the client's credential in every carrier, beside one ordinary field. The fields
+/// beyond core's own are the distribution's, stated as the root states them at assembly.
 fn presented() -> Vec<(String, Vec<u8>)> {
+    crate::plane_driver::port::distribution_credentials::stated();
     vec![
         ("authorization".to_owned(), b"Bearer client-secret".to_vec()),
         ("X-Api-Key".to_owned(), b"client-secret".to_vec()),
@@ -150,14 +152,28 @@ async fn a_selector_on_an_anonymous_chain_is_lent_no_client_credential() {
 }
 
 /// Every field withheld as a client credential is one the specification already names: the
-/// connector's caller-side strip (`NEVER_KEPT`), the 1.5 admin carrier, or the owner's proof field.
+/// connector's caller-side strip (`NEVER_KEPT`, and the fields the distribution states beside it,
+/// which its keep rule refuses alike), the 1.5 admin carrier, or the owner's proof field.
 #[test]
 fn every_client_credential_field_is_one_the_specification_names() {
     crate::issuer::issuer_seam_tests::owner();
-    use busbar_contract::conn::codes::NEVER_KEPT;
-    for field in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS {
+    use busbar_contract::conn::codes::{keeps_response_field_of, KEEP_NAMED, NEVER_KEPT};
+    let denied: [&str; 0] = [];
+    let stated = crate::plane_driver::port::distribution_credentials::stated();
+    assert!(!stated.is_empty(), "the distribution states its fields");
+    for field in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+        .into_iter()
+        .chain(stated.iter().map(|field| &**field))
+    {
         assert!(
             NEVER_KEPT.contains(&field)
+                || !keeps_response_field_of(
+                    KEEP_NAMED,
+                    &[field],
+                    &denied,
+                    field,
+                    std::iter::empty()
+                )
                 || field == "x-admin-token"
                 || crate::issuer::seam::proof_field() == Some(field),
             "{field}"

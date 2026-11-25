@@ -1,0 +1,823 @@
+diff --git a/crates/busbar/src/root/plane_node.rs b/crates/busbar/src/root/plane_node.rs
+index 8b722e00646a695ee1c4f63bfde26bb6968e9a09..9f21525004d7fdc97ad33a200d73434b924388ac 100644
+--- a/crates/busbar/src/root/plane_node.rs
++++ b/crates/busbar/src/root/plane_node.rs
+@@ -1087,7 +1087,7 @@ impl busbar_kernel::plane_driver::HookJournal for NodeEndPost {
+ }
+ 
+ /// A unit's captured checkpoint facts, borrowed from the open unit: the fields of
+-/// [`crate::root::durability::RunningAudit`], in its order and its shapes, so they serialize to the
++/// `RunningAudit` (the deleted custody record), in its order and its shapes, so they serialize to the
+ /// very bytes that record reads back.
+ #[derive(serde::Serialize)]
+ struct RunningAuditFacts<'a> {
+@@ -1107,7 +1107,7 @@ struct RunningAuditFacts<'a> {
+ }
+ 
+ /// The selected identity a checkpoint captures, borrowed from the open unit: the fields of
+-/// [`crate::root::durability::SelectedAuditIdentity`], in its order and its shapes, so they
++/// `SelectedAuditIdentity` (the deleted custody record), in its order and its shapes, so they
+ /// serialize to the very bytes that record reads back. Capturing it copies nothing.
+ #[derive(serde::Serialize)]
+ struct SelectedIdentityFacts<'a> {
+@@ -1122,7 +1122,7 @@ struct SelectedIdentityFacts<'a> {
+ }
+ 
+ /// The delegated token a checkpoint captures, borrowed from the open unit: the fields of
+-/// [`crate::root::durability::CapturedDelegate`], in its order and its shapes.
++/// `CapturedDelegate` (the deleted custody record), in its order and its shapes.
+ #[derive(serde::Serialize)]
+ struct DelegateIdentityFacts<'a> {
+     id: &'a str,
+@@ -1686,80 +1686,6 @@ fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
+     );
+ }
+ 
+-/// The selected identity a checkpoint captures is borrowed from the open unit; what it writes
+-/// is byte for byte what the owned record ([`crate::root::durability::SelectedAuditIdentity`])
+-/// writes and reads back, with a user and without, with labels and without, with a delegated
+-/// token and without (A2 v2 section 9).
+-#[cfg(test)]
+-#[test]
+-fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
+-    let kept: Vec<(Arc<str>, String)> = vec![
+-        (Arc::from("x-team"), "blue".to_owned()),
+-        (Arc::from("x-env"), "prod \"quoted\"".to_owned()),
+-    ];
+-    let none: &[(Arc<str>, String)] = &[];
+-    let token = busbar_kernel_audit::DelegateFacts {
+-        id: "dt_child".to_owned(),
+-        chain: vec!["dt_parent".to_owned()],
+-        exp: 1_700_000_900,
+-        audience: Some("urn:test:example".to_owned()),
+-        ceiling: Some(5_000_000),
+-        scope_digest: [0x5c; 32],
+-    };
+-    for labels in [&kept[..], none] {
+-        for user in [None, Some("user-1")] {
+-            for delegate in [None, Some(&token)] {
+-                let borrowed = SelectedIdentityFacts {
+-                    node: 7,
+-                    boot_nonce: [0xab; 16],
+-                    user,
+-                    labels: LabelFacts(labels),
+-                    minted_via: None,
+-                    delegate: delegate.map(DelegateIdentityFacts::of),
+-                };
+-                let owned = crate::root::durability::SelectedAuditIdentity {
+-                    node: 7,
+-                    boot_nonce: [0xab; 16],
+-                    user: user.map(str::to_owned),
+-                    labels: labels
+-                        .iter()
+-                        .map(|(name, value)| (name.to_string(), value.clone()))
+-                        .collect(),
+-                    minted_via: None,
+-                    delegate: delegate.map(|delegate| crate::root::durability::CapturedDelegate {
+-                        id: delegate.id.clone(),
+-                        chain: delegate.chain.clone(),
+-                        exp: delegate.exp,
+-                        audience: delegate.audience.clone(),
+-                        ceiling: delegate.ceiling,
+-                        scope_digest: delegate.scope_digest,
+-                    }),
+-                };
+-                let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
+-                assert_eq!(
+-                    Some(&written),
+-                    busbar_contract::json::to_vec(&owned).ok().as_ref()
+-                );
+-                let back: crate::root::durability::SelectedAuditIdentity =
+-                    busbar_contract::json::parse(&written).expect("it reads back");
+-                assert_eq!(
+-                    back.delegate.map(|captured| (
+-                        captured.id,
+-                        captured.chain,
+-                        captured.scope_digest
+-                    )),
+-                    delegate.map(|token| (
+-                        token.id.clone(),
+-                        token.chain.clone(),
+-                        token.scope_digest
+-                    )),
+-                    "the captured delegate reads back"
+-                );
+-            }
+-        }
+-    }
+-}
+-
+ /// RED (ADMIN-API-1.6 §9): a walk that failed over seals one attempt per dial, the earlier ones
+ /// `failover` and the last by how the unit ended; dials beyond the slots are only counted.
+ #[cfg(test)]
+@@ -2068,73 +1994,3 @@ mod node_money_tests;
+ #[cfg(test)]
+ #[path = "tests/plane_node_record.rs"]
+ mod record_tests;
+-
+-#[cfg(test)]
+-#[test]
+-fn checkpoint_facts_serialize_to_the_running_audit_record_bytes() {
+-    let hooks = [
+-        HookApplied {
+-            hook: Text::fixed("guard"),
+-            head: busbar_kernel_audit::HookHead::Modify,
+-            failed: false,
+-        },
+-        HookApplied {
+-            hook: Text::fixed("late"),
+-            head: busbar_kernel_audit::HookHead::Veto,
+-            failed: true,
+-        },
+-    ];
+-    let borrowed = RunningAuditFacts {
+-        selected_identity: None,
+-        incarnation: 7,
+-        principal: "key-1",
+-        op_class: "call",
+-        origin: "direct",
+-        parent: Some(3),
+-        wall: 1_700_000_000,
+-        mono: 42,
+-        destination: Some("plane\u{1f}upstream"),
+-        rate_card: Some([9; 20]),
+-        policy_epoch: 5,
+-        hooks: HookFacts(&hooks),
+-    };
+-    let owned = crate::root::durability::RunningAudit {
+-        selected_identity: None,
+-        incarnation: 7,
+-        principal: "key-1".to_owned(),
+-        op_class: "call".to_owned(),
+-        origin: "direct".to_owned(),
+-        parent: Some(3),
+-        wall: 1_700_000_000,
+-        mono: 42,
+-        destination: Some("plane\u{1f}upstream".to_owned()),
+-        rate_card: Some([9; 20]),
+-        policy_epoch: 5,
+-        hooks: vec![
+-            ("guard".to_owned(), "modify".to_owned(), false),
+-            ("late".to_owned(), "veto".to_owned(), true),
+-        ],
+-    };
+-    assert_eq!(
+-        busbar_contract::json::to_vec(&borrowed).unwrap(),
+-        busbar_contract::json::to_vec(&owned).unwrap()
+-    );
+-    let empty = RunningAuditFacts {
+-        destination: None,
+-        parent: None,
+-        rate_card: None,
+-        hooks: HookFacts(&[]),
+-        ..borrowed
+-    };
+-    let empty_owned = crate::root::durability::RunningAudit {
+-        destination: None,
+-        parent: None,
+-        rate_card: None,
+-        hooks: Vec::new(),
+-        ..owned
+-    };
+-    assert_eq!(
+-        busbar_contract::json::to_vec(&empty).unwrap(),
+-        busbar_contract::json::to_vec(&empty_owned).unwrap()
+-    );
+-}
+diff --git a/crates/busbar/src/root/tests/shutdown.rs b/crates/busbar/src/root/tests/shutdown.rs
+index 425837cb5bf33615fb4a45d773d8fe6d123888d7..a17e5303c270324231b9ccdc6ba44842fad1ca73 100644
+--- a/crates/busbar/src/root/tests/shutdown.rs
++++ b/crates/busbar/src/root/tests/shutdown.rs
+@@ -114,79 +114,6 @@ async fn a_cut_settled_during_shutdown_allows_exit_zero() {
+     assert_eq!(drain.detached(), 0);
+ }
+ 
+-/// SF-6 test 30(c): real governance holds a streamed checkpoint and a usage write across cuts.
+-#[tokio::test]
+-async fn governed_checkpoint_and_usage_originals_survive_retention_pressure() {
+-    use busbar_kernel::persistence::journal::{CutProgress, RETAIN_TAIL};
+-    let fixture = Fixture::with_ephemeral(8192, true).await;
+-    fixture.attach_sinks().await;
+-    let mut unit = fixture.unit();
+-    fixture.seen.gov.stage_unit_checkpoint(unit.clone());
+-    fixture.seen.gov.flush_unit_checkpoints().await.unwrap();
+-    let budget_gate = Arc::new(FlushGate::default());
+-    *fixture.seen.backend.budget.lock().unwrap() = Some(budget_gate.clone());
+-    fixture.accrue();
+-    let gov = fixture.seen.gov.clone();
+-    let flushing = tokio::spawn(async move { gov.flush_budgets().await });
+-    budget_gate.entered().await;
+-    let journal = fixture.seen.journal.clone();
+-    for _ in 0..(3 * RETAIN_TAIL) {
+-        let run = journal
+-            .stage_run(&[Entry::new(RecordClass::Load, vec![4])])
+-            .unwrap();
+-        journal.confirm(&run).await.unwrap();
+-    }
+-    let mut cut = journal.cutter().unwrap();
+-    assert_eq!(
+-        cut.truncate_through(u64::MAX).await,
+-        CutProgress::Idle,
+-        "live checkpoint and usage ancestry keep their original rows"
+-    );
+-    unit.units.insert(
+-        "work".into(),
+-        busbar_contract::Count::parse("0.250").unwrap(),
+-    );
+-    fixture.seen.gov.stage_unit_checkpoint(unit.clone());
+-    fixture.seen.gov.flush_unit_checkpoints().await.unwrap();
+-    budget_gate.release();
+-    assert!(tokio::time::timeout(WAIT, flushing).await.unwrap().unwrap() > 0);
+-    assert_eq!(fixture.seen.requests().await, 1);
+-    assert!(fixture.seen.gov.finish_unit_checkpoint(unit));
+-    assert!(
+-        fixture.seen.gov.flush_unit_checkpoints().await.is_err(),
+-        "terminal custody waits for its sealed audit line"
+-    );
+-    let sink = fixture.checkpoint_sink();
+-    let terminal = sink.replay().await.unwrap().pop().unwrap();
+-    assert!(terminal.ended);
+-    sink.recover_audit(&terminal).await.unwrap();
+-    fixture.seen.gov.flush_unit_checkpoints().await.unwrap();
+-    assert_eq!(
+-        journal.locate_truncated(),
+-        0,
+-        "persist, usage settlement and checkpoint removal never lose carried originals"
+-    );
+-    assert!(
+-        matches!(
+-            cut.truncate_through(u64::MAX).await,
+-            CutProgress::Cut { .. }
+-        ),
+-        "settled governance releases its old pins"
+-    );
+-    assert!(
+-        matches!(
+-            RuntimeJournal::open(
+-                fixture.seen.core.clone(),
+-                journal.node(),
+-                fixture.seen.budget
+-            )
+-            .await,
+-            Err(RuntimeError::Truncated)
+-        ),
+-        "a same-holder retake after a cut is refused"
+-    );
+-}
+-
+ pub(super) struct FlushGate {
+     entered: Notify,
+     released: Semaphore,
+@@ -453,94 +380,6 @@ impl Fixture {
+             now,
+         );
+     }
+-    /// Attaches the store-backed usage recovery and unit checkpoint sinks over this fixture's own
+-    /// node journal, as boot does, with a deployment signing key for `unit.accrued`.
+-    pub(super) async fn attach_sinks(&self) {
+-        {
+-            let mut durability = self
+-                .book
+-                .durability
+-                .lock()
+-                .unwrap_or_else(|p| p.into_inner());
+-            durability.record = std::mem::take(&mut durability.record)
+-                .signing_with(busbar_kernel_audit::AuditSigningKey::from_seed(&[0x53; 32]));
+-        }
+-        let journal = self.book.runtime_journal.clone();
+-        self.seen
+-            .gov
+-            .attach_recovery_sink(
+-                crate::root::durability::usage_recovery_sink(journal.clone()).unwrap(),
+-            )
+-            .await
+-            .unwrap();
+-        self.seen
+-            .gov
+-            .attach_unit_checkpoint_sink(
+-                crate::root::durability::unit_checkpoint_sink(&self.book.durability, journal, None)
+-                    .unwrap(),
+-            )
+-            .await
+-            .unwrap();
+-        assert!(self.seen.gov.unit_checkpoints_enabled());
+-    }
+-    pub(super) fn checkpoint_sink(
+-        &self,
+-    ) -> Arc<busbar_kernel::governance::unit_checkpoint_store::StoreUnitCheckpoints> {
+-        crate::root::durability::unit_checkpoint_sink(
+-            &self.book.durability,
+-            self.book.runtime_journal.clone(),
+-            None,
+-        )
+-        .unwrap()
+-    }
+-    /// One governed unit's checkpoint with its captured admission audit facts.
+-    pub(super) fn unit(&self) -> busbar_kernel::governance::unit_checkpoint::UnitCheckpoint {
+-        busbar_kernel::Registration::new()
+-            .key("work")
+-            .expect("test meter class registered");
+-        let audit = crate::root::durability::RunningAudit {
+-            selected_identity: None,
+-            incarnation: 7,
+-            principal: self.seen.key.id.clone(),
+-            op_class: "shutdown.drain".into(),
+-            origin: "client".into(),
+-            parent: None,
+-            wall: 1_700_000_000,
+-            mono: 91,
+-            destination: Some("verified-destination".into()),
+-            rate_card: None,
+-            policy_epoch: 3,
+-            hooks: Vec::new(),
+-        };
+-        busbar_kernel::governance::unit_checkpoint::UnitCheckpoint {
+-            id: busbar_kernel::door::op_id().0,
+-            revision: 0,
+-            unit: 17,
+-            principal: self.seen.key.id.clone(),
+-            group: String::new(),
+-            arrived: 1_700_000_000,
+-            lane: format!("shutdown{}lane", busbar_kernel::governance::PLANE_LANE_SEP),
+-            provider: Some("shutdown".into()),
+-            era_at: 42,
+-            era_entry: None,
+-            budget_by_arrival_day: true,
+-            units: std::collections::BTreeMap::from([(
+-                "work".into(),
+-                busbar_contract::Count::parse("0.125").unwrap(),
+-            )]),
+-            targets: vec![busbar_kernel::governance::unit_checkpoint::UnitTarget {
+-                bucket: self.seen.key.id.clone(),
+-                window: 0,
+-                group: None,
+-            }],
+-            metered: true,
+-            ended: false,
+-            terminal: None,
+-            audit: Some(serde_json::to_vec(&audit).unwrap().into()),
+-            measurement: None,
+-            unread: None,
+-        }
+-    }
+     pub(super) fn stage(&self, count: usize) {
+         let entries: Vec<_> = (0..count)
+             .map(|_| Entry::new(RecordClass::Load, vec![7; 24]))
+diff --git a/crates/busbar/src/root/tests/shutdown_drain.rs b/crates/busbar/src/root/tests/shutdown_drain.rs
+index 73faa9372eac19525a05275179b3d4a16e64974b..2556644328d97e9cf04a57a7acde2046d81314ba 100644
+--- a/crates/busbar/src/root/tests/shutdown_drain.rs
++++ b/crates/busbar/src/root/tests/shutdown_drain.rs
+@@ -7,10 +7,10 @@
+ //! its write still lands: nothing is cancelled), and returns 75 or 70 by the custody rule, never
+ //! 1. `finish` returns the code instead of exiting; that is the test seam.
+ //!
+-//! (a), (b) and (c) run here over the store-backed unit checkpoint and recovery sinks. Not here (they
+-//! need a running gateway, a live plane or a successor process): every successor/adoption
+-//! assertion, (g), (h) and its variants
+-//! v2-v7, (i), the notary, the predecessor fence cases and the slow-store backlog.
++//! The unit checkpoint variants of (a), (b) and (c) went with the root custody sinks (DEL6 D1:
++//! nothing selects or deletes a `busbar.unitcp.v1` row). Not here (they need a running gateway, a
++//! live plane or a successor process): every successor/adoption assertion, (g), (h) and its
++//! variants v2-v7, (i), the notary, the predecessor fence cases and the slow-store backlog.
+ 
+ use super::tests::{coordinate_test, money_driver, Fixture, FlushGate};
+ use super::*;
+@@ -351,4 +351,3 @@ async fn serving_longer_than_the_budget_cuts_nothing_before_the_first_signal() {
+     assert_eq!(code, 0, "nothing was cut, so the writer retires");
+     assert_eq!(drain.detached(), 0, "no detach before the first broadcast");
+ }
+-
+diff --git a/crates/busbar/src/tests/admin_application/admin_response_consistency.rs b/crates/busbar/src/tests/admin_application/admin_response_consistency.rs
+index c186793103de7f05fad3a830166b1750df9dc6de..ed9ab5c2fb5f78937b66c7308fde9c6386898611 100644
+--- a/crates/busbar/src/tests/admin_application/admin_response_consistency.rs
++++ b/crates/busbar/src/tests/admin_application/admin_response_consistency.rs
+@@ -224,7 +224,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
+     .await;
+     assert_eq!(malformed["error"]["code"], "invalid_request");
+     assert!(!malformed.to_string().contains("PRIVATE_REQUEST_SENTINEL"));
+-    // Existing and new operations share the current typed body-limit contract.
++    // An operation answers the current typed body-limit contract.
+     let existing_large = checked(
+         client
+             .post(format!("{root}/groups"))
+@@ -237,18 +237,6 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
+     )
+     .await;
+     assert_eq!(existing_large["error"]["code"], "request_too_large");
+-    let too_large = checked(
+-        client
+-            .post(format!("{root}/ledger/recovery/list"))
+-            .bearer_auth("admintok")
+-            .body("x".repeat(busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR + 1))
+-            .send()
+-            .await
+-            .unwrap(),
+-        413,
+-    )
+-    .await;
+-    assert_eq!(too_large["error"]["code"], "request_too_large");
+     let denied = checked(
+         client
+             .get(format!("{root}/config"))
+diff --git a/crates/busbar/src/tests/distribution.rs b/crates/busbar/src/tests/distribution.rs
+index bf2cb17bd0faddce56caec710e1f78e37838ea97..fa19c0d44fa70799a59236247dc17a64f5b74064 100644
+--- a/crates/busbar/src/tests/distribution.rs
++++ b/crates/busbar/src/tests/distribution.rs
+@@ -405,7 +405,6 @@ mod kernel_application_central2_config_export;
+ #[path = "admin_application/admin_custody_outcomes.rs"]
+ mod admin_application_admin_custody_outcomes;
+ 
+-
+ #[path = "kernel_application/auth_governance_routes.rs"]
+ mod kernel_application_auth_governance_routes;
+ 
+diff --git a/testing/shadow-oracle/cells.json b/testing/shadow-oracle/cells.json
+index 0a881f3ca983173c335614970cbf69ceb2c2464c..8e6ed1f191eac80c81a53eb8f3fc774858431cd8 100644
+--- a/testing/shadow-oracle/cells.json
++++ b/testing/shadow-oracle/cells.json
+@@ -55,16 +55,16 @@
+     }
+   ],
+   "counts": {
+-    "total": 2533,
++    "total": 2527,
+     "by_plane": {
+       "agents": 468,
+-      "core": 950,
++      "core": 944,
+       "models": 203,
+       "tools": 912
+     },
+     "by_family": {
+       "a2a": 1,
+-      "admin.ops": 274,
++      "admin.ops": 268,
+       "admin.plugins": 7,
+       "agents": 468,
+       "auth.lifecycle": 4,
+@@ -9314,111 +9314,6 @@
+       },
+       "why": "no credential -> 401 envelope"
+     },
+-    {
+-      "id": "admin.ops|PostLedgerRecoveryList|bad-body",
+-      "plane": "core",
+-      "family": "admin.ops",
+-      "driver": "http",
+-      "outcome": "ok",
+-      "request": {
+-        "method": "POST",
+-        "path": "/api/v1/admin/ledger/recovery/list",
+-        "headers": {
+-          "Content-Type": "application/json"
+-        },
+-        "body": "{\"limit\":0}",
+-        "auth": "admin",
+-        "listener": "admin"
+-      },
+-      "why": "expect [400]"
+-    },
+-    {
+-      "id": "admin.ops|PostLedgerRecoveryList|ok",
+-      "plane": "core",
+-      "family": "admin.ops",
+-      "driver": "http",
+-      "outcome": "ok",
+-      "request": {
+-        "method": "POST",
+-        "path": "/api/v1/admin/ledger/recovery/list",
+-        "headers": {
+-          "Content-Type": "application/json"
+-        },
+-        "body": "{\"limit\":1}",
+-        "auth": "admin",
+-        "listener": "admin"
+-      },
+-      "why": "1.6.0-additive observation-only ledger recovery list. A bounded authenticated request reads retained operation identities without granting resolution authority;"
+-    },
+-    {
+-      "id": "admin.ops|PostLedgerRecoveryList|unauth",
+-      "plane": "core",
+-      "family": "admin.ops",
+-      "driver": "http",
+-      "outcome": "ok",
+-      "request": {
+-        "method": "POST",
+-        "path": "/api/v1/admin/ledger/recovery/list",
+-        "headers": {
+-          "Content-Type": "application/json"
+-        },
+-        "body": "{\"limit\":1}",
+-        "auth": "none",
+-        "listener": "admin"
+-      },
+-      "why": "no credential -> 401 envelope"
+-    },
+-    {
+-      "id": "admin.ops|PostLedgerRecoveryResolve|bad-body",
+-      "plane": "core",
+-      "family": "admin.ops",
+-      "driver": "http",
+-      "outcome": "ok",
+-      "request": {
+-        "method": "POST",
+-        "path": "/api/v1/admin/ledger/recovery/resolve",
+-        "headers": {
+-          "Content-Type": "application/json"
+-        },
+-        "body": "{}",
+-        "auth": "admin",
+-        "listener": "admin"
+-      },
+-      "why": "expect [400]"
+-    },
+-    {
+-      "id": "admin.ops|PostLedgerRecoveryResolve|ok",
+-      "plane": "core",
+-      "family": "admin.ops",
+-      "driver": "http",
+-      "outcome": "ok",
+-      "request": {
+-        "method": "POST",
+-        "path": "/api/v1/admin/ledger/recovery/resolve",
+-        "headers": {},
+-        "body": null,
+-        "auth": "admin",
+-        "listener": "admin"
+-      },
+-      "why": "needs fixture: native_route_verified component evidence is in fixtures/ledger-recovery-positive-proof.json; Oracle positive remains Gap until the required real retained-operat",
+-      "needs_fixture": true
+-    },
+-    {
+-      "id": "admin.ops|PostLedgerRecoveryResolve|unauth",
+-      "plane": "core",
+-      "family": "admin.ops",
+-      "driver": "http",
+-      "outcome": "ok",
+-      "request": {
+-        "method": "POST",
+-        "path": "/api/v1/admin/ledger/recovery/resolve",
+-        "headers": {},
+-        "body": null,
+-        "auth": "none",
+-        "listener": "admin"
+-      },
+-      "why": "no credential -> 401 envelope"
+-    },
+     {
+       "id": "admin.ops|PostOperatorKey|ok",
+       "plane": "core",
+diff --git a/testing/shadow-oracle/fixtures/admin-bodies.json b/testing/shadow-oracle/fixtures/admin-bodies.json
+index 6aa4f4bc077245d350a86c6336d2b542d01c7cc4..79778c14c7e244347f288e9d058cdb7d661a2f8d 100644
+--- a/testing/shadow-oracle/fixtures/admin-bodies.json
++++ b/testing/shadow-oracle/fixtures/admin-bodies.json
+@@ -23,7 +23,6 @@
+   "PatchToolsNameSettings",
+   "PostAgentsNameApprove",
+   "PostAgentsNameConnect",
+-  "PostLedgerRecoveryResolve",
+   "PostToolsNameConnect",
+   "PutAgentsName",
+   "PutToolsName"
+@@ -2057,60 +2056,6 @@
+    "restart": false,
+    "scope": "full"
+   },
+-  "PostLedgerRecoveryList": {
+-   "bad_body": {
+-    "body": {
+-     "limit": 0
+-    },
+-    "expect": [
+-     400
+-    ],
+-    "headers": {
+-     "Content-Type": "application/json"
+-    }
+-   },
+-   "idempotent": false,
+-   "if_match": false,
+-   "method": "POST",
+-   "mutating": false,
+-   "not_found": null,
+-   "notes": "1.6.0-additive observation-only ledger recovery list. A bounded authenticated request reads retained operation identities without granting resolution authority; limit zero is refused. The published 1.5.5 binary has no such route and answers the generic 404 envelope.",
+-   "ok": {
+-    "body": {
+-     "limit": 1
+-    },
+-    "expect": [
+-     200
+-    ],
+-    "headers": {
+-     "Content-Type": "application/json"
+-    }
+-   },
+-   "path": "/api/v1/admin/ledger/recovery/list",
+-   "restart": false,
+-   "scope": "full"
+-  },
+-  "PostLedgerRecoveryResolve": {
+-   "bad_body": {
+-    "body": {},
+-    "expect": [
+-     400
+-    ],
+-    "headers": {
+-     "Content-Type": "application/json"
+-    }
+-   },
+-   "idempotent": false,
+-   "if_match": false,
+-   "method": "POST",
+-   "mutating": true,
+-   "not_found": null,
+-   "notes": "native_route_verified component evidence is in fixtures/ledger-recovery-positive-proof.json; Oracle positive remains Gap until the required real retained-operation producer/recorder is qualified. A successful probe requires a list-derived actual operation id, immutable fingerprint, inspected recovery version and evidence; never invent a verdict. The empty-object probe verifies required-field refusal. 1.6.0-additive: the published 1.5.5 binary has no such route and answers the generic 404 envelope.",
+-   "ok": null,
+-   "path": "/api/v1/admin/ledger/recovery/resolve",
+-   "restart": false,
+-   "scope": "full"
+-  },
+   "PostOperatorKey": {
+    "bad_body": null,
+    "idempotent": false,
+diff --git a/testing/shadow-oracle/fixtures/ledger-recovery-positive-proof.json b/testing/shadow-oracle/fixtures/ledger-recovery-positive-proof.json
+deleted file mode 100644
+index 46483fb9eca768a55b6d56edbc59bc784a580d44..0000000000000000000000000000000000000000
+--- a/testing/shadow-oracle/fixtures/ledger-recovery-positive-proof.json
++++ /dev/null
+@@ -1,175 +0,0 @@
+-{
+-  "fixture": "actual-retained-usage-admin-route-v1",
+-  "cell": "admin.ops|PostLedgerRecoveryResolve|ok",
+-  "status": "native_route_verified; Oracle positive cell remains Gap pending a real producer/recorder",
+-  "test": "root::units_admin::ledger_recovery_actual::an_actual_retained_usage_operation_is_listed_and_resolved_through_the_admin_route",
+-  "source": "crates/busbar/src/root/units_admin/tests/ledger_recovery_actual.rs",
+-  "requires": {
+-    "features": [],
+-    "actual_store_library_env": "BUSBAR_GOVERNANCE_TEST_STORE_PLUGIN",
+-    "actual_store_settings_env": "BUSBAR_GOVERNANCE_TEST_STORE_SETTINGS",
+-    "store_isolation": "fresh actual Store instance; persistent settings must use an isolated path",
+-    "proof_output_env": "BUSBAR_LEDGER_RECOVERY_PROOF_PATH"
+-  },
+-  "construction": [
+-    "The normal product app builder owns the actual LoadedStore records and ABI calls.",
+-    "The real root boot book attaches its Store-backed recovery sink.",
+-    "A narrow transport boundary delegates a genuine usage commit and loses only its completed reply.",
+-    "The original GovState sender is retired with unique ownership; no background sender remains.",
+-    "A fresh GovState replays the actual durable journal. Production receipt-age policy derives LandedUnknown without a forged clock, event, operation id, fingerprint, or reserved row.",
+-    "The mounted production admin route lists the retained operation. Its returned id, fingerprint, and version form the resolution request.",
+-    "The Landed attestation is supported by the captured actual backend acknowledgement, one actual committed operation, observed input quantity seven, and zero outstanding original usage calls."
+-  ],
+-  "required_observations": [
+-    "unauthenticated list and resolve HTTP 401; configured actual operator bearer requests authenticated by the production admin chain",
+-    "list HTTP 200 with landed_unknown and can_resolve true",
+-    "listed identity equals the actual captured commit operation and persisted immutable fingerprint",
+-    "stale observed version HTTP 409",
+-    "resolve HTTP 200 with same immutable identity, settled state, and can_resolve false",
+-    "identical repeated resolution HTTP 200 without a second backend mutation",
+-    "actual backend input remains seven after resolution and replay",
+-    "durable verdict preserves the HTTP actor and generated evidence reason plus both quiescence attestations"
+-  ],
+-  "admin_posture": "The normal product builder resolves a file-backed configured operator token. Production live_admin_door authenticates the bearer credential; the durable verdict must attribute the configured operator principal. Unauthenticated list and resolve each return HTTP 401.",
+-  "oracle_mapping_rule": "Native-route verification is truthful component evidence only, not an Oracle PASS or a shortcut around the required producer/recorder. Keep this cell needs_fixture:true with body:null and Oracle Gap until the real producer/recorder is qualified and ROOT approves its exact linkage. Observed identities and evidence above are run-specific proof, never static replay request material.",
+-  "qualified_tests": [
+-    "root::units_admin::ledger_recovery_actual::an_actual_retained_usage_operation_is_listed_and_resolved_through_the_admin_route",
+-    "root::units_admin::ledger_recovery_actual::actual_store_compatibility_replay_preserves_the_resolved_verdict"
+-  ],
+-  "native_route_verified": {
+-    "verified": true,
+-    "scope": "Actual Recovery2 only; clean d797 positive production replay and compatibility replay; no load/no source edits",
+-    "not_oracle_binary_cell_pass": true,
+-    "source": "6179a1ff5f17cbbeecc61073441aa35711d2f45c",
+-    "tree": "b54240cc9e3c9a8c43af26cedbf3fdad0ab6d93b",
+-    "producer_SDK": "16530bfbda93e34caa5bbf81b8e6c65307305477",
+-    "root_SDK_projection": "current ROOT retained scan projection paired with SDK16530 producer; normal Memory pin/locked graph per fleet metadata receipt",
+-    "actual_test_source_sha256": "5b0ae5c85de09330c8f1a048caf6083e03a554d57db19df9b8f205f7b1cd8404",
+-    "qualified_descriptor_sha256": "96aff96cc96cf102d3a3be15a7a2bba32878a2e85a0364b41d83aa61a423d77f",
+-    "elf": "/home/ubuntu/targets/fleet-check-pool-2/debug/deps/busbar-811df731a6cdb02a",
+-    "elf_sha256": "9d92573fa1c9fa0d22ffb8441e49575710c9afd8bf8313b7703890dabe7575d4",
+-    "store_source": "569f08d683cf20bba1eac21614a92e81a8c0de23",
+-    "store_library": "/home/ubuntu/evidence/memory-569f/libbusbar_store_memory_plugin.so",
+-    "store_sha256": "8fe5d5bdd553aeaefe6d7e3f9f7df71ab06183fa16dc6352988fb88ba665837f",
+-    "store_settings": "{}",
+-    "receipt": "delivery-1706-native/actual-recovery2-16530-569f/terminal.json",
+-    "environment_audit": "delivery-1706-native/actual-recovery2-16530-569f/environment-audit.json",
+-    "receipt_custody_root": "<custody-root>",
+-    "compile": {
+-      "exit": 0,
+-      "seconds": 98.11763381958008
+-    },
+-    "source_unchanged": true,
+-    "receipt_finalization": "runner finalizer NameError after both tests/proofs; raw runner-pool2.log preserved. Recomputed hashes only; no compile/test rerun or source edits.",
+-    "proofs": [
+-      {
+-        "test_identifier": "root::units_admin::ledger_recovery_actual::an_actual_retained_usage_operation_is_listed_and_resolved_through_the_admin_route",
+-        "exit": 0,
+-        "seconds": 0.32287168502807617,
+-        "proof": "delivery-1706-native/actual-recovery2-16530-569f/proof-0.json",
+-        "proof_sha256": "5956b6fbac214c957b5b7679d63325daa67c275f81016971a4a4e6125e06d4a9",
+-        "log": "delivery-1706-native/actual-recovery2-16530-569f/test-0.log",
+-        "actual_api_outcomes": {
+-          "unauthenticated_list_status": 401,
+-          "unauthenticated_resolve_status": 401,
+-          "listed_status": 200,
+-          "resolve_status": 200,
+-          "stale_version_status": 409,
+-          "wrong_fingerprint_status": 409,
+-          "missing_quiescence_status": 400,
+-          "repeat_status": 200,
+-          "actual_backend_commits": 1,
+-          "actual_backend_input": 7,
+-          "outstanding_original_usage_calls": 0,
+-          "verdict_actor": "admin"
+-        },
+-        "observed_run_identity_not_static_request_material": {
+-          "listed_item": {
+-            "body_fingerprint": "0845d44251844dac1cfb7a850df2cfee2bd306f3f64cb88adb2bf4ba5aa056b3",
+-            "can_resolve": true,
+-            "first_sent_at_ms": 1793683946793,
+-            "kind": "usage",
+-            "operation_id": "3f7b92855b589e660700000000000000",
+-            "recovery_version": 1,
+-            "state": "landed_unknown"
+-          },
+-          "resolved_item": {
+-            "body_fingerprint": "0845d44251844dac1cfb7a850df2cfee2bd306f3f64cb88adb2bf4ba5aa056b3",
+-            "can_resolve": false,
+-            "first_sent_at_ms": 1793683946793,
+-            "kind": "usage",
+-            "operation_id": "3f7b92855b589e660700000000000000",
+-            "recovery_version": 3,
+-            "state": "settled"
+-          },
+-          "backend_acknowledged_operation": "3f7b92855b589e660700000000000000"
+-        },
+-        "generated_evidence": "Actual backend acknowledged operation 3f7b92855b589e660700000000000000; its observed input count is 7; original sender was retired and no usage call remains in flight.",
+-        "admin_posture": "configured production operator chain with bearer credential"
+-      },
+-      {
+-        "test_identifier": "root::units_admin::ledger_recovery_actual::actual_store_compatibility_replay_preserves_the_resolved_verdict",
+-        "exit": 0,
+-        "seconds": 0.3441503047943115,
+-        "proof": "delivery-1706-native/actual-recovery2-16530-569f/proof-1.json",
+-        "proof_sha256": "a58a00ae282c68125b029e25fa26143ad5c737b79fa1019554d9cee5ed11a7eb",
+-        "log": "delivery-1706-native/actual-recovery2-16530-569f/test-1.log",
+-        "actual_api_outcomes": {
+-          "unauthenticated_list_status": 401,
+-          "unauthenticated_resolve_status": 401,
+-          "listed_status": 200,
+-          "resolve_status": 200,
+-          "stale_version_status": 409,
+-          "wrong_fingerprint_status": 409,
+-          "missing_quiescence_status": 400,
+-          "repeat_status": 200,
+-          "actual_backend_commits": 1,
+-          "actual_backend_input": 7,
+-          "outstanding_original_usage_calls": 0,
+-          "verdict_actor": "admin"
+-        },
+-        "observed_run_identity_not_static_request_material": {
+-          "listed_item": {
+-            "body_fingerprint": "1072ea91f369d602821a009c04abbbad3889a030206e546064062676a95d1940",
+-            "can_resolve": true,
+-            "first_sent_at_ms": 1793683947106,
+-            "kind": "usage",
+-            "operation_id": "25984d6b1b7a30f20700000000000000",
+-            "recovery_version": 1,
+-            "state": "landed_unknown"
+-          },
+-          "resolved_item": {
+-            "body_fingerprint": "1072ea91f369d602821a009c04abbbad3889a030206e546064062676a95d1940",
+-            "can_resolve": false,
+-            "first_sent_at_ms": 1793683947106,
+-            "kind": "usage",
+-            "operation_id": "25984d6b1b7a30f20700000000000000",
+-            "recovery_version": 3,
+-            "state": "settled"
+-          },
+-          "backend_acknowledged_operation": "25984d6b1b7a30f20700000000000000"
+-        },
+-        "generated_evidence": "Actual backend acknowledged operation 25984d6b1b7a30f20700000000000000; its observed input count is 7; original sender was retired and no usage call remains in flight.",
+-        "admin_posture": "configured production operator chain with bearer credential"
+-      }
+-    ]
+-  },
+-  "required_remaining_work": {
+-    "status": "active; required, not optional",
+-    "owner": "/root/core_recovery/production_recovery_causal with /root/oracle_boot_repair",
+-    "producer": "Create a real retained operation through the actual custody lifecycle and keep its real router/Store lifetime or qualified persistent handoff available to the recorder.",
+-    "recorder": "List the actual retained operation, derive its operation id, immutable fingerprint and inspected version, then send an attributed, evidence-backed resolution through the real candidate HTTP route.",
+-    "artifact_boundary": "The qualified source above is a candidate-source test ELF. It is not the ordinary release candidate binary. A real recorder must bind the artifact and handoff honestly.",
+-    "until_qualified": {
+-      "needs_fixture": true,
+-      "positive_http_body": null,
+-      "oracle_cell_status": "Gap"
+-    },
+-    "prohibited": [
+-      "invented operation identity, fingerprint or verdict evidence",
+-      "direct insertion of reserved ledger rows",
+-      "native proof relabeled as an Oracle binary PASS",
+-      "accepted-entry additions or historical 1.5.5 baseline changes"
+-    ]
+-  }
+-}

@@ -128,7 +128,9 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
 
         fault: status.and_then(|(c, _)| match c {
             401 | 403 => Some(WireFault::Hard),
-            408 | 429 | 500..=599 => Some(WireFault::Transient),
+            408 | 500..=599 => Some(WireFault::Transient),
+            // As core reads an HTTP 429 (busbar-core-connector native_dial::fault_of): a rate limit.
+            429 => Some(WireFault::RateLimit),
             400..=499 => Some(WireFault::Caller),
             _ => None,
         }),
@@ -654,8 +656,6 @@ impl Journal for Kept {
 #[derive(Default)]
 struct Bearer {
     calls: AtomicU64,
-    /// The caller credential each call carried.
-    callers: Mutex<Vec<Option<Vec<u8>>>>,
     /// Never answers on the spot, and its submitted call never answers at all.
     stall: std::sync::atomic::AtomicBool,
     require_secure: std::sync::atomic::AtomicBool,
@@ -705,11 +705,6 @@ impl OutboundAuth for Bearer {
         if self.refuse.load(Ordering::SeqCst) {
             return Some(Fields::Refused);
         }
-        self.callers.lock().unwrap().push(
-            r.caller_credential
-                .as_ref()
-                .map(|c| c.expose(&crate::seal::lend()).clone()),
-        );
         self.facts.lock().unwrap().push((
             r.method.to_vec(),
             r.authority.to_owned(),
@@ -811,7 +806,6 @@ fn rig(
                             } else {
                                 AuthPoints::HEAD
                             },
-                            passthrough: k == 1,
                             per_request: None,
                         },
                     )),
@@ -840,7 +834,7 @@ fn rig(
         stated_ceiling_secs: 0,
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
-        passthrough_admitted: true,
+        caller_fields: None,
     };
     Rig {
         table,
@@ -887,7 +881,7 @@ impl ProbeEgress {
     }
 
     /// The same walk, its member answering `status` with a short body; the transport reads the status
-    /// as the rig's table does (401/403 hard, 408/429/5xx transient, any other 4xx the caller's).
+    /// as the rig's table does (401/403 hard, 429 a rate limit, 408/5xx transient, any other 4xx the caller's).
     pub(crate) fn answering(status: u32) -> Self {
         Self::of(Script::Answer(status, None, vec![b"probe answer"]))
     }
@@ -903,8 +897,7 @@ impl ProbeEgress {
     }
 
     /// Two members of pool `p`, each answering 200 (`port_egress_tests` operator egress): `m0` at
-    /// `a.test` presenting its own configured credential, and `m1` at `b.test`, whose configured
-    /// binding relays the caller's credential (passthrough).
+    /// `a.test` and `m1` at `b.test`, each presenting its own configured credential.
     pub(crate) fn pair() -> Self {
         Self::over(&[
             ("a.test", Script::Answer(200, None, vec![b"a"])),
@@ -937,6 +930,11 @@ impl ProbeEgress {
             book: r.book,
             journal,
         }
+    }
+
+    /// The connector reports every connection secured (what a native credential is sent on).
+    pub(crate) fn secure(&self) {
+        self.table.secured.store(true, Ordering::SeqCst);
     }
 
     /// How many connections the far end was asked to open.
@@ -1163,52 +1161,6 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
     assert!(rig.table.opened.lock().unwrap().is_empty());
 }
 
-/// v1.5.5 `an_undeclared_plane_and_a_passthrough_member_are_never_probed` (PROOF-093-D row 83): a member
-/// that relays its caller's credential is never probed. `probe_selected` answers no far end for a member
-/// whose configured binding is passthrough, nor for a pool member marked passthrough, while the pool's
-/// ordinary member is probeable; nothing is dialled. (A plane that states no FB_PROBES is given no probe
-/// target at all: crates/busbar/src/root/tests/plane_seats.rs, "a plane that states no FB_PROBES is never
-/// probed".)
-#[tokio::test]
-async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
-    let second = Duration::from_secs(1);
-    let mut r = rig(
-        &[
-            ("a.test", Script::Answer(200, None, vec![b"ok"])),
-            ("b.test", Script::Answer(200, None, vec![b"ok"])),
-        ],
-        OnExhausted::Status503,
-        None,
-    );
-    assert!(
-        r.egress
-            .probe_selected(POOL, "m0", DestinationId::new(1), second)
-            .is_some(),
-        "the pool's ordinary member is probed"
-    );
-    assert!(
-        r.egress
-            .probe_selected(POOL, "m1", DestinationId::new(2), second)
-            .is_none(),
-        "the rig's second member's configured binding is passthrough: it is never probed"
-    );
-    r.egress
-        .member_sets
-        .get_mut(POOL)
-        .unwrap()
-        .edit_members(|members| members[0].passthrough = true);
-    assert!(
-        r.egress
-            .probe_selected(POOL, "m0", DestinationId::new(1), second)
-            .is_none(),
-        "a pool member marked passthrough is never probed, whatever its binding"
-    );
-    assert!(
-        r.table.opened.lock().unwrap().is_empty(),
-        "nothing is dialled"
-    );
-}
-
 /// OWED-095 G:38 (cut-root/TESTS.tsv:493; docs/configuration.md "A provider declaring
 /// `api_key: none` ... is not probed regardless of the `health` block"): a member whose selected
 /// native row takes no credential (a keyless provider: `SelectedCredential::None`) is never probed,
@@ -1285,6 +1237,7 @@ fn request() -> OutboundRequest {
         scope: None,
         no_member_auth: false,
         open_body: false,
+        origin_path: false,
     }
 }
 
@@ -1607,7 +1560,7 @@ async fn one_attempt_end_to_end() {
         Pick::Member {
             name: "m0".into(),
             member_set: POOL.into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "p0".into(),
         }
     );
@@ -1887,7 +1840,7 @@ async fn a_401_takes_the_member_down_and_is_relayed_to_the_plane() {
         Pick::Member {
             name: "m0".into(),
             member_set: POOL.into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "p0".into(),
         }
     );
@@ -1912,49 +1865,6 @@ async fn a_401_takes_the_member_down_and_is_relayed_to_the_plane() {
         1,
         "one egress: the next member is never dialled"
     );
-}
-
-/// 1.6 growth (plane.rs FC_MEMBER_DOWN): the plane's member-down verdict takes a member down for every
-/// caller only when the attempt presented the member's own credential. On a passthrough attempt the
-/// credential that failed is the caller's: one caller's bad key never takes the shared member down.
-#[tokio::test]
-async fn a_member_down_verdict_on_the_callers_own_credential_never_takes_the_shared_member_down() {
-    for (member, observed) in [
-        ("m0", vec![(DestinationId::new(1), Outcome::HardDown)]),
-        ("m1", Vec::new()),
-    ] {
-        let r = rig(
-            &[
-                ("a.test", Script::Answer(400, None, vec![b"down"])),
-                ("b.test", Script::Answer(400, None, vec![b"down"])),
-            ],
-            OnExhausted::Status503,
-            None,
-        );
-        let t = token();
-        let far = r.egress.unit(UnitRoute {
-            allowed_member: Some(member.into()),
-            caller_credential: Some(
-                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                    b"caller-key".to_vec(),
-                ))
-                .foreign_to_busbar(),
-            ),
-            ..route()
-        });
-        let Pick::Member {
-            name, passthrough, ..
-        } = far.member(&t, 1).await
-        else {
-            panic!("a member")
-        };
-        assert_eq!((name.as_str(), passthrough), (member, member == "m1"));
-        assert!(far.send(&t, request()).await);
-        let p = far.next(&t).await.expect("a piece");
-        assert!(!p.fail_over, "the plane reads the answer: {p:?}");
-        far.judged(&t, FAULT_HARD);
-        assert_eq!(*r.book.observed.lock().unwrap(), observed, "{member}");
-    }
 }
 
 fn need(name: &str, at_least: u64) -> crate::plane_driver::port_upstream::Need {
@@ -2046,53 +1956,6 @@ async fn the_least_bad_terminals_answer_is_relayed_and_an_ordinary_attempts_is_n
     );
     assert_eq!(relayed.status.map(|(s, _)| s), Some(503));
     assert_eq!(relayed.bytes, b"down");
-}
-
-#[tokio::test]
-async fn a_passthrough_members_401_records_nothing_and_is_relayed() {
-    let r = rig(
-        &[
-            ("a.test", Script::Answer(529, None, vec![b"busy"])),
-            ("b.test", Script::Answer(401, None, vec![b"your key"])),
-        ],
-        OnExhausted::Status503,
-        None,
-    );
-    let t = token();
-    let far = r.egress.unit(UnitRoute {
-        caller_credential: Some(
-            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                b"caller-key".to_vec(),
-            ))
-            .foreign_to_busbar(),
-        ),
-        ..route()
-    });
-    let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
-        panic!("a member")
-    };
-    assert!(!passthrough);
-    assert!(far.send(&t, request()).await);
-    assert!(far.next(&t).await.expect("a piece").fail_over);
-    let Pick::Member { passthrough, .. } = far.member(&t, 2).await else {
-        panic!("a second member")
-    };
-    assert!(passthrough);
-    assert!(far.send(&t, request()).await);
-    let p = far.next(&t).await.expect("a piece");
-    assert!(!p.fail_over, "{p:?}");
-    assert_eq!(p.status, Some((401, 2)));
-    assert_eq!(p.bytes, b"your key");
-    // Retirement publishes the deferred transport verdict; inspect after that publication.
-    drop(far);
-    assert_eq!(
-        *r.book.observed.lock().unwrap(),
-        vec![(
-            DestinationId::new(1),
-            Outcome::Transient { retry_after: None }
-        )],
-        "the passthrough member's rejected key records nothing"
-    );
 }
 
 #[tokio::test]
@@ -2751,7 +2614,6 @@ fn auth_material_never_prints() {
         require_secure: false,
     };
     let request = FieldsRequest {
-        caller_credential: Some(b"caller-key".to_vec().into()),
         body: Default::default(),
         method: Default::default(),
         authority: Default::default(),
@@ -3041,89 +2903,6 @@ async fn a_scope_member_reaches_the_auth_call_as_the_field_did_and_the_head_is_u
             "{head:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn passthrough_hands_the_callers_credential_only_to_its_member() {
-    let r = rig(
-        &[
-            ("a.test", Script::Answer(503, None, vec![b"x"])),
-            ("b.test", Script::Answer(200, None, vec![b"ok"])),
-        ],
-        OnExhausted::Status503,
-        None,
-    );
-    let t = token();
-    let far = r.egress.unit(UnitRoute {
-        caller_credential: Some(
-            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                b"caller-key".to_vec(),
-            ))
-            .foreign_to_busbar(),
-        ),
-        ..route()
-    });
-    let mut relays = Vec::new();
-    for n in 1..=2 {
-        let Pick::Member { passthrough, .. } = far.member(&t, n).await else {
-            panic!("a member");
-        };
-        relays.push(passthrough);
-        assert!(far.send(&t, request()).await);
-        let _ = drain(&far, &t).await;
-    }
-    assert_eq!(
-        *r.auth.callers.lock().unwrap(),
-        vec![None, Some(b"caller-key".to_vec())]
-    );
-
-    assert_eq!(relays, vec![false, true]);
-}
-
-#[tokio::test]
-async fn a_passthrough_pool_member_is_lent_the_callers_credential_or_an_empty_one() {
-    let mut r = rig(
-        &[
-            ("a.test", Script::Answer(200, None, vec![b"ok"])),
-            ("b.test", Script::Answer(200, None, vec![b"ok"])),
-        ],
-        OnExhausted::Status503,
-        None,
-    );
-    r.egress
-        .member_sets
-        .get_mut(POOL)
-        .unwrap()
-        .edit_members(|members| {
-            for member in members {
-                member.passthrough = true;
-            }
-        });
-    let t = token();
-    for credential in [Some(b"caller-key".to_vec()), None] {
-        let far = r.egress.unit(UnitRoute {
-            caller_credential: credential.clone().map(|c| {
-                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(c))
-                    .foreign_to_busbar()
-            }),
-            ..route()
-        });
-        let Pick::Member {
-            name, passthrough, ..
-        } = far.member(&t, 1).await
-        else {
-            panic!("a member");
-        };
-        assert!(passthrough, "{name}: the plane is told the member relays");
-        assert!(far.send(&t, request()).await);
-        let _ = drain(&far, &t).await;
-    }
-    let lent = r.auth.callers.lock().unwrap().clone();
-    let presented: Vec<Option<Vec<u8>>> = lent.into_iter().collect();
-    assert_eq!(
-        presented,
-        vec![Some(b"caller-key".to_vec()), Some(Vec::new())]
-    );
 }
 
 #[tokio::test]
@@ -4105,7 +3884,6 @@ fn resolving(r: &mut Rig, answers: &[Option<u64>]) -> (Arc<Resolving>, Arc<ByHan
             handle: 1,
             style_flags: 0,
             points: AuthPoints::HEAD,
-            passthrough: false,
             per_request: Some(
                 Arc::clone(&per) as Arc<dyn busbar_contract::auth_calls::PerRequestHandle>
             ),
@@ -4627,6 +4405,98 @@ async fn a_target_that_is_not_a_path_says_nothing_left() {
     );
     assert!(r.table.opened.lock().unwrap().is_empty());
     assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
+}
+
+/// UP_ORIGIN_PATH (plane revision 2, 2A-sec DESIGN-RULING XD-MCP-4): an origin-relative target goes to the
+/// member's own origin (`https://a.test`), never under its url (`https://a.test/v1/`), and the member's own
+/// credential is presented there exactly as for its url: the one connection opened is on the member's origin.
+#[tokio::test]
+async fn an_origin_relative_target_reaches_the_members_origin_with_its_credential() {
+    let r = one_member();
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let req = OutboundRequest {
+        target: b"/messages?sessionId=s1".to_vec(),
+        origin_path: true,
+        ..request()
+    };
+    assert!(far.send(&t, req).await);
+    let _ = drain(&far, &t).await;
+    let opened = r.table.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1, "one connection, on the member's origin");
+    assert_eq!(opened[0].0, "https://a.test/messages?sessionId=s1");
+    assert_eq!(
+        *r.table.words.lock().unwrap(),
+        vec![(b"POST".to_vec(), b"/messages?sessionId=s1".to_vec())]
+    );
+    assert!(
+        opened[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == b"Bearer sk-test"),
+        "the member's credential rides the origin-relative target: {:?}",
+        opened[0].1
+    );
+    // Unflagged, the same target joins under the member's url, as always.
+    let r = one_member();
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let req = OutboundRequest {
+        target: b"/messages?sessionId=s1".to_vec(),
+        ..request()
+    };
+    assert!(far.send(&t, req).await);
+    let _ = drain(&far, &t).await;
+    assert_eq!(
+        r.table.opened.lock().unwrap()[0].0,
+        "https://a.test/v1/messages?sessionId=s1"
+    );
+}
+
+/// DESIGN-RULING XD-MCP-4: core refuses every origin-relative target not of the one form, before anything is
+/// dialled or any credential is asked for: a relative path, a scheme, an authority, `//`, a dot segment spelled
+/// or percent-encoded, `..` anywhere, an encoded `/` or `\`, a backslash, a fragment, a byte not printable
+/// ASCII.
+#[tokio::test]
+async fn an_origin_relative_target_of_any_other_form_is_never_sent() {
+    for target in [
+        &b"messages?sessionId=s1"[..],
+        b"",
+        b"https://evil.test/messages",
+        b"//evil.test/messages",
+        b"/a//b",
+        b"/a/../messages",
+        b"/./messages",
+        b"/a/%2e%2E/messages",
+        b"/messages?x=..",
+        b"/a%2fb",
+        b"/a%5Cb",
+        b"/a\\b",
+        b"/\\evil.test/x",
+        b"/messages#frag",
+        b"/a b",
+        b"/a\r\nHost: evil.test",
+        b"/a\x00b",
+        b"/caf\xc3\xa9",
+        b"/\xff",
+    ] {
+        let r = one_member();
+        let request = OutboundRequest {
+            target: target.to_vec(),
+            origin_path: true,
+            ..request()
+        };
+        assert_eq!(
+            unsent_after(&r, true, request).await,
+            Some(RefusalCode::UnsentTargetNotPath),
+            "{:?}",
+            String::from_utf8_lossy(target)
+        );
+        assert!(r.table.opened.lock().unwrap().is_empty());
+        assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]
@@ -5704,8 +5574,8 @@ mod native_credential_custody_tests;
 #[path = "far_end_open_body_tests.rs"]
 mod far_end_open_body_tests;
 
-#[path = "passthrough_lock_tests.rs"]
-mod passthrough_lock_tests;
+#[path = "byok_far_end_tests.rs"]
+pub(crate) mod byok_far_end_tests;
 
 #[tokio::test]
 async fn native_credential_hashes_exact_body_bytes() {
@@ -5848,6 +5718,9 @@ async fn native_selected_send_seals_credentials_and_requires_secure_connector() 
         .is_some());
 }
 
+/// A native route with no exact row for the attempt, and a Caller-source row whose unit holds no admitted head
+/// (BYOK-MODEL: the second shape of the deleted passthrough member flag): neither falls back to the shared
+/// configured auth; nothing is dialled.
 #[tokio::test]
 async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth() {
     use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
@@ -5857,25 +5730,23 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             OnExhausted::Status503,
             None,
         );
-        let selected_set = if passthrough { "p" } else { "another-pool" };
-        rig.egress
-            .member_sets
-            .get_mut("p")
-            .unwrap()
-            .edit_members(|members| members[0].passthrough = passthrough);
         rig.egress
             .routes
             .get_mut(&DestinationId::new(1))
             .unwrap()
-            .auth = Some(AuthBinding::Native(
-            NativeRouteBindings::new([(
-                selected_set.into(),
-                "m0".into(),
-                DestinationId::new(1),
-                SelectedCredential::None,
-            )])
-            .unwrap(),
-        ));
+            .auth = Some(if passthrough {
+            byok_far_end_tests::caller_binding(0).0
+        } else {
+            AuthBinding::Native(
+                NativeRouteBindings::new([(
+                    "another-pool".into(),
+                    "m0".into(),
+                    DestinationId::new(1),
+                    SelectedCredential::None,
+                )])
+                .unwrap(),
+            )
+        });
         let token = token();
         let far = rig.egress.unit(route());
         let _ = far.member(&token, 1).await;
@@ -5926,7 +5797,7 @@ async fn native_retry_mints_for_the_actual_second_destination() {
                     auth_instance: 21,
                     credential_namespace: index as u64 + 1,
                     style_flags: 0,
-                    mode: busbar_contract::config::UpstreamCreds::Own,
+                    source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
                     cache_max_s: None,
                 },
                 port.clone(),
@@ -6081,12 +5952,63 @@ fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
     assert_eq!(url("http://h/endpoint/", "/x"), "http://h/endpoint/x");
 }
 
+/// UP_ORIGIN_PATH (DESIGN-RULING XD-MCP-4): an origin-relative target keeps only the base's scheme and
+/// authority (as configured: port, userinfo and letter case unchanged), never its path, query or fragment; a
+/// target not of the one form, or a base that is not a web URL with an authority, joins to nothing.
+#[test]
+fn test_an_origin_relative_target_keeps_only_the_bases_origin() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::from("stale");
+        let joined = origin_join_into(&mut out, base, target.as_bytes());
+        (joined, out)
+    };
+    for (base, target, want) in [
+        (
+            "https://127.0.0.1:8443/mcp",
+            "/messages?sessionId=s1",
+            "https://127.0.0.1:8443/messages?sessionId=s1",
+        ),
+        ("http://h/a/b/sse", "/messages", "http://h/messages"),
+        ("http://h", "/messages", "http://h/messages"),
+        ("http://h/", "/", "http://h/"),
+        ("https://h?variant=2", "/m", "https://h/m"),
+        ("https://h#frag", "/m", "https://h/m"),
+        ("http://h\\mcp", "/m", "http://h/m"),
+        ("HTTPS://H.example:443/mcp", "/m", "HTTPS://H.example:443/m"),
+        ("https://u@h/mcp", "/m", "https://u@h/m"),
+        ("wss://h/socket", "/m", "wss://h/m"),
+    ] {
+        assert_eq!(
+            url(base, target),
+            (true, want.to_owned()),
+            "{base} + {target}"
+        );
+    }
+    for (base, target) in [
+        ("https://h/mcp", "messages"),
+        ("https://h/mcp", "//evil.test/m"),
+        ("https://h/mcp", "/a/../m"),
+        ("https://h/mcp", "/a\\m"),
+        ("https://h/mcp", "/m#x"),
+        ("h/mcp", "/m"),
+        ("https:///mcp", "/m"),
+        ("file:///etc", "/m"),
+        ("unix://h/mcp", "/m"),
+    ] {
+        assert_eq!(
+            url(base, target),
+            (false, String::new()),
+            "{base} + {target}: nothing is joined"
+        );
+    }
+}
+
 #[path = "frame_auth_tests.rs"]
 mod frame_auth_tests;
 
-/// E3 (R3): the two meanings `passthrough` once carried apart. A caller-mode binding presents a grant
-/// core holds for the verified caller: the upstream credential is the caller's (the breaker's reading),
-/// but it never forwards the credential the caller presented to Busbar.
+/// E3 (R3), BYOK-MODEL: a caller-mode binding presents a grant core holds for the verified caller: the upstream
+/// credential is the caller's (the breaker table's owner column), and it never presents the credential the caller
+/// presented to Busbar.
 mod credential_owner_split {
     use super::*;
 
@@ -6124,46 +6046,7 @@ mod credential_owner_split {
         })
     }
 
-    fn configured(passthrough: bool) -> AuthBinding {
-        AuthBinding::Configured(crate::plane_driver::ConfiguredAuthBinding {
-            auth: Arc::new(ByHandle::default()) as Arc<dyn OutboundAuth>,
-            handle: 1,
-            style_flags: 0,
-            points: AuthPoints::HEAD,
-            passthrough,
-            per_request: None,
-        })
-    }
-
-    #[tokio::test]
-    async fn a_caller_mode_binding_holds_the_callers_credential_but_forwards_none() {
-        let binding = caller_mode().await;
-        assert!(
-            binding.credential_is_callers(),
-            "a caller-mode attempt presents the caller's own grant: its 401/403 is the caller's"
-        );
-        assert!(
-            !binding.forwards_caller_credential(),
-            "a caller-mode member never forwards the credential the caller presented to Busbar"
-        );
-    }
-
-    #[test]
-    fn a_configured_passthrough_binding_is_both() {
-        let binding = configured(true);
-        assert!(binding.credential_is_callers());
-        assert!(binding.forwards_caller_credential());
-    }
-
-    #[test]
-    fn a_configured_binding_not_passthrough_is_neither() {
-        let binding = configured(false);
-        assert!(!binding.credential_is_callers());
-        assert!(!binding.forwards_caller_credential());
-    }
-
-    /// The caller's Busbar credential the unit carries: marked foreign so SEC-01 would admit a
-    /// relay, which a caller-mode member must still never make.
+    /// The caller's Busbar credential (the one the gate consumed), which a caller-mode member must never present.
     const BUSBAR_KEY: &[u8] = b"alice-busbar-key";
     /// The connection's grant core holds for alice, and the credential the auth port mints from it.
     const GRANT: &[u8] = b"alice-connection-grant";
@@ -6321,15 +6204,22 @@ mod credential_owner_split {
         })
     }
 
+    /// alice's unit, carrying an admitted head that holds her Busbar key on `authorization` (the carrier the
+    /// gate consumed) and on a second field: a caller-mode member must present neither (designer 2A-sec T6).
     fn alices_unit() -> UnitRoute {
+        let mut head = http::HeaderMap::new();
+        let bearer = [&b"Bearer "[..], BUSBAR_KEY].concat();
+        head.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_bytes(&bearer).unwrap(),
+        );
+        head.insert(
+            http::HeaderName::from_static("x-api-key"),
+            http::HeaderValue::from_bytes(BUSBAR_KEY).unwrap(),
+        );
         UnitRoute {
             subject: Some(Arc::from("alice")),
-            caller_credential: Some(
-                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                    BUSBAR_KEY.to_vec(),
-                ))
-                .foreign_to_busbar(),
-            ),
+            admitted: Some(crate::auth_bindings::caller_source::AdmittedHead::new(head)),
             ..route()
         }
     }
@@ -6377,74 +6267,15 @@ mod credential_owner_split {
                 "the caller's Busbar credential reached the far end in `{name}`"
             );
         }
-        assert!(
-            r.auth.callers.lock().unwrap().is_empty(),
-            "no configured binding was lent the caller's credential"
+        assert_eq!(
+            r.auth.calls.load(Ordering::SeqCst),
+            0,
+            "no configured binding was asked (none is ever lent a caller's credential)"
         );
     }
 
-    /// REVIEW (2): a member configured passthrough AND caller-bound is refused by the caller-mode
-    /// presentation guard before anything is dialled; the same member not marked passthrough reaches
-    /// the caller's grant (here: none held, so connect-required).
-    #[tokio::test]
-    async fn a_member_both_passthrough_and_caller_bound_is_refused_before_the_dial() {
-        for marked in [true, false] {
-            let mut r = rig(
-                &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
-                OnExhausted::Status503,
-                None,
-            );
-            r.egress
-                .routes
-                .get_mut(&DestinationId::new(1))
-                .expect("m0's route")
-                .auth = Some(caller_mode().await);
-            r.egress
-                .member_sets
-                .get_mut(POOL)
-                .unwrap()
-                .edit_members(|members| members[0].passthrough = marked);
-            let t = token();
-            let far = r.egress.unit(UnitRoute {
-                subject: None,
-                ..alices_unit()
-            });
-            assert!(
-                matches!(far.member(&t, 1).await, Pick::Member { ref name, .. } if name == "m0")
-            );
-            assert!(
-                !far.send(&t, request()).await,
-                "marked={marked}: nothing sent"
-            );
-            if marked {
-                assert!(
-                    far.connect_required(&t).is_none() && !far.credential_refused(&t),
-                    "the guard refuses before any grant is asked"
-                );
-            } else {
-                assert!(
-                    far.connect_required(&t).is_some() && far.credential_refused(&t),
-                    "a caller-mode member not marked passthrough answers connect-required"
-                );
-            }
-            assert_eq!(
-                far.member(&t, 2).await,
-                Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable),
-                "marked={marked}: the unit is refused, not failed over"
-            );
-            assert!(
-                r.table.opened.lock().unwrap().is_empty(),
-                "marked={marked}: nothing dialled"
-            );
-            assert!(
-                r.auth.callers.lock().unwrap().is_empty(),
-                "marked={marked}: nothing lent"
-            );
-        }
-    }
-
     /// REVIEW (3): a caller's own 401 on a caller-mode member is the caller's: relayed, and nothing
-    /// is recorded against the member (no hard-down), as on a configured passthrough member.
+    /// is recorded against the member (no hard-down): the breaker table's owner column reads it as the caller's fault.
     #[tokio::test]
     async fn a_callers_own_401_on_a_caller_mode_member_does_not_hard_down_the_member() {
         let mut r = rig(
@@ -6463,10 +6294,13 @@ mod credential_owner_split {
         // A non-empty grant answer requires a secure connector (NativeCredential::require_secure).
         r.table.secured.store(true, Ordering::SeqCst);
         let far = r.egress.unit(alices_unit());
-        let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
+        let Pick::Member { caller_owned, .. } = far.member(&t, 1).await else {
             panic!("a member")
         };
-        assert!(passthrough, "the plane is told the attempt is caller-owned");
+        assert!(
+            caller_owned,
+            "the plane is told the attempt is caller-owned"
+        );
         assert!(far.send(&t, request()).await);
         let p = far.next(&t).await.expect("a piece");
         assert!(!p.fail_over, "{p:?}");
@@ -6474,8 +6308,11 @@ mod credential_owner_split {
         assert_eq!(p.bytes, b"your grant");
         // Retirement publishes the deferred transport verdict; inspect after that publication.
         drop(far);
-        assert!(
-            r.book.observed.lock().unwrap().is_empty(),
+        let observed = r.book.observed.lock().unwrap().clone();
+        // T6 (ruled 16:19): the one no-op reading `record_reading` always reports, nothing charged.
+        assert_eq!(
+            observed,
+            vec![(DestinationId::new(1), Outcome::RecordNothing)],
             "the caller's own rejected grant records nothing against the member"
         );
     }
@@ -6484,8 +6321,9 @@ mod credential_owner_split {
     /// `protected` term out of the dial's secure-connection requirement. That term was true only
     /// for a prepared body (`take_prepared`), which nothing in the product ever filled. Every
     /// credential the far end can still present carries its own requirement: a configured binding's
-    /// field, a configured passthrough relaying the caller's own key (bring your own key), a native
-    /// binding's answer and a caller-mode connection grant. Each such dial is refused on a
+    /// field, a Caller-source member lent the caller's own key from the admitted head's carrier (bring
+    /// your own key; BYOK-MODEL rules 1-2 and INTERFACE-MOVE row 15 replaced the passthrough flag), a
+    /// native binding's answer and a caller-mode connection grant. Each such dial is refused on a
     /// connector that is not secure (nothing dialled, nothing recorded against the member) and goes
     /// out once the connector is secure.
     #[tokio::test]
@@ -6493,12 +6331,7 @@ mod credential_owner_split {
         use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
         use crate::auth_bindings::native_tests::{native_binding, NativePort};
         const CALLER_KEY: &[u8] = b"caller-own-provider-key";
-        for case in [
-            "configured",
-            "configured passthrough",
-            "native",
-            "caller-mode grant",
-        ] {
+        for case in ["configured", "caller source", "native", "caller-mode grant"] {
             for secured in [false, true] {
                 let mut r = rig(
                     &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
@@ -6507,19 +6340,20 @@ mod credential_owner_split {
                 );
                 r.table.secured.store(secured, Ordering::SeqCst);
                 r.auth.require_secure.store(true, Ordering::SeqCst);
-                let auth = Arc::clone(&r.auth) as Arc<dyn OutboundAuth>;
+                // The Caller-source member's port: what it was lent is the caller's own key.
+                let mut lending = None;
                 let binding = match case {
                     "configured" => None,
-                    "configured passthrough" => Some(AuthBinding::Configured(
-                        crate::plane_driver::ConfiguredAuthBinding {
-                            auth,
-                            handle: 1,
-                            style_flags: busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS,
-                            points: AuthPoints::HEAD,
-                            passthrough: true,
-                            per_request: None,
-                        },
-                    )),
+                    "caller source" => {
+                        // As the seat assembles a Caller-source member set: its own caller route
+                        // (carriers and refusal latch), the member's credential read from the carrier.
+                        let source = super::byok_far_end_tests::caller_source();
+                        r.egress.caller_fields =
+                            crate::plane_driver::CallerRoutes::of([(POOL, &source)]);
+                        let (binding, port) = super::byok_far_end_tests::caller_binding(0);
+                        lending = Some(port);
+                        Some(binding)
+                    }
                     "native" => Some(AuthBinding::Native(
                         NativeRouteBindings::new([(
                             "p".into(),
@@ -6543,15 +6377,24 @@ mod credential_owner_split {
                         .auth = Some(binding);
                 }
                 let unit = match case {
-                    "configured passthrough" => UnitRoute {
-                        caller_credential: Some(
-                            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                                CALLER_KEY.to_vec(),
-                            ))
-                            .foreign_to_busbar(),
-                        ),
-                        ..route()
-                    },
+                    "caller source" => {
+                        // The caller's own key on the declared carrier the gate did not consume.
+                        let mut head = http::HeaderMap::new();
+                        head.insert(
+                            http::header::AUTHORIZATION,
+                            http::HeaderValue::from_static("Bearer bbk_busbar-virtual-key"),
+                        );
+                        head.insert(
+                            http::HeaderName::from_static("x-api-key"),
+                            http::HeaderValue::from_bytes(CALLER_KEY).unwrap(),
+                        );
+                        UnitRoute {
+                            admitted: Some(crate::auth_bindings::caller_source::AdmittedHead::new(
+                                head,
+                            )),
+                            ..route()
+                        }
+                    }
                     "caller-mode grant" => alices_unit(),
                     _ => route(),
                 };
@@ -6586,11 +6429,12 @@ mod credential_owner_split {
                         "{case}: the refusal is not blamed on the member"
                     );
                 }
-                if case == "configured passthrough" && secured {
+                if case == "caller source" && secured {
+                    let port = lending.as_ref().expect("the Caller-source member's port");
                     assert_eq!(
-                        *r.auth.callers.lock().unwrap(),
-                        vec![Some(CALLER_KEY.to_vec())],
-                        "the caller's own key is what the passthrough binding was lent"
+                        *port.lent.lock().unwrap(),
+                        vec![vec![CALLER_KEY.to_vec()]],
+                        "the caller's own key is what the Caller-source member was lent"
                     );
                 }
             }
@@ -7422,42 +7266,6 @@ async fn a_fallback_members_wait_is_read_under_the_member_set_it_was_taken_from(
         far.member_wait(&t, "stranger"),
         None,
         "a member no walked member set holds has no wait"
-    );
-}
-
-/// UNTRUSTED-HOLD-SET sibling: a passthrough member taken from the fallback and refused at use (SEC-01,
-/// LOCK 1) is audited under the member set it came from, not the request's own.
-#[tokio::test]
-async fn a_fallback_members_passthrough_refusal_names_the_member_set_it_came_from() {
-    let lines = WarnLines::default();
-    let _logging = lines.subscribe();
-    let mut r = fallback_rig(
-        &[("a.test", Script::Refused), ("b.test", Script::Refused)],
-        "hold-set-pt-fb",
-    );
-    for route in r.egress.routes.values_mut() {
-        route.provider = "hsprov-pt".into();
-    }
-    r.egress.passthrough_admitted = false;
-    let t = token();
-    let far = r.egress.unit(route());
-    assert!(!attempt(&far, &t, 1).await, "m0 refuses its dial");
-    assert!(
-        !attempt(&far, &t, 2).await,
-        "m1, the fallback's passthrough member, is refused before the dial"
-    );
-    assert_eq!(
-        r.table.opened.lock().unwrap().len(),
-        1,
-        "only m0 was dialled"
-    );
-    assert_eq!(
-        lines
-            .carrying(&["egress.passthrough_refused", "hold-set-pt-fb"])
-            .len(),
-        1,
-        "the refusal's line names the fallback member set: {:?}",
-        lines.carrying(&["egress.passthrough_refused"])
     );
 }
 

@@ -116,6 +116,9 @@ async fn with_no_plane_installed_no_admin_route_is_answered() {
 #[test]
 fn a_planes_admin_route_is_handed_no_credential_the_admin_gate_read() {
     const SECRET: &[u8] = b"Bearer operator-secret-do-not-forward";
+    // The header the operator credential was retired from is the distribution's, stated as the root
+    // states it at assembly.
+    crate::plane_driver::port::distribution_credentials::stated();
     let field = |name: &str, value: &[u8]| (name.to_owned(), value.to_vec());
     let handed = plane_headers(vec![
         field("content-type", b"application/json"),

@@ -22,10 +22,9 @@ const SETTLE: Duration = Duration::from_secs(30);
 const ADMITTED_BUDGET: Duration = Duration::from_secs(5);
 const BURST: usize = 8;
 const CAP: usize = 2;
-/// The operator reserve is carved inside the cap (process_admission.rs build():
-/// (max / 16).clamp(1, 32) = 1 for cap 2), so Data traffic gets the rest.
-const OPERATOR_RESERVE: usize = 1;
-const DATA_ADMITTED: usize = CAP - OPERATOR_RESERVE;
+/// `limits.max_inbound_concurrent` counts Data requests in flight, as it did in 1.5.5 (where it
+/// capped the data router alone). The operator reserve sits above the cap, never inside it.
+const DATA_ADMITTED: usize = CAP;
 
 // LAND-OK: EXPECTED inbound_cap_sheds_the_excess_and_serves_the_admitted D260 (row 1 is answered by core before any plane runs: core envelope)
 const SHED_BODY: &str = r#"{"error":{"code":"unavailable","message":"The gateway is at capacity. Please retry shortly."}}"#;
@@ -94,7 +93,21 @@ fn inbound_cap_sheds_the_excess_and_serves_the_admitted() {
             results.push(response);
         }
     }
+    // Data is full now: an operator request on the admin listener is still admitted (the
+    // operator reserve sits above the Data cap), not shed with the data burst.
+    let held = upstream.held.load(Ordering::SeqCst);
+    let operator_status = get_status(admin_port, "/healthz");
     upstream.release();
+    assert_eq!(
+        held, DATA_ADMITTED,
+        "every one of the cap's Data places must be held upstream while the burst is judged"
+    );
+    assert_eq!(
+        operator_status,
+        200,
+        "an operator request must be admitted while Data is at its cap; log:\n{}",
+        read_log(&log_path)
+    );
     results.extend(answered.iter());
     for h in handles {
         h.join().expect("client thread did not panic");
@@ -120,7 +133,7 @@ fn inbound_cap_sheds_the_excess_and_serves_the_admitted() {
     assert_eq!(
         admitted.len(),
         DATA_ADMITTED,
-        "exactly the cap minus the operator reserve must be admitted, got {} admitted / {} shed",
+        "exactly the cap must be admitted, got {} admitted / {} shed",
         admitted.len(),
         shed.len()
     );
@@ -294,19 +307,28 @@ impl Response {
 }
 
 fn healthz_ok(port: u16) -> bool {
+    get_status(port, "/healthz") == 200
+}
+
+/// Status of a GET on `port`; 0 when no response line arrived.
+fn get_status(port: u16, path: &str) -> u16 {
     let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
-        return false;
+        return 0;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    if stream
-        .write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        .is_err()
-    {
-        return false;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return 0;
     }
-    let mut buf = String::new();
-    let _ = stream.read_to_string(&mut buf);
-    buf.starts_with("HTTP/1.1 200")
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    String::from_utf8_lossy(&raw)
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("HTTP/1.1 "))
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0)
 }
 
 fn post_chat(port: u16) -> Response {

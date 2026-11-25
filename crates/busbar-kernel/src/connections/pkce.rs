@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's login-state minting: random single-use values (state key, nonce), and the S256 challenge of a verifier
-//! for core's own hosted login (core is the authorization-code client there). The caller-connection BEGIN
-//! ([`super::StoreConnections`]) mints only its state key and nonce: an auth plugin mints its own PKCE. Both
-//! run on the crypto facade (`busbar_crypto::fill` and `sha256`).
+//! Core's login-state minting: random single-use values (state key, nonce), on the crypto facade
+//! (`busbar_crypto::fill`). Core mints no PKCE: the hosted login drives the native auth doors and an auth plugin
+//! mints its own PKCE (a71ebdc5f5); the caller-connection BEGIN ([`super::StoreConnections`]) also mints only its
+//! state key and nonce. The S256 challenge of a verifier (`sha256`) has no production caller since then.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;

@@ -15,6 +15,8 @@ pub mod undrained;
 // Staged host-service owner; the old caller port removes this allowance.
 pub(crate) mod claims;
 pub mod commit;
+// M10 MW: the real encoded size of a commit against a store's request bound (dark).
+pub mod commit_size;
 pub mod facade;
 pub mod fences;
 // The fleet's hard-cap credit ledger (BUDGET-FLEET-CAP).

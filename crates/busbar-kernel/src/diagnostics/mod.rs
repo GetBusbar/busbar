@@ -300,6 +300,42 @@ diagnostics! {
         "Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
         "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
 
+    /// BYOK-MODEL rule 1: a Caller-source member (`upstream_credentials: passthrough`) on a protocol that declares no caller carrier.
+    CONFIG_CALLER_CARRIER_UNDECLARED = 3413, Config, Fatal, "config-caller-carrier-undeclared", "1.6.0", false,
+        "A passthrough member's protocol declares no carrier for the caller's own key",
+        "A member is configured `upstream_credentials: passthrough` (the caller brings its own upstream key), but the plane serving it declares no head field on which a caller may present that key for the member's protocol. Core reads a caller's key only on a carrier the protocol declares, so the member could never be given one. It is refused at startup, on `--validate` and on every configuration apply. The message names the member and the protocol.",
+        "Use `upstream_credentials: own` (Busbar's configured key) or `connection` for the member, or install a plane that declares a caller carrier for the protocol.";
+
+    /// BYOK-MODEL rule 2: every carrier a passthrough member could read is one the data chain consumes.
+    CONFIG_CALLER_CARRIER_CONSUMED = 3414, Config, Fatal, "config-caller-carrier-consumed", "1.6.0", false,
+        "A passthrough member's caller carriers are all read by the auth chain",
+        "A member is configured `upstream_credentials: passthrough`, but every head field its protocol declares for the caller's own upstream key is also a field the data auth chain reads a credential from (an identity provider's or the `keys` verifier's carrier), or core holds no carriers for a chain position. A credential the gate consumed is never sent upstream, so no carrier is left for the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names the protocol's carriers and the chain's.",
+        "Have callers authenticate to Busbar on a field the protocol does not declare (for example configure the `keys` verifier's `carriers`), so a declared field stays free for the provider key; or use `upstream_credentials: own`.";
+
+    /// BYOK-MODEL rule 4: a member set with passthrough members names two providers or mixes credential sources.
+    CONFIG_CALLER_SET_MIXED = 3415, Config, Fatal, "config-caller-member-set-mixed", "1.6.0", false,
+        "A member set mixes passthrough members with other providers or sources",
+        "A member set holds `upstream_credentials: passthrough` members of more than one provider, or passthrough members beside members that use Busbar's own key or a caller connection. A caller's key is never sent to a second provider and never replaced by the lane's key on failover, so such a set is refused at startup, on `--validate` and on every configuration apply. The message names the set and the providers.",
+        "Give each provider's passthrough members a member set of their own, with no member of another credential source.";
+
+    /// BYOK-MODEL rule 3: `allow_caller_credential` names a set that is not a passthrough member set.
+    CONFIG_CALLER_GRANT_UNKNOWN = 3416, Config, Fatal, "config-caller-grant-unknown", "1.6.0", false,
+        "A caller-credential grant names no passthrough member set",
+        "A role binding's `allow_caller_credential` names a member set none of whose members is `upstream_credentials: passthrough`. The grant would admit nothing, so it is refused rather than left inert. It is refused at startup, on `--validate` and on every configuration apply. The message names the set.",
+        "Name a member set whose members are `upstream_credentials: passthrough`, or `*` for every such set.";
+
+    /// RETIRED before 1.6.0 shipped (designer 2A-sec 19:43, RC3): the refusal of a caller's own key is a runtime auth refusal, BUSBAR-4073. The number is kept so a log line from a pre-release build still resolves; it is never reused.
+    RETIRED_CALLER_KEY_REFUSED = 3187, Config, Actionable, "caller-key-refused", "1.6.0", true,
+        "The key a caller brought on its passthrough carrier was refused — RETIRED",
+        "RETIRED. Nothing emits this code: the refusal of the key a caller brought on its passthrough carrier is a runtime authentication refusal, reported as BUSBAR-4073. The number is kept so a log line from a pre-release build still resolves to this page; it is never reused.",
+        "Nothing emits this code. See BUSBAR-4073.";
+
+    /// BYOK K4: a key mint or PATCH names, in `allow_caller_credential`, a set that is no passthrough member set of the live configuration.
+    KEY_CALLER_GRANT_UNKNOWN = 3188, Config, Actionable, "key-caller-grant-unknown", "1.6.0", false,
+        "A key's caller-credential grant names no passthrough member set",
+        "A `POST /keys` or `PATCH /keys/{id}` body's `allow_caller_credential` names a member set that is not a member set of the running configuration whose members are `upstream_credentials: passthrough`. The grant would admit nothing, so the request is refused with 400 and the key is not written. The message names the set. A set removed from the configuration later leaves the key's grant of it granting nothing.",
+        "Name a member set of the running configuration whose members are `upstream_credentials: passthrough`, or `*` for every such set. A key that must reach no such set states `allow_caller_credential: []` or leaves it out.";
+
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
     PLUGIN_DECLARES_RETIRED_ABI_VALUE = 6017, Plugins, Fatal, "plugin-declares-retired-abi-value", "1.6.0", false,
         "A plugin declares a retired ABI value",
@@ -471,6 +507,23 @@ diagnostics! {
         "A data chain would read a credential from the head field that carries a proof of possession (RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
         "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header."
         => config_auth_carrier_proof_field(at, carrier) "{at} names `{carrier}`, the field a proof of possession is carried in; a proof is not a credential, so remove it from the carriers";
+    /// BYOK-MODEL rule 4 across `on_exhausted`: a passthrough member set's fallback, followed transitively, leaves its provider and carrier, or a member set of another source falls back into a passthrough set.
+    CONFIG_CALLER_FALLBACK_CROSSES_SOURCE = 3184, Config, Fatal, "config-caller-fallback-crosses-source", "1.6.0", false,
+        "A member set's fallback crosses the credential source",
+        "A member set whose members are `upstream_credentials: passthrough` falls back (`on_exhausted`, followed through every further fallback) to a member set that is not a passthrough set of the same provider read on the same carrier, or a member set of another credential source falls back into a passthrough set. A caller's key is never sent to another provider, a caller is never served on Busbar's own key when its own fails or is absent, and a lane's walk never spills into a set that sends the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names both member sets.",
+        "Fall back from a passthrough member set only to a passthrough member set of the same provider, and from any other member set only to a set that is not passthrough; or set `on_exhausted` to reject.";
+
+    /// BYOK-MODEL: two outbound auth instances, authored or implicit, would carry one name.
+    CONFIG_AUTH_INSTANCE_NAME_SHARED = 3185, Config, Fatal, "config-auth-instance-name-shared", "1.6.0", false,
+        "Two outbound auth instances would carry one name",
+        "Core names the outbound auth instance it opens for a provider after the provider (`<provider>-outbound`, `<provider>-<protocol>-outbound`, `<provider>-<protocol>-caller-outbound` for a passthrough member's keyless one), and two of those names, or one of them and an authored `identity-providers:` instance, came out the same. Which instance a member is bound to must never depend on which of two same-named instances was opened last, so the configuration is refused at startup, on `--validate` and on every configuration apply. The message names the shared instance name.",
+        "Rename one of the providers whose names run together (for example a provider named after another provider and its protocol), or the authored instance.";
+
+    /// BYOK-MODEL rules 2-3: a plane image declares a credential word core reserves (a withheld field as a caller carrier, or the caller-credential grant kind).
+    PLANE_DECLARES_RESERVED_CREDENTIAL_WORD = 3186, Config, Fatal, "plane-declares-reserved-credential-word", "1.6.0", false,
+        "A plane image declares a credential word core reserves",
+        "A plane image's description declares, as a head field a caller may present its own upstream key on, a field core never lends upstream: one that frames or routes the upstream request (`host`, `content-length`, `transfer-encoding`, `connection`, `te`, `upgrade`, `trailer`, `keep-alive`), a forwarding field (`forwarded`, any `x-forwarded-*`), any `proxy-*` field, or one that carries a credential to Busbar (`cookie`, the admin token carrier `x-admin-token`, the proof-of-possession field); or it declares `caller_credential`, the grant kind core keeps for `allow_caller_credential`, as a scope kind (a route's walk kind, a checked kind or a resource kind a route selects). Lending a framing or forwarding field would let a declaration smuggle a request; the others would let plugin-written state widen what a caller's credential reaches. The image is refused when its description is read, at startup, on `--validate` and on every configuration apply. The message names the image and the word.",
+        "Install a plane image that does not declare the reserved word; report the image to its publisher.";
 
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
@@ -539,10 +592,10 @@ diagnostics! {
         "None — self-heals; the client is being correctly refused. Persistent volume from one principal indicates a misconfigured client or a probe; the durable audit chain already carries the first occurrence per window.";
 
     /// `keys` in the auth chain configured alongside upstream_credentials: passthrough. Warn-once (latched).
-    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT = 4011, Auth, Actionable, "keys-in-chain-passthrough-conflict", "1.6.0", false,
+    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT = 4011, Auth, Actionable, "keys-in-chain-passthrough-conflict", "1.6.0", true,
         "auth.chain names `keys` alongside upstream_credentials: passthrough",
-        "The auth chain names the `keys` verifier while `upstream_credentials` is set to `passthrough`. keys-in-chain requires a valid virtual key on every request and supersedes passthrough's accept-and-forward-the-caller-credential intent, so passthrough never takes effect. Warned once at first request.",
-        "Resolve the config conflict: use `upstream_credentials: own` (or omit it) alongside `keys`, or drop `keys` from the chain if you genuinely want to forward caller credentials. The two settings are mutually exclusive.";
+        "RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller whose key holds the `allow_caller_credential` grant (stated on `POST /keys` or `PATCH /keys/{id}`) brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.",
+        "Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their key (`POST /keys`, `PATCH /keys/{id}`), naming the passthrough member sets, within the minter's `auth.policy.mint_ceilings` (a minter holding a ceiling may mint it only where the ceiling states `allow_caller_credential`).";
 
     /// A client presented a principal id unsafe to use as a self-serve subject — a client error.
     SELF_SUBJECT_UNSAFE = 4012, Auth, BenignRecurring, "self-subject-unsafe", "1.6.0", false,
@@ -806,11 +859,11 @@ diagnostics! {
         "A group referenced by a key was gone by the time usage was accrued (the group was deleted between admission and accrual), so busbar degrades to ledgering the tokens on the key's own bucket only rather than lose them. The request was already admitted and served; nothing is lost. This is a per-request, self-degrading path, so it is emitted at debug.",
         "None — self-heals; tokens are preserved on the key bucket. Frequent occurrence for one key means a group is being deleted out from under active keys; reconcile the key's group assignment.";
 
-    /// Metering flush had key(s) fail to persist this tick; already aggregated to one warn per tick.
-    METERING_FLUSH_PARTIAL_FAILURE = 8008, Governance, Actionable, "metering-flush-partial-failure", "1.6.0", false,
-        "Metering flush: some keys failed to persist this tick (retained for retry)",
-        "A metering flush tick could not persist one or more keys' usage deltas to the store. busbar retains the failed deltas and retries them on the next tick, so no usage is lost. This is already collapsed to ONE aggregate warning per tick (per-key detail is at debug), so it fires at a human cadence, not per key.",
-        "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    METERING_FLUSH_PARTIAL_FAILURE = 8008, Governance, Actionable, "metering-flush-partial-failure", "1.6.0", true,
+        "Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED",
+        "RETIRED. Nothing emits this code: metering rows are committed by the cold-path batch, in the same candidate as the audit lines that carry them; there is no separate metering flush that can partly fail.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// Metering write-behind accumulator hit its cap; a new cell was coalesced into an overflow sentinel.
     METERING_PENDING_OVERFLOW_COALESCED = 8019, Governance, Actionable, "metering-pending-overflow-coalesced", "1.6.0", false,
@@ -830,11 +883,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: an admin key rotation publishes the identity commit it made and mints the new secret from that commit; there is no follow-up cache reconcile that can fail and lose the secret.",
         "Nothing emits this code.";
 
-    /// Budget flush had bucket(s) fail to persist this tick; already aggregated to one warn per tick.
-    BUDGET_FLUSH_PARTIAL_FAILURE = 8011, Governance, Actionable, "budget-flush-partial-failure", "1.6.0", false,
-        "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)",
-        "A budget flush tick could not persist one or more group-budget buckets to the store. busbar re-marks those buckets dirty and retries them on the next tick, so no spend is lost. This is already collapsed to ONE aggregate warning per tick (per-bucket detail is at debug), so it fires at a human cadence, not per bucket.",
-        "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    BUDGET_FLUSH_PARTIAL_FAILURE = 8011, Governance, Actionable, "budget-flush-partial-failure", "1.6.0", true,
+        "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED",
+        "RETIRED. Nothing emits this code: budget counts are committed by the cold-path batch as each node's own rows, in the same candidate as the audit lines that carry them; there is no separate budget flush that can partly fail.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// --config-only boot: the config overlay was not merged; running on base config.yaml/providers.yaml alone.
     OVERLAY_IGNORED = 8012, Governance, Actionable, "safe-mode-overlay-quarantined", "1.6.0", false,
@@ -864,8 +917,8 @@ diagnostics! {
     /// A configuration with no `auth:` block is refused with it at validation (#358).
     OPEN_RELAY_NO_AUTH = 8014, Governance, Actionable, "open-relay-no-auth", "1.6.0", false,
         "auth.chain is empty — OPEN RELAY (every request admitted unauthenticated)",
-        "The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. Emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.",
-        "Add `auth: { chain: [anonymous] }` explicitly to run an open relay, naming under `auth.role_bindings.anonymous` what such a caller may reach (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain (`auth: { chain: [keys] }` with virtual keys minted through the admin API, and/or an auth plugin) before exposing busbar to any untrusted network. This is the same open-relay condition as BUSBAR-4004, surfaced at boot.";
+        "The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. That line is emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. When `auth.role_bindings.anonymous` also holds `allow_caller_credential` (the 1.5.5 passthrough recipe the upgrade carries over), a second line under this code, at WARN and on stderr, says that any caller that can reach the listener may send its own upstream key through a passthrough member set, unidentified; it is said at every boot and on every configuration apply whose configuration holds that grant. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.",
+        "Add `auth: { chain: [anonymous] }` explicitly to run an open relay, naming under `auth.role_bindings.anonymous` what such a caller may reach (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain (`auth: { chain: [keys] }` with virtual keys minted through the admin API, and/or an auth plugin) before exposing busbar to any untrusted network. This is the same open-relay condition as BUSBAR-4004, surfaced at boot. To let only identified callers bring their own provider key, remove `allow_caller_credential` from `anonymous` and grant it on their role binding or on their key (`allow_caller_credential` on `POST /keys` or `PATCH /keys/{id}`).";
 
     /// A stored recoverable credential opens under neither at-rest key, so it does not authenticate.
     CREDENTIAL_AT_REST_UNOPENABLE = 8023, Governance, Actionable, "credential-at-rest-unopenable", "1.6.0", false,
@@ -1009,10 +1062,11 @@ diagnostics! {
         example "a 1.6.0 node restarts over an amendment chain a later release extended",
         detail "unknown amendment class `content`: written by a newer busbar, or the chain is damaged; if every node runs this release, treat it as tampering (upgrade: https://getbusbar.com/download)";
 
-    /// The audit flusher has not committed for longer than the stall limit (design 2, A8).
+    /// The audit flusher or the money writer has not committed for longer than the stall limit,
+    /// max(2 s, 3 x the flush interval) (design 2, A8; `governance::batch::commit::stall_limit`).
     DURABILITY_STALLED = 2060, Audit, Actionable, "durability-stalled", "1.6.0", false,
         "Records have not been committed for longer than the stall limit; requests that need a record are refused",
-        "The audit flusher commits what every core handed over once every advanced.usage_flush_interval_ms. Its last successful commit is older than the stall limit (two seconds), or the node's journal failed. Until a commit succeeds, a request that would create a record (a metered request, an administrative request) is answered 503 with the code durability_unavailable and readiness reports not ready; a health check keeps answering. Records already handed over are kept and retried at every flush while the process lives. Service resumes by itself when a commit succeeds.",
+        "Two writers commit once every advanced.usage_flush_interval_ms: the audit flusher (what every core handed over) and the node's money writer (its batch of accrued spend and metering). The stall limit is the larger of two seconds and three flush intervals. Raised by the audit flusher when its last successful commit is older than the stall limit, or the node's journal failed: until a commit succeeds, a request that would create a record (a metered request, an administrative request) is answered 503 with the code durability_unavailable and readiness reports not ready; a health check keeps answering. Raised by the money writer when money has waited unsaved for longer than the stall limit with no batch committed: until a batch commits, a request that would create money is answered 503 with the code durability_unavailable. Records and money already handed over are kept and retried at every flush while the process lives. Service resumes by itself when a commit succeeds.",
         "Check the store's health and the field reason. If the store is unavailable, restore it: the engine resumes on its own. If reason names a failed journal, restart the process.";
 
     TERMINAL_AUDIT_STAGE_FAILED = 2051, Audit, Actionable, "terminal-audit-stage-failed", "1.6.0", false,
@@ -2010,6 +2064,12 @@ diagnostics! {
         "A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.",
         "Restore the core store and retry the revoke.";
 
+    /// RETIRED before 1.6.0 shipped (designer 2A-sec 19:43, RC3): a caller bringing no key is a runtime auth refusal, BUSBAR-4074. The number is kept so a log line from a pre-release build still resolves; it is never reused.
+    RETIRED_CALLER_KEY_ABSENT = 3190, Config, Actionable, "caller-key-absent", "1.6.0", true,
+        "A caller brought no upstream key on its passthrough carrier — RETIRED",
+        "RETIRED. Nothing emits this code: a caller that brings no upstream key on its passthrough carrier is refused at run time as an authentication refusal, reported as BUSBAR-4074. The number is kept so a log line from a pre-release build still resolves to this page; it is never reused.",
+        "Nothing emits this code. See BUSBAR-4074.";
+
     /// `POST /auth/token` refused: self-serve minting is disabled by `auth.policy.self_mint` (403).
     TOKEN_EXCHANGE_SELF_MINT_DISABLED = 4060, Auth, BenignRecurring, "token-exchange-self-mint-disabled", "1.6.0", false,
         "Token-exchange refused: self-serve minting is disabled",
@@ -2039,6 +2099,17 @@ diagnostics! {
         "A provider-less self-serve key was adopted by the first provider to sign its subject in",
         "A self-serve key carried from 1.5.5 names no identity provider when the 1.5.5 configuration named more than one provider able to mint self keys, because the upgrade cannot tell whose the key was. The first token exchange for the key's subject adopted the key for the identity provider that verified the caller; from then on every other provider is refused for that subject (BUSBAR-4043). The adoption is recorded in the admin audit log as `self_serve.adopt` / `applied` on `subject:<subject>#provider:<provider>`, and this line names the subject and the provider, never the key. It is logged once per adoption.",
         "Nothing, if the provider is the one that subject signed in through on 1.5.5. Otherwise the subject text was claimed by another provider's identity: DELETE /api/v1/admin/keys/{id} for that key, and the subject's next sign-in issues a new key through the right provider. A configuration that names one self-minting provider before the upgrade has that provider stamped on every carried key, so no key is adopted.";
+    /// BYOK-MODEL rule 7: the key a caller presented on a passthrough member's carrier was refused (by the upstream or the member's outbound auth); the request is answered 401 naming the carrier. Filed Auth (RC3); was BUSBAR-3187.
+    CALLER_KEY_REFUSED = 4073, Auth, Actionable, "auth-caller-key-refused", "1.6.0", false,
+        "The key a caller brought on its passthrough carrier was refused",
+        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), and the key the caller presented on the carrier assembly fixed for it was refused, by the upstream (401 or 403) or by the member's outbound auth. The upstream's own answer is not relayed: the request is answered 401 (`the credential was not accepted`), naming the carrier and never the key, with no Retry-After, and nothing is charged to the member. The walk ends at that member: no other member of the set is tried with the same key. Each refusal is counted (`busbar_caller_credential_refused_total`, cause `refused`) and audited (`egress.caller_credential_refused`, under the caller's verified principal) at most once per member set per minute, with that set's repeats counted.",
+        "Have the caller present a valid key for the member's provider on the named carrier. The key is the caller's own: no Busbar setting makes a refused key valid.";
+
+    /// BYOK-MODEL rule 7: a Caller-source attempt whose carrier held no key; the request is answered 401 naming the carrier. Filed Auth (RC3); was BUSBAR-3190.
+    CALLER_KEY_ABSENT = 4074, Auth, Actionable, "auth-caller-key-absent", "1.6.0", false,
+        "A caller brought no upstream key on its passthrough carrier",
+        "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`, cause `absent`) and audited (`egress.caller_credential_refused`, under the caller's verified principal) at most once per member set per minute, with that set's repeats counted.",
+        "Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.";
 
     /// A login limiter is disabled by config.
     LOGIN_LIMITER_DISABLED = 4037, Auth, Actionable, "login-limiter-disabled", "1.6.0", false,
@@ -2067,7 +2138,7 @@ diagnostics! {
     /// A credential sign-in was refused because its account's failure ceiling is reached.
     LOGIN_THROTTLED_ACCOUNT = 4045, Auth, BenignRecurring, "login-throttled-account", "1.6.0", false,
         "Credential sign-in throttled: the account's failure ceiling is reached",
-        "A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 \"Too many sign-in attempts\" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window latches and is logged at warn; its audit row (`auth.login_throttled`) is always written, once per account and window, and spends none of the node's budget of 60 rejection rows a minute, so no number of other accounts' lockouts hides it (their number is bounded by the node's credential submission ceiling). Later refusals in the window log at debug.",
+        "A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 \"Too many sign-in attempts\" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window latches and is logged at warn; its audit row (`auth.login_throttled`) is always written, once per account and window, and spends none of the node's budget of 60 rejection rows a minute; when the node's audit latch table is full, each such refusal is logged at warn and its row is written without a latch (so either may repeat within the window), still spending none of that budget, so no number of other accounts' lockouts hides it (their number is bounded by the node's credential submission ceiling). Later refusals in the window log at debug.",
         "None for a single burst: it expires on its own. Repeated refusals for one account are a targeted attack or a user who forgot a password: see BUSBAR-4041. Keep `browser_login.max_failures` x ceil(directory reset window / failure window) below the directory's lockout threshold.";
 
     /// A credential sign-in was refused because its source address spent its failure or submission budget.
@@ -2079,7 +2150,7 @@ diagnostics! {
     STORE_COMMIT_FENCED_IN_DOUBT = 1011, Durability, Actionable, "store-commit-fenced-in-doubt", "1.6.0", false,
         "A store commit whose earlier send may have applied was fenced on retry",
         "A slotted commit lost its reply, and its retry found the writer's epoch no longer admitted (the writer was closed, which also deleted its slot rows). Whether the earlier send applied cannot be decided automatically, so the operation is held for reconciliation instead of being assumed either way.",
-        "Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (recovery adoption or shutdown) while a commit was in doubt.";
+        "Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (shutdown, or another node taking over the store writer) while a commit was in doubt.";
 
     STORE_INFLIGHT_EXHAUSTED = 1010, Durability, Actionable, "store-inflight-exhausted", "1.6.0", false,
         "Store in-flight queue exhausted: new store writes are refused until slots free up",
@@ -2279,14 +2350,14 @@ diagnostics! {
     /// Some completed spend was not in durable custody at a non-retired exit.
     SHUTDOWN_SPEND_UNPERSISTED = 9020, Boot, Actionable, "shutdown-spend-unpersisted", "1.6.0", false,
         "Completed spend not in durable custody at exit (exit 70)",
-        "At a shutdown that could not retire the writer, at least one finished request's spend (a terminal unit checkpoint, a budget cell, a metering count or a correction) was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.",
+        "At a shutdown that could not retire the writer, at least one finished request's spend was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.",
         "Restore the store, then reconcile the listed items through the audited admin correction path. Find why the drain could not persist them (store outage or latency at shutdown).";
 
-    /// Governed admission is refused while the gateway drains or the settlement backlog is at its cap.
+    /// Governed admission is refused while the gateway drains.
     GOVERNED_ADMISSION_PAUSED = 8030, Governance, Actionable, "governed-admission-paused", "1.6.0", false,
-        "Governed admission paused (draining, or finished requests await settlement)",
-        "New governed requests are refused with a 503: either the gateway is shutting down (cause=drain, reason drain, retry on another instance) or the number of finished governed requests whose spend still awaits settlement in the store reached its cap (cause=custody_full, reason durability_unavailable, Retry-After 1). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once per episode; an Info line follows when the backlog falls below 90% of the cap.",
-        "For custody_full, check the store's latency and throughput: settlement is slower than governed arrival. For drain, route traffic to another instance until this one restarts.";
+        "Governed admission paused (the gateway is draining)",
+        "New governed requests are refused with a 503 because the gateway is shutting down (cause=drain, reason drain, retry on another instance). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once, when the drain closes governed admission.",
+        "Route traffic to another instance until this one restarts.";
 
     /// Readiness reason: the process is shutting down.
     READINESS_STOPPING = 9027, Boot, Actionable, "readiness-stopping", "1.6.0", false,
@@ -2340,12 +2411,11 @@ diagnostics! {
         "Every member of every seat this generation published is suppressed by its breaker (an upstream outage the probes or traffic recorded). /healthz answers 503 \"no usable lanes\", /readyz answers 503 and GET /info readiness names this reason with the time the last usable lane went down (since_ms).",
         "Check the upstreams' availability; readiness returns once a half-open probe succeeds on any lane.";
 
-    /// The store refused a whole unit checkpoint or recovery batch; the rest of that flush uses smaller
-    /// batches.
-    UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", false,
-        "A unit checkpoint flush batch was refused whole; smaller batches were used",
-        "The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.",
-        "None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", true,
+        "A unit checkpoint flush batch was refused whole; smaller batches were used — RETIRED",
+        "RETIRED. Nothing emits this code: the unit checkpoint and recovery custody pipeline was removed before 1.6.0 shipped; a finished unit's money rides the cold-path batch beside its audit line, which splits a large tick into consecutive appends by the store's declared bound.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// A fleet cap bucket refuses admissions until the window ends: its stored record is pre-release, or its unit
     /// list is invalid (a unit named twice or an impossible unit name).
@@ -2366,6 +2436,24 @@ diagnostics! {
         "A money step at a unit's end was refused and its money was not carried",
         "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
         "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
+
+    /// A run's stated usage, binding or close was refused (Unbound, Rebound, Restated, a late final, Unstatable, Corrupt, Unwritable).
+    RUN_RECEIPT_REFUSED = 8035, Governance, Actionable, "run-receipt-refused", "1.6.0", false,
+        "A run's stated usage was refused and nothing was billed by it",
+        "A run's stated usage, binding or close was refused and nothing was billed by it. The cause is one of: no billing binding for the run id (Unbound: the run was not opened through this gateway, or its binding is gone); a second binding naming another payer (Rebound); a different final for a run that already has a receipt (Restated: the digest of run id, class and count differs); a final that arrived after the run was closed unread at its ceiling and the 10-minute margin (a late final); a final its binding cannot bill (Unstatable: another payer, a payer bucket with no window, or no pricing version); a stored run row that does not decode (Corrupt); or a run row the money candidate refused alone (Unwritable). Each refusal is counted, and the log line names the run instance and reference and the cause.",
+        "The log line names the run (instance and reference) and the cause. A single Unbound, Rebound or Restated refusal needs no action; a repeated one means the plane reports a run it did not open, or states two different finals for one run: fix the plane. Unstatable or Corrupt means the payer or the stored row needs inspection. Unwritable and a late final are bills not written for a run already served: the line carries the cells, the deltas and the pricing version; enter them as a usage correction. Run receipts a terminal money writer still holds at shutdown are reported as BUSBAR-8036, not here.";
+
+    /// One unit's money tail was refused alone by the money writer, or held by a writer that ended for good; its money is not billed.
+    MONEY_TAIL_REFUSED = 8036, Governance, Actionable, "money-tail-refused", "1.6.0", false,
+        "One unit's money tail was refused and its money was not billed",
+        "The money writer did not bill one unit's money tail, for one of two reasons. It refused the tail on its own: alone its encoding is larger than the commit bound the store declares (the only proof of size: a busy store or a plain refusal never refuses a tail), its counts or the node's total with it leave the exact range, or it carries selected money (never written); every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. Or the writer ended for good (fenced, or refused and paged) while it held the tail: it never writes again and a restart takes a new node id, so no process bills that tail; each tail it held, and the money of each run receipt it held (its owner is never told), is logged once and kept until the process ends. A refused run receipt is reported under its own code. The unit was already served: its money is NOT billed. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.",
+        "Correct the bill from the log line: apply its cells and deltas to the named buckets, and its metering rows under their pricing version. A single refusal needs nothing more. Only a repeated TooLarge refusal means one unit's money exceeds the store's commit bound: raise the store's request limit. An Overflow refusal (a count or total out of the exact range) or a Selected refusal (selected money, never written) is not about size: raise no limit, and report it with the line. For a line logged at a terminal end, act first on the writer's own paged reason; if the line says in_doubt=true, or its reason names reconciliation or a watermark that is not the node's own, the batch may have applied: compare the node's rows before correcting, and never bill it twice.";
+
+    /// A ledger segment total read below zero: read as zero there; a usage segment is repaired once, a metering total is counted.
+    LEDGER_TOTAL_READ_BELOW_ZERO = 8037, Governance, Actionable, "ledger-total-read-below-zero", "1.6.0", false,
+        "A ledger segment total read below zero and was read as zero",
+        "One segment of a ledger total (a bucket window's requests, its fee base in one era, or one unit on one lane in one era; or one counter of a metering row) was read below zero: the frozen base plus every node's signed rows plus the corrections summed below zero. That segment reads as zero; every other segment and every whole counter (the sum of its segments) reads as stored. A usage segment is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick by the node whose repair lands, and reported once then. A metering total has no correction rows: it reads as zero for that counter, and every read of it is counted and reported with the day, the metering identity and the deficit.",
+        "For a usage segment, nothing to do: the repair is already made; the log line names the bucket, the window, the segment and the deficit. For a metering total, the invoice row of that identity and day reads zero for the counter named: keep the store and the log lines as evidence and report it, since a signed remainder is written under its session's day and this is not expected.";
 
     /// A config removes or replaces auth.signing_key without a rotation while state is sealed under it; refused.
     SIGNING_KEY_IN_USE = 8040, Governance, Actionable, "signing-key-in-use", "1.6.0", false,

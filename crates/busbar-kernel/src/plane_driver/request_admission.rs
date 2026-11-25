@@ -136,6 +136,43 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
         .collect()
 }
 
+/// BYOK-MODEL rule 3: the grant kind of each of `catalog`'s walks, in `member_sets()` order: the caller-credential
+/// kind for a walk holding a Caller-source member (one whose carrier assembly fixed), else `seat`. Made once, when
+/// the seat's routes are built.
+fn caller_grant_kinds(catalog: &CatalogPlan, seat: Option<&Arc<str>>) -> Vec<Option<Arc<str>>> {
+    let caller: Arc<str> = Arc::from(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND);
+    catalog
+        .member_sets()
+        .keys()
+        .map(|walk| {
+            let callers = catalog.targets().iter().any(|((at, _), target)| {
+                at == walk && crate::auth_bindings::caller_source::is_caller_member(target)
+            });
+            if callers {
+                Some(Arc::clone(&caller))
+            } else {
+                seat.cloned()
+            }
+        })
+        .collect()
+}
+
+/// The operator names of `catalog`'s walks that `kinds` (index for index with `member_sets()`, from
+/// [`caller_grant_kinds`]) reaches under the caller-credential kind, in order, once each. Made once, with
+/// the kinds.
+fn caller_set_names(catalog: &CatalogPlan, kinds: &[Option<Arc<str>>]) -> Vec<Box<str>> {
+    let mut names: Vec<Box<str>> = Vec::new();
+    for (set, kind) in catalog.member_sets().values().zip(kinds) {
+        let name = catalog_name(&set.kind);
+        if kind.as_deref() == Some(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND)
+            && !names.iter().any(|held| **held == *name)
+        {
+            names.push(name.into());
+        }
+    }
+    names
+}
+
 /// The operator name a provider-catalog walk is granted and priced under.
 pub(crate) fn catalog_name(kind: &RouteKind) -> &str {
     match kind {
@@ -167,6 +204,15 @@ pub struct RequestRoutes {
     pub(crate) section_member_sets: BTreeMap<String, SectionMemberSet>,
     /// The catalog's walks, in `catalog.member_sets()` order, each with its members' qualified names.
     pub(crate) catalog_lanes: Vec<WalkLanes>,
+    /// The grant kind each catalog walk is reached under, index for index with `catalog_lanes`, fixed at
+    /// construction: the seat's kind, or for a Caller-source walk (BYOK-MODEL rule 3) the caller-credential kind,
+    /// so only `allow_caller_credential` reaches it. Data, never a request-time branch.
+    catalog_grant_kinds: Vec<Option<Arc<str>>>,
+    /// The operator names of the catalog's Caller-source walks (each reached under the caller-credential
+    /// kind in `catalog_grant_kinds`), fixed at construction: the names a key's `allow_caller_credential`
+    /// can reach on this seat. Empty on a seat with no Caller-source member, which then judges nothing
+    /// of it (BYOK-MODEL rule 9).
+    caller_sets: Vec<Box<str>>,
     /// The registration member set with its members' qualified names.
     pub(crate) registration_lanes: Option<WalkLanes>,
     /// Each registered member's own one-lane walk, index for index with the registration member set's
@@ -211,10 +257,20 @@ impl RequestRoutes {
             catalog.as_deref(),
             registration.as_deref(),
         )?;
+        let catalog_grant_kinds = catalog
+            .as_deref()
+            .map(|catalog| caller_grant_kinds(catalog, scope_kind.as_ref()))
+            .unwrap_or_default();
+        let caller_sets = catalog
+            .as_deref()
+            .map(|catalog| caller_set_names(catalog, &catalog_grant_kinds))
+            .unwrap_or_default();
         let mut routes = Self {
             identity: Arc::new(()),
             instance: instance.into(),
             scope_kind,
+            catalog_grant_kinds,
+            caller_sets,
             catalog,
             registration,
             registrations: None,
@@ -322,7 +378,7 @@ impl RequestRoutes {
         self.listed
             .iter()
             .filter(move |listed| {
-                (listed.scoped && self.key_admits(key, &listed.name))
+                (listed.scoped && self.listed_admits(key, &listed.name))
                     || (listed.group && self.section_member_set_admits(key, None, &listed.name))
             })
             .map(|listed| listed.name.as_str().to_owned())
@@ -357,6 +413,24 @@ impl RequestRoutes {
             })
     }
 
+    /// BYOK K1: whether `key`'s caller-credential grant (`allow_caller_credential`) reaches a
+    /// Caller-source walk of this seat: the grant that walk is judged by ([`Self::member_grants`]), so
+    /// Approve's kind and reach halves let such a key on to the walk, which then admits it to exactly the
+    /// sets it names. A seat with no Caller-source walk answers `false` (the scan over no set; no feature test, KC3).
+    #[must_use]
+    pub(crate) fn reaches_a_caller_set(&self, key: &VirtualKey) -> bool {
+        crate::plane_grants::grant::Grants::of(key).reaches_any(
+            crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
+            |item| self.caller_sets.iter().any(|set| **set == *item),
+        )
+    }
+
+    /// The operator names of this seat's Caller-source member sets (BYOK K4: what a minted
+    /// `allow_caller_credential` may name on the live configuration), in catalog order.
+    pub fn caller_source_sets(&self) -> impl Iterator<Item = &str> + '_ {
+        self.caller_sets.iter().map(|set| &**set)
+    }
+
     /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
     /// registration walk, a member group or, for a plane that states wire formats, the provider
     /// catalog its declared members feed).
@@ -378,15 +452,38 @@ impl RequestRoutes {
         selection: Option<&SelectedResources>,
         name: &str,
     ) -> bool {
+        self.scope_admits_as(key, selection, self.scope_kind.as_deref(), name)
+    }
+
+    /// [`Self::scope_admits`] under grant kind `kind` (a catalog walk's own, `catalog_grant_kinds`).
+    fn scope_admits_as(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        kind: Option<&str>,
+        name: &str,
+    ) -> bool {
         match selection {
             Some(selected) => {
                 selected.scope_allowed(key)
-                    && self
-                        .scope_kind
-                        .as_deref()
-                        .is_none_or(|kind| approves(key, Some(kind), name))
+                    && kind.is_none_or(|kind| approves(key, Some(kind), name))
             }
-            None => self.key_admits(key, name),
+            None => approves(key, kind, name),
+        }
+    }
+
+    /// Whether a member listing shows `key` the scoped name `name`: by the grant the walk of that name is reached
+    /// under, as the walk judges it (BYOK-MODEL rule 3): a Caller-source set by `allow_caller_credential` alone, any
+    /// other name by the key's grant of the seat's kind ([`Self::key_admits`]).
+    fn listed_admits(&self, key: &VirtualKey, name: &str) -> bool {
+        if self.caller_sets.iter().any(|set| **set == *name) {
+            approves(
+                key,
+                Some(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND),
+                name,
+            )
+        } else {
+            self.key_admits(key, name)
         }
     }
 
@@ -426,8 +523,13 @@ impl RequestRoutes {
         let mut grants = MemberGrants::new();
         if let Some(catalog) = &self.catalog {
             // `catalog_lanes` was read off this same immutable catalog, walk for walk.
-            for (set, (walk, lanes)) in catalog.member_sets().values().zip(&self.catalog_lanes) {
-                if !allowed(catalog_name(&set.kind)) {
+            for ((set, (walk, lanes)), kind) in catalog
+                .member_sets()
+                .values()
+                .zip(&self.catalog_lanes)
+                .zip(&self.catalog_grant_kinds)
+            {
+                if !self.scope_admits_as(key, selection, kind.as_deref(), catalog_name(&set.kind)) {
                     continue;
                 }
                 let members = granted(lanes, |_, lane| selected(walk.as_str(), lane.as_str()));
@@ -597,14 +699,9 @@ impl RequestAllocation {
             return;
         }
         if let Some(governance) = &self.downgrades {
-            self.fleet_admission = governance
-                .prepare_fleet_admission(
-                    &self.cost,
-                    &self.key,
-                    self.context.instance(),
-                    self.arrived,
-                )
-                .await;
+            // THE SWITCH (E3, B5 part B, one-way): admission makes no store call. It opens this
+            // node's lease in memory; the tick renews grants into it ahead of use.
+            governance.open_fleet_leases(&self.cost, &self.key, self.arrived);
         }
     }
     /// Bind this native unit's authorized resource selection: its walk grants become the
@@ -1068,6 +1165,7 @@ impl AdmittedRequest {
                         .is_some_and(|(asked, key)| *asked == domain && *key == walk)
             })
     }
+    #[cfg(test)]
     pub(in crate::plane_driver) fn matches_money(
         &self,
         book: &Arc<()>,
@@ -1101,7 +1199,3 @@ mod credential_tests;
 mod registration_support;
 #[cfg(test)]
 pub(crate) use registration_support::CommandAdmissionFixture;
-
-#[cfg(test)]
-#[path = "tests/request_current_tests.rs"]
-mod current_tests;

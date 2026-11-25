@@ -220,7 +220,6 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 
 #[derive(Default)]
 struct Plane {
-    selected: bool,
     /// The usage classes the plane declared at describe (none unless a test states them).
     classes: &'static [&'static str],
     request: Vec<It>,
@@ -246,11 +245,7 @@ impl Calls for Plane {
 
     fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
         (
-            if self.selected {
-                busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES
-            } else {
-                0
-            },
+            0,
             self.classes
                 .iter()
                 .map(|class| busbar_ports::plane::UsageClass {
@@ -332,21 +327,6 @@ impl Calls for Plane {
             .unwrap()
             .pop_front()
             .unwrap_or_default();
-        if self.selected
-            && !items
-                .iter()
-                .any(|item| matches!(item, It::Attempt(ATT_DECLINE, _, _)))
-        {
-            use busbar_ports::codec::fallback_wire as wire;
-            let selected = wire::selected_from_admission(t.admission).unwrap().unwrap();
-            sink(PlaneOut::SelectedResource(selected));
-            let mut records = busbar_plugin_abi::records::Reply::new();
-            wire::write_prepared_estimates(&mut records, selected, &[]).unwrap();
-            let record = Records::new(records.as_bytes()).next().unwrap().unwrap();
-            sink(PlaneOut::PreparedEstimates(
-                wire::decode_prepared(record).unwrap(),
-            ));
-        }
         play(&items, sink);
         Ok(())
     }
@@ -493,74 +473,6 @@ fn reply(status: u16, body: &[u8]) -> Result<UpReply, SendFailed> {
         headers: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
         body: body.to_vec(),
     })
-}
-
-#[test]
-fn selected_quota_skips_do_not_damage_the_breaker_and_infrastructure_stops() {
-    use crate::plane_driver::port_egress::{
-        OwnedPreparation, SelectedFailure, SelectedOpen, SelectedSendError,
-    };
-    struct Refuse(bool);
-    impl UpSend for Refuse {
-        type Rest<'a> = Whole;
-
-        async fn open<'a>(
-            &'a mut self,
-            _: &'a Candidate,
-            _: UpExchange,
-        ) -> Result<UpOpen<Whole>, SendFailed> {
-            panic!("no legacy send")
-        }
-        async fn open_selected(
-            &mut self,
-            _: OwnedPreparation,
-        ) -> Result<SelectedOpen<Whole>, SelectedSendError> {
-            Err(SelectedSendError(if self.0 {
-                SelectedFailure::Quota
-            } else {
-                SelectedFailure::Backend
-            }))
-        }
-    }
-    for quota in [true, false] {
-        let plane = Plane {
-            selected: true,
-            request: vec![It::Forward],
-            upstream: Mutex::new(VecDeque::from([
-                vec![It::Attempt(ATT_DECLINE, 0, 0)],
-                vec![It::UpMethod("POST"), It::UpPath("/"), It::UpEnd],
-                vec![It::UpMethod("POST"), It::UpPath("/"), It::UpEnd],
-            ])),
-            ..Plane::default()
-        };
-        let mut members = walk(&["declined", "blocked", "later"]);
-        let (mut task, _) = Task::begin(&plane, &req(), b"", &Quiet).unwrap();
-        let result = run_attempts(
-            &mut task,
-            &Wants::default(),
-            "chat",
-            "m",
-            &mut members,
-            &mut Refuse(quota),
-            &Quiet,
-        );
-        if quota {
-            assert!(matches!(
-                result,
-                Ok(Attempted::Exhausted {
-                    attempts: 3,
-                    local_quota: true
-                })
-            ));
-            assert_eq!(members.declined, ["declined", "blocked", "later"]);
-        } else {
-            assert!(matches!(result, Err(SessionError::SelectedRefused(_))));
-            assert_eq!(members.declined, ["declined"]);
-            assert_eq!(members.queue.len(), 1);
-        }
-        assert!(members.failed.is_empty());
-        assert!(members.served.is_empty());
-    }
 }
 
 fn target() -> TargetIn<'static> {
@@ -1690,23 +1602,19 @@ fn a_client_that_went_away_stops_the_reading() {
 }
 
 /// The attempt walk's DATA guard is exactly as narrow as it must be: a session with no native DATA
-/// unit runs either walk; a DATA unit with a resource selection runs only the selected-attempt
-/// cohort; a DATA unit with no selection (its route selects nothing) runs only the ordinary walk.
+/// unit runs the walk; a DATA unit with a resource selection is not walked (the borrowed sender
+/// never runs a selection); a DATA unit with no selection (its route selects nothing) runs it.
+/// Ported from `a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names` (its
+/// selected-cohort half went with the selected-session path, DEL-SELECTED step 2).
 #[test]
-fn a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names() {
+fn a_data_unit_runs_the_attempt_walk_only_without_a_selection() {
     use super::attempts_driven;
-    assert!(attempts_driven(None, false));
-    assert!(attempts_driven(None, true));
-    assert!(attempts_driven(Some(true), true));
+    assert!(attempts_driven(None));
     assert!(
-        !attempts_driven(Some(true), false),
+        !attempts_driven(Some(true)),
         "a selection never runs the borrowed sender"
     );
-    assert!(attempts_driven(Some(false), false));
-    assert!(
-        !attempts_driven(Some(false), true),
-        "no selection to prepare the cohort from"
-    );
+    assert!(attempts_driven(Some(false)));
 }
 
 /// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.
@@ -1846,15 +1754,18 @@ mod caller_rig {
     pub(super) const POOL: &str = "p";
 
     /// The far-end rig's walk over pool `p` and its one member `m0` (destination 1), which answers every
-    /// request 401, with the production breaker behind it. `caller_owned` configures the member
-    /// `upstream_credentials: passthrough`; otherwise it presents its own configured credential.
+    /// request 401, with the production breaker behind it. `caller_owned` binds the member to a Caller source
+    /// (`upstream_credentials: passthrough`: the caller's own key on `x-api-key`); otherwise it presents its own
+    /// configured credential.
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
         let e = &rig.egress;
-        let mut pools = e.member_sets.clone();
-        pools
-            .get_mut(POOL)
-            .unwrap()
-            .edit_members(|members| members[0].passthrough = caller_owned);
+        let pools = e.member_sets.clone();
+        let mut routes = e.routes.clone();
+        if caller_owned {
+            rig.secure();
+            routes.get_mut(&DestinationId::new(1)).unwrap().auth =
+                Some(crate::plane_driver::far_end::tests::byok_far_end_tests::caller_binding(0).0);
+        }
         Egress {
             caller: e.caller,
             conns: Arc::clone(&e.conns),
@@ -1867,27 +1778,21 @@ mod caller_rig {
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
             member_sets: pools,
-            routes: e.routes.clone(),
+            routes,
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
-            passthrough_admitted: e.passthrough_admitted,
+            caller_fields: e.caller_fields.clone(),
         }
     }
 
-    /// One unit's route over the pool, carrying the caller's verified key.
+    /// One unit's route over the pool, carrying the admitted head (the caller's own key on `x-api-key`).
     pub(super) fn route() -> UnitRoute {
-        UnitRoute {
+        crate::plane_driver::far_end::tests::byok_far_end_tests::admitted_route(UnitRoute {
             member_set: POOL.into(),
-            caller_credential: Some(
-                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                    b"caller-key".to_vec(),
-                ))
-                .foreign_to_busbar(),
-            ),
             ..UnitRoute::default()
-        }
+        })
     }
 
     pub(super) fn token() -> Pass<Route> {
@@ -2023,6 +1928,56 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
             assert!(
                 reached.is_empty(),
                 "control: the member's own refused credential benches it: {reached:?}"
+            );
+        }
+    }
+}
+
+/// Designer 2A-sec T7 (P3): a caller's own key the upstream answers rate-limited (FC_RATE_LIMIT, a 429) is that
+/// caller's limit, never the shared member's: after one caller's limited requests a second caller is still
+/// served by the member. The control: the same answers on the member's own configured credential bench it.
+/// Red until byok-request's P3 fix (the breaker table reads only a hard fault on a caller's key as the caller's).
+#[tokio::test]
+async fn a_second_caller_is_still_served_after_another_callers_key_is_rate_limited() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    const LIMITED: usize = 10;
+    let limited = || {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        queue(&plane, vec![head("chat")]);
+        pieces(
+            &plane,
+            vec![vec![It::Attempt(ATT_RETRY, FC_RATE_LIMIT, 60)]],
+        );
+        plane
+    };
+    for caller_owned in [true, false] {
+        let rig = ProbeEgress::answering(429);
+        let egress = caller_rig::egress(&rig, caller_owned);
+        for _ in 0..LIMITED {
+            let _ = Box::pin(request_once(&egress, &limited())).await;
+        }
+        let next = limited();
+        let _ = Box::pin(request_once(&egress, &next)).await;
+        let reached: Vec<String> = next
+            .targets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, u, _)| u.clone())
+            .collect();
+        if caller_owned {
+            assert_eq!(
+                reached.first().map(String::as_str),
+                Some("m0"),
+                "another caller's rate-limited key benched nothing: the next caller reaches m0"
+            );
+        } else {
+            assert!(
+                reached.is_empty(),
+                "control: the member's own rate-limited credential benches it: {reached:?}"
             );
         }
     }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::root::test_plugins as plugins;
+use busbar_kernel::state::App;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -78,7 +79,17 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     let sha = |token: &str| crate::root::test_plugins::sha256(token.as_bytes());
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let build = async |prior: Option<&busbar_kernel::state::App>, operator_sha: &str| {
+    // The documented rotation names the old key first in `auth.signing_keys_verify_only`.
+    let previous_path = directory.join("previous-signing-key");
+    let build = async |prior: Option<&App>, operator_sha: &str, rotating: bool| {
+        let mut auth = serde_json::json!({
+            "chain": [],
+            "admin_auth": [operator],
+            "signing_key": {"file": signing_path}
+        });
+        if rotating {
+            auth["signing_keys_verify_only"] = serde_json::json!([{"file": previous_path}]);
+        }
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
@@ -86,7 +97,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
                     "module": operator,
                     "settings": {"sha256": operator_sha}
                 }},
-                "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_path}},
+                "auth": auth,
                 "store": {"module": store, "settings": settings},
                 "advanced": {}
             }),
@@ -135,7 +146,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         .await?;
         Ok::<_, String>((app, rotate, limits, serving, admin_config))
     };
-    let (prior, rotate, limits, serving, _) = build(None, &sha("tok-v1"))
+    let (prior, rotate, limits, serving, _) = build(None, &sha("tok-v1"), false)
         .await
         .expect("normal cold root builds");
     let serving = serving.expect("a cold build admits its serving fixture");
@@ -164,7 +175,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         .verify_token(old_token.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
     std::fs::write(&signing_path, hex::encode([9u8; 32])).unwrap();
-    let operator_change = match build(Some(&prior), &sha("tok-v2")).await {
+    let operator_change = match build(Some(&prior), &sha("tok-v2"), false).await {
         Err(refusal) => refusal,
         Ok(_) => panic!("a reload that changes the operator credential must be refused"),
     };
@@ -172,7 +183,23 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         operator_change.contains("bound at process start"),
         "{operator_change}"
     );
-    let (mut next, rotate, limits, _, next_config) = build(Some(&prior), &sha("tok-v1"))
+    // Replacing the key the store's sealed state rests on without naming the old key as previous
+    // fails closed (BUSBAR-8040): nothing is installed and the running signer still verifies.
+    let bare_replacement = match build(Some(&prior), &sha("tok-v1"), false).await {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a bare signing-key replacement over sealed state must be refused"),
+    };
+    assert!(
+        bare_replacement.contains("BUSBAR-8040"),
+        "{bare_replacement}"
+    );
+    assert!(
+        gov.verify_token(old_token.expose(&busbar_kernel::seal::lend()), now, None)
+            .is_some(),
+        "a refused replacement leaves the running signer installed"
+    );
+    std::fs::write(&previous_path, hex::encode([7u8; 32])).unwrap();
+    let (mut next, rotate, limits, _, next_config) = build(Some(&prior), &sha("tok-v1"), true)
         .await
         .expect("actual reload resolves the rotated signing file");
     assert!(
@@ -264,7 +291,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         );
     }
     std::fs::remove_file(&signing_path).unwrap();
-    let refusal = match build(Some(&next), &sha("tok-v1")).await {
+    let refusal = match build(Some(&next), &sha("tok-v1"), true).await {
         Err(refusal) => refusal,
         Ok(_) => panic!("missing signing ref must refuse reload"),
     };
@@ -280,7 +307,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     // the admin chain), so a cold boot is refused there. The fixture opens the instance as serving
     // does (`install_admin`); a refusal by the build itself is accepted too.
     for blank in ["", "   ", "\n\t "] {
-        let refusal = match build(None, blank).await {
+        let refusal = match build(None, blank, true).await {
             Err(refusal) => refusal,
             Ok((mut cold, _, _, serving, cold_config)) => match serving
                 .expect("a cold build admits its serving fixture")

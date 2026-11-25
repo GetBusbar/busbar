@@ -18,19 +18,27 @@
 //! [`build`]) and rides in the core outbox item beside its line, or alone ([`item`]).
 
 pub mod build;
+pub mod compact;
 pub mod final_flush;
 pub mod fold;
+pub mod hydrate;
 pub mod item;
+pub mod run_riders;
+pub mod run_tail;
 pub mod seam;
 pub mod tail;
 
 pub use build::{admitted, fee_count, metered, unit_counts, SessionCursor};
 pub use fold::{fold, CellSum, FoldError, MoneyBatch};
+pub use hydrate::{
+    bucket_totals, metering_totals, metering_totals_and_deficits, BucketDeficits, BucketTotals,
+    ColdReadPolicy, ColdReads, ColdTick, DeficitAt, Deficits, HydrateRefusal,
+};
 pub use item::{decode_range, range_tails, OutboxItem, TailBytes};
 pub use seam::{Built, TailEvent};
 pub use tail::{
     CellKey, MeterDelta, MoneyTail, Segment, TailError, MAX_METER_UNITS, MAX_TAIL_BYTES,
-    MAX_TAIL_CELLS, MAX_TAIL_METERS, MAX_TAIL_TEXT, TAIL_VERSION,
+    MAX_TAIL_CELLS, MAX_TAIL_METERS, MAX_TAIL_TEXT, TAIL_VERSION, TAIL_VERSION_UNREAD,
 };
 
 #[cfg(test)]
@@ -44,3 +52,8 @@ mod seam_tests;
 #[cfg(test)]
 #[path = "tests/item_tests.rs"]
 mod item_tests;
+
+/// The money assertions ported from the custody suites D1-D5 delete (M10 DEL).
+#[cfg(test)]
+#[path = "tests/mod.rs"]
+mod ported;

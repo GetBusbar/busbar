@@ -119,10 +119,8 @@ async fn signed_verifier_receipt_binds_once_to_the_original_record_before_money(
     assert!(proof.current_key(&gov, 1001, None).is_ok());
     let expired = proof.current_key(&gov, 2000, None).unwrap_err();
     assert_eq!(
-        crate::governance::selected_policy::SelectedPolicyRefusal::from(expired),
-        crate::governance::selected_policy::SelectedPolicyRefusal::CurrentAuthority(
-            crate::governance::current_credential::CurrentCredentialRefusal::Expired
-        )
+        expired,
+        crate::governance::current_credential::CurrentCredentialRefusal::Expired
     );
     assert!(Arc::ptr_eq(proof.original_key(), admitted.key()));
     assert!(

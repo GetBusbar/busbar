@@ -199,7 +199,6 @@ async fn test_scrape_gauges_uncapped_group_bucket_no_remaining() {
                 parent: None,
                 enabled: true,
                 limits: vec![crate::config::groups::LimitCfg {
-                    selected: None,
                     of: None,
                     metric: crate::config::groups::LimitMetric::Requests,
                     amount: 100,
@@ -267,7 +266,6 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
             parent: None,
             enabled: true,
             limits: vec![crate::config::groups::LimitCfg {
-                selected: None,
                 of: None,
                 metric: crate::config::groups::LimitMetric::Budget,
                 amount: 1_000,
@@ -1388,7 +1386,7 @@ async fn scrape_reads_once_per_key() {
     assert_eq!(spends, KEYS, "every key still gets its spend gauge");
 }
 
-/// SHUTDOWN-HANG F4a: the admission gate's two counts are scrape-time gauges, read from memory
+/// SHUTDOWN-HANG F4a: the admission gate's live count is a scrape-time gauge, read from memory
 /// before any store read, so a held governed admission shows as one live admission.
 #[tokio::test]
 async fn the_admission_gate_counts_are_gauges() {
@@ -1416,11 +1414,6 @@ async fn the_admission_gate_counts_are_gauges() {
     assert_eq!(
         value(GOVERNED_ADMISSIONS_LIVE).as_deref(),
         Some("1"),
-        "got:\n{out:?}"
-    );
-    assert_eq!(
-        value(UNIT_CHECKPOINTS_TERMINAL).as_deref(),
-        Some("0"),
         "got:\n{out:?}"
     );
     drop(held);
