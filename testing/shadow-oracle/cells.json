@@ -55,16 +55,16 @@
     }
   ],
   "counts": {
-    "total": 2533,
+    "total": 2530,
     "by_plane": {
       "agents": 468,
-      "core": 950,
+      "core": 947,
       "models": 203,
       "tools": 912
     },
     "by_family": {
       "a2a": 1,
-      "admin.ops": 274,
+      "admin.ops": 271,
       "admin.plugins": 7,
       "agents": 468,
       "auth.lifecycle": 4,
@@ -9928,60 +9928,6 @@
       "why": "no credential -> 401 envelope"
     },
     {
-      "id": "admin.ops|PostStoreRestore|bad-body",
-      "plane": "core",
-      "family": "admin.ops",
-      "driver": "http",
-      "outcome": "ok",
-      "request": {
-        "method": "POST",
-        "path": "/api/v1/admin/store-restore",
-        "headers": {
-          "Content-Type": "application/json"
-        },
-        "body": "{}",
-        "auth": "admin",
-        "listener": "admin"
-      },
-      "why": "expect [400]"
-    },
-    {
-      "id": "admin.ops|PostStoreRestore|ok",
-      "plane": "core",
-      "family": "admin.ops",
-      "driver": "http",
-      "outcome": "ok",
-      "request": {
-        "method": "POST",
-        "path": "/api/v1/admin/store-restore",
-        "headers": {
-          "Content-Type": "application/json"
-        },
-        "body": "{\"backup_ref\":\"oracle-backup\"}",
-        "auth": "admin",
-        "listener": "admin"
-      },
-      "why": "Disaster recovery, refused (row 187, ARCHITECT 2026-10-20): the configured store has no restore operation, so an admitted call is 503 unavailable and nothing changes; restores happen off-node. A body naming no `backup_ref` string is 400 invalid_request first (bad_body). "
-    },
-    {
-      "id": "admin.ops|PostStoreRestore|unauth",
-      "plane": "core",
-      "family": "admin.ops",
-      "driver": "http",
-      "outcome": "ok",
-      "request": {
-        "method": "POST",
-        "path": "/api/v1/admin/store-restore",
-        "headers": {
-          "Content-Type": "application/json"
-        },
-        "body": "{\"backup_ref\":\"oracle-backup\"}",
-        "auth": "none",
-        "listener": "admin"
-      },
-      "why": "no credential -> 401 envelope"
-    },
-    {
       "id": "admin.ops|PostToolsNameConnect|ok",
       "plane": "core",
       "family": "admin.ops",
@@ -14229,7 +14175,7 @@
         "config": "mutation:BOOT-152",
         "env": {}
       },
-      "why": "expect exit 1; stderr \u220b secret env:ORACLE_UNSET_SECRET_152 cannot resolve: environment variable 'ORACLE_",
+      "why": "expect exit 1; stderr \u220b secret env:ORACLE_UNSET_SECRET_152 cannot resolve: not found (the source cannot ",
       "needs_fixture": false
     },
     {

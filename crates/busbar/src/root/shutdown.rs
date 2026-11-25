@@ -799,6 +799,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     if !matches!(records, Outcome::Done(true)) {
         failures.push("plane record writes remain queued".into());
     }
+    // The plane node never drops its drivers, so the counts each plane instance's stated-audit limiter still
+    // holds are written now, after the settle cut and ahead of the audit queue's drain (designer 2B point 4).
+    busbar_kernel::plane_driver::stated_audit::write_open_counts();
     if let Some(error) = audit_failure(
         drain
             .bounded(

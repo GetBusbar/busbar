@@ -187,9 +187,10 @@ impl DataSettlement {
 
 /// The end a unit cut short is billed with, the one form every cut of this owner states: answered
 /// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut. A
-/// settlement dropped before its terminal bills this cut also when its answer had gone out whole:
-/// its finish's checks never passed, so no fee is charged on an end nobody verified, while the usage
-/// the far end reported is charged (designer 1A-reds, 16:03).
+/// settlement dropped before its terminal bills this cut also when its answer had gone out whole.
+/// The cut decides the end only, never the fee: the plane's fee-unit report is the one fee decider,
+/// so a fee the plane stated with its 2xx head is kept, as in 1.5.5, and the usage the far end
+/// reported is charged (designer 1, RULING DROPPED-SETTLEMENT-FEE 20:29, confirmed 21:31).
 fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     let mut end = end_of(502, ran);
     end.cut = true;
@@ -1375,6 +1376,27 @@ pub(super) fn refuse_prepared(
     // names no layer at all.
     let reason = failed.reason();
     let busbar_kernel::auth::native_data::DataPreparationFailed::Denied(denial) = failed else {
+        if reason == busbar_kernel::auth::native_data::DataRefused::UnpaidCredentials {
+            // A request that cannot pay for its credential lines (CRED-ONCE) ends unanswered:
+            // answering would cost memory it does not have. Warned at most once a window per
+            // listener, naming how many were held back since the last warning.
+            static UNPAID: std::sync::LazyLock<busbar_kernel::refresh::Throttle> =
+                std::sync::LazyLock::new(|| {
+                    busbar_kernel::refresh::Throttle::new(std::time::Duration::from_secs(60))
+                });
+            let listener = request.binding().slot();
+            if let Some(held_back) = UNPAID.pass(listener, std::time::Instant::now()) {
+                tracing::warn!(
+                    listener,
+                    ?reason,
+                    held_back,
+                    "a data preparation ended with no answer: the request could not pay for its \
+                     credential lines (at most one warning a minute per listener)"
+                );
+            }
+            // Told apart from any other failure: its connection counts it (`credential_budget`).
+            return Err(InputError::UnpaidCredentials);
+        }
         tracing::warn!(
             ?reason,
             "a data preparation ended with no answer (not a denial)"

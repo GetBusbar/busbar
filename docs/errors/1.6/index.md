@@ -142,6 +142,7 @@ The thousands digit is the area.
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
 | [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
 | [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
+| [BUSBAR-3181](/docs/1.6/errors/BUSBAR-3181/) | A credential carrier is named as the proof-of-possession field | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |
@@ -283,7 +284,7 @@ The thousands digit is the area.
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
-| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host the operator did not write | 1.6.0 |
+| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host or port the operator did not write | 1.6.0 |
 
 ## 7xxx: Plane protocols
 
@@ -349,6 +350,7 @@ The thousands digit is the area.
 | [BUSBAR-8032](/docs/1.6/errors/BUSBAR-8032/) | A fleet cap bucket is refused for this window (pre-release record or invalid unit list) | 1.6.0 |
 | [BUSBAR-8033](/docs/1.6/errors/BUSBAR-8033/) | A ledger total read below zero — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8034](/docs/1.6/errors/BUSBAR-8034/) | A money step at a unit's end was refused and its money was not carried | 1.6.0 |
+| [BUSBAR-8040](/docs/1.6/errors/BUSBAR-8040/) | auth.signing_key cannot be removed or replaced while state is sealed under it (refused) | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
 | [BUSBAR-8102](/docs/1.6/errors/BUSBAR-8102/) | The admin request carries no valid admin credential | 1.6.0 |
 | [BUSBAR-8103](/docs/1.6/errors/BUSBAR-8103/) | The admin path does not take this HTTP method | 1.6.0 |

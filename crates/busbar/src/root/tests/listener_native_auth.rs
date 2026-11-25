@@ -3759,6 +3759,102 @@ async fn a_finish_that_fails_before_its_terminal_settles_once_and_retires() {
     println!("{TERMINAL_WITNESS}");
 }
 
+/// UNIT-COMPLETED-SEAL, designer 1A binding point 1: the answer's END was handed on (so its
+/// stream was marked answered, `StreamOwner::answer_ended`) and the caller was gone before it
+/// had it (the carrier went after the last piece: the delivery's verdict is failed). The mark
+/// does not make that answer whole: the finish reads the failed verdict, cuts the unit's session
+/// at once, and the unit's one line seals the delivery's failure, `Aborted(ClientGone)`, never
+/// `Completed` and never the route cut, with the status it was answered. Its money is the
+/// plane's ledger whatever the verdict (`UnitEnd::cut` never changes the bill); this rig admits
+/// no unit, so the bill is not judged here.
+#[tokio::test]
+async fn an_end_that_cannot_be_written_after_the_mark_records_the_delivery_failure() {
+    use busbar_contract::caps::{Abort, Outcome, ReasonCode};
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("end-after-the-mark").await;
+    let places = rig.budget.places_in_use();
+    // `delivered_answer` asserts its END went out (the send ended Ok, so the mark was set), and
+    // its carrier went after the last piece: the caller never had the answer whole.
+    let (completed, delivery) = delivered_answer(&rig, 1).await;
+    assert!(
+        matches!(
+            completed.snapshot.terminal,
+            Some(DeliveryTerminal::Failed(_))
+        ),
+        "the END was not delivered: {:?}",
+        completed.snapshot.terminal
+    );
+    // The unit's session runs until its unit is cut: only the failed verdict ends it.
+    let cut = tokio_util::sync::CancellationToken::new();
+    let session_cut = cut.clone();
+    let work = tokio::spawn(async move {
+        session_cut.cancelled().await;
+        Err(busbar_kernel::plane_driver::port::ServeError::Cancelled)
+    });
+    let settlement = settlement_after_head(&rig, &installer, &token, 1, Some(work), cut).await;
+    let finished = tokio::time::timeout(
+        Duration::from_secs(10),
+        settlement.finish(&completed.delivery, &completed.snapshot),
+    )
+    .await;
+    assert!(
+        finished.is_ok(),
+        "a failed verdict cuts the unit's session at once: the finish does not wait on it"
+    );
+    drop((completed, delivery));
+    let records = || {
+        installer
+            ._book
+            .durability
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audit_records()
+            .iter()
+            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .collect::<Vec<_>>()
+    };
+    let retired = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cursor = None;
+        while installer.node.native_pending() != 0 || installer.node.terminal_pending() != 0 {
+            installer.node.drive_native_sweep(&mut cursor).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        retired.is_ok(),
+        "the unit is settled and retires: held {:?}, records {:?}",
+        installer.held(),
+        records()
+    );
+    assert_eq!(
+        records(),
+        vec![(
+            Outcome::Aborted(Abort::Kernel {
+                reason: ReasonCode::ClientGone,
+            }),
+            200
+        )],
+        "exactly one line, sealing the delivery's failure with the status it was answered"
+    );
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "every entry, owner, record-to-be and node byte is released"
+    );
+    assert_eq!(
+        rig.budget.places_in_use(),
+        places,
+        "the request's admission place is given back"
+    );
+    println!("{TERMINAL_WITNESS}");
+}
+
 /// A settlement dropped before its finish was handed a delivery verdict elects its unit's end
 /// itself; its physical half is the connection supervisor's carrier receipt, sent for every slot
 /// that holds the unit's node handle once the connection's driver is done. That receipt can be
@@ -5558,4 +5654,84 @@ mod admitted_units {
         })
         .await;
     }
+}
+
+/// CRED-ONCE designer 2A (4): a request that cannot pay for its credential lines ends with no
+/// answer (answering would cost the memory it does not have) and says so to its connection
+/// ([`super::InputError::UnpaidCredentials`]), which counts it once in the refusal counts its core
+/// flushes (`credential_budget`, status 0), never as a line per request.
+#[tokio::test]
+async fn an_unpaid_credential_head_ends_unanswered_and_is_told_apart() {
+    let rig = Rig::new().await;
+    let (mut request, _owner) = rig.arrive(1, KEYED, bearer("an-opaque-key"));
+    // The head's snapshot is taken (and charged) now; then everything the request may still take
+    // is held, so its credential lines cannot be paid for.
+    let _snapshot = request.binding().snapshot().expect("a snapshot");
+    let lease = request.binding().request().clone();
+    let mut held = Vec::new();
+    let mut chunk = 1_usize << 30;
+    while chunk > 0 {
+        match lease.try_reserve(chunk) {
+            Ok(credit) => held.push(credit),
+            Err(_) => chunk /= 2,
+        }
+    }
+    let failed = match verify(&mut request).await {
+        Ok(_) => panic!("a request that cannot pay for its lines was admitted"),
+        Err(failed) => failed,
+    };
+    assert_eq!(
+        failed.reason(),
+        DataRefused::UnpaidCredentials,
+        "the head charge is told apart from every other capacity failure"
+    );
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    assert!(
+        matches!(
+            super::data::refuse_prepared(request, failed, &route, &seat),
+            Err(super::InputError::UnpaidCredentials)
+        ),
+        "no answer, and the connection is told why"
+    );
+    drop(held);
+}
+
+/// CRED-ONCE designer 2A (15:11, A): only the head charge is an unpaid credential head. A request
+/// whose snapshot cannot be taken fails `DataRefused::Capacity` as before and ends unanswered as
+/// any other failure with no row ([`super::InputError::Invalid`]): it is never told apart as
+/// [`super::InputError::UnpaidCredentials`], so its connection never counts it as
+/// `credential_budget`.
+#[tokio::test]
+async fn a_snapshot_that_cannot_be_paid_for_is_not_an_unpaid_credential_head() {
+    let rig = Rig::new().await;
+    let (mut request, _owner) = rig.arrive(1, KEYED, bearer("an-opaque-key"));
+    // Everything the request may still take is held before its snapshot is taken, so the
+    // snapshot itself cannot be paid for.
+    let lease = request.binding().request().clone();
+    let mut held = Vec::new();
+    let mut chunk = 1_usize << 30;
+    while chunk > 0 {
+        match lease.try_reserve(chunk) {
+            Ok(credit) => held.push(credit),
+            Err(_) => chunk /= 2,
+        }
+    }
+    let failed = match verify(&mut request).await {
+        Ok(_) => panic!("a request whose snapshot cannot be paid for was admitted"),
+        Err(failed) => failed,
+    };
+    assert_eq!(failed.reason(), DataRefused::Capacity);
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let ended = super::data::refuse_prepared(request, failed, &route, &seat);
+    assert!(
+        matches!(ended, Err(super::InputError::Invalid)),
+        "a snapshot's capacity failure is not counted as an unpaid credential head"
+    );
+    drop(held);
 }

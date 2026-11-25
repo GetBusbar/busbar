@@ -1002,10 +1002,68 @@ pub(crate) fn install_gov_signing_keys(
     sealed
 }
 
-async fn rewrap_at_rest(gs: &governance::GovState) {
+/// The store's at-rest key marker, `None` for a node that names no store (nothing it seals
+/// outlives the process). Opened once per apply or boot, off the request path.
+fn at_rest_marker(
+    gs_core: Arc<crate::persistence::facade::CoreStore>,
+    storeless: bool,
+) -> Result<Option<Arc<governance::at_rest::marker::AtRestMarker>>, String> {
+    if storeless {
+        return Ok(None);
+    }
+    governance::at_rest::marker::AtRestMarker::new(gs_core).map(|marker| Some(Arc::new(marker)))
+}
+
+/// Designer 2A 15:08: a config whose signing keys do not open the state its store has sealed is
+/// refused here, once, from the marker row (BUSBAR-8040); the running keys are not touched. The
+/// refusal row names who tried (binding 5): the principal of the admin apply or reload in flight,
+/// else (a boot, a signal reload) busbar itself.
+async fn admit_signing_keys(
+    marker: Option<&governance::at_rest::marker::AtRestMarker>,
+    keys: Option<&governance::SigningKeys>,
+) -> Result<(), String> {
+    let Some(marker) = marker else {
+        return Ok(());
+    };
+    let principal = crate::auth::effect::current().and_then(|context| context.principal());
+    marker
+        .admit(keys, principal.as_deref().unwrap_or("busbar"))
+        .await
+}
+
+/// After the signing keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
+/// previous key's) were installed and the re-wrap pass ran: sealing runs under the first from now
+/// on, so the marker records it (alone once the pass `completed`; with the previous key while the
+/// pass is pending, Designer 2A-sec 21:45 F2).
+async fn mark_sealing(
+    marker: Option<&governance::at_rest::marker::AtRestMarker>,
+    kids: &[String],
+    completed: bool,
+) {
+    let (Some(marker), Some((kid, previous))) = (marker, kids.split_first()) else {
+        return;
+    };
+    let previous = previous.first().map(String::as_str);
+    match marker.keep(kid, previous, completed).await {
+        // The line the rotation procedure waits for before it removes the previous key
+        // (docs/configuration.md, Designer 2A-sec-A 16:17 B2): logged once, by the node whose pass
+        // completed the re-seal.
+        Ok(true) => tracing::info!("{}", governance::at_rest::marker::ROTATION_COMPLETE),
+        Ok(false) => {}
+        Err(error) => diag_warn!(
+            crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
+            error = %error,
+            "the at-rest key marker was not written; it is written at the next boot or reload"
+        ),
+    }
+}
+
+/// Re-seal under the installed at-rest key; whether the pass completed (every stale row re-sealed).
+async fn rewrap_at_rest(gs: &governance::GovState) -> bool {
     let pass = gs
         .rewrap_credentials_async(busbar_kernel::store::now())
         .await;
+    let completed = matches!(&pass, Ok(pass) if pass.pending == 0);
     if pass.is_err() {
         // Reconcile a lost native rewrap reply before the candidate's readiness
         // barrier. Refresh retries only identity-owned original attempts, then
@@ -1041,6 +1099,7 @@ async fn rewrap_at_rest(gs: &governance::GovState) {
              was attempted before readiness, and remaining work is retried at the next boot or reload"
         ),
     }
+    completed
 }
 
 #[must_use = "an unkept InstalledLimits never publishes the generation's limits"]
@@ -2397,10 +2456,26 @@ async fn build_app_native(
             // old signing key and the audit cursor key derived from it. A reload that neither holds
             // nor brings keys changes nothing, so it prepares no credential rotation.
             let signer = resolve_signing_keys(auth, &secret_resolver)?;
+            // Removing or replacing the key the store's sealed state rests on, without a rotation,
+            // is refused here, before anything is installed: the running keys stay. The marker is
+            // read only when the candidate changes the keys the node holds (Designer 2A-sec-A 16:17
+            // P4): an apply that keeps them does not depend on the store answering this read.
+            let marker = at_rest_marker(
+                gs.core_store_handle().map_err(|error| error.to_string())?,
+                gs.is_storeless(),
+            )?;
+            if governance::at_rest::marker::changes_key(
+                gs.at_rest_keys().as_deref(),
+                signer.as_ref(),
+            ) {
+                admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
+            }
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
+                let kids = governance::at_rest::marker::config_kids(signer.as_ref());
                 rotate_gov_credentials = Some(Box::pin(async move {
                     if install_gov_signing_keys(&gs, signer) {
-                        rewrap_at_rest(&gs).await;
+                        let completed = rewrap_at_rest(&gs).await;
+                        mark_sealing(marker.as_deref(), &kids, completed).await;
                     }
                 }));
             }
@@ -2445,6 +2520,11 @@ async fn build_app_native(
 
         let signer = resolve_signing_keys(cfg.auth.as_ref(), &secret_resolver)?;
         let sealed = signer.is_some();
+        // The same rule at boot: a store whose sealed state the configured keys do not open refuses
+        // to serve (one coded refusal), rather than starting and failing each request closed.
+        let marker = at_rest_marker(core.clone(), storeless)?;
+        admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
+        let kids = governance::at_rest::marker::config_kids(signer.as_ref());
 
         // The operator credential is the operator row's own instance (OPERATOR-FROM-ADMITTED-AUTH
         // §3.8): core holds no operator token digest.
@@ -2464,7 +2544,8 @@ async fn build_app_native(
                 let gs = Arc::new(gs);
 
                 if sealed {
-                    rewrap_at_rest(&gs).await;
+                    let completed = rewrap_at_rest(&gs).await;
+                    mark_sealing(marker.as_deref(), &kids, completed).await;
                 }
 
                 if !recover_usage_before_hydration {

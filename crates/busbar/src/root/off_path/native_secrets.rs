@@ -186,7 +186,7 @@ impl SecretCalls for Calls {
                 text: format!(
                     "{} cannot resolve: {}",
                     self.authored(settings_bytes),
-                    refused.text
+                    SecretRefused::class_text(refused.error_kind)
                 ),
             })
     }
