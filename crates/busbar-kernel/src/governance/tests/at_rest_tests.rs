@@ -323,6 +323,145 @@ async fn a_legacy_plain_row_is_resealed_under_the_key() {
     assert_eq!(read(&g, &public_id), (secret, true));
 }
 
+/// Counter cells by `name{labels}`, for `metrics::with_local_recorder`.
+#[derive(Default)]
+struct Counted(
+    std::sync::Mutex<std::collections::BTreeMap<String, Arc<std::sync::atomic::AtomicU64>>>,
+);
+
+impl Counted {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for Counted {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// SECRETS-AUDIT SA-16 (ruling 2A-sec 25 Nov 11:18): once a keyed node's boot re-seal pass has
+/// completed, every legacy row it could re-seal is sealed, so a `v1:plain:` row it then reads was
+/// written by someone else: a store writer planting a credential he knows. The node refuses it
+/// (counted, never used), keeps refusing under the keys a reload installs, and its re-wrap pass
+/// does not launder it into a sealed row. An unkeyed node keeps plain as its form.
+#[tokio::test]
+async fn a_keyed_node_refuses_a_plain_row_after_its_boot_reseal_pass() {
+    let (store, public_id, secret) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    // Before the pass completes the row is read as today.
+    assert_eq!(read(&g, &public_id), (secret.clone(), true));
+
+    // The boot pass completed: a plain row the node holds now is not one the pass left behind.
+    g.refuse_plain_at_rest();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, &public_id));
+    assert_eq!(
+        refused,
+        (String::new(), false),
+        "a planted plain row authenticated"
+    );
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1,
+        "the refusal is counted"
+    );
+
+    // The re-wrap pass leaves it plain (refused), never re-sealing the planted value.
+    let pass = g.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (0, 0), "{pass:?}");
+    let r = row(&store).await;
+    assert!(is_plain(&r.secret), "the planted row was sealed");
+    assert_eq!(read(&g, &public_id), (String::new(), false));
+
+    // A reload's keys (the same key, or a rotation) carry the boot's decision.
+    g.set_at_rest_keys(Some(keys(2, Some(1))));
+    assert_eq!(read(&g, &public_id), (String::new(), false));
+    g.set_signing_key(Some(
+        crate::governance::signing::TokenSigner::from_secret_bytes(
+            &[1; 32],
+            crate::governance::signing::DEFAULT_KID,
+        ),
+    ));
+    assert!(g.at_rest_enabled());
+    assert_eq!(read(&g, &public_id), (String::new(), false));
+
+    // An unkeyed node keeps plain as its form.
+    g.set_at_rest_keys(None);
+    assert_eq!(read(&g, &public_id), (secret, true));
+}
+
+/// SA-16: the refusal is the keys' own, so every reader of a plain envelope under them refuses it;
+/// keys that never completed a boot pass read it as before.
+#[test]
+fn keys_that_refuse_plain_never_open_or_reseal_a_plain_row() {
+    let m = meta("cred_a", "AKIA1");
+    let k = keys(7, None);
+    assert_eq!(
+        open(Some(&k), &m, "v1:plain:legacy").as_deref(),
+        Some("legacy")
+    );
+    assert_eq!(stale(&k, &m, "v1:plain:legacy").as_deref(), Some("legacy"));
+    k.refuse_plain();
+    assert!(open(Some(&k), &m, "v1:plain:legacy").is_none());
+    assert!(stale(&k, &m, "v1:plain:legacy").is_none());
+    assert_eq!(open(None, &m, "v1:plain:legacy").as_deref(), Some("legacy"));
+    let sealed = k.seal(&m, b"wJalrXUtnFEMI/K7MDENG").unwrap();
+    assert_eq!(
+        open(Some(&k), &m, &sealed).as_deref(),
+        Some("wJalrXUtnFEMI/K7MDENG")
+    );
+}
+
 mod immutable_store {
     use super::*;
     async fn rewrap(legacy_plaintext: bool) {

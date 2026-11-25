@@ -969,6 +969,9 @@ impl GovState {
         changed
     }
 
+    /// SA-16 seam: the node's boot re-seal pass completed under its at-rest key.
+    pub fn refuse_plain_at_rest(&self) {}
+
     pub fn at_rest_enabled(&self) -> bool {
         self.at_rest_keys().is_some()
     }
