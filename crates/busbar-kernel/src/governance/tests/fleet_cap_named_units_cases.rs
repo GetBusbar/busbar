@@ -772,6 +772,14 @@ async fn a_cap_lowered_in_the_window_never_admits_past_the_new_cap() {
         "the fleet spent 7 widgets before the cap was lowered to {LOWERED}, yet admitted {after} \
          more units of widgets work in the window"
     );
+    for n in [&a, &b] {
+        n.prepare_fleet_caps(&lowered, &k, "", NOW).await;
+        assert_eq!(
+            metric_of(&n.try_admit(&lowered, &k, "", NOW).unwrap_err()),
+            WIDGET_POINTS,
+            "the refusal names widgets, the unit whose lowered cap the fleet has passed"
+        );
+    }
 }
 
 /// FC (designer 1A, answer): a cap REMOVED and RESTORED inside one window keeps the carry. Two
@@ -810,10 +818,10 @@ async fn a_cap_removed_and_restored_in_one_window_keeps_its_carry() {
 
     // Then the widgets cap is restored, as it was.
     widgets += split_work_of([&a, &b], &widgets_first, &k, "widgets", 4 * CAP).await;
-    assert!(
-        widgets <= CAP + 1,
-        "the widgets cap of {CAP} was spent before it was removed, yet once restored the fleet \
-         admitted {widgets} units of widgets work in the window"
+    assert_eq!(
+        widgets, 6,
+        "the widgets cap of {CAP} was spent before it was removed (two nodes, one unit past it), \
+         yet once restored the fleet admitted a different total of widgets work in the window"
     );
     for n in [&a, &b] {
         n.prepare_fleet_caps(&widgets_first, &k, "", NOW).await;
