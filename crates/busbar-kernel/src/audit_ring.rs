@@ -175,10 +175,10 @@ pub struct AuditPosition {
 
 impl AuditPosition {
     /// The cursor key the server hands out for this position, tagged for the reader `scope` (the
-    /// operation and the filters of the read that mints it): `v4:` (`audit::cursor`) over the
+    /// operation and the filters of the read that mints it): `v1:` (`audit::cursor`) over the
     /// position (`<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits; with a fork hash or
     /// a fleet restart inside) and its evidence (none behind it when the position carries none).
-    /// There is one format: every key minted is v4, and [`Self::parse_in`] reads v4 only. `None`
+    /// There is one format: every key minted is v1, and [`Self::parse_in`] reads v1 only. `None`
     /// when the key would pass its cap (`audit::cursor::KEY_MAX`): the server mints nothing rather
     /// than a cursor it would refuse.
     #[must_use]
@@ -186,7 +186,7 @@ impl AuditPosition {
         let none = crate::audit::cursor::CursorEvidence::default();
         let evidence = self.evidence.as_deref().unwrap_or(&none);
         crate::audit::cursor::encode(&self.plain_key(), evidence, scope)
-            .map(|key| format!("v4:{key}"))
+            .map(|key| format!("v1:{key}"))
     }
 
     /// [`Self::mint`] for a test that knows it fits.
@@ -204,7 +204,7 @@ impl AuditPosition {
     }
 
     /// Where a walk starts: before every row, with nothing behind it. A reader whose cursor is
-    /// refused as one from before v4 restarts from here.
+    /// refused as one of an untagged (pre-release) form restarts from here.
     #[must_use]
     pub fn walk_start() -> Self {
         Self {
@@ -236,11 +236,11 @@ impl AuditPosition {
     }
 
     /// The position a [`Self::mint`] for `scope` names; `None` for anything else: a key edited,
-    /// minted for another scope or under a key this node no longer holds, and every key of a form
-    /// from before v4 (untagged: never accepted, see [`Self::is_legacy_key`]).
+    /// minted for another scope or under a key this node no longer holds, and every key of an
+    /// untagged (pre-release) form (never accepted, see [`Self::is_legacy_key`]).
     #[must_use]
     pub fn parse_in(key: &str, scope: &str) -> Option<Self> {
-        let wrapped = key.strip_prefix("v4:")?;
+        let wrapped = key.strip_prefix("v1:")?;
         let (base, evidence) = crate::audit::cursor::decode(wrapped, scope)?;
         let mut position = Self::parse_plain(&base)?;
         position.evidence = Some(Box::new(evidence));
@@ -248,21 +248,21 @@ impl AuditPosition {
     }
 
     /// Count and audit (rate-limited, subject `principal`) a `key` [`Self::parse_in`] refused when its
-    /// tag failed for `scope`; any other refusal (malformed, a form from before v4) is not recorded.
+    /// tag failed for `scope`; any other refusal (malformed, an untagged (pre-release) form) is not recorded.
     pub fn note_refused(key: &str, scope: &str, principal: &str) {
         if key
-            .strip_prefix("v4:")
+            .strip_prefix("v1:")
             .is_some_and(|wrapped| crate::audit::cursor::bad_signature(wrapped, scope))
         {
             crate::audit::cursor::refuse_bad_signature(principal);
         }
     }
 
-    /// Whether `key` is a well-formed key of a form from before v4 (refused by
+    /// Whether `key` is a well-formed key of an untagged (pre-release) form (refused by
     /// [`Self::parse_in`]): its reader is told to restart the walk, not that it sent garbage.
     #[must_use]
     pub fn is_legacy_key(key: &str) -> bool {
-        !key.starts_with("v4:") && Self::parse_plain(key).is_some()
+        !key.starts_with("v1:") && Self::parse_plain(key).is_some()
     }
 
     fn parse_plain(key: &str) -> Option<Self> {

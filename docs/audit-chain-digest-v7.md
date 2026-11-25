@@ -7,9 +7,9 @@ V7 is verify-only: 1.6.0 seals every new line as a [link line](audit-link-v1.md)
 whose content is V7's fields. V7 keeps V6's fields, names and order, and frames EVERY quantity as V6's canonical
 decimal text, whole or fractional, so a seal no longer chooses between two
 recipes. After V6's last field it appends the per-unit facts the admin API's
-`/records` read serves from sealed bytes only. V2, V4, V5 and V6 records are
-verify-only too: each verifies by its own recipe page, and a mixed chain dispatches
-each record by its explicit recipe and journal tag (`audit.v7` for this format).
+`/records` read serves from sealed bytes only. Each record names its recipe and journal tag
+(`audit.v7` for this format). 1.6.0 reads no V2, V4, V5 or V6 record: only 1.6.0 development builds
+sealed them, and their stores are refused at boot; those pages are kept as history.
 
 The appended facts:
 
@@ -210,4 +210,4 @@ reader rejects an unknown outcome, more than four attempts, a nonce of another
 length, more than eight labels, an empty records tail not followed by a delivery
 or minted-via tail, an unknown delivery state or reason, a reason that disagrees
 with the state, a text after the delivery tail other than `minted_via`,
-truncation, trailing bytes or a mismatched tag/recipe. V5 and V6 records keep their original journal bytes.
+truncation, trailing bytes or a mismatched tag/recipe.

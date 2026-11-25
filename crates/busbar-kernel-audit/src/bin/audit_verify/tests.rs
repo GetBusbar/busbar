@@ -5,17 +5,6 @@ use super::*;
 use busbar_contract::json::JsonValueMutTrait;
 use busbar_kernel_audit::{AuditChain, AuditKeySet, AuditSigningKey};
 
-fn example(page: &str, index: usize) -> Value {
-    let body = page
-        .split("```json")
-        .nth(index + 1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
-    json::parse_value(body.as_bytes()).unwrap()
-}
-
 fn signer() -> AuditSigningKey {
     AuditSigningKey::from_seed(&[42; 32])
 }
@@ -26,16 +15,28 @@ fn keys() -> Value {
     json::parse_value(busbar_kernel_audit::expose::keys_body(&keys).as_bytes()).unwrap()
 }
 
-fn sign(record: &mut Value) {
-    let hash = record_digest(record, DIGEST_RECIPE).unwrap();
+/// The key-set read of a key that signed nothing here.
+fn other_keys() -> Value {
+    let other = AuditSigningKey::from_seed(&[43; 32]);
+    let mut keys = AuditKeySet::new();
+    keys.insert(AuditVerifyingKey::from_hex(&other.public_key_hex()).unwrap());
+    json::parse_value(busbar_kernel_audit::expose::keys_body(&keys).as_bytes()).unwrap()
+}
+
+fn sign_with(record: &mut Value, key: &AuditSigningKey) {
+    let hash = record_digest(record).unwrap();
     record["hash"] = json::json!(hash);
-    record["signature"] = json::json!(signer().sign_digest(&hash));
-    record["key_id"] = json::json!(signer().key_id());
+    record["signature"] = json::json!(key.sign_digest(&hash));
+    record["key_id"] = json::json!(key.key_id());
+}
+
+fn sign(record: &mut Value) {
+    sign_with(record, &signer());
 }
 
 fn head(record: &Value) -> Value {
     json::json!({
-        "recipe": DIGEST_RECIPE,
+        "recipe": DIGEST_RECIPE_V7,
         "signature_domain": SIGNATURE_DOMAIN,
         "algorithm": SIGNATURE_ALGORITHM,
         "next_seq": record_number(record, "seq").unwrap() + 1,
@@ -49,12 +50,82 @@ fn head(record: &Value) -> Value {
     })
 }
 
+/// One per-record-signed `busbar.audit.digest.v7` record, as this build publishes it
+/// (`expose::record_json`), unsigned: the record every signed-window test chains. FORMATS2
+/// (designer 1A-switch (a)): the windows were chained from the `v4` page's example, a recipe the
+/// verifier no longer reads.
+fn template() -> Value {
+    use busbar_contract::caps::{Outcome, UnitKey};
+    use busbar_kernel_audit::{
+        AuditRecord, Controls, FinishClass, HookApplied, HookHead, OpClassId, OutcomeFacts,
+        QuantitySource, Recipe, Subject, Usage, UsageLine, What,
+    };
+    let record = AuditRecord {
+        subject: Subject::principal("operator"),
+        what: What {
+            unit_key: UnitKey::new(9),
+            incarnation: 3,
+            op_class: OpClassId::new("example.operation"),
+            destination: Some("upstream-a".into()),
+            parent: None,
+            pre_hook_head: None,
+            post_hook_head: None,
+        },
+        wall: 1700000000,
+        mono: 1000,
+        node: 9,
+        origin_kind: "client",
+        outcome: OutcomeFacts {
+            unit_end: Outcome::Completed,
+            step: None,
+            finish: FinishClass::Complete,
+            hook_failed: false,
+            emission_delta: 0,
+            stale_policy: false,
+        },
+        usage: Usage {
+            lines: vec![UsageLine {
+                class: busbar_contract::ids::MeterClassId::new("input"),
+                quantity: 27u64.into(),
+                source: QuantitySource::Count,
+                estimated: false,
+            }],
+            tier_bp: 10000,
+            fee_count: 1,
+            rate_card_version: Some([0x4a; 20]),
+            bucket_chain_ref: String::new(),
+        },
+        controls: Controls {
+            hooks_applied: vec![HookApplied {
+                hook: busbar_contract::kept::Text::fixed("first"),
+                head: HookHead::Modify,
+                failed: false,
+            }],
+            children: vec![UnitKey::new(11), UnitKey::new(12)],
+            ..Controls::default()
+        },
+        correlation_hash: None,
+        unit: busbar_kernel_audit::UnitFacts::default(),
+        chained_ms: 0,
+        seq: 1,
+        prev_hash: String::new(),
+        recipe: Recipe::V7,
+        hash: String::new(),
+        signature: None,
+        key_id: None,
+    };
+    let record: Value =
+        json::parse_value(busbar_kernel_audit::expose::record_json(&record).as_bytes()).unwrap();
+    assert_eq!(record["recipe"], DIGEST_RECIPE_V7);
+    record
+}
+
 fn chain() -> (Value, Value, Value) {
-    let mut range = example(V4, 0);
+    let template = template();
     let mut previous = String::new();
     let mut records = Vec::new();
     for seq in 1..=3 {
-        let mut record = range["records"][0].clone();
+        let mut record = template.clone();
         record["seq"] = json::json!(seq.to_string());
         record["prev_hash"] = json::json!(previous);
         sign(&mut record);
@@ -62,24 +133,16 @@ fn chain() -> (Value, Value, Value) {
         records.push(record);
     }
     let head = head(records.last().unwrap());
-    range["to"] = json::json!(3);
-    range["anchor"] = head["head"].clone();
-    range["records"] = json::json!(records);
+    let range = json::json!({
+        "recipe": DIGEST_RECIPE_V7,
+        "signature_domain": SIGNATURE_DOMAIN,
+        "algorithm": SIGNATURE_ALGORITHM,
+        "from": 1,
+        "to": 3,
+        "records": records,
+        "anchor": head["head"].clone()
+    });
     (keys(), range, head)
-}
-
-#[test]
-fn published_v2_and_v4_examples_verify_with_their_original_signatures() {
-    for page in [V2, V4] {
-        let report = verify(
-            &example(page, 2),
-            &example(page, 0),
-            Some(&example(page, 1)),
-        )
-        .unwrap();
-        assert_eq!(report["result"], "complete-through-trusted-head");
-        assert_eq!(report["starts_at_genesis"], true);
-    }
 }
 
 #[test]
@@ -296,7 +359,7 @@ fn a_resigned_rewrite_cannot_match_the_retained_terminal_head() {
 #[test]
 fn wrong_key_bad_signature_unsigned_and_forged_anchor_metadata_are_refused() {
     let (keys, range, trusted) = chain();
-    assert!(verify(&example(V4, 2), &range, None).is_err());
+    assert!(verify(&other_keys(), &range, None).is_err());
     let mut altered = range.clone();
     altered["records"][0]["signature"] = json::json!("00".repeat(64));
     assert!(verify(&keys, &altered, None).is_err());
@@ -349,18 +412,17 @@ fn malformed_numbers_group_counts_and_genesis_are_refused() {
 }
 
 #[test]
-fn mixed_v2_v4_records_and_a_rotated_trusted_key_verify() {
+fn a_window_signed_across_a_trusted_key_rotation_verifies() {
     let (mut keys, mut range, _) = chain();
-    let mut old = example(V2, 0)["records"][0].clone();
-    old["recipe"] = json::json!(DIGEST_RECIPE_V2);
-    range["records"][0] = old;
-    keys["items"]
-        .as_array_mut()
-        .unwrap()
-        .push(example(V2, 2)["items"][0].clone());
+    let rotated = AuditSigningKey::from_seed(&[44; 32]);
+    keys["items"].as_array_mut().unwrap().push(json::json!({
+        "key_id": rotated.key_id(),
+        "algorithm": SIGNATURE_ALGORITHM,
+        "public_key": rotated.public_key_hex(),
+    }));
     for index in 1..3 {
         range["records"][index]["prev_hash"] = range["records"][index - 1]["hash"].clone();
-        sign(&mut range["records"][index]);
+        sign_with(&mut range["records"][index], &rotated);
     }
     let trusted = head(&range["records"][2]);
     range["anchor"] = trusted["head"].clone();
@@ -425,7 +487,7 @@ fn file_options_run_offline_and_refuse_missing_or_repeated_trust_inputs() {
 fn keyed_recipe_rejects_noncanonical_presence_and_key_spelling() {
     let (_, range, _) = chain();
     let mut record = range["records"][0].clone();
-    record["recipe"] = json::json!(DIGEST_RECIPE);
+    record["recipe"] = json::json!(DIGEST_RECIPE_V7);
     for (present, key) in [
         ("0", "".to_string()),
         ("1", "00".repeat(20)),
@@ -433,7 +495,7 @@ fn keyed_recipe_rejects_noncanonical_presence_and_key_spelling() {
     ] {
         record["rate_card_key_present"] = json::json!(present);
         record["rate_card_version"] = json::json!(key);
-        assert!(record_digest(&record, DIGEST_RECIPE).is_ok());
+        assert!(record_digest(&record).is_ok());
     }
     for (present, key) in [
         ("01", "".to_string()),
@@ -447,62 +509,16 @@ fn keyed_recipe_rejects_noncanonical_presence_and_key_spelling() {
     ] {
         record["rate_card_key_present"] = json::json!(present);
         record["rate_card_version"] = json::json!(key);
-        assert!(record_digest(&record, DIGEST_RECIPE).is_err());
+        assert!(record_digest(&record).is_err());
     }
 }
 
 #[test]
-fn mixed_v2_v4_v5_window_verifies_without_rewriting_old_signed_record() {
-    let (mut keys, mut range, _) = chain();
-    let original = example(V2, 0)["records"][0].clone();
-    range["records"][0] = original.clone();
-    keys["items"]
-        .as_array_mut()
-        .unwrap()
-        .push(example(V2, 2)["items"][0].clone());
-    range["records"][1]["prev_hash"] = original["hash"].clone();
-    sign(&mut range["records"][1]);
-    range["records"][2]["recipe"] = json::json!(DIGEST_RECIPE);
-    range["records"][2]["rate_card_key_present"] = json::json!("1");
-    range["records"][2]["rate_card_version"] = json::json!("00".repeat(20));
-    range["records"][2]["prev_hash"] = range["records"][1]["hash"].clone();
-    sign(&mut range["records"][2]);
-    let trusted = head(&range["records"][2]);
-    range["anchor"] = trusted["head"].clone();
-    assert_eq!(range["recipe"], DIGEST_RECIPE_V4);
-    assert!(original.get("recipe").is_none());
-    assert_eq!(range["records"][1]["recipe"], DIGEST_RECIPE_V4);
-    assert_eq!(range["records"][2]["recipe"], DIGEST_RECIPE);
-    assert_eq!(
-        verify(&keys, &range, Some(&trusted)).unwrap_err(),
-        "a record recipe is absent"
-    );
-
-    range["recipe"] = json::json!(DIGEST_RECIPE_V2);
-    let report = verify(&keys, &range, Some(&trusted)).unwrap();
-    assert_eq!(report["result"], "complete-through-trusted-head");
-    assert_eq!(report["records"], 3);
-    assert_eq!(report["trusted_terminal_head"], true);
-    assert_eq!(report["to"], trusted["head"]["seq"]);
-    assert_eq!(trusted["head"]["seq"], 3);
-    assert_eq!(trusted["head"]["hash"], range["records"][2]["hash"]);
-    assert_eq!(
-        range["records"][0], original,
-        "the original old signature/preimage stays exact"
-    );
-}
-
-#[test]
-fn mixed_v5_v6_v5_exact_quantity_chain_verifies_with_explicit_dispatch() {
+fn an_exact_quantity_chain_verifies_and_a_noncanonical_quantity_is_refused() {
     let (keys, mut range, _) = chain();
     let mut previous = String::new();
     for index in 0..3 {
         let record = &mut range["records"][index];
-        record["recipe"] = json::json!(if index == 1 {
-            DIGEST_RECIPE_V6
-        } else {
-            DIGEST_RECIPE
-        });
         record["rate_card_key_present"] = json::json!("0");
         record["rate_card_version"] = json::json!("");
         record["prev_hash"] = json::json!(previous);
@@ -516,14 +532,13 @@ fn mixed_v5_v6_v5_exact_quantity_chain_verifies_with_explicit_dispatch() {
         sign(record);
         previous = record["hash"].as_str().unwrap().to_owned();
     }
-    range["recipe"] = json::json!(DIGEST_RECIPE);
     let trusted = head(&range["records"][2]);
     range["anchor"] = trusted["head"].clone();
     assert_eq!(verify(&keys, &range, Some(&trusted)).unwrap()["records"], 3);
     let original = range["records"][0].clone();
     range["records"][1]["lines"][0]["quantity"] = json::json!("27.50");
     assert_eq!(
-        record_digest(&range["records"][1], DIGEST_RECIPE).unwrap_err(),
+        record_digest(&range["records"][1]).unwrap_err(),
         "noncanonical exact audit quantity"
     );
     assert_eq!(range["records"][0], original);
@@ -878,7 +893,7 @@ fn v9_billing_minted_via_and_delegate_verify_against_the_published_page() {
             .unwrap();
     for (index, record) in records.iter().enumerate() {
         assert_eq!(
-            record_digest(&range["records"][index], LINK_RECIPE_V2).unwrap(),
+            record_digest(&range["records"][index]).unwrap(),
             record.hash,
             "the published V9 table must digest every sealed tail"
         );
@@ -891,7 +906,7 @@ fn v9_billing_minted_via_and_delegate_verify_against_the_published_page() {
         let mut forged = range["records"][0].clone();
         forged[member] = changed;
         assert_ne!(
-            record_digest(&forged, LINK_RECIPE_V2).unwrap(),
+            record_digest(&forged).unwrap(),
             records[0].hash,
             "V9 must bind {member}"
         );
@@ -923,7 +938,7 @@ fn the_link_recipe_is_verified_from_its_own_page_alone() {
         "`labels[].value`",
         "`linked_ms`",
         "`prev_hash`",
-        "`busbar.audit.notary_key.record.v2`",
+        "`busbar.audit.notary_delegation.record.v1`",
     ] {
         assert!(LINK.contains(field), "the link page does not state {field}");
     }
@@ -953,4 +968,28 @@ fn the_served_audit_keys_response_is_the_trusted_key_input() {
         verify(&served, &range, None).is_err(),
         "one page of several is not the key set"
     );
+}
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES: unreachable read arms go): no
+/// 1.6.0 node publishes a record under the dev builds' digest recipes `v2`, `v4`, `v5`, `v6` (1.5.5
+/// named no recipe), so the verifier has no arm for them; the selected-billing link recipe takes a
+/// name no build wrote before (a dev build published `busbar.audit.link.v2`).
+#[test]
+fn retired_recipe_names_are_refused_and_the_billing_link_has_a_fresh_name() {
+    for retired in [
+        "busbar.audit.digest.v2",
+        "busbar.audit.digest.v4",
+        "busbar.audit.digest.v5",
+        "busbar.audit.digest.v6",
+        "busbar.audit.link.v2",
+    ] {
+        assert!(recipe(retired).is_err(), "{retired} still has a read arm");
+    }
+    for kept in [
+        "busbar.audit.digest.v7",
+        "busbar.audit.link.v1",
+        "busbar.audit.billing_link.v1",
+    ] {
+        assert!(recipe(kept).is_ok(), "{kept} has no read arm");
+    }
 }

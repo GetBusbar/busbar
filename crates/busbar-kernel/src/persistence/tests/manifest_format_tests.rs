@@ -24,29 +24,28 @@ fn manifest(format: [u32; 4], tail: u32) -> Vec<u8> {
     bytes[72..76].copy_from_slice(&tail.to_le_bytes());
     bytes
 }
-
 #[test]
 fn the_manifest_is_classified_by_its_format_and_tail() {
     let none = |_: u32| false;
-    let from_one = |f: u32| f == 1;
+    let from_zero = |f: u32| f == 0;
     let current = RECORD_FORMAT;
-    assert_eq!(current, 2);
+    // 1: 1.6.0 is the first release with native records (VERSIONS-ARE-155-PLUS-ONE).
+    assert_eq!(current, 1);
     assert_eq!(classify(&manifest([current; 4], 0), none), Format::Current);
     // A newer format or migration target is refused before any write.
-    assert_eq!(classify(&manifest([3; 4], 0), none), Format::Newer);
-    assert_eq!(classify(&manifest([2; 4], 3), none), Format::Newer);
+    assert_eq!(classify(&manifest([2; 4], 0), none), Format::Newer);
+    assert_eq!(classify(&manifest([1; 4], 2), none), Format::Newer);
     // An older format: Older with a step, UNSUPPORTED without.
     assert_eq!(classify(&manifest([0; 4], 0), none), Format::Unsupported);
-    assert_eq!(classify(&manifest([0; 4], 0), |f| f == 0), Format::Older(0));
+    assert_eq!(classify(&manifest([0; 4], 0), from_zero), Format::Older(0));
     assert_eq!(
-        classify(&manifest([0; 4], 1), |f| f == 0),
+        classify(&manifest([0; 4], 1), from_zero),
         Format::Migrating { from: 0, to: 1 }
     );
-    assert_eq!(classify(&manifest([1; 4], 0), from_one), Format::Older(1));
-    assert_eq!(
-        classify(&manifest([1; 4], 2), from_one),
-        Format::Migrating { from: 1, to: 2 }
-    );
+    // The current format stays Current whatever a chain claims, and a tail naming the format the
+    // records are already at is no step.
+    assert_eq!(classify(&manifest([1; 4], 0), |_| true), Format::Current);
+    assert_eq!(classify(&manifest([1; 4], 1), |_| true), Format::Corrupt);
     // The four copies disagree, or the reserved tail is not zero: Corrupt.
     assert_eq!(classify(&manifest([1, 1, 2, 1], 0), none), Format::Corrupt);
     let mut reserved = manifest([1; 4], 0);
@@ -60,10 +59,10 @@ fn the_manifest_is_classified_by_its_format_and_tail() {
 
 #[test]
 fn decode_still_admits_only_a_current_manifest() {
-    assert!(Manifest::decode(&manifest([2; 4], 0)).is_ok());
+    assert!(Manifest::decode(&manifest([1; 4], 0)).is_ok());
     for bytes in [
-        manifest([1; 4], 0),
-        manifest([3; 4], 0),
+        manifest([0; 4], 1),
+        manifest([2; 4], 0),
         manifest([1; 4], 2),
         manifest([0; 4], 0),
     ] {

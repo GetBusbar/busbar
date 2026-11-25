@@ -59,7 +59,8 @@ pub const RELEASES: &[Release] = &[
     Release {
         release: "1.6.0",
         config: 1,
-        records: 2,
+        // 1: the first release with native records (VERSIONS-ARE-155-PLUS-ONE); no step.
+        records: 1,
         oldest: 0,
     },
 ];

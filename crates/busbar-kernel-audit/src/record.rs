@@ -584,8 +584,9 @@ pub struct AuditRecord {
     /// The preceding record's digest.
     pub prev_hash: String,
     /// WHICH RECIPE this record was sealed under, and so the rules its digest is recomputed by
-    /// Every record this build seals is [`crate::recipe::Recipe::V7`]; a record sealed
-    /// under `v2` keeps verifying by `v2`'s rules.
+    /// Every record this build seals is a link line ([`crate::recipe::Recipe::V8`], or
+    /// [`crate::recipe::Recipe::V9`] with selected billing); a test build's per-record-signed seal is
+    /// [`crate::recipe::Recipe::V7`].
     pub recipe: crate::recipe::Recipe,
     /// This record's own digest.
     pub hash: String,

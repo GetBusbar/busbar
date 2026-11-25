@@ -1,6 +1,6 @@
 # Complete selected-attempt audit links
 
-`busbar.audit.link.v2` is `Recipe::V9`, persisted as `audit.v9`. One line retains
+`busbar.audit.billing_link.v1` is `Recipe::V9`, persisted as `audit.billing_line.v1`. One line retains
 one logical unit's complete ordered session/preparation history. The four diagnostic
 attempt slots remain separate. V9 carries no per-line signature: authenticated page
 coverage must bind its exact canonical fingerprint and original journal identity.
@@ -8,12 +8,16 @@ The presence of a line or an unverified stamp is not proof of coverage.
 
 A V9 line is published by the range read inside the ordinary link envelope
 (`recipe:"busbar.audit.link.v1"`, `signature_domain:"busbar.audit.stamp.v1"`), with its own
-`recipe:"busbar.audit.link.v2"`, `signature:null` and `key_id:null`. It is vouched for exactly as a
+`recipe:"busbar.audit.billing_link.v1"`, `signature:null` and `key_id:null`. It is vouched for exactly as a
 link.v1 line is: by a page stamp (`audit.stamp.v1`) over the fingerprint of the page's last line,
 and the digest-and-link walk from the line to that endpoint. The page stamp, the break notice and
-the `notary_key` certificate line are those of [audit-link-v1.md](audit-link-v1.md), unchanged.
+the `notary_delegation` certificate line are those of [audit-link-v1.md](audit-link-v1.md), unchanged.
 The offline verifier, `busbar-audit-verify` ([audit-verify.md](audit-verify.md)), embeds this page
 and reads its field table to recompute a V9 fingerprint.
+
+These names are new in 1.6.0 (FORMATS-PUBLISHED-NAMES): no earlier build wrote them. A 1.6.0
+development build wrote this line as `busbar.audit.link.v2` (journal tag `audit.v9`, `/records`
+schema `busbar.unit_record.v2`); 1.6.0 refuses such a store at boot and reads none of those names.
 
 ## Canonical hash
 
@@ -24,7 +28,7 @@ digest. The range read publishes every field as a JSON string under the name in 
 table below (numbers as canonical decimal text); the `kind` column alone says how a
 field is framed. The exact sequence is:
 
-1. `link_recipe` text, literal `busbar.audit.link.v2`.
+1. `link_recipe` text, literal `busbar.audit.billing_link.v1`.
 2. Existing V8 content from `subject_tag` through `attempts_total`, in
    `recipe::visit_content` order. `lines_count` must be zero.
 3. Mandatory `user_present` number, `user` text, `labels_count` number, then
@@ -260,7 +264,7 @@ compares the fingerprint; a line it accepts is one the node could have sealed.
 ## Journal and read contract
 
 Journal fields use existing u32 big-endian byte lengths, and u64 big-endian
-numbers. Header: text `audit.v9`, text `busbar.audit.link.v2`, seq, raw prev32,
+numbers. Header: text `audit.billing_line.v1`, text `busbar.audit.billing_link.v1`, seq, raw prev32,
 raw hash32, linked_ms. Then existing V8 journal content through attempts_total,
 mandatory records block, billing tables, the optional delivery tail, the optional
 minted-via tail (text `minted_via`, then `minted_via_issuer` and
@@ -277,7 +281,7 @@ and strings are bounded before allocation. There is no truncation or aggregate
 pricing fallback. Full body writing is bounded before extending its buffer.
 
 The audit export includes both full arrays and the mandatory records fields.
-Admin `/records` emits `busbar.unit_record.v2` with structured `billing` evidence
+Admin `/records` emits `busbar.billing_unit_record.v1` with structured `billing` evidence
 only for V9. Each partition is priced with its captured lane and exact usage era;
 the fee uses its original lane/base and exact fee era. Missing original entry
 identity, conflicting effective date, unpriced class, arithmetic overflow, or
@@ -285,7 +289,7 @@ unknown fee withholds the total. Exact component amounts are summed before one
 nano-unit projection. Component `priced_by` identities remain separate; the
 legacy scalar is set only when every priced term uses the same entry.
 
-V2/V4/V5/V6/V7/V8 framing and journal bytes remain unchanged. Their optional
+V7/V8 framing and journal bytes remain unchanged. Their optional
 records tail remains optional. Old item JSON omits `billing` entirely.
 
 Selected activation also requires the explicit backend v2 registration,

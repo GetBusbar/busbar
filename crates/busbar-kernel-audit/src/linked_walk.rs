@@ -21,7 +21,7 @@ use crate::{
     LINK_RECIPE_V2, NOTARY_KEY_RECORD_DOMAIN,
 };
 
-/// Whether `recipe` names a link line (`link.v1` or `link.v2`): one that carries no signature of
+/// Whether `recipe` names a link line (`link.v1` or `billing_link.v1`): one that carries no signature of
 /// its own and is vouched for only by a page stamp over its walk.
 fn is_link(recipe: &str) -> bool {
     recipe == LINK_RECIPE || recipe == LINK_RECIPE_V2

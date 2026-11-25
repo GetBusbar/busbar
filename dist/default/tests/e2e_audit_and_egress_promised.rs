@@ -228,9 +228,9 @@ mod verifier {
     /// The link line's recipe name (`docs/audit-link-v1.md`).
     pub const LINK_V1: &str = "busbar.audit.link.v1";
     /// The certificate line's record domain (`docs/audit-link-v1.md`, "Certificate line").
-    pub const NOTARY_RECORD: &str = "busbar.audit.notary_key.record.v2";
+    pub const NOTARY_RECORD: &str = "busbar.audit.notary_delegation.record.v1";
     /// What a certificate's signature is over.
-    const NOTARY_SIGNED: &str = "busbar.audit.notary_key.v2";
+    const NOTARY_SIGNED: &str = "busbar.audit.notary_delegation.v1";
     /// What a page stamp's signature is over.
     const STAMP_SIGNED: &str = "busbar.audit.stamp.v1";
 

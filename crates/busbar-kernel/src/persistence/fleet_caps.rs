@@ -20,16 +20,18 @@
 //! bucket's caps mid-window changes which unit the caller names first, never which unit an entry
 //! counts, so a spent cap stays spent and a cap newly listed first starts from its own entry.
 //!
-//! THE STORED FORMAT, version 3: `{"version":3,"requests":..,"spend":..,"units":[{"unit":..,
-//! "granted":..}]}`; a member this node does not know is refused. Fleet caps are born in 1.6.0:
-//! no 1.5.5 record exists. The two PRE-RELEASE (1.6.0-dev) formats, the single-figure
-//! `{"granted":{"requests":..,"tokens_micros":..,"spend":..}}` and version 2 (a `count` member
-//! beside the named entries), hold the first cap's count in a slot no unit name is attached to,
-//! so it cannot be attributed: such a record grants nothing ([`Error::PreRelease`]) and its
-//! bucket is refused at admission for the rest of that window (the ruling on pre-release
-//! records). The window's end retires it: the next window is a new record. A pre-release node
-//! that reads a version-3 record finds neither its `count` nor its `granted` member, refuses it as
-//! corrupt and grants nothing over it.
+//! THE STORED FORMAT, version 1: `{"version":1,"requests":..,"spend":..,"units":[{"unit":..,
+//! "granted":..}]}`; a member this node does not know is refused. Fleet caps are born in 1.6.0: no
+//! 1.5.5 record exists, so the record is version 1 (VERSIONS-ARE-155-PLUS-ONE), kept in
+//! `busbar.fleetcaps`, a namespace no build wrote before. The PRE-RELEASE (1.6.0-dev) builds kept
+//! theirs in `busbar.fleetcap1`, never written again: a single-figure
+//! `{"granted":{"requests":..,"tokens_micros":..,"spend":..}}`, version 2 (a `count` member beside
+//! the named entries) and version 3 (the dev layout of version 1). A store such a build wrote is
+//! refused at boot by its retired manifest namespace, and every row left in `busbar.fleetcap1`
+//! counts as pre-release custody ([`pre_release_fleet_records`], BUSBAR-9029). Should a record of a
+//! pre-release format ever be read where this build keeps its own, it grants nothing
+//! ([`Error::PreRelease`]) and its bucket is refused at admission for the rest of that window (the
+//! ruling on pre-release records); the window's end retires it: the next window is a new record.
 
 use super::{
     commit::SubmitResult,
@@ -43,13 +45,18 @@ use busbar_contract::Secret;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-const NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
+const NS: NamespaceId = NamespaceId(*b"busbar.fleetcaps");
+
+/// Where the pre-release (1.6.0-dev) builds kept their fleet cap records: never written, scanned
+/// only to count them as pre-release custody ([`pre_release_fleet_records`]).
+const RETIRED_NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
 
 /// The `version` of the record this node writes: every count an entry under its unit's name.
-const RECORD_VERSION: u32 = 3;
+const RECORD_VERSION: u32 = 1;
 
-/// The `version` of the pre-release record whose first count sat in a positional slot.
-const PRE_RELEASE_VERSION: u32 = 2;
+/// The `version`s of the pre-release records: 2 (the first count in a positional slot) and 3 (the
+/// dev layout of version 1, written under the retired namespace).
+const PRE_RELEASE_VERSIONS: [u32; 2] = [2, 3];
 
 /// The entry name of the count figure for a caller that does not name its unit
 /// ([`FleetCapStore::claim_units`], [`FleetCapStore::release_units`], [`FleetCapStore::granted`]).
@@ -209,9 +216,13 @@ pub enum Claimed {
 pub enum Error {
     /// The record's bytes do not decode: no credit is granted over a record nobody can read.
     Corrupt,
-    /// The record was written by a pre-release (1.6.0-dev) build: its first count sits in a slot
-    /// no unit name is attached to, so nothing is granted over it; its bucket is refused at
-    /// admission until the window ends.
+    /// The record is of a pre-release (1.6.0-dev) format (single-figure, version 2 or 3): this
+    /// build cannot attribute its counts to their units, so nothing is granted over it; its bucket
+    /// is refused at admission until the window ends.
+    ///
+    /// FORMATS2 (designer 1A-switch (c)): KEPT for PT1 because it fails closed (and keeps
+    /// BUSBAR-8032 a reachable cause); PT2 row FORMATS-DEAD-ARMS deletes it with the retired
+    /// pre-step custody scan (`custody_leftover::leftover_custody_before_admission`).
     PreRelease,
     /// The cap list names this unit twice (or a name no unit can have): two caps would share one
     /// entry, so nothing is granted, returned or written for it.
@@ -281,7 +292,7 @@ struct UnitEntry {
     granted: u128,
 }
 
-/// A version-3 record, as read.
+/// A version-1 record, as read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordIn {
@@ -291,7 +302,7 @@ struct RecordIn {
     units: Vec<UnitEntry>,
 }
 
-/// A version-3 record, as written (the entries borrowed).
+/// A version-1 record, as written (the entries borrowed).
 #[derive(Serialize)]
 struct RecordOut<'a> {
     version: u32,
@@ -420,7 +431,7 @@ impl Record {
         }
     }
 
-    /// Read a version-3 record. A pre-release record (single-figure or version 2) is refused as
+    /// Read a version-1 record. A pre-release record (single-figure, version 2 or 3) is refused as
     /// [`Error::PreRelease`]; any other version, or a member this node does not know, as
     /// [`Error::Corrupt`]. Nothing is granted over either.
     fn decode(bytes: &[u8]) -> Result<Record, Error> {
@@ -446,12 +457,13 @@ impl Record {
                     units: record.units,
                 })
             }
-            (Some(PRE_RELEASE_VERSION), _) | (None, true) => Err(Error::PreRelease),
+            (Some(version), _) if PRE_RELEASE_VERSIONS.contains(&version) => Err(Error::PreRelease),
+            (None, true) => Err(Error::PreRelease),
             _ => Err(Error::Corrupt),
         }
     }
 
-    /// Write the version-3 record.
+    /// Write the version-1 record.
     fn encode(&self) -> Result<Vec<u8>, Error> {
         busbar_contract::json::to_vec(&RecordOut {
             version: RECORD_VERSION,
@@ -1238,10 +1250,12 @@ impl FleetCapStore {
     }
 }
 
-/// How many stored fleet cap records were written by a pre-release (1.6.0-dev) build. A
+/// How many stored fleet cap records were written by a pre-release (1.6.0-dev) build: every row of
+/// the namespace those builds kept them in ([`RETIRED_NS`], never written again), and any record of
+/// a pre-release format in this build's own. This build cannot attribute or settle them (a
 /// pre-release record refuses its bucket until its window rolls, and a lifetime window never
-/// rolls, so the boot refusal of pre-release stores (BUSBAR-9029) counts these.
-/// One coherent scan of the fleet cap namespace (pages checked against one generation); a record
+/// rolls), so the boot refusal of pre-release stores (BUSBAR-9029) counts these. One coherent scan
+/// of each namespace (pages checked against one generation); a record of this build's namespace
 /// that is neither pre-release nor current counts nothing here (claims refuse it as corrupt).
 /// A scan the namespace changed under (`Failure::StaleScan`) starts over, at most
 /// [`PRE_RELEASE_SCAN_ATTEMPTS`] times; then it is an error, never "none found", so boot refuses
@@ -1249,7 +1263,13 @@ impl FleetCapStore {
 pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error> {
     let mut attempt = 1;
     loop {
-        match pre_release_scan(store).await {
+        let found = match pre_release_scan(store, RETIRED_NS).await {
+            Ok(retired) => pre_release_scan(store, NS)
+                .await
+                .map(|current| retired.saturating_add(current)),
+            failed => failed,
+        };
+        match found {
             Err(Error::Backend(busbar_contract::persistence::Failure::StaleScan))
                 if attempt < PRE_RELEASE_SCAN_ATTEMPTS =>
             {
@@ -1263,8 +1283,9 @@ pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error
 /// How many times [`pre_release_fleet_records`] starts a scan the namespace changed under.
 const PRE_RELEASE_SCAN_ATTEMPTS: usize = 4;
 
-/// One coherent scan for [`pre_release_fleet_records`].
-async fn pre_release_scan(store: &CoreStore) -> Result<usize, Error> {
+/// One coherent scan of `ns` for [`pre_release_fleet_records`]: in [`RETIRED_NS`] every row counts
+/// (only a pre-release build wrote there), in [`NS`] a record of a pre-release format.
+async fn pre_release_scan(store: &CoreStore, ns: NamespaceId) -> Result<usize, Error> {
     let limits = store.limits();
     let (mut after, mut generation, mut found) = (None::<Vec<u8>>, None::<u64>, 0_usize);
     loop {
@@ -1272,7 +1293,7 @@ async fn pre_release_scan(store: &CoreStore) -> Result<usize, Error> {
             .backend()
             .scan(Arc::new(busbar_contract::persistence::Scan {
                 dataset: store.info().dataset,
-                namespace: NS,
+                namespace: ns,
                 prefix: Vec::new(),
                 after: after.clone(),
                 generation,
@@ -1297,10 +1318,12 @@ async fn pre_release_scan(store: &CoreStore) -> Result<usize, Error> {
         }
         let seal = crate::seal::lend();
         for (at, value) in &page.rows {
-            if at.namespace != NS.0 {
+            if at.namespace != ns.0 {
                 return Err(Error::Corrupt);
             }
-            if matches!(Record::decode(value.expose(&seal)), Err(Error::PreRelease)) {
+            if ns == RETIRED_NS
+                || matches!(Record::decode(value.expose(&seal)), Err(Error::PreRelease))
+            {
                 found += 1;
             }
         }

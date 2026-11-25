@@ -133,7 +133,7 @@ fn full_attempt_history_and_records_tail_roundtrip_without_a_class_registry() {
                 line.unit.billing.as_ref().unwrap().facts().partitions.len(),
                 6
             );
-            assert_eq!(line.recipe.name(), "busbar.audit.link.v2");
+            assert_eq!(line.recipe.name(), "busbar.audit.billing_link.v1");
             let json = expose::range_body(&[line], 1, 1);
             assert!(json.contains("\"billing_partitions_count\":\"6\""));
             assert!(json.contains("\"labels_count\""));
@@ -450,5 +450,42 @@ fn a_v9_line_with_billing_seals_the_delegate_tail_after_the_minted_via_tail() {
     assert!(
         journal_body(&line).is_err(),
         "a delegate tail naming more ancestors than a token can hold"
+    );
+}
+
+/// `body` with its first `skip` framed texts replaced by `texts`.
+fn reframed(body: &[u8], skip: usize, texts: &[&str]) -> Vec<u8> {
+    let mut at = 0;
+    for _ in 0..skip {
+        let len = u32::from_be_bytes(body[at..at + 4].try_into().expect("a length")) as usize;
+        at += 4 + len;
+    }
+    let mut out = Vec::new();
+    for text in texts {
+        out.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        out.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(&body[at..]);
+    out
+}
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES): a selected-billing line is sealed
+/// under a link recipe name and journalled under a tag no build wrote before (a dev build wrote
+/// `busbar.audit.link.v2` and `audit.v9` with other layouts), and a body under the dev names is
+/// never read as a record.
+#[test]
+fn a_billing_line_is_written_under_names_no_build_wrote_before() {
+    let mut line = record(PartitionedBillingV1::new(facts(1)).unwrap());
+    line.hash = digest_record(&line);
+    assert_eq!(line.recipe.name(), "busbar.audit.billing_link.v1");
+    let bytes = journal_body(&line).unwrap();
+    let tag = b"audit.billing_line.v1";
+    assert_eq!(&bytes[..4], &(tag.len() as u32).to_be_bytes());
+    assert_eq!(&bytes[4..4 + tag.len()], tag);
+    assert_eq!(from_journal_body(&bytes, &|_| None).unwrap(), Some(line));
+    let dev = reframed(&bytes, 2, &["audit.v9", "busbar.audit.link.v2"]);
+    assert!(
+        !matches!(from_journal_body(&dev, &|_| None), Ok(Some(_))),
+        "a body under the dev build's names is read as a record"
     );
 }

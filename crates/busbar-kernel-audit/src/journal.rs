@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Linked records use `audit.v8`, or `audit.v9` for complete selected billing evidence.
-//! Legacy records keep their original recipes and bytes.
+//! Linked records use `audit.link_line.v1`, or `audit.billing_line.v1` for complete selected
+//! billing evidence; a per-record-signed `v7` record uses `audit.v7`. FORMATS2 (designer 1A-switch
+//! (a), FORMATS-PUBLISHED-NAMES): the two link tags are names no build wrote before (development
+//! builds journalled the same lines as `audit.v8` and `audit.v9`), and the dev builds' tags
+//! `audit.v4`, `audit.v5` and `audit.v6` have no arm. Every store a development build wrote is
+//! refused at boot before any audit row is read.
 
 use busbar_contract::caps::UnitKey;
 
@@ -14,25 +18,16 @@ use crate::record::{
 // request path.
 pub use crate::off_path::journal::{from_journal_body, head_from_journal_body, JournalHead};
 
-/// The tag for keyed audit records with legacy whole-count framing.
-pub const JOURNAL_TAG: &str = "audit.v5";
-
-/// Journal encoding for explicitly versioned exact decimal quantities.
-pub(crate) const JOURNAL_TAG_V6: &str = "audit.v6";
-
-/// Journal encoding for recipe `v7`: the `v6` body plus the unit facts after it.
+/// Journal encoding for recipe `v7`: the record's head, its usage and controls, then the unit
+/// facts after them.
 pub(crate) const JOURNAL_TAG_V7: &str = "audit.v7";
 
-/// Journal encoding for the link-only line ([`crate::recipe::Recipe::V8`], SEALING-FIX §3.1; the
-/// design's "v7 line", renamed because `audit.v7` is the record recipe's): the `v7` content behind a
-/// fixed header of raw fingerprints and `linked_ms`, with no signature.
-pub(crate) const JOURNAL_TAG_V8: &str = "audit.v8";
+/// Journal encoding for the link-only line ([`crate::recipe::Recipe::V8`], SEALING-FIX §3.1): the
+/// `v7` content behind a fixed header of raw fingerprints and `linked_ms`, with no signature.
+pub(crate) const JOURNAL_TAG_V8: &str = "audit.link_line.v1";
 
-/// Complete selected billing linked content.
-pub(crate) const JOURNAL_TAG_V9: &str = "audit.v9";
-
-/// The original journal format retained for legacy digest recipes.
-pub(crate) const JOURNAL_TAG_V4: &str = "audit.v4";
+/// Complete selected billing linked content ([`crate::recipe::Recipe::V9`]).
+pub(crate) const JOURNAL_TAG_V9: &str = "audit.billing_line.v1";
 
 /// The record failed billing validation or exceeded a field or whole-body encoding limit.
 ///
@@ -63,14 +58,8 @@ pub fn journal_body(record: &AuditRecord) -> Result<Vec<u8>, FieldTooLong> {
         crate::recipe::Recipe::V9 => JOURNAL_TAG_V9,
         crate::recipe::Recipe::V8 => JOURNAL_TAG_V8,
         crate::recipe::Recipe::V7 => JOURNAL_TAG_V7,
-        crate::recipe::Recipe::V6 => JOURNAL_TAG_V6,
-        crate::recipe::Recipe::V5 => JOURNAL_TAG,
-        _ => JOURNAL_TAG_V4,
     });
     w.text(record.recipe.name());
-    if let crate::recipe::Recipe::V2 { currency, .. } = &record.recipe {
-        w.text(currency);
-    }
     w.num(record.seq);
     if record.recipe.is_link() {
         // The link line's fixed header: both fingerprints as 32 raw bytes (the genesis
@@ -106,34 +95,15 @@ pub fn journal_body(record: &AuditRecord) -> Result<Vec<u8>, FieldTooLong> {
     w.num(record.usage.lines.len() as u64);
     for line in &record.usage.lines {
         w.text(line.class.as_str());
-        if record.recipe.exact_quantities() {
-            w.text_fmt(format_args!("{}", line.quantity));
-        } else {
-            w.num(line.quantity.whole_u64().map_err(|_| FieldTooLong)?);
-        }
+        w.text_fmt(format_args!("{}", line.quantity));
         write_source(&mut w, &line.source);
         w.num(u64::from(line.estimated));
     }
     w.num(u64::from(record.usage.tier_bp));
     w.num(u64::from(record.usage.fee_count));
-    match record.recipe {
-        crate::recipe::Recipe::V2 {
-            legacy_rate_card_version,
-            ..
-        }
-        | crate::recipe::Recipe::V4 {
-            legacy_rate_card_version,
-        } => w.num(legacy_rate_card_version),
-        crate::recipe::Recipe::V5
-        | crate::recipe::Recipe::V6
-        | crate::recipe::Recipe::V7
-        | crate::recipe::Recipe::V8
-        | crate::recipe::Recipe::V9 => {
-            w.num(u64::from(record.usage.rate_card_version.is_some()));
-            if let Some(key) = &record.usage.rate_card_version {
-                w.bytes(key);
-            }
-        }
+    w.num(u64::from(record.usage.rate_card_version.is_some()));
+    if let Some(key) = &record.usage.rate_card_version {
+        w.bytes(key);
     }
     w.text(&record.usage.bucket_chain_ref);
     let c = &record.controls;

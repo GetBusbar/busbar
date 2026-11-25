@@ -202,7 +202,7 @@ async fn an_ascending_audit_cursor_is_base64url_once() {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
         "{cursor}"
     );
-    assert!(!cursor.contains(&hex::encode("v4:")), "hex twice: {cursor}");
+    assert!(!cursor.contains(&hex::encode("v1:")), "hex twice: {cursor}");
 }
 
 /// Ruling (c): a cursor longer than 2 KB is never taken in a URL.
@@ -267,7 +267,7 @@ fn ascending_filter() -> String {
 }
 
 /// Designer 2 CHANGE (13:28) point 1: one cursor format. A `k1` cursor on `/audit` (a hand-made
-/// position of any form from before v4, or a `k2` cursor's key downgraded into a `k1`) is refused,
+/// position of an untagged (pre-release) form, or a `k2` cursor's key downgraded into a `k1`) is refused,
 /// never read unauthenticated, with the published restart answer (`410 cursor_expired`) whose
 /// `oldest_available` is a tagged `k2` cursor the next read accepts and that restarts the walk.
 #[tokio::test]
@@ -278,7 +278,7 @@ async fn a_k1_audit_cursor_is_refused_with_a_k2_restart() {
     let (_, page) =
         page_of(get_audit_on(q(&[("order", "asc"), ("limit", "1")]).0, &log).await).await;
     let k2 = page["next_cursor"].as_str().unwrap().to_owned();
-    let downgraded = format!("v4:{}", k2.rsplit_once('.').map(|(_, key)| key).unwrap());
+    let downgraded = format!("v1:{}", k2.rsplit_once('.').map(|(_, key)| key).unwrap());
     let legacy = [
         ("v1", v1.clone()),
         ("v2", format!("v2:{v1}:{}", hex::encode("h"))),

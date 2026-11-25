@@ -183,7 +183,7 @@ pub use grant::{
     BootstrapGrant, BootstrapSigner, GrantError, LiveSigner, Notary, NotaryGrant, StampSignError,
 };
 pub use heads::{HeadHistory, SignedHead, HEAD_SAMPLE_SECONDS};
-pub use journal::{from_journal_body, journal_body, FieldTooLong, JOURNAL_TAG};
+pub use journal::{from_journal_body, journal_body, FieldTooLong};
 pub use link::{line_fingerprint, line_hasher, Fingerprint, LineAt, Linked, Prepared};
 pub use notary_key::{
     notary_key_from_journal_body, NotaryKeyCertificate, NotaryKeyRecord, NOTARY_KEY_DOMAIN,
@@ -191,8 +191,7 @@ pub use notary_key::{
 };
 pub use recipe::{
     digest_over, digest_record, visit_fields, DigestField, DigestValue, FieldSink, Recipe,
-    DIGEST_RECIPE, DIGEST_RECIPE_V2, DIGEST_RECIPE_V4, DIGEST_RECIPE_V6, DIGEST_RECIPE_V7,
-    LINK_RECIPE, LINK_RECIPE_V2,
+    DIGEST_RECIPE_V7, LINK_RECIPE, LINK_RECIPE_V2,
 };
 pub use record::{
     attribution, Attempt, AttemptOutcome, Audit, AuditBreak, AuditBreakKind, AuditChain,

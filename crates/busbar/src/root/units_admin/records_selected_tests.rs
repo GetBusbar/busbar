@@ -189,3 +189,17 @@ fn missing_or_conflicting_era_and_unknown_fee_never_price_as_zero() {
     assert!(!output.priced);
     assert_eq!(output.billing.unwrap().disposition, "failed");
 }
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES): a selected-billing record is served
+/// under a schema name no build wrote before (a dev build served `busbar.unit_record.v2`); the
+/// link line's `busbar.unit_record.v1` is kept.
+#[test]
+fn a_selected_record_is_served_under_a_schema_no_build_wrote_before() {
+    let record = line(signed::BillingEra {
+        effective_from: 0,
+        entry_id: Some([1; 12]),
+    });
+    let (projected, _) = project(&record, &|_| None);
+    assert_eq!(projected.schema, "busbar.billing_unit_record.v1");
+    assert_eq!(wire::UNIT_RECORD_SCHEMA, "busbar.unit_record.v1");
+}

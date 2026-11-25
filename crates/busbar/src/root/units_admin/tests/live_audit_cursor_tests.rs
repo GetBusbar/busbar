@@ -57,10 +57,10 @@ impl metrics::Recorder for Counters {
     }
 }
 
-/// A v4 event id of the right shape whose tag no key of this node made: an edited or forged id.
+/// A v1 event id of the right shape whose tag no key of this node made: an edited or forged id.
 fn forged_id() -> String {
     // 64 zero bytes in base64url: a body and a tag of the right length, the tag made by no key.
-    format!("v4:{}", "A".repeat(86))
+    format!("v1:{}", "A".repeat(86))
 }
 
 #[test]

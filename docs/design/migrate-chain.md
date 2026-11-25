@@ -1,9 +1,9 @@
 # The config migration: one step, 1.5.5 -> format 1
 
 `crates/busbar-migrate` upgrades an operator's config.yaml. busbar 1.6.0 holds exactly one config
-step, 1.5.5 -> format 1 (`steps::convert`, whose passes are `steps::v0`), and one record step,
-format 1 -> 2 (`records::evolve`, manifest-only). They are called directly: there is no ladder, no
-step table and no version detector.
+step, 1.5.5 -> format 1 (`steps::convert`, whose passes are `steps::v0`), and no record step: its
+native record format is 1 (1.5.5 records enter by import). It is called directly: there is no
+ladder, no step table and no version detector.
 
 ## Config
 
@@ -21,10 +21,13 @@ step table and no version detector.
 
 ## Records
 
-`records::evolve` runs the one record step (format 1 -> `RECORD_FORMAT`) under the manifest's
-`migrating_to` tail and the step's cursor. It rewrites no row: it checks the cursor and returns the
-zero-payload completion the migration owner publishes. `records::has_step` and
-`records::initial_cursor` are what the kernel's admission asks for.
+`RECORD_FORMAT` is 1 and `records::has_step` answers no step: `records::evolve` leaves a current
+manifest as it is and refuses every other format (NEWER above it, UNSUPPORTED below it) before any
+write. The 1.6.0 pre-release builds wrote formats 1 and 2 under the manifest namespace `busbar.format1`,
+now retired: the kernel refuses such a store at boot before any write. The seam (the manifest's
+`migrating_to` tail, the step's cursor, the migration owner's final publication) stays for the
+next release's first step; `records::has_step` and `records::initial_cursor` are what the kernel's
+admission asks for.
 
 ## Adding a step for a future format
 

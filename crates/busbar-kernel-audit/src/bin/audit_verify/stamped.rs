@@ -154,7 +154,7 @@ impl WalkedLine for Json<'_> {
         certificate(self.0)
     }
     fn digest(&self) -> Result<String> {
-        record_digest(self.0, LINK_RECIPE)
+        record_digest(self.0)
     }
     fn signature(&self) -> Result<&str> {
         text(self.0, "signature")

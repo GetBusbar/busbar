@@ -1001,7 +1001,7 @@ The fleet FinOps read. Design principle: Busbar exposes the **raw inputs of cost
 
 Per-key budget *enforcement* state lives on `GET /keys/{id}/usage`, not here.
 
-From Store record format 2, new budget counts and request fees retain the source UTC day alongside
+From 1.6.0 (Store record format 1), new budget counts and request fees retain the source UTC day alongside
 the serving rate-card identity. A later refund uses the day and wallet its original fee charged.
 A one-day rate amendment therefore reprices that day's contributions even in a monthly or lifetime
 budget. Older wide budget rows can combine several days under one rate-card identity. Such rows

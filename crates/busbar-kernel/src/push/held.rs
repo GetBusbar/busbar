@@ -92,7 +92,11 @@ const HEADER_BYTES_MAX: usize = 8 * 1024;
 /// The longest address.
 const URL_MAX: usize = 2048;
 
-const ROW_VERSION: u8 = 2;
+/// The held target row's version: 1 (VERSIONS-ARE-155-PLUS-ONE: the row is born in 1.6.0).
+/// A store a 1.6.0 pre-release build wrote is refused at boot by its manifest namespace, so no
+/// other version is read; a row stating a later version is a later build's (`Stated::Later`),
+/// one stating 0 no build wrote.
+pub(super) const ROW_VERSION: u8 = 1;
 const SEAL_INFO: &[u8] = b"busbar.plane-push-target.v1";
 const IV: usize = 16;
 const MAC: usize = 32;
