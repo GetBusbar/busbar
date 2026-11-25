@@ -1253,6 +1253,16 @@ fn shift_own(cell: &mut BudgetCell, segment: &Segment, by: i128) -> RecordStoreR
 }
 
 impl GovState {
+    /// Track the buckets budgeted after boot (stub: the red test's entry).
+    pub fn track_budgeted(
+        &self,
+        reads: &mut ColdReads,
+        cost: &Arc<crate::cost::CostBasis>,
+    ) -> usize {
+        let _ = (reads, cost);
+        0
+    }
+
     /// BOOT HYDRATE over the new layout (replaces `hydrate_budgets_async` at the switch). In order:
     /// the pre-release custody refusal (BUSBAR-9029, fail closed), then for each budgeted bucket at
     /// its current window the facade total (everything stored counts as others': `node` is a
@@ -1564,3 +1574,7 @@ impl GovState {
 #[cfg(test)]
 #[path = "tests/hydrate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/hydrate_track_cases.rs"]
+mod track_cases;
