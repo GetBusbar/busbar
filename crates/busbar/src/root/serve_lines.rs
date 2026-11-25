@@ -182,6 +182,10 @@ where
     let opened_here = Arc::clone(&opened);
     let open_driver = Arc::clone(&driver);
     let answer_seat = seat.clone();
+    // The fee units this plane declares, resolved once for the session: every line is charged
+    // those alone (reviewer 1, RULED 06:27 (3)), never re-derived per line.
+    let declared =
+        busbar_kernel::plane_driver::port_billing::declared_fee_units(&seat.driver.usage_classes());
     let limits_app = Arc::clone(&app);
     let code = run_io(
         PORT_LINE_CARRIER,
@@ -209,7 +213,7 @@ where
                     // limits as a data request does, and a blocked line is refused, served nothing.
                     let identity = line_caller.caller();
                     let _grant =
-                        match admit_line_limits(&app, identity, seat.lane.as_str()).await {
+                        match admit_line_limits(&app, identity, seat.lane.as_str(), declared).await {
                             Ok(grant) => {
                                 tracing::debug!(
                                     request_id,
@@ -613,16 +617,18 @@ mod tests;
 /// `Durability::Ephemeral`), admission also requires this node's fleet credit on every capped
 /// bucket of the key (`FleetCaps::check`); with no lease it refuses as over the limit with nothing
 /// charged. So the credit is topped up first, as every other admission does
-/// (`RequestAllocation::prepare_fleet_caps`), for the same lane and clock reading `try_admit`
-/// charges, and the claim lock is held through `try_admit`, so two lines in flight cannot both
+/// (`RequestAllocation::prepare_fleet_caps`), for the same lane and clock reading the admission
+/// charges, and the claim lock is held through the admission, so two lines in flight cannot both
 /// count on the same credit. A failed or exhausted top-up can only refuse the line (logged by the
 /// fleet cap, refused here in rate-limit words), never admit one past the fleet's cap. Each line
-/// is charged once, by `try_admit`; the top-up charges nothing and claims only when this node's
-/// lease is short, exactly as the HTTP and native data admissions do.
+/// is charged once, by `admit_declared`, for the fee units its plane declares (resolved once per
+/// session: no zero-priced leg of one it does not); the top-up charges nothing and claims only
+/// when this node's lease is short, exactly as the HTTP and native data admissions do.
 async fn admit_line_limits(
     app: &busbar_kernel::state::AppHandle,
     from: &busbar_kernel::plane_driver::port::LineCaller,
     lane: &str,
+    declared: busbar_kernel::auth::route_record::FeeUnits,
 ) -> Result<Option<busbar_kernel::governance::AdmitGrant>, busbar_kernel::refusal::ClientRefusal> {
     let Some(key) = from.admitted.as_deref() else {
         return Ok(None);
@@ -631,20 +637,26 @@ async fn admit_line_limits(
     let Some(gov) = current.governance.as_ref() else {
         return Ok(None);
     };
-    admit_line_on(gov, &current.cost, key, lane).await.map(Some)
+    admit_line_on(gov, &current.cost, key, lane, declared)
+        .await
+        .map(Some)
 }
 
 /// [`admit_line_limits`] on the generation's governance `gov` and cost table `cost`: the fleet
-/// credit topped up, then the line charged once.
+/// credit topped up, then the line charged once, for the fee units its plane declares
+/// (`declared`) alone.
 async fn admit_line_on(
     gov: &busbar_kernel::governance::GovState,
     cost: &busbar_kernel::cost::CostBasis,
     key: &busbar_contract::records::VirtualKey,
     lane: &str,
+    declared: busbar_kernel::auth::route_record::FeeUnits,
 ) -> Result<busbar_kernel::governance::AdmitGrant, busbar_kernel::refusal::ClientRefusal> {
     let now = busbar_kernel::store::now();
     let claiming = gov.prepare_fleet_admission(cost, key, lane, now).await;
-    let admitted = gov.try_admit(cost, key, lane, now);
+    let admitted = busbar_kernel::plane_driver::port_billing::admit_declared(
+        gov, cost, key, lane, now, declared,
+    );
     drop(claiming);
     admitted.map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)
 }
