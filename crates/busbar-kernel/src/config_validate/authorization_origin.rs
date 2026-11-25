@@ -79,6 +79,8 @@ mod tests {
 
     #[test]
     fn the_validate_line_says_where_the_origin_comes_from() {
+        // Designer 2A-move 16:21: "browser-redirect pin: operator setting <origin> | stated at open (not known to
+        // --validate)", one line per auth instance.
         assert_eq!(
             authorization_origin_line(
                 "oidc",
@@ -86,7 +88,7 @@ mod tests {
                 Some("/authorization_endpoint"),
                 Some("https://login.example.org")
             ),
-            "authorization origin: oidc (module busbar-auth-oidc): the setting at /authorization_endpoint pins \
+            "browser-redirect pin: oidc (module busbar-auth-oidc): operator setting /authorization_endpoint \
              https://login.example.org"
         );
         let unusable = authorization_origin_line(
@@ -97,19 +99,15 @@ mod tests {
         );
         assert!(
             unusable.starts_with(
-                "authorization origin: oidc (module busbar-auth-oidc): the setting at /authorization_endpoint \
+                "browser-redirect pin: oidc (module busbar-auth-oidc): operator setting /authorization_endpoint \
                  pins no origin"
             ),
             "{unusable}"
         );
-        let at_open = authorization_origin_line("oidc", "busbar-auth-oidc", None, None);
-        assert!(
-            at_open.starts_with(
-                "authorization origin: oidc (module busbar-auth-oidc): no setting names one;"
-            ),
-            "{at_open}"
+        assert_eq!(
+            authorization_origin_line("oidc", "busbar-auth-oidc", None, None),
+            "browser-redirect pin: oidc (module busbar-auth-oidc): stated at open (not known to --validate)"
         );
-        assert!(at_open.contains("states it at open"), "{at_open}");
     }
 
     #[test]
@@ -131,6 +129,12 @@ mod tests {
         assert!(
             row.message
                 .contains("from https://a.example to https://b.example"),
+            "{}",
+            row.message
+        );
+        // 2A 16:21 R5a: the row records an install (written before the listeners bind).
+        assert!(
+            row.message.contains("recorded at install"),
             "{}",
             row.message
         );
