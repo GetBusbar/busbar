@@ -5724,6 +5724,77 @@ async fn a_route_charging_a_session_and_a_request_fee_is_admitted_at_their_sum_o
     assert_eq!(spend(&gov, &cost).await, 0, "a refusal charges nothing");
 }
 
+/// R11-FEE (designer 1A, CHANGE (a)): the admission fee is per ROUTE, the sum of `fee_of` over the
+/// fee units THAT route charges. On a plane declaring both units (`per_request` 3, `per_session`
+/// 40), a route charging `per_request` alone pays 3, a route charging `per_session` alone pays
+/// 40, and a route charging both pays 43; each refund hands back exactly what its admission
+/// charged. A budget below the session fee refuses the session route at admission and still
+/// admits the request route.
+#[tokio::test]
+async fn a_both_units_planes_request_route_pays_its_request_fee_and_its_session_route_the_session_fee(
+) {
+    use busbar_kernel_ledger::cost::FeeUnits;
+    let pool = plane_pool("bp", "call");
+    let route = |gov: &GovState, cost: &crate::cost::CostBasis, k: &VirtualKey, units| {
+        gov.try_admit_route(cost, k, &pool, AT, None, units, true, &[])
+    };
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(1_000);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::REQUEST), 3);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::SESSION), 40);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::EVERY), 43);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::NONE), 0);
+
+    let request = route(&gov, &cost, &k, FeeUnits::REQUEST).expect("the request route");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3,
+        "a request route pays per_request alone"
+    );
+    let session = route(&gov, &cost, &k, FeeUnits::SESSION).expect("the session route");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3 + 40,
+        "a session route pays the session fee alone"
+    );
+    let both = route(&gov, &cost, &k, FeeUnits::EVERY).expect("a route charging both");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3 + 40 + 43,
+        "a route charging both"
+    );
+    gov.refund_charge(session.charge());
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3 + 43,
+        "the session refund hands back 40"
+    );
+    gov.refund_charge(request.charge());
+    assert_eq!(
+        spend(&gov, &cost).await,
+        43,
+        "the request refund hands back 3"
+    );
+    gov.refund_charge(both.charge());
+    assert_eq!(spend(&gov, &cost).await, 0, "the both refund hands back 43");
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(39);
+    match route(&gov, &cost, &k, FeeUnits::SESSION).unwrap_err() {
+        LimitBlocked::Limit {
+            group,
+            metric: "budget",
+            ..
+        } => assert_eq!(group, "team"),
+        other => panic!("expected a budget below the session fee to refuse, got {other:?}"),
+    }
+    assert_eq!(spend(&gov, &cost).await, 0, "a refusal charges nothing");
+    let _request = route(&gov, &cost, &k, FeeUnits::REQUEST)
+        .expect("the request route fits a budget below the session fee");
+    assert_eq!(spend(&gov, &cost).await, 3);
+}
+
 #[tokio::test]
 async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
     let (store, gov, k) = team_gov().await;
