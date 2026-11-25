@@ -304,6 +304,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         registration_auth: BTreeMap::new(),
         caller_grants: None,
         journal: Arc::default(),
+        samples_head_times: false,
     }
 }
 
@@ -673,6 +674,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         0,
         &Arc::default(),
         0,
+        false,
     )
     .unwrap();
     let held = egress
@@ -966,6 +968,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         0,
         &Arc::default(),
         0,
+        false,
     )
     .expect("the egress composes");
     let declared = table.declared.lock().unwrap().clone();
@@ -1049,6 +1052,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             0,
             &Arc::default(),
             0,
+            false,
         )
         .expect("the egress composes")
         .error_body_max
@@ -1113,6 +1117,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         0,
         &Arc::default(),
         0,
+        false,
     )
     .unwrap();
     let lane = set.member_sets[direct.as_str()].members()[0].destination;
@@ -1194,6 +1199,7 @@ async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
         0,
         &Arc::default(),
         facts,
+        false,
     )
     .unwrap();
     let lane = set.member_sets[direct.as_str()].members()[0].destination;
@@ -2652,6 +2658,7 @@ mod breaker_across_applies {
             0,
             &Arc::default(),
             0,
+            false,
         )
         .expect("the generation's egress composes")
     }
@@ -2663,6 +2670,76 @@ mod breaker_across_applies {
             extend_catalog("mcp", &mut set, catalog).expect("the catalog joins the seat");
         }
         set
+    }
+
+    /// N1b (MEMBER-SIGNALS): what the operator writes of a set's member (its tags and its tier)
+    /// reaches the ordering hooks' candidates, and so the tag restrict, through the production
+    /// egress, as 1.5.5 fed every candidate its member's tier and tags (v1.5.5
+    /// crates/busbar/src/proxy/hooks.rs:1032-1034).
+    #[test]
+    fn a_members_written_tags_and_tier_reach_the_hooks_candidates() {
+        let section = "pools:\n  tagged:\n    members:\n      - { name: alpha, tags: [baa], tier: gold }\n      - beta\n";
+        let read = read_pools("mcp", section).expect("the pools read");
+        let mut set = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
+        extend_sections("mcp", &mut set, &read["mcp"]).expect("the pools walk");
+        let egress = generation(&set, None, &RetainedBreaker::new());
+        let far = egress.unit(UnitRoute {
+            member_set: "tagged".into(),
+            ..UnitRoute::default()
+        });
+        let token = busbar_contract::caps::Pass::<Route>::mint(&busbar_kernel::seal::acquire());
+        let mut shown = Vec::new();
+        assert!(
+            far.candidates(&token, Default::default(), &mut |facts, _| shown
+                .push(facts))
+        );
+        let written: Vec<(Vec<String>, Option<String>)> = shown
+            .iter()
+            .map(|c| (c.tags.to_vec(), c.tier.as_deref().map(str::to_owned)))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (vec!["baa".to_owned()], Some("gold".to_owned())),
+                (Vec::new(), None)
+            ],
+            "alpha's written tags and tier; beta wrote none"
+        );
+    }
+
+    /// The remaining lifetime budget each candidate of `set` shows the ordering hooks.
+    fn budgets_shown(egress: &busbar_kernel::plane_driver::Egress, set: &str) -> Vec<Option<i64>> {
+        let far = egress.unit(UnitRoute {
+            member_set: set.into(),
+            ..UnitRoute::default()
+        });
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let mut shown = Vec::new();
+        assert!(far.candidates(&token, Default::default(), &mut |facts, _| {
+            shown.push(facts.budget_remaining)
+        }));
+        shown
+    }
+
+    /// N1 (MEMBER-SIGNALS, 1B 11:45): a capped member's remaining lifetime budget reaches the
+    /// ordering hooks' candidates (`C_HAS_BUDGET`), read from the in-memory budget the walk spends,
+    /// as 1.5.5 fed every candidate `budget_remaining` (v1.5.5 crates/busbar/src/proxy/hooks.rs:1037);
+    /// an unlimited member shows none.
+    #[tokio::test]
+    async fn a_capped_members_remaining_budget_reaches_the_hooks_candidates() {
+        let retained = RetainedBreaker::new();
+        let (capped, fast, _) = catalog_with_cap(false, false, 3).await;
+        let pool = seat(&upstreams(), Some(&capped));
+        let fast_dest = pool.member_sets[fast.as_str()].members()[0].destination;
+        let egress = generation(&pool, Some(&capped), &retained);
+        assert_eq!(budgets_shown(&egress, &fast)[0], Some(3));
+        assert!((egress.breaker)().spend_budget(fast_dest));
+        assert_eq!(budgets_shown(&egress, &fast)[0], Some(2), "one spent");
+
+        let (unlimited, fast, _) = catalog().await;
+        let pool = seat(&upstreams(), Some(&unlimited));
+        let egress = generation(&pool, Some(&unlimited), &retained);
+        assert_eq!(budgets_shown(&egress, &fast)[0], None, "no cap: no budget");
     }
 
     fn destination_of(set: &SeatMemberSet, upstream: &str) -> DestinationId {

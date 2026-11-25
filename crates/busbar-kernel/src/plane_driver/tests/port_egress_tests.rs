@@ -1611,6 +1611,7 @@ impl FarEnd for ShownFar {
     fn candidates(
         &self,
         _: &Pass<Route>,
+        _: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(crate::plane_driver::CandidateFacts, &busbar_contract::kept::Text),
     ) -> bool {
         let name = busbar_contract::kept::Text::from("m");
@@ -2280,6 +2281,7 @@ mod walked_breaker {
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
             caller_fields: e.caller_fields.clone(),
+            described: Default::default(),
         })
     }
 

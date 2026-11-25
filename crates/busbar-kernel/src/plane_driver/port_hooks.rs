@@ -622,6 +622,34 @@ pub struct Selected {
     pub allow_unread_output: bool,
 }
 
+impl Selected {
+    /// The signals any call this selection may make declares, its fallbacks' included: what the
+    /// walk reads of each candidate for them, and nothing more (§E, #459).
+    #[must_use]
+    pub fn declared_signals(&self) -> RequestedSignals {
+        fn of(calls: &[Arc<Call>], into: &mut RequestedSignals) {
+            for call in calls {
+                *into = into.with(call.signals);
+                of(&call.fallbacks, into);
+            }
+        }
+        let mut all = RequestedSignals::default();
+        for calls in [
+            &self.rewrites,
+            &self.gates,
+            &self.taps.request,
+            &self.taps.candidate,
+            &self.taps.routing,
+            &self.taps.response,
+            &self.output,
+        ] {
+            of(calls, &mut all);
+        }
+        of(self.policy.as_slice(), &mut all);
+        all
+    }
+}
+
 /// Selection uses the same configured scope as the native egress walk, never a body field.
 pub struct Selection<'a> {
     pub route: u32,

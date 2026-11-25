@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -250,6 +251,133 @@ pub trait Breaker: Send + Sync {
 
     /// Give back one unit spent by a delivery that then failed to complete. Refund only a previously debited unit.
     fn refund_budget(&self, destination: DestinationId);
+
+    /// Fold one answered attempt's time to its answer head (microseconds) into `destination`'s
+    /// [`HeadTime`]. A breaker that keeps no head times records nothing.
+    fn record_head_time(&self, destination: DestinationId, micros: u64) {
+        let _ = (destination, micros);
+    }
+
+    /// Side-effect-free: `destination`'s average time to its answer head, in milliseconds (what the
+    /// ordering hooks read as `latency_ms`). `None` before its first answer, or from a breaker that
+    /// keeps no head times.
+    fn head_time_ms(&self, destination: DestinationId) -> Option<f64> {
+        let _ = destination;
+        None
+    }
+
+    /// Side-effect-free: `destination`'s p95 time to its answer head over its recent answers, in
+    /// whole milliseconds rounded up ([`HeadTime::p95_ms`]); read only for a hook that declared it.
+    /// `None` before its first answer, or from a breaker that keeps no head times.
+    fn head_time_p95_ms(&self, destination: DestinationId) -> Option<u64> {
+        let _ = destination;
+        None
+    }
+
+    /// Side-effect-free: what is left of `destination`'s lifetime request budget, read from the
+    /// in-memory budget [`Self::spend_budget`] spends (one atomic load; no store read, no lock).
+    /// `None` for an unlimited destination, or from a breaker that keeps no budgets.
+    fn budget_remaining(&self, destination: DestinationId) -> Option<i64> {
+        let _ = destination;
+        None
+    }
+
+    /// Side-effect-free: `destination`'s standing in member set `set` at `now`, ONE reading of its
+    /// cell for the opt-in candidate signals a hook declared: its breaker state when `state`, its
+    /// recent error rate when `error_rate`. A breaker that keeps no cells reads nothing.
+    fn member_reading(
+        &self,
+        set: &str,
+        destination: DestinationId,
+        now: u64,
+        state: bool,
+        error_rate: bool,
+    ) -> MemberReading {
+        let _ = (set, destination, now, state, error_rate);
+        MemberReading::default()
+    }
+}
+
+/// One member's cell in a member set, as the walk's breaker reads it for the ordering hooks'
+/// opt-in signals ([`Breaker::member_reading`]): only what a hook declared is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MemberReading {
+    /// `closed` | `open` | `half_open`.
+    pub state: Option<&'static str>,
+    /// Errors over outcomes in the recent window; `None` with no outcome in it.
+    pub error_rate: Option<f64>,
+}
+
+/// The weight of the newest sample in a [`HeadTime`]: 1.5.5's lane latency weight (v1.5.5
+/// crates/busbar/src/store/in_memory/mod.rs:213).
+const HEAD_TIME_WEIGHT: f64 = 0.2;
+
+/// How many recent answers a [`HeadTime`] keeps for its p95: a bounded sample.
+const HEAD_SAMPLES: usize = 32;
+
+/// ONE MEMBER'S TIME TO ITS ANSWER HEAD: a moving average in ONE atomic (an `f64`'s bits; 0 = no
+/// sample), folded on each answered attempt as 1.5.5 folded its lane's (v1.5.5
+/// crates/busbar/src/proxy/engine/mod.rs:2158), beside a bounded ring of its last
+/// [`HEAD_SAMPLES`] answers (whole milliseconds rounded up; 0 = an empty slot), written only for a
+/// generation that holds a hook declaring the p95 (decided when it is assembled) and assembled
+/// into the p95 only when such a hook asks. No lock, no retry and no allocation on either side.
+#[derive(Debug, Default)]
+pub struct HeadTime {
+    average: AtomicU64,
+    recent: [AtomicU32; HEAD_SAMPLES],
+    next: AtomicU32,
+}
+
+impl HeadTime {
+    /// Fold one sample, in microseconds (a zero reading counts as one: an answer took some time):
+    /// ONE relaxed load and ONE relaxed store of the average, lossy under a race (two answers
+    /// folded at once keep one of them, as an average of recent times may), and, when `sampled`
+    /// (the generation holds a hook declaring the p95), one slot of the ring.
+    pub fn record(&self, micros: u64, sampled: bool) {
+        let micros = micros.max(1);
+        if sampled {
+            let whole_ms = u32::try_from(micros.div_ceil(1000)).unwrap_or(u32::MAX);
+            let slot = self.next.fetch_add(1, Ordering::Relaxed) as usize % HEAD_SAMPLES;
+            self.recent[slot].store(whole_ms, Ordering::Relaxed);
+        }
+        let sample = micros as f64 / 1000.0;
+        let bits = self.average.load(Ordering::Relaxed);
+        let next = if bits == 0 {
+            sample
+        } else {
+            HEAD_TIME_WEIGHT * sample + (1.0 - HEAD_TIME_WEIGHT) * f64::from_bits(bits)
+        };
+        self.average.store(next.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The average in milliseconds; `None` before the first sample.
+    #[must_use]
+    pub fn average_ms(&self) -> Option<f64> {
+        let bits = self.average.load(Ordering::Relaxed);
+        (bits != 0).then(|| f64::from_bits(bits))
+    }
+
+    /// The p95 of the recent answers held, in whole milliseconds rounded up (the nearest-rank
+    /// p95, on a copy on the stack); `None` before the first sample.
+    #[must_use]
+    pub fn p95_ms(&self) -> Option<u64> {
+        let mut held = [0u32; HEAD_SAMPLES];
+        let mut n = 0;
+        for slot in &self.recent {
+            let ms = slot.load(Ordering::Relaxed);
+            if ms != 0 {
+                held[n] = ms;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        let held = &mut held[..n];
+        held.sort_unstable();
+        let rank = (n * 95).div_ceil(100);
+        Some(u64::from(held[rank.saturating_sub(1)]))
+    }
 }
 
 /// Concurrency shared by every serving generation of one configured catalog member.
@@ -258,6 +386,9 @@ pub struct MemberSlots {
     state: std::sync::Mutex<SlotCounts>,
     queue: tokio::sync::Mutex<()>,
     changed: tokio::sync::Notify,
+    /// The free slots, published under the counts' lock by every change to the limit or the slots
+    /// in use, so a reader of them takes no lock.
+    free: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -279,6 +410,7 @@ impl MemberSlots {
             }),
             queue: tokio::sync::Mutex::new(()),
             changed: tokio::sync::Notify::new(),
+            free: AtomicUsize::new(limit),
         }
     }
 
@@ -288,17 +420,26 @@ impl MemberSlots {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Publish the free slots of `state` (held under the counts' lock).
+    fn publish(&self, state: &SlotCounts) {
+        self.free
+            .store(state.limit.saturating_sub(state.used), Ordering::Relaxed);
+    }
+
     /// Publish a new limit. Existing streams retain their slots until completion.
     pub fn set_limit(&self, limit: usize) {
-        self.counts().limit = limit;
+        {
+            let mut state = self.counts();
+            state.limit = limit;
+            self.publish(&state);
+        }
         self.changed.notify_one();
     }
 
-    /// Free slots under the published limit.
+    /// Free slots under the published limit: one atomic read, no lock.
     #[must_use]
     pub fn available_permits(&self) -> usize {
-        let state = self.counts();
-        state.limit.saturating_sub(state.used)
+        self.free.load(Ordering::Relaxed)
     }
 
     /// Acquire immediately without passing a queued waiter.
@@ -308,6 +449,7 @@ impl MemberSlots {
             return Err(tokio::sync::TryAcquireError::NoPermits);
         }
         state.used += 1;
+        self.publish(&state);
         Ok(MemberSlot(Arc::clone(self)))
     }
 
@@ -327,6 +469,7 @@ impl MemberSlots {
                 let mut state = self.counts();
                 if state.used < state.limit {
                     state.used += 1;
+                    self.publish(&state);
                     return MemberSlot(Arc::clone(&self));
                 }
             }
@@ -341,7 +484,11 @@ pub struct MemberSlot(Arc<MemberSlots>);
 
 impl Drop for MemberSlot {
     fn drop(&mut self) {
-        self.0.counts().used -= 1;
+        {
+            let mut state = self.0.counts();
+            state.used -= 1;
+            self.0.publish(&state);
+        }
         self.0.changed.notify_one();
     }
 }
@@ -410,6 +557,16 @@ impl MemberPermits {
                 .into_iter()
                 .map(|(d, slots)| (d, Slots::Shared(slots)))
                 .collect(),
+        }
+    }
+
+    /// Side-effect-free: the member's free slots now, one atomic read; `None` = the member has no
+    /// limit and is never at capacity.
+    #[must_use]
+    pub fn available(&self, destination: DestinationId) -> Option<usize> {
+        match self.limits.get(&destination)? {
+            Slots::Fixed(slots) => Some(slots.available_permits()),
+            Slots::Shared(slots) => Some(slots.available_permits()),
         }
     }
 
@@ -599,5 +756,44 @@ mod member_slot_reload_tests {
         next.set_limit(2);
         assert!(old.try_acquire().is_ok());
         drop(current);
+    }
+}
+
+#[cfg(test)]
+mod head_time_tests {
+    use super::{HeadTime, HEAD_SAMPLES};
+
+    #[test]
+    fn the_p95_is_the_nearest_rank_of_the_recent_answers_in_whole_milliseconds_rounded_up() {
+        let head = HeadTime::default();
+        assert_eq!((head.average_ms(), head.p95_ms()), (None, None));
+        head.record(1, true);
+        assert_eq!(head.p95_ms(), Some(1), "a microsecond rounds up to one");
+        for ms in 1..=20u64 {
+            head.record(ms * 1000, true);
+        }
+        // 21 samples: 1, 1..=20; the nearest rank of p95 is the 20th of 21.
+        assert_eq!(head.p95_ms(), Some(19));
+        // The ring holds the last answers only: a burst of slow ones displaces them all.
+        for _ in 0..HEAD_SAMPLES {
+            head.record(500_000, true);
+        }
+        assert_eq!(head.p95_ms(), Some(500));
+    }
+}
+
+#[cfg(test)]
+mod head_time_unsampled_tests {
+    use super::HeadTime;
+
+    /// 1B (11:45) CHANGE c1: a generation with no hook declaring the p95 writes no slot of the
+    /// ring, and the average is still kept.
+    #[test]
+    fn an_unsampled_answer_keeps_the_average_and_writes_no_ring_slot() {
+        let head = HeadTime::default();
+        head.record(40_000, false);
+        head.record(90_000, false);
+        assert_eq!(head.average_ms(), Some(50.0));
+        assert_eq!(head.p95_ms(), None, "no p95 hook: the ring stays empty");
     }
 }

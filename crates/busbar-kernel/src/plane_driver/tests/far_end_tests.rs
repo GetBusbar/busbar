@@ -508,6 +508,8 @@ struct Book {
     spent: AtomicU64,
     refunded: AtomicU64,
     on_refund: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Each destination's head time, as the production breaker keeps it.
+    heads: Mutex<HashMap<DestinationId, Arc<busbar_kernel_egress::ports::HeadTime>>>,
 }
 
 impl Breaker for Book {
@@ -631,6 +633,41 @@ impl Breaker for Book {
             callback();
         }
     }
+    fn record_head_time(&self, d: DestinationId, micros: u64) {
+        let head = Arc::clone(self.heads.lock().unwrap().entry(d).or_default());
+        head.record(micros, true);
+    }
+    fn head_time_ms(&self, d: DestinationId) -> Option<f64> {
+        self.heads.lock().unwrap().get(&d)?.average_ms()
+    }
+    fn head_time_p95_ms(&self, d: DestinationId) -> Option<u64> {
+        self.heads.lock().unwrap().get(&d)?.p95_ms()
+    }
+    /// Open while its cooldown stands, closed otherwise; the error rate over every outcome it was
+    /// told of for the member.
+    fn member_reading(
+        &self,
+        _: &str,
+        d: DestinationId,
+        _: u64,
+        state: bool,
+        error_rate: bool,
+    ) -> busbar_kernel_egress::ports::MemberReading {
+        let open = self.cooldown.lock().unwrap().contains_key(&d);
+        let (count, errors) = self
+            .observed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(at, o)| *at == d && *o != Outcome::RecordNothing)
+            .fold((0u32, 0u32), |(count, errors), (_, o)| {
+                (count + 1, errors + u32::from(*o != Outcome::Success))
+            });
+        busbar_kernel_egress::ports::MemberReading {
+            state: state.then_some(if open { "open" } else { "closed" }),
+            error_rate: (error_rate && count > 0).then(|| f64::from(errors) / f64::from(count)),
+        }
+    }
 }
 
 #[allow(unsafe_code)]
@@ -738,8 +775,17 @@ const POOL: &str = "p";
 
 /// The candidates `far` shows the hooks, in pool order; `None` when it has none to show.
 fn shown(far: &impl FarEnd, t: &Pass<Route>) -> Option<Vec<crate::plane_driver::CandidateFacts>> {
+    shown_for(far, t, crate::hooks::RequestedSignals::default())
+}
+
+/// [`shown`], for hooks that declared the opt-in `signals`.
+fn shown_for(
+    far: &impl FarEnd,
+    t: &Pass<Route>,
+    signals: crate::hooks::RequestedSignals,
+) -> Option<Vec<crate::plane_driver::CandidateFacts>> {
     let mut list = Vec::new();
-    let shows = far.candidates(t, &mut |facts, _| list.push(facts));
+    let shows = far.candidates(t, signals, &mut |facts, _| list.push(facts));
     shows.then_some(list)
 }
 
@@ -835,6 +881,7 @@ fn rig(
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
         caller_fields: None,
+        described: Default::default(),
     };
     Rig {
         table,
@@ -7531,4 +7578,182 @@ async fn the_untrusted_line_and_stats_reason_escape_control_and_bidi_characters(
             "the {what} names them escaped: {text:?}"
         );
     }
+}
+
+/// The member a pick took, by name.
+fn picked_name(pick: Pick) -> busbar_contract::kept::Text {
+    match pick {
+        Pick::Member { name, .. } => name,
+        other => panic!("a member is picked: {other:?}"),
+    }
+}
+
+/// N1 (MEMBER-SIGNALS): a member that answered shows the ordering hooks its time to the answer
+/// head; a member never walked shows no sample. 1.5.5 fed every candidate `latency_ms` from the
+/// lane's moving average (v1.5.5 crates/busbar/src/proxy/hooks.rs:1035), folded in at the answer
+/// head (v1.5.5 crates/busbar/src/proxy/engine/mod.rs:2158).
+#[tokio::test]
+async fn an_answered_member_shows_the_hooks_its_head_time() {
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let before = shown(&r.egress.unit(route()), &t).expect("the walk shows its members");
+    assert!(
+        before.iter().all(|c| c.latency_ms.is_none()),
+        "no sample before any answer: {before:?}"
+    );
+    let far = r.egress.unit(route());
+    let name = picked_name(far.member(&t, 1).await);
+    assert!(far.send(&t, request()).await);
+    read_out(&far, &t).await;
+    drop(far);
+    let after = shown(&r.egress.unit(route()), &t).expect("the walk shows its members");
+    for c in &after {
+        if c.wire_name == name {
+            assert!(
+                c.latency_ms.is_some_and(|ms| ms > 0.0),
+                "the member that answered shows its head time: {c:?}"
+            );
+        } else {
+            assert_eq!(c.latency_ms, None, "a member never walked has no sample");
+        }
+    }
+}
+
+/// N1 (MEMBER-SIGNALS): the hooks see each capped member's free slots now, and an uncapped member
+/// the ceiling (1.5.5 realised an uncapped lane as a `Semaphore::MAX_PERMITS` lane, v1.5.5
+/// crates/busbar/src/store/in_memory/availability.rs:687, and fed its free permits,
+/// proxy/hooks.rs:1036; the record's field is a u32, so the ceiling is `u32::MAX`).
+#[tokio::test]
+async fn the_hooks_see_each_members_free_slots_and_an_uncapped_member_the_ceiling() {
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    r.egress.capacity = Arc::new(MemberPermits::new([(
+        DestinationId::new(1),
+        Arc::new(tokio::sync::Semaphore::new(3)),
+    )]));
+    let t = token();
+    let free = |far: &EgressFarEnd<'_>| -> Vec<(String, usize)> {
+        shown(far, &t)
+            .expect("the walk shows its members")
+            .iter()
+            .map(|c| (c.wire_name.as_str().to_owned(), c.available_concurrency))
+            .collect()
+    };
+    let ceiling = u32::MAX as usize;
+    assert_eq!(
+        free(&r.egress.unit(route())),
+        [("m0".to_string(), 3), ("m1".to_string(), ceiling)]
+    );
+    let far = r.egress.unit(route());
+    let name = picked_name(far.member(&t, 1).await);
+    if name.as_str() == "m0" {
+        assert_eq!(
+            free(&r.egress.unit(route())),
+            [("m0".to_string(), 2), ("m1".to_string(), ceiling)],
+            "the attempt in hand holds one of m0's slots"
+        );
+    }
+    assert!(far.send(&t, request()).await);
+    read_out(&far, &t).await;
+    drop(far);
+    assert_eq!(
+        free(&r.egress.unit(route())),
+        [("m0".to_string(), 3), ("m1".to_string(), ceiling)],
+        "the slot is free again once the attempt is done"
+    );
+}
+
+/// The opt-in candidate signals `signals` name, as a hook declaring them states them.
+fn declaring(signals: &[crate::hooks::Signal]) -> crate::hooks::RequestedSignals {
+    let mut all = crate::hooks::RequestedSignals::default();
+    for signal in signals {
+        all.insert(*signal);
+    }
+    all
+}
+
+/// N1 (MEMBER-SIGNALS, ruling 2A CHANGE 3): the three opt-in candidate signals the hook ABI
+/// promises (busbar-plugin-abi kinds/hook.rs C_HAS_ERROR_RATE, C_HAS_BREAKER, C_HAS_LATENCY_P95;
+/// #459, UD-07) are read for a hook that declared them, from the walk's breaker: the member's
+/// breaker state, its recent error rate, and its p95 time to an answer head. A hook that declared
+/// none is shown none of them, and a member with no sample shows none.
+#[tokio::test]
+async fn the_opt_in_signals_are_read_for_a_hook_that_declared_them_and_only_then() {
+    use crate::hooks::Signal;
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    // m1's breaker holds it open: the walk takes m0.
+    r.book
+        .cooldown
+        .lock()
+        .unwrap()
+        .insert(DestinationId::new(2), u64::MAX);
+    let t = token();
+    let far = r.egress.unit(route());
+    assert_eq!(picked_name(far.member(&t, 1).await).as_str(), "m0");
+    assert!(far.send(&t, request()).await);
+    read_out(&far, &t).await;
+    drop(far);
+
+    let undeclared = shown(&r.egress.unit(route()), &t).expect("the walk shows its members");
+    for c in &undeclared {
+        assert_eq!(
+            (c.breaker_state, c.error_rate, c.latency_p95_ms),
+            (None, None, None),
+            "no hook declared them: {c:?}"
+        );
+    }
+
+    let all = declaring(&[
+        Signal::CandidateBreakerState,
+        Signal::CandidateErrorRate,
+        Signal::CandidateLatencyP95Ms,
+    ]);
+    let declared = shown_for(&r.egress.unit(route()), &t, all).expect("the walk shows its members");
+    let (m0, m1) = (&declared[0], &declared[1]);
+    assert_eq!(m0.breaker_state, Some("closed"), "{m0:?}");
+    assert_eq!(
+        m0.error_rate,
+        Some(0.0),
+        "one success in its window: {m0:?}"
+    );
+    assert!(
+        m0.latency_p95_ms.is_some_and(|ms| ms >= 1),
+        "its one answer is its p95, in whole milliseconds rounded up: {m0:?}"
+    );
+    assert_eq!(m1.breaker_state, Some("open"), "{m1:?}");
+    assert_eq!(m1.error_rate, None, "no outcome in its window: {m1:?}");
+    assert_eq!(m1.latency_p95_ms, None, "it never answered: {m1:?}");
+
+    let breaker_only = shown_for(
+        &r.egress.unit(route()),
+        &t,
+        declaring(&[Signal::CandidateBreakerState]),
+    )
+    .expect("the walk shows its members");
+    assert_eq!(breaker_only[0].breaker_state, Some("closed"));
+    assert_eq!(
+        (breaker_only[0].error_rate, breaker_only[0].latency_p95_ms),
+        (None, None),
+        "only what was declared is read"
+    );
 }

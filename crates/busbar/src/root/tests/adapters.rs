@@ -886,3 +886,137 @@ fn member_groups_share_one_list_and_lane_lookup_visits_only_serving_seats() {
     assert_eq!(index.lane("alpha").unwrap().ok, 1);
     assert!(index.lane("other").is_none());
 }
+
+/// N1 (MEMBER-SIGNALS): a route's head time is kept on the retained route, so the next generation
+/// of the same route reads what the last one recorded (one copy, as its breaker is), `/stats`
+/// reads it by lane, and a route an apply removes takes it with it.
+#[test]
+fn a_routes_head_time_follows_it_across_generations_and_goes_with_it() {
+    let seat = Arc::new(RetainedBreaker::new());
+    let pos = DestinationId::new(0);
+    let bind = |name: &str| {
+        seat.generation(
+            [(pos, retained_registration(name))],
+            BreakerPolicy::new(),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap()
+    };
+    let old = bind("alpha");
+    assert_eq!(old.head_time_ms(pos), None, "no sample before an answer");
+    old.record_head_time(pos, 40_000);
+    assert_eq!(old.head_time_ms(pos), Some(40.0));
+    let new = bind("alpha");
+    assert_eq!(
+        new.head_time_ms(pos),
+        Some(40.0),
+        "the next generation of the route reads the same average"
+    );
+    new.record_head_time(pos, 90_000);
+    assert_eq!(old.head_time_ms(pos), new.head_time_ms(pos), "one copy");
+    seat.name_lanes(&new, [(pos, "alpha")]);
+    use busbar_kernel::breaker_readout::BreakerReadout;
+    let index = SeatBreakers::new([Arc::clone(&seat)]);
+    assert_eq!(
+        index.lane("alpha").unwrap().latency_ms,
+        new.head_time_ms(pos)
+    );
+    drop((old, new));
+    seat.name_lanes(&bind("beta"), [(pos, "beta")]);
+    let back = bind("alpha");
+    assert_eq!(
+        back.head_time_ms(pos),
+        None,
+        "a removed route's head time went with it"
+    );
+}
+
+/// N1 (MEMBER-SIGNALS, ruling 2A CHANGE 3): the opt-in reading is the walk's own cell of the
+/// member in the member set, read once: its state and its error rate over the recent window, and
+/// only what was asked.
+#[test]
+fn the_opt_in_reading_is_the_cells_state_and_recent_error_rate() {
+    let seat = RetainedBreaker::new();
+    let pos = DestinationId::new(0);
+    let token = route_token();
+    let cfg = BreakerCfg::default();
+    let breaker = seat
+        .generation(
+            [(pos, retained_registration("alpha"))],
+            BreakerPolicy::new()
+                .with_group("pool", cfg.clone())
+                .with_default_cell(cfg),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap();
+    let nothing = MemberReading {
+        state: Some("closed"),
+        error_rate: None,
+    };
+    assert_eq!(
+        breaker.member_reading("pool", pos, 100, true, true),
+        nothing,
+        "a member never walked: closed, and no outcome in its window"
+    );
+    let attempt = |outcome| AttemptOutcome {
+        outcome,
+        probe_epoch: None,
+        reason: None,
+    };
+    breaker.observe_attempt("pool", pos, attempt(Outcome::Success), 100, &token);
+    breaker.observe_attempt(
+        "pool",
+        pos,
+        attempt(Outcome::Transient { retry_after: None }),
+        101,
+        &token,
+    );
+    assert_eq!(
+        breaker.member_reading("pool", pos, 101, false, true),
+        MemberReading {
+            state: None,
+            error_rate: Some(0.5),
+        },
+        "one error of two outcomes; the state was not asked"
+    );
+    breaker.observe_stated("pool", pos, Outcome::HardDown, Some("hard"), 102, &token);
+    assert_eq!(
+        breaker.member_reading("pool", pos, 102, true, false).state,
+        Some("open")
+    );
+    assert_eq!(
+        breaker.member_reading("pool", pos, 102, false, false),
+        MemberReading::default()
+    );
+}
+
+/// 1B (11:45) CHANGE c1: a generation assembled with no hook declaring the p95 writes no slot of
+/// its routes' p95 rings; one assembled with such a hook does. The average is kept either way.
+#[test]
+fn only_a_generation_holding_a_p95_hook_samples_its_routes_ring() {
+    let seat = RetainedBreaker::new();
+    let pos = DestinationId::new(0);
+    let bind = |samples: bool| {
+        seat.generation(
+            [(pos, retained_registration("alpha"))],
+            BreakerPolicy::new(),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap()
+        .sampling_head_times(samples)
+    };
+    let plain = bind(false);
+    plain.record_head_time(pos, 40_000);
+    assert_eq!(plain.head_time_ms(pos), Some(40.0));
+    assert_eq!(
+        plain.head_time_p95_ms(pos),
+        None,
+        "no p95 hook: no ring slot"
+    );
+    let sampled = bind(true);
+    sampled.record_head_time(pos, 40_000);
+    assert_eq!(sampled.head_time_p95_ms(pos), Some(40));
+}

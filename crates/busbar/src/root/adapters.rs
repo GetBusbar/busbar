@@ -50,7 +50,8 @@ use busbar_kernel_breaker::{
     ReportedHardDown,
 };
 use busbar_kernel_egress::ports::{
-    Admit, AttemptOutcome, Breaker, Classified, MemberSlots, Outcome, Unavailable, UpstreamStatus,
+    Admit, AttemptOutcome, Breaker, Classified, HeadTime, MemberReading, MemberSlots, Outcome,
+    Unavailable, UpstreamStatus,
 };
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -113,6 +114,10 @@ pub struct BreakerAdapter {
     /// Where a trip this adapter records is counted: the retained breaker's, read by `/stats` and
     /// the admin rows. `None` for an adapter of its own destinations.
     trips: Option<Arc<Trips>>,
+    /// Whether this generation holds a hook declaring the p95 head time
+    /// (`candidate_latency_p95_ms`), decided when it is assembled: only then does an answer write a
+    /// slot of its route's p95 ring ([`HeadTime::record`]).
+    samples_head_times: bool,
 }
 
 /// Each retained destination's breaker trips: how many, and the Unix second of the latest. A
@@ -160,7 +165,16 @@ impl BreakerAdapter {
             retained: None,
             siblings: foldhash::HashMap::default(),
             trips: None,
+            samples_head_times: false,
         }
+    }
+
+    /// This generation's answers write their routes' p95 ring when `samples` (its configuration
+    /// holds a hook declaring `candidate_latency_p95_ms`): decided once, at assembly.
+    #[must_use]
+    pub(crate) fn sampling_head_times(mut self, samples: bool) -> Self {
+        self.samples_head_times = samples;
+        self
     }
 
     /// The unit's destination for one of this adapter's: itself on a unit of the adapter's own; on
@@ -271,6 +285,9 @@ struct RetainedRoute {
     registry: Arc<Mutex<RetainedRoutes>>,
     unit: Arc<BreakerUnit>,
     trips: Arc<Trips>,
+    /// The route's time to its answer head, as every generation that dials it records it: one copy,
+    /// kept across applies with the route's breaker and gone with it.
+    head: HeadTime,
 }
 
 impl Drop for RetainedRoute {
@@ -297,6 +314,8 @@ struct NamedLanes {
     /// Each lane's capped members' slots, the ones the walk takes (each once, however many of the
     /// lane's destinations dial its member).
     slots: HashMap<Box<str>, Vec<Arc<MemberSlots>>>,
+    /// Each lane's routes, whose head times its row averages (each route once).
+    heads: HashMap<Box<str>, Vec<Arc<RetainedRoute>>>,
     // The stats reader may outlive the serving adapter between generations.
     _routes: Option<Arc<GenerationRoutes>>,
 }
@@ -358,6 +377,7 @@ impl RetainedBreaker {
             registry: Arc::clone(&self.routes),
             unit: Arc::clone(&self.unit),
             trips: Arc::clone(&self.trips),
+            head: HeadTime::default(),
         });
         registry
             .by_identity
@@ -387,6 +407,7 @@ impl RetainedBreaker {
     ) {
         let mut lanes: HashMap<Box<str>, Vec<DestinationId>> = HashMap::default();
         let mut slots: HashMap<Box<str>, Vec<Arc<MemberSlots>>> = HashMap::default();
+        let mut heads: HashMap<Box<str>, Vec<Arc<RetainedRoute>>> = HashMap::default();
         for (destination, name) in members {
             let Some(at) = breaker.at(destination) else {
                 continue;
@@ -403,6 +424,16 @@ impl RetainedBreaker {
                     lane.push(Arc::clone(held));
                 }
             }
+            if let Some(route) = breaker
+                .retained
+                .as_ref()
+                .and_then(|routes| routes.get(&destination))
+            {
+                let lane = heads.entry(registration.into()).or_default();
+                if !lane.iter().any(|known| Arc::ptr_eq(known, route)) {
+                    lane.push(Arc::clone(route));
+                }
+            }
         }
         for destinations in lanes.values_mut() {
             destinations.sort_unstable();
@@ -411,8 +442,20 @@ impl RetainedBreaker {
         *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = NamedLanes {
             by_name: lanes,
             slots,
+            heads,
             _routes: breaker.retained.clone(),
         };
+    }
+
+    /// The head times of the lane keyed `key`'s routes that hold one, added to `(sum, count)`.
+    fn lane_head_times(&self, key: &str, into: &mut (f64, u32)) {
+        let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        for route in lanes.heads.get(key).into_iter().flatten() {
+            if let Some(ms) = route.head.average_ms() {
+                into.0 += ms;
+                into.1 += 1;
+            }
+        }
     }
 
     /// The lane keyed `key` as this instance's unit holds it: counts summed, the worst state and
@@ -512,10 +555,13 @@ impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
             .filter_map(|retained| retained.read_lane(key))
             .reduce(HeldLane::and)?;
         let mut slots = Vec::new();
+        let mut heads = (0.0, 0u32);
         for retained in seats {
             retained.lane_slots(key, &mut slots);
+            retained.lane_head_times(key, &mut heads);
         }
         Some(busbar_kernel::breaker_readout::LaneReading {
+            latency_ms: (heads.1 > 0).then(|| heads.0 / f64::from(heads.1)),
             ok: held.ok,
             err: held.err,
             state: kernel_state(held.state),
@@ -618,6 +664,7 @@ impl RetainedBreaker {
             retained: Some(Arc::new(mapped)),
             siblings,
             trips: Some(Arc::clone(&self.trips)),
+            samples_head_times: false,
         })
     }
 }
@@ -873,6 +920,64 @@ impl Breaker for BreakerAdapter {
         } else if self.retained.is_none() {
             self.unit.refund_budget(destination);
         }
+    }
+
+    /// Kept on the retained route, so a member's head time follows it across applies as its
+    /// breaker does, and goes with it.
+    fn record_head_time(&self, destination: DestinationId, micros: u64) {
+        if let Some(route) = self
+            .retained
+            .as_ref()
+            .and_then(|routes| routes.get(&destination))
+        {
+            route.head.record(micros, self.samples_head_times);
+        }
+    }
+
+    fn head_time_ms(&self, destination: DestinationId) -> Option<f64> {
+        self.retained.as_ref()?.get(&destination)?.head.average_ms()
+    }
+
+    fn head_time_p95_ms(&self, destination: DestinationId) -> Option<u64> {
+        self.retained.as_ref()?.get(&destination)?.head.p95_ms()
+    }
+
+    /// The generation's own budget binding, the one [`Self::spend_budget`] debits: one atomic load.
+    fn budget_remaining(&self, destination: DestinationId) -> Option<i64> {
+        match &self.retained {
+            Some(_) => self.budgets.get(&destination)?.remaining(),
+            None => self.unit.budget_remaining(destination),
+        }
+    }
+
+    /// The cell the walk records the member's outcomes in for `group`, read once by the unit.
+    fn member_reading(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        now: u64,
+        state: bool,
+        error_rate: bool,
+    ) -> MemberReading {
+        let Some(at) = self.at(destination) else {
+            return MemberReading::default();
+        };
+        let (cell, outcomes) = self.unit.reading(group, at, now, state, error_rate);
+        MemberReading {
+            state: cell.map(state_word),
+            error_rate: outcomes
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, errors)| errors as f64 / count as f64),
+        }
+    }
+}
+
+/// A breaker cell's state in the words the ordering hooks read (`candidate_breaker_state`).
+fn state_word(state: CellState) -> &'static str {
+    match state {
+        CellState::Closed => "closed",
+        CellState::Open { .. } => "open",
+        CellState::HalfOpen => "half_open",
     }
 }
 

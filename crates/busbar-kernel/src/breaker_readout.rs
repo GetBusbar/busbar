@@ -11,7 +11,7 @@
 use crate::store::BreakerState;
 
 /// One lane as the served path's breaker reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LaneReading {
     /// Served successes over the lane's lifetime.
     pub ok: u64,
@@ -28,6 +28,9 @@ pub struct LaneReading {
     /// Free slots on the lane's capped members right now: `None` = no member of the lane is capped,
     /// so serving holds no slot count for it.
     pub free_slots: Option<usize>,
+    /// The average time to an answer head over the lane's routes that hold one, in milliseconds:
+    /// `None` = none of them has answered yet.
+    pub latency_ms: Option<f64>,
 }
 
 /// The served path's breakers, read by lane.

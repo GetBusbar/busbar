@@ -381,10 +381,12 @@ pub trait Members: Send {
     }
 
     /// Inspect the same configured walk that will choose the first member: its candidates, each
-    /// with its pricing lane, handed to `each` in member set order. `false` = there is none to inspect.
+    /// with its pricing lane, handed to `each` in member set order, read for the opt-in `signals` a
+    /// hook declared. `false` = there is none to inspect.
     fn hook_candidates(
         &mut self,
         _wants: &Wants,
+        _signals: crate::hooks::RequestedSignals,
         _each: &mut dyn FnMut(super::hooks::CandidateFacts, &busbar_contract::kept::Text),
     ) -> bool {
         false

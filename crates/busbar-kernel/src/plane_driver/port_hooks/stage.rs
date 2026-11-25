@@ -577,16 +577,6 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         scope = members
             .hook_scope(wants)
             .ok_or(SessionError::HookPrerequisite)?;
-        // Each candidate comes with its pricing lane, shared: none is looked up again.
-        let found = members.hook_candidates(wants, &mut |facts, lane| {
-            candidates.add(CandidateView {
-                facts,
-                lane: lane.clone(),
-            });
-        });
-        if !found {
-            return Err(SessionError::HookPrerequisite);
-        }
     }
     let selection = Selection {
         route: req.route,
@@ -605,6 +595,24 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         .binder
         .select(&selection)
         .map_err(|_| SessionError::HookPrerequisite)?;
+    if let Some(wants) = &wants {
+        let members = drive
+            .members
+            .as_deref_mut()
+            .ok_or(SessionError::HookPrerequisite)?;
+        // Each candidate comes with its pricing lane, shared: none is looked up again. Only the
+        // opt-in signals a call of this selection declares are read of it (§E, #459).
+        let found =
+            members.hook_candidates(wants, selected.declared_signals(), &mut |facts, lane| {
+                candidates.add(CandidateView {
+                    facts,
+                    lane: lane.clone(),
+                });
+            });
+        if !found {
+            return Err(SessionError::HookPrerequisite);
+        }
+    }
     // A verified request on a route that opens no unit: its hooks run under the request itself.
     let no_unit = context.opens_no_unit();
     let mut stage = Stage {
