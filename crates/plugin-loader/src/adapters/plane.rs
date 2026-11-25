@@ -1279,6 +1279,9 @@ struct Seen {
     origin_slot: bool,
     /// W_PROVIDER was stated after the FORWARD (at most once, plane revision 3).
     provider: bool,
+    /// The answering image was built below W_PROVIDER's revision (its declaration's `Additions::revision`):
+    /// it cannot state the want (row 24 C), so one stated is a plane fault.
+    provider_unknown: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     raised: bool,
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
@@ -1744,6 +1747,8 @@ fn walk<'o>(
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
+        // Read once per answer from the image's Additions: placement judges W_PROVIDER by it.
+        provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         ..Seen::default()
     };
     for rec in recs {
@@ -1753,14 +1758,6 @@ fn walk<'o>(
         // declaration) is one it cannot state: FAULT UnknownTag, as a tag the kind never declared (row 24 C).
         if p::tag::ADDED_LIST.contains(&rec.tag) && !declaration.additions().knows(rec.tag) {
             return Err(FaultReason::UnknownTag(rec.tag));
-        }
-        // The ADDED want W_PROVIDER (plane revision 3) from an image built below its revision is one that image
-        // cannot state (row 24 C, judged by the revision on its declaration's Additions): a plane fault.
-        if matches!(rec.tag, g::FACT | g::FACT_TEXT)
-            && declaration.additions().revision() < p::W_PROVIDER_SINCE
-            && fact_key(&rec).map_err(fault)? == p::W_PROVIDER
-        {
-            return Err(misplaced(rec.tag));
         }
         if rec.tag == g::METRIC && call != Call::Channel {
             let observation = busbar_plugin_abi::host_side::answer::decode_metric(rec.body)
@@ -2014,6 +2011,10 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::FACT | g::FACT_TEXT => {
             let (fact, text) = rec.pod_tail::<FactTextRec>().map_err(fault)?;
             let key = fact.key;
+            // The ADDED want W_PROVIDER (plane revision 3) from an image built below it: one it cannot state.
+            if key == p::W_PROVIDER && s.provider_unknown {
+                return bad;
+            }
             if is_want(key) {
                 // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
                 // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
