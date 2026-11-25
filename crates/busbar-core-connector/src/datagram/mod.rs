@@ -16,15 +16,18 @@
 //! | file | row | owns |
 //! |---|---|---|
 //! | `paths.rs` | contract | [`Paths`]: the session's path table (made, heard, verified, bound) |
-//! | `budget.rs` | unproven-path caps | `UnprovenBudget` ([`SendBudget`]) |
+//! | `budget.rs` | unproven-path caps | [`budget::UnprovenBudget`] |
 //! | `proof.rs` | PATH_PROVEN acceptance | `fn accept_proven(&Path, now) -> Result<(), PathRefusal>` |
-//! | `liveness.rs` | liveness | `Liveness` ([`Silence`]) |
+//! | `liveness.rs` | liveness | [`liveness::Liveness`] |
 //! | `target.rs` | PATH_TARGET + egress | `EgressTargets` ([`TargetJudge`]) |
 //! | `secure.rs` | SECURE / keying | `DtlsAssociation` ([`PathSecurity`]) on the crypto facade's DTLS |
 //! | `port.rs`, `session.rs`, `carrier.rs` | session / port bind | the UDP port per session, the transport session task, the kernel traits |
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use busbar_kernel::audit::auditlog::AuditRowInput;
 
 pub mod budget;
 pub mod carrier;
@@ -108,26 +111,6 @@ pub trait TargetJudge: Send + Sync + 'static {
     fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal>;
 }
 
-/// Row "unproven-path caps": the send budget of ONE path while it is not verified. A verified path is not
-/// budgeted (its sends are the transport's congestion control's); a secured datagram is never sent to a path
-/// that is not the bound one, whatever the budget says.
-pub trait SendBudget: Send {
-    /// May a datagram of `len` bytes go to this unverified path now? Counts it when it answers true.
-    fn allow(&mut self, len: usize, now: Instant) -> bool;
-}
-
-/// Row "liveness": the silence clock of the bound path.
-pub trait Silence: Send {
-    /// A datagram from the bound path arrived.
-    fn heard(&mut self, now: Instant);
-    /// The bound path changed (bind or rebind): the clock restarts.
-    fn rebound(&mut self, now: Instant);
-    /// The bound path has been silent past [`SILENCE_LIMIT`]: the session ends (close reason "liveness").
-    fn expired(&self, now: Instant) -> bool;
-    /// When to look again (the session's next wake).
-    fn deadline(&self) -> Option<Instant>;
-}
-
 /// The digest algorithm and value a session stated in SECURE (`SecureRec.alg` FP_*, the tail).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerDigest {
@@ -206,23 +189,109 @@ pub trait HostCertificate: Send + Sync + 'static {
     ) -> Result<Box<dyn PathSecurity>, &'static str>;
 }
 
-/// The audit rows the carrier writes on the real audit chain (never a log line standing in for it).
-pub trait DatagramAudit: Send + Sync + 'static {
-    /// A PATH_TARGET refused by egress: route, the refused address.
-    fn target_denied(&self, route: u32, addr: SocketAddr);
-    /// The far certificate did not match the digest the session stated.
-    fn fingerprint_mismatch(&self, route: u32);
-    /// A session ended by core: route and the static reason ("liveness", "paths_full", "budget", ...).
-    fn session_ended(&self, route: u32, reason: &'static str);
-    /// An address whose PATH_TARGET the egress judge refused sent to the session's own port itself and became a
-    /// heard (inbound) path: route, the address. Provided: a writer with no row for it records nothing.
-    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
-        let _ = (route, addr);
+/// Where a [`DatagramAudit`] row goes: the node's audit chain in production ([`DatagramAudit::new`]).
+pub type RowSink = Arc<dyn Fn(AuditRowInput) + Send + Sync>;
+
+/// The audit rows the carrier writes on the real audit chain (never a log line standing in for it), resource
+/// `plane:<instance>`: one plane instance's carrier and every session it begins write through one of these.
+pub struct DatagramAudit {
+    instance: Arc<str>,
+    sink: RowSink,
+}
+
+impl DatagramAudit {
+    /// Rows on the node's audit chain, for plane instance `instance`.
+    #[must_use]
+    pub fn new(instance: Arc<str>) -> Self {
+        Self::with_sink(
+            instance,
+            Arc::new(|row| busbar_kernel::audit_ring::AUDIT.record_row(row)),
+        )
     }
+
+    /// Rows handed to `sink` (the chain's writer, or a test's).
+    #[must_use]
+    pub fn with_sink(instance: Arc<str>, sink: RowSink) -> Self {
+        Self { instance, sink }
+    }
+
+    fn resource(&self) -> String {
+        format!("plane:{}", self.instance)
+    }
+
+    /// A PATH_TARGET refused by egress: route, the refused address.
+    pub fn target_denied(&self, route: u32, addr: SocketAddr) {
+        (self.sink)(AuditRowInput {
+            action: "datagram_target_denied".into(),
+            resource: self.resource(),
+            outcome: "rejected".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            severity: "warning".into(),
+            message: format!("route={route} target={addr}"),
+            ..Default::default()
+        });
+    }
+
+    /// An address whose PATH_TARGET the egress judge refused sent to the session's own port itself and became a
+    /// heard (inbound) path: route, the address.
+    pub fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
+        (self.sink)(AuditRowInput {
+            action: "datagram_denied_then_heard".into(),
+            resource: self.resource(),
+            outcome: "applied".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            severity: "warning".into(),
+            message: format!("route={route} heard={addr}"),
+            ..Default::default()
+        });
+    }
+
     /// The session ended after refusing `count` PATH_TARGETs without judging them (it had already written its
     /// most `datagram_target_denied` rows): route, the count. One closing row per session, only when `count > 0`.
-    /// Provided: a writer with no row for it records nothing.
-    fn targets_refused_unjudged(&self, route: u32, count: u64) {
-        let _ = (route, count);
+    pub fn targets_refused_unjudged(&self, route: u32, count: u64) {
+        (self.sink)(AuditRowInput {
+            action: "datagram_targets_refused_unjudged".into(),
+            resource: self.resource(),
+            outcome: "rejected".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            severity: "warning".into(),
+            message: format!("route={route} refused_unjudged={count}"),
+            ..Default::default()
+        });
+    }
+
+    /// The far certificate did not match the digest the session stated.
+    pub fn fingerprint_mismatch(&self, route: u32) {
+        (self.sink)(AuditRowInput {
+            action: "dtls_fingerprint_mismatch".into(),
+            resource: self.resource(),
+            outcome: "rejected".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            severity: "warning".into(),
+            message: format!("route={route}"),
+            ..Default::default()
+        });
+    }
+
+    /// A session ended by core: route and the static reason ("liveness", "paths_full", "budget", ...).
+    pub fn session_ended(&self, route: u32, reason: &'static str) {
+        (self.sink)(AuditRowInput {
+            action: "datagram_session_ended".into(),
+            resource: self.resource(),
+            outcome: "completed".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            message: format!("route={route} reason={reason}"),
+            ..Default::default()
+        });
     }
 }

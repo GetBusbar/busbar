@@ -204,7 +204,7 @@ impl GovState {
         }
         let at_rest = signer.map(|s| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
-                &s.secret_bytes(),
+                s.secret_bytes(),
             ))
         });
         let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
@@ -236,7 +236,7 @@ impl GovState {
             admissions,
             money_view: money_view::MoneyView::default(),
             caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer {
-                Some(s) => crate::auth::CallerRefKey::derive(&s.secret_bytes()),
+                Some(s) => crate::auth::CallerRefKey::derive(s.secret_bytes()),
                 None => crate::auth::CallerRefKey::derive(&boot_caller_ref[..]),
             })))),
             deployment_caller_ref: RwLock::new(None),
@@ -414,7 +414,7 @@ impl GovState {
         Arc::clone(&self.caller_refs)
     }
 
-    pub fn bind_deployment_caller_ref(&self, material: [u8; 32]) {
+    pub fn bind_deployment_caller_ref(&self, material: busbar_contract::secure::SecureArray<32>) {
         *self
             .deployment_caller_ref
             .write()
@@ -424,13 +424,14 @@ impl GovState {
 
     fn refresh_caller_refs(&self) {
         let key = match self.signing_material() {
-            Some(m) => crate::auth::CallerRefKey::derive(&m.signer.secret_bytes()),
-            None => match *self
+            Some(m) => crate::auth::CallerRefKey::derive(m.signer.secret_bytes()),
+            None => match self
                 .deployment_caller_ref
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
             {
-                Some(m) => crate::auth::CallerRefKey::derive(&m),
+                Some(m) => crate::auth::CallerRefKey::derive(&m[..]),
                 None => crate::auth::CallerRefKey::derive(&self.boot_caller_ref[..]),
             },
         };
@@ -1174,7 +1175,7 @@ impl GovState {
         // The at-rest key is derived from the signing secret, so the two move together.
         let at_rest = keys.as_ref().map(|k| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
-                &k.signer.secret_bytes(),
+                k.signer.secret_bytes(),
             ))
         });
         let next = keys.map(|k| Arc::new(SigningMaterial::new(k)));
@@ -1213,13 +1214,13 @@ impl GovState {
         &self,
     ) -> Option<crate::auth::login_limits::key::AccountKeyer> {
         self.signing_material()
-            .map(|m| crate::auth::login_limits::key::AccountKeyer::derive(&m.signer.secret_bytes()))
+            .map(|m| crate::auth::login_limits::key::AccountKeyer::derive(m.signer.secret_bytes()))
     }
 
     /// The login-state cookie's MAC key, derived from the configured signing key.
     pub(crate) fn login_state_key(&self) -> Option<crate::auth::login_limits::key::StateKey> {
         self.signing_material()
-            .map(|m| crate::auth::login_limits::key::StateKey::derive(&m.signer.secret_bytes()))
+            .map(|m| crate::auth::login_limits::key::StateKey::derive(m.signer.secret_bytes()))
     }
 
     pub(crate) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {

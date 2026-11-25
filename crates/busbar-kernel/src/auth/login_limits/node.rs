@@ -312,6 +312,19 @@ pub(crate) struct AuditGate {
     suppressed: u64,
 }
 
+/// THE NODE'S AUDIT GATES, held under ONE lock (the login guard's): the login gate and the
+/// token-exchange refusal gate (`auth::exchange`). Each keeps its own latches, [`MAX_TRACKED`] and
+/// per-minute budget, so neither gate's summary nor budget counts the other's records (a login
+/// flood never spends the exchange rows). The lock is taken once per judged record and once per
+/// sweep for both gates, and never held while a row is written.
+#[derive(Debug, Default)]
+pub(crate) struct AuditGates {
+    /// The login records' gate.
+    pub(crate) login: AuditGate,
+    /// The token-exchange refusal rows' gate.
+    pub(crate) exchange: AuditGate,
+}
+
 /// One (action, subject)'s latch: the window its record was last written in (or its count last
 /// moved to), that window's length, and the records it suppressed since its last record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +360,12 @@ pub(crate) struct Owed {
 }
 
 impl AuditGate {
+    /// The records suppressed since the last summary, taken: what a gate that closes writes, so nothing goes
+    /// silent.
+    pub(crate) fn take_suppressed(&mut self) -> u64 {
+        std::mem::take(&mut self.suppressed)
+    }
+
     /// Judge one record of `action` about `subject` under a latch of `window_secs`.
     pub(crate) fn admit(
         &mut self,

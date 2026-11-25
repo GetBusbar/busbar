@@ -6,6 +6,11 @@
 # the openapi-out re-hand tip (dev 4da10ff257 + ratchets-keep + migrator-flat + openapi-out): total 421777 -> 417415;
 # the crate rows are informational (only the total gates) and read that tip's counts.
 # Lower a row when the check says so; never raise one without justifying it in CORE-SIZE-PLAN.md.
+# pt1/batch-01 (designer 1B RULING CORE-LINES-COMBO-10 (a), 19:10; batch-01 is a subset of combo-10): total 421041 -> 421109, the exact count at the batch tip, no headroom; +68 approved PT1 fixes, no feature: FRAMED-FLAKE 83d30064a3 (+66), export-lifecycle 1a0840252f (+2). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
+# pt1/batch-02 (designer 1B RULING CORE-LINES-COMBO-10 (a), 19:10; batch-02 is a subset of combo-10): total 421109 -> 421133, the exact count at the batch tip, no headroom; +24 approved PT1 fixes, no feature: auditgate-lock c11166545c (+14), ratchet-audit-lock 14d6de00ac (+6), SEED-REPLAY-2 afcc41c14d (+4). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
+# pt1/batch-04 (designer 1B STANDING TERM 19:42, CORE-SIZE-PLAN.md last block): total 421101 -> 421491, the exact count at the batch tip, no headroom; +390 = designer-approved PT1 fixes only: money/R40490 6426631b97 +13 (1A-reds APPROVED 19:10, 1B CORE-LINES 19:42), money/PLACE e6254095ae +236 (1A-reds APPROVED 19:42), money/FL 04f616de55 +35 (1A-reds APPROVED 19:18), pt1/t-fc-r1-r3 9804977ea0 +84 (1A-reds APPROVED 19:10/19:41), zero/sa15-securestring 860113e23f +22 (2A-sec-A APPROVED 16:17). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
+# pt1/batch-05 (designer 1B STANDING TERM 19:42): total 421491 -> 421727, the exact count at the batch tip, no headroom; +236 = g5/agui-on-dev-3 7c46042db2 (PT1 board row D-g5, the stated-audit limiter plane_driver/stated_audit.rs +180 and its callers; designer 2B-features APPROVED 19:21). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
+# pt1/batch-06 (designer 1B STANDING TERM 19:42): total 421727 -> 421777, the exact count at the batch tip, no headroom; +50 = designer-approved PT1 fixes: pt1/UNIT-ROW-ID 0d86365865 +17 (2A-sec APPROVED 19:45), pt1/REUSE-KEY 8e03df2c5a +33 (1B APPROVED 19:42, 2A-sec APPROVED 19:46). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -32,4 +37,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	421041
+total	421777

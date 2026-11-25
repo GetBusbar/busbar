@@ -11,7 +11,7 @@
 //! the 1.6.0 ABI at the stated number. A name removed from core is a row that says so (`-` and a note),
 //! never an absent row. The table is data: keeping an old name would be a change to the table, and this test
 //! then checks it against the code. It is published in `docs/migration-1.6.md` and
-//! `docs/plugin-sdk-migration-1.6.md`.
+//! `docs/migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk`.
 
 use std::collections::HashSet;
 
