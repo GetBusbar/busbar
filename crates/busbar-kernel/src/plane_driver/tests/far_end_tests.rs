@@ -7049,7 +7049,7 @@ async fn a_member_refused_not_trusted_is_held_out_uncharged_and_the_next_walk_is
         (Some(R_NOT_TRUSTED), None),
         "the first walk dials the member and is refused not trusted"
     );
-    assert_eq!(r.opened(), 1, "one dial");
+    assert_eq!(r.table.opened.lock().unwrap().len(), 1, "one dial");
     assert_eq!(
         *r.book.held.lock().unwrap(),
         vec![DestinationId::new(1)],
@@ -7066,7 +7066,7 @@ async fn a_member_refused_not_trusted_is_held_out_uncharged_and_the_next_walk_is
         "a walk whose every member is held not trusted is refused not trusted, with no Retry-After"
     );
     assert_eq!(
-        r.opened(),
+        r.table.opened.lock().unwrap().len(),
         1,
         "the held member is not dialled again within its hold"
     );
