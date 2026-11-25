@@ -1926,7 +1926,8 @@ async fn the_rider_naming_its_own_money_row_is_refused_alone_and_the_tails_commi
 /// (here `Version`: a writer fault, deterministic) is TERMINAL and paged, never a silent retry each
 /// tick, and no rider is refused for it. A terminal writer never writes its held tails and a
 /// restart takes a new node id, so each tail it holds (also one handed after the end) is logged
-/// ONCE, coded BUSBAR-8036 with its unit, cells and deltas.
+/// ONCE, coded BUSBAR-8036 with its unit, cells and deltas; the run rider it holds (its owner is
+/// never told) is coded once too, naming the rider (FREEZE ITEM M1).
 #[tokio::test]
 async fn a_writer_fault_cause_is_terminal_and_codes_every_held_tail_once() {
     let (logs, _guard) = capture();
@@ -1953,7 +1954,17 @@ async fn a_writer_fault_cause_is_terminal_and_codes_every_held_tail_once() {
     assert!(money.tick(Vec::new()).await.terminal());
     assert_eq!(faults.attempts(), from, "nothing is ever sent");
     let lines = logs.lines_with("BUSBAR-8036");
-    assert_eq!(lines.len(), 3, "each held tail once: {lines:?}");
+    assert_eq!(
+        lines.len(),
+        4,
+        "each held tail and the held rider once: {lines:?}"
+    );
+    assert_eq!(
+        naming_rider(&lines, RUN_RIDER_IDS | 51).len(),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(money.stats().unbilled, 4);
     for (id, _) in tagged.iter().chain(&tagged_later) {
         assert_eq!(naming(&lines, *id), 1, "{id:?} in {lines:?}");
     }
@@ -2043,7 +2054,8 @@ async fn after_a_riders_alone_apply_the_tail_cap_is_none_again() {
 /// REVIEW 17:15 CHANGE 4 / TESTS owed (the check alone's error path): a rider's check alone that
 /// cannot be stamped for a transient cause refuses nobody (the batch is built and sent again,
 /// everything commits once); one the store's authority denies is a FENCE, as a prepare denied it
-/// is: terminal, sticky, no rider refused, nothing more sent, the held tail coded once.
+/// is: terminal, sticky, no rider refused, nothing more sent, the held tail coded once and the
+/// held rider's money coded once (FREEZE ITEM M1: its owner is never told).
 #[tokio::test]
 async fn a_rider_check_alone_not_stamped_is_retried_and_one_denied_authority_is_fenced() {
     let (logs, _guard) = capture();
@@ -2098,10 +2110,16 @@ async fn a_rider_check_alone_not_stamped_is_retried_and_one_denied_authority_is_
     let lines = logs.lines_with("BUSBAR-8036");
     assert_eq!(
         lines.len(),
-        1,
-        "the fenced writer's held tail once: {lines:?}"
+        2,
+        "the fenced writer's held tail and held rider once: {lines:?}"
     );
     assert_eq!(naming(&lines, tagged_later[0].0), 1, "{lines:?}");
+    assert_eq!(
+        naming_rider(&lines, RUN_RIDER_IDS | 91).len(),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(fenced.stats().unbilled, 2);
 }
 
 /// IX-D CHANGE 5b: a rider whose id and kind disagree (a Receipt below `RUN_RIDER_IDS`; designer
@@ -2245,6 +2263,7 @@ async fn a_terminal_writer_codes_its_held_riders_money_once_and_marks_what_may_h
         4,
         "two tails and two riders, each once: {lines:?}"
     );
+    assert_eq!(money.stats().unbilled, 4, "each counted once");
     assert_eq!(
         read_rows(&store, vec![sent_receipt, late_receipt])
             .await
@@ -2282,6 +2301,7 @@ async fn a_terminal_writer_keeps_its_held_tails_their_places_and_the_stall_until
     }
     assert_eq!(money.pending(), 2, "every held tail is kept");
     assert_eq!(money.stats().refused_tails, 0);
+    assert_eq!(money.stats().unbilled, 2, "coded and counted once each");
     assert_eq!(latch.held(), 2, "no outbox place is returned");
     let past = Instant::now() + latch.limit() + Duration::from_secs(1);
     assert!(latch.observe(past), "no batch commits: the latch stalls");
