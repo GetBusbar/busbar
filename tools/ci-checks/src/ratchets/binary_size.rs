@@ -156,8 +156,43 @@ pub(crate) fn compare(
     current: &Table,
     tolerance: Tolerance,
 ) -> Result<Comparison, String> {
-    let _ = (base, current, tolerance);
-    Ok(Comparison::default())
+    match (base.arch.as_deref(), current.arch.as_deref()) {
+        (Some(b), Some(c)) if b == c => {}
+        (b, c) => {
+            return Err(format!(
+                "the baseline is {}, the binary is {}: compare one architecture",
+                b.unwrap_or("of no architecture"),
+                c.unwrap_or("of no architecture")
+            ))
+        }
+    }
+    let grow = 1.0 + tolerance.pct / 100.0;
+    let slack = tolerance.slack as f64;
+    let mut verdict = Comparison::default();
+    for ((kind, name), &(b, _)) in &base.rows {
+        let key = (kind.clone(), name.clone());
+        let c = current.rows.get(&key).map_or(0, |&(bytes, _)| bytes);
+        if c as f64 > b as f64 * grow + slack {
+            verdict.findings.push(format!(
+                "GREW\t{kind}\t{name}\t{b} -> {c} (+{})",
+                c.saturating_sub(b)
+            ));
+        } else if (c as f64) < b as f64 - slack {
+            verdict.shrank.push(format!(
+                "SHRANK\t{kind}\t{name}\t{b} -> {c} (-{})",
+                b.saturating_sub(c)
+            ));
+        }
+    }
+    for ((kind, name), &(bytes, copies)) in &current.rows {
+        let new = kind == "family" && !base.rows.contains_key(&(kind.clone(), name.clone()));
+        if new && bytes >= tolerance.new_family {
+            verdict.findings.push(format!(
+                "NEW\t{kind}\t{name}\t{bytes} bytes in {copies} copies"
+            ));
+        }
+    }
+    Ok(verdict)
 }
 
 // ---- the ELF -------------------------------------------------------------------------------------
@@ -188,8 +223,19 @@ impl Arch {
 
 /// The architecture of an ELF from its header: a 64-bit little-endian aarch64 or x86_64 ELF, else refused.
 pub(crate) fn elf_arch(header: &[u8]) -> Result<Arch, String> {
-    let _ = header;
-    Ok(Arch::Aarch64)
+    if header.get(..4) != Some(b"\x7fELF".as_slice()) {
+        return Err("not an ELF".to_owned());
+    }
+    if header.get(4) != Some(&2) || header.get(5) != Some(&1) {
+        return Err("not a 64-bit little-endian ELF".to_owned());
+    }
+    match u16_at(header, 0x12)? {
+        183 => Ok(Arch::Aarch64),
+        62 => Ok(Arch::X86_64),
+        machine => Err(format!(
+            "e_machine {machine} unsupported (aarch64 or x86_64)"
+        )),
+    }
 }
 
 fn read_array<const N: usize>(data: &[u8], at: u64) -> Result<[u8; N], String> {
