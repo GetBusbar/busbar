@@ -220,13 +220,15 @@ pub trait FarEnd: Sync {
 
     /// The candidates of the member set the walk routes over, handed to `each` in member set order, each with
     /// its exact pricing lane (never its display wire name). `false` = this far end has none to
-    /// show (no member set it routes over).
+    /// show (no member set it routes over). `signals`: the opt-in signals a hook declared, the only
+    /// ones read of each candidate.
     fn candidates(
         &self,
         token: &Pass<Route>,
+        signals: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(super::hooks::CandidateFacts, &busbar_contract::kept::Text),
     ) -> bool {
-        let _ = (token, each);
+        let _ = (token, signals, each);
         false
     }
 

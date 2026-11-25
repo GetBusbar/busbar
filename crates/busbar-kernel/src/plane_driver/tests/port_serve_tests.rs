@@ -1789,6 +1789,7 @@ async fn a_hook_refusal_leaves_a_forwards_work_unmade() {
         fn hook_candidates(
             &mut self,
             _: &Wants,
+            _: crate::hooks::RequestedSignals,
             each: &mut dyn FnMut(CandidateFacts, &Text),
         ) -> bool {
             each(CandidateFacts::default(), &Text::fixed("lane-0"));
@@ -2950,6 +2951,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         fn hook_candidates(
             &mut self,
             _: &Wants,
+            _: crate::hooks::RequestedSignals,
             each: &mut dyn FnMut(CandidateFacts, &Text),
         ) -> bool {
             for idx in 0..2 {

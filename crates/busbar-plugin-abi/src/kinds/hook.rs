@@ -12,15 +12,20 @@ crate::kind! {
         /// One routing candidate as core sees it. Tail = nested: C_MEMBER text, C_PROVIDER text (a config name,
         /// never a plugin), C_TIER text? (the member's configured tier, verbatim), C_TAG* text, C_COST_TERM*
         /// (CostTermRec + class text). weight = the operator's configured weight; available_concurrency = free
-        /// concurrency permits now (today's DecodedCandidate fields, busbar-contract abi/sdk/hook.rs:161-179).
+        /// concurrency permits now, u32::MAX for a member with no cap (1.5.5's unbounded lane) (today's
+        /// DecodedCandidate fields, busbar-contract abi/sdk/hook.rs:161-179).
         /// flags = C_HAS_* presence bits: a numeric field whose bit is clear has **no sample** (it is 0 and must
         /// not be read as a value; `fastest` demotes such a member, it does not rank it first). Round 6.
         pub struct CandidateRec {
             pub index: u32,
             pub flags: u32,
             pub context_max: u64,
+            /// Never set in 1.6.0 (C_HAS_COST stays clear): core holds no per-member price; a member's price
+            /// reaches a hook only as its C_COST_TERM* recipe.
             pub cost_per_mtok_micros: u64,
             pub latency_ms: u64,
+            /// Under C_HAS_BUDGET: the REQUESTS left of the member's lifetime request budget, a count and
+            /// not money despite the name (kept: the record is pinned). Clear for a member with no cap.
             pub budget_remaining_micros: i64,
             pub error_rate_ppm: u32,
             pub breaker: u32,
@@ -151,6 +156,7 @@ crate::kind! {
             C_HAS_BUDGET: u32 = 2;
             C_HAS_RATE_HEADROOM: u32 = 4;
             C_HAS_CONTEXT_MAX: u32 = 8;
+        /// C_HAS_COST is never set in 1.6.0: core holds no per-member price (see cost_per_mtok_micros).
             C_HAS_COST: u32 = 16;
         /// The three opt-in candidate signals (DES-NATIVE-HOOKS-PARITY §E, #459): set only for a call whose hook
         /// declared the signal, and only when a sample exists. C_HAS_ERROR_RATE: error_rate_ppm holds the
