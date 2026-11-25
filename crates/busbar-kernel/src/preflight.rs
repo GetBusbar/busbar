@@ -965,20 +965,20 @@ fn log_scanned_rows(
     }
 }
 
-pub(crate) fn parse_signing_secret(bytes: &[u8]) -> Result<[u8; 32], String> {
+/// The 32-byte signing secret in `bytes` (raw, or 64 hex characters), decoded straight into storage
+/// that is wiped when it drops: no plain array or hex buffer of it is made.
+pub(crate) fn parse_signing_secret(
+    bytes: &[u8],
+) -> Result<busbar_contract::secure::SecureArray<32>, String> {
+    let mut out = busbar_contract::secure::SecureArray::<32>::zeroed();
     if bytes.len() == 32 {
-        let mut out = [0u8; 32];
         out.copy_from_slice(bytes);
         return Ok(out);
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
         let s = s.trim();
-        if s.len() == 64 {
-            if let Ok(v) = hex::decode(s) {
-                let mut out = [0u8; 32];
-                out.copy_from_slice(&v);
-                return Ok(out);
-            }
+        if s.len() == 64 && hex::decode_to_slice(s, &mut out[..]).is_ok() {
+            return Ok(out);
         }
     }
     Err(

@@ -1037,7 +1037,7 @@ pub struct GovState {
 
     caller_refs: crate::plane_driver::CallerRefs,
 
-    deployment_caller_ref: RwLock<Option<[u8; 32]>>,
+    deployment_caller_ref: RwLock<Option<busbar_contract::secure::SecureArray<32>>>,
 
     amendments: Arc<crate::audit::amend::NodeAmendments>,
 
@@ -1119,9 +1119,9 @@ impl CacheOrder {
 /// (`bbd_`) keyset while a signing-key rotation is in progress (A2 design s8).
 pub struct SigningKeys {
     pub signer: crate::governance::signing::TokenSigner,
-    /// The verify-only delegate secrets (config validation bounds them); empty when no rotation is
-    /// in progress.
-    pub verify_only: Vec<[u8; 32]>,
+    /// The verify-only delegate secrets (config validation bounds them), each wiped when it drops;
+    /// empty when no rotation is in progress.
+    pub verify_only: Vec<busbar_contract::secure::SecureArray<32>>,
 }
 
 impl From<crate::governance::signing::TokenSigner> for SigningKeys {
@@ -1151,9 +1151,9 @@ impl SigningMaterial {
         } = keys;
         let verifier =
             crate::governance::signing::TokenVerifier::single(signer.kid(), signer.verifying_key());
-        let delegates = crate::governance::delegate_token::DelegateKeyset::new(
-            &signer.secret_bytes(),
-            &verify_only,
+        let delegates = crate::governance::delegate_token::DelegateKeyset::of_secrets(
+            signer.secret_bytes(),
+            verify_only.iter().map(|secret| &**secret),
         )
         .ok();
         Self {
