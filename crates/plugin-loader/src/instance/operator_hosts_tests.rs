@@ -360,16 +360,28 @@ fn introduced(operator: &str, settled: &str, core: &[(&str, &str)]) -> Option<St
 
 const CORE_URL: (&str, &str) = ("/public_url", "https://busbar.example");
 
+/// PUBLIC-URL-ECHO-PERSISTED (F2): settle restores every core-written position to the operator's bag before this
+/// judge runs (`restore_core_values`), so the judge keeps no exception for core's value: an echo still standing
+/// in a settled bag is a string the operator did not write, judged like any other.
 #[test]
-fn a_plane_echoing_core_public_url_at_its_declared_position_adds_no_host() {
+fn an_echoed_public_url_left_in_a_settled_bag_is_judged_like_any_other_string() {
     assert_eq!(
         introduced(
             r#"{"plane/settings":{"keep":42}}"#,
             r#"{"plane/settings":{"keep":42},"public_url":"https://busbar.example"}"#,
             &[CORE_URL],
         ),
+        Some("/public_url".to_owned()),
+        "no exception for core's public_url: settle restores it away before the judge"
+    );
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"plane/settings":{"keep":42}}"#,
+            &[CORE_URL],
+        ),
         None,
-        "core's own public_url echoed at the plane's D_PUBLIC_URL_PATH is the operator's value"
+        "the echo restored away adds no host"
     );
 }
 
@@ -378,10 +390,11 @@ fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
     assert_eq!(
         introduced(
             r#"{"plane/settings":{"keep":42}}"#,
-            r#"{"public_url":"https://busbar.example","url":"https://10.0.0.9:5432"}"#,
+            r#"{"url":"https://10.0.0.9:5432"}"#,
             &[CORE_URL],
         ),
         Some("/url".to_owned()),
+        "the echo restored away, the new host is still refused"
     );
     assert_eq!(
         introduced(
