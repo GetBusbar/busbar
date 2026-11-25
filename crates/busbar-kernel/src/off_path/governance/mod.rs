@@ -28,6 +28,4 @@ pub(crate) mod self_serve;
 pub(crate) mod state;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_recorders;
-pub(crate) mod unit_checkpoint;
-pub mod unit_checkpoint_store;
 pub mod units;

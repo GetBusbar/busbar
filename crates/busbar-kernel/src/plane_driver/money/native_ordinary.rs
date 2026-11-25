@@ -4,7 +4,6 @@
 //! The original funded ordinary terminal slot survives startup rollback and caller loss.
 
 use super::{locked, FeeAccount, NativeAdmissionError, PlaneMoney, UnitEnd, UnitMoney, UsageFold};
-use crate::governance::unit_checkpoint::{OrdinaryTerminalCompletion, OrdinaryTerminalReservation};
 use crate::plane_driver::request_admission::{AdmittedRequest, CommittingRequest};
 use busbar_contract::storage::StorageCredit;
 use std::alloc::Layout;
@@ -28,15 +27,12 @@ pub(super) struct OrdinaryState {
     // transfer still reach it.
     pub(super) fee: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
     pub(super) intent: Option<UnitEnd>,
-    reservation: OrdinaryTerminalReservation,
     terminal: Option<OrdinaryTerminalOwner>,
 }
 
-/// What confirms the single transfer.
+/// What confirms the single transfer (the custody checkpoint's acknowledgement is deleted, DEL6 D2).
 enum TerminalReceipt {
-    /// Today's: the custody checkpoint's R acknowledgement (`finish_ordinary_checkpoint`).
-    Custody(OrdinaryTerminalCompletion),
-    /// M10 SW-A1 cold path (dark until SW): set once the batch that holds the unit's money tail is
+    /// M10 SW-A1 cold path: set once the batch that holds the unit's money tail is
     /// COMMITTED (M10-SW-Q1 option 1); the transfer alone confirms nothing.
     Cold { committed: bool },
 }
@@ -59,8 +55,6 @@ impl NativeOrdinaryTerminalSlot {
         let credit = source
             .try_reserve(Layout::new::<Self>().size())
             .map_err(|_| NativeAdmissionError::StorageCapacity)?;
-        let reservation =
-            OrdinaryTerminalReservation::reserve(source).map_err(NativeAdmissionError::Custody)?;
         Ok(Arc::new(Self {
             context: context.clone(),
             source: source.clone(),
@@ -68,7 +62,6 @@ impl NativeOrdinaryTerminalSlot {
                 request: None,
                 intent: None,
                 fee: None,
-                reservation,
                 terminal: None,
             }),
             money_refusals_logged: AtomicU8::new(0),
@@ -129,108 +122,17 @@ impl NativeOrdinaryTerminalSlot {
         Ok(())
     }
 
-    /// The same original checkpoint receipt; fee-debt Applied remains a separate requirement.
-    pub fn checkpoint_confirmed(&self, money: &PlaneMoney) -> Result<bool, NativeAdmissionError> {
-        let state = locked(&self.state);
-        match &state.terminal {
-            Some(owner) => match &owner.receipt {
-                TerminalReceipt::Custody(completion) => completion
-                    .is_confirmed(&money.gov)
-                    .map_err(NativeAdmissionError::Custody),
-                TerminalReceipt::Cold { committed } => Ok(*committed),
-            },
-            None => Ok(false),
-        }
+    /// The original terminal's receipt: the commit of the batch holding its money tail (the
+    /// custody checkpoint's acknowledgement is deleted, DEL6 D2); fee-debt Applied remains a
+    /// separate requirement.
+    pub fn checkpoint_confirmed(&self, _money: &PlaneMoney) -> Result<bool, NativeAdmissionError> {
+        Ok(self.tail_committed())
     }
 }
 
 impl PlaneMoney {
-    /// Transfer only the elected original intent. The Node keeps its slot installed while
-    /// lending this call; no Node lock is held across legacy EndPost checkpoint facts.
-    pub fn drive_ordinary_terminal(
-        &self,
-        slot: &Arc<NativeOrdinaryTerminalSlot>,
-    ) -> Result<bool, NativeAdmissionError> {
-        let mut state = locked(&slot.state);
-        if state.terminal.is_some() {
-            return Ok(true);
-        }
-        let Some(end) = state.intent else {
-            return Ok(false);
-        };
-        let request = state
-            .request
-            .as_ref()
-            .ok_or(NativeAdmissionError::NotLive)?;
-        let key = request.unit();
-        // M10 dark seam: what this transfer applies is the unit's tail (off until SW).
-        let tail = crate::governance::batch::seam::unit_end(key.get());
-        let mut all = self.shard(key);
-        let open = all.get_mut(&key).ok_or(NativeAdmissionError::NotLive)?;
-        let grant = open.grant.as_ref().ok_or(NativeAdmissionError::NotLive)?;
-        if !request.matches_money_identity(&self.book, &open.identity, grant)
-            || !request.matches_governance(&self.gov)
-            || !open
-                .ordinary_terminal
-                .as_ref()
-                .is_some_and(|original| Arc::ptr_eq(original, slot))
-        {
-            return Err(NativeAdmissionError::NotLive);
-        }
-        let usage = open.usage_fold();
-        let mut snapshot = self
-            .checkpoint_snapshot(
-                key,
-                open,
-                usage.counts(),
-                (200..=299).contains(&end.caller_status),
-            )
-            .ok_or(NativeAdmissionError::Declaration)?;
-        snapshot.unread = open
-            .unread
-            .map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
-        // The original's last participant (no child left) gives the admission's hold on capped
-        // windows back in the step that publishes its counts, under the same shard guards
-        // (design d). The money shard stays locked, so no child can join meanwhile.
-        let settling = open.settling_grant().cloned();
-        let completion = self
-            .gov
-            .finish_ordinary_checkpoint(snapshot, &state.reservation, || {
-                if let Some(grant) = &settling {
-                    grant.give_back_units();
-                }
-            })
-            .map_err(NativeAdmissionError::Custody)?;
-        let refundable = open.money.fee.refunds(end.caller_status, &open.last);
-        // Preserve original report and fee observer before removing Open. The observer is not
-        // another participant and cannot hold children open or issue another refund.
-        state.terminal = Some(OrdinaryTerminalOwner {
-            receipt: TerminalReceipt::Custody(completion),
-            money: open.money.clone(),
-            usage,
-            provider: open.provider.take(),
-            fee: open.fee.account.clone(),
-            fee_owner: open.fee.owner,
-        });
-        let mut removed = all
-            .remove(&key)
-            .expect("verified original Open under shard lock");
-        removed.fee.refundable = refundable;
-        drop(all);
-        drop(state);
-        if removed.releases_request(end) {
-            self.gov.release_request_observed(
-                &removed.money.charge,
-                removed.fee.account.observer.as_deref(),
-            );
-        }
-        drop(removed);
-        drop(tail);
-        Ok(true)
-    }
-
-    /// M10 SW-A1, THE COLD-PATH TERMINAL of a native ordinary unit. DARK: nothing calls it until
-    /// the flip, which calls it in place of [`Self::drive_ordinary_terminal`]. It transfers the
+    /// M10 SW-A1, THE COLD-PATH TERMINAL of a native ordinary unit, taken since the flip (the
+    /// custody terminal it replaced is deleted, DEL6 D2). It transfers the
     /// same elected intent under the same identity checks and locks (slot, then money shard), but
     /// puts nothing into custody: today's bill facts are applied inline (the usage fold posted to
     /// the admission's chain in its rate era, the settling grant's hold given back in the step
@@ -393,8 +295,7 @@ impl PlaneMoney {
 
 impl NativeOrdinaryTerminalSlot {
     /// M10 SW-A3: whether the batch holding this unit's money tail is COMMITTED: the cold-path
-    /// retirement join (M10-SW-Q1 option 1). False before the transfer and for today's custody
-    /// transfer, whose receipt is the checkpoint's acknowledgement instead.
+    /// retirement join (M10-SW-Q1 option 1). False before the transfer.
     pub fn tail_committed(&self) -> bool {
         let state = locked(&self.state);
         matches!(
@@ -404,8 +305,7 @@ impl NativeOrdinaryTerminalSlot {
     }
 
     /// M10 SW-A1: the core flusher's mark, once the batch holding this unit's tail committed.
-    /// `false`: there is no cold receipt to commit (no transfer yet, or today's custody transfer).
-    /// DARK: nothing marks a receipt until the flip.
+    /// `false`: there is no receipt to commit (no transfer yet).
     pub fn mark_tail_committed(&self) -> bool {
         let mut state = locked(&self.state);
         match state.terminal.as_mut().map(|owner| &mut owner.receipt) {

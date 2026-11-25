@@ -2467,16 +2467,14 @@ impl Installer {
             .audit
             .as_ref()
             .expect("the application Store's money book carries its audit services");
-        let gov = Arc::downgrade(&rig.gov);
-        let floor = Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-            as crate::root::durability::notary::FloorHints;
         assert!(
             audit.start_notary(
                 busbar_kernel::config::sections::DEFAULT_AUDIT_SEAL_EVERY_MS,
                 busbar_kernel::governance::drain::DrainClock::new(
                     busbar_kernel::governance::drain::DRAIN_TIMEOUT,
                 ),
-                Some(floor),
+                // As at boot: no custody floor (unit custody is gone, main.rs).
+                None,
                 Arc::clone(&book.durability),
             ),
             "the audit notary starts on the money book"

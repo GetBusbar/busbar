@@ -1073,10 +1073,7 @@ fn nothing_deletes_a_ledger_row_the_not_landed_rule_reads() {
     }
     assert_eq!(
         named,
-        [
-            "busbar-kernel/src/off_path/governance/unit_checkpoint.rs",
-            "busbar-kernel/src/persistence/observations.rs",
-        ],
+        ["busbar-kernel/src/persistence/observations.rs",],
         "a new reader or writer of the ledger's namespaces must be judged against the rule"
     );
     let observations = &sources

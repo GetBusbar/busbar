@@ -6750,8 +6750,17 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
     let cost = card_cost(A04C_CARD_LANE, 500_000);
     let at = 1_700_000_000u64;
     let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
-    gov.apply_unit_checkpoint_live(&exhausted_unit(&key, grant.charge().raw_era(), at, 1))
-        .expect("an exhausted unit's checkpoint applies");
+    let unit = exhausted_unit(&key, grant.charge().raw_era(), at, 1);
+    gov.accrue_count_targets_then(
+        &unit.targets,
+        &unit.lane,
+        unit.budget_era(),
+        &unit.units,
+        unit.arrived,
+        || Ok(()),
+        || {},
+    )
+    .expect("an exhausted unit's terminal counts apply");
 
     let usage = gov
         .viewed_bucket_usage_async(&cost, &key.id, crate::governance::WINDOW_TOTAL, true, at)
@@ -6784,23 +6793,15 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
     ));
 }
 
+/// An exhausted unit's terminal touches its admitted cell (and an open correction's branch) and
+/// adds no lane row. Its custody assertions went with the unit checkpoint book (DEL6 D2).
 #[tokio::test]
-async fn exhausted_terminal_checkpoint_records_custody() {
+async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
     for (id, correction_open) in [(1u8, false), (2u8, true)] {
         let store = crate::real_store::core().await;
         let gov = GovState::new_with_core(store.clone().core(), None, None)
             .await
             .unwrap();
-        gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
-            .await
-            .unwrap();
-        let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
-        fixture
-            .audit
-            .refuse_sign
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let sink = fixture.sink;
-        gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
         let key = sample_key(&format!("vk_a04c_terminal_{id}"), "a04c-terminal");
         store.identity().put_key(&key).await.unwrap();
         let cost = card_cost(A04C_CARD_LANE, 500_000);
@@ -6818,10 +6819,16 @@ async fn exhausted_terminal_checkpoint_records_custody() {
             }));
         }
         let snapshot = exhausted_unit(&key, grant.charge().raw_era(), at + 1, id);
-        assert!(
-            gov.finish_unit_checkpoint(snapshot.clone()),
-            "durable unit custody owns the exhausted unit"
-        );
+        gov.accrue_count_targets_then(
+            &snapshot.targets,
+            &snapshot.lane,
+            snapshot.budget_era(),
+            &snapshot.units,
+            snapshot.arrived,
+            || Ok(()),
+            || {},
+        )
+        .expect("the exhausted unit's terminal applies");
 
         let cell = gov
             .budget
@@ -6836,72 +6843,7 @@ async fn exhausted_terminal_checkpoint_records_custody() {
             let branch = cell.correction.as_ref().expect("correction stays open");
             assert!(branch.accepted.lanes.iter().all(|m| !m.lane.is_empty()));
         }
-        assert!(gov.unit_checkpoint_pending(&snapshot.id));
-        assert!(
-            !gov.unresolved_unit_target(&key.id, 0),
-            "terminal hot accounting succeeded, so custody is not marked recovered"
-        );
-        assert!(gov.flush_unit_checkpoints().await.is_err());
-        assert!(gov.unit_checkpoint_pending(&snapshot.id));
-        assert!(fixture
-            .audit
-            .attempted
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|held| held.id == snapshot.id && held.ended));
     }
-}
-
-/// WHO: the money driver in drain mode, told to stop while a unit pass is running.
-/// DOES: (SHUTDOWN-HANG 8.7) the halt is read before each batch of 128: the batch in flight runs
-/// to its end (no dropped write), no new batch starts, and the units not reached stay in custody.
-/// WHY: the final budget and metering flushes must not starve behind a unit backlog, and a write
-/// already started must never be cut.
-#[tokio::test]
-async fn flusher_observes_halt_between_batches() {
-    let store = crate::real_store::core().await;
-    let gov = GovState::new_with_core(store.clone().core(), None, None)
-        .await
-        .unwrap();
-    gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
-        .await
-        .unwrap();
-    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
-    let sink = fixture.sink;
-    gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
-    let key = sample_key("vk_sh_batches", "sh-batches");
-    for id in 1..=200u8 {
-        gov.stage_unit_checkpoint(exhausted_unit(
-            &key,
-            RawRateEra::legacy(0),
-            1_700_000_000,
-            id,
-        ));
-    }
-    let persisted = || {
-        fixture
-            .audit
-            .signed
-            .load(std::sync::atomic::Ordering::SeqCst)
-    };
-    gov.flush_unit_checkpoints_until(&|| persisted() > 0)
-        .await
-        .unwrap();
-    assert_eq!(
-        persisted(),
-        128,
-        "exactly the batch in flight completes, and no batch starts after the halt"
-    );
-    assert!((1..=200u8).all(|id| gov.unit_checkpoint_pending(&[id; 16])));
-    assert_eq!(sink.replay().await.unwrap().len(), 128);
-    gov.flush_unit_checkpoints().await.unwrap();
-    assert_eq!(sink.replay().await.unwrap().len(), 200);
-    assert_eq!(
-        persisted(),
-        200,
-        "the units not reached are persisted next pass"
-    );
 }
 
 /// `advanced.usage_flush_interval_ms` is patchable on a running engine, so a writer that is

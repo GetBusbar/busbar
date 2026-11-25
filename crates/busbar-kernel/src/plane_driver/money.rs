@@ -1475,66 +1475,6 @@ impl PlaneMoney {
         self.post.checkpoint_decoded(key, class);
     }
 
-    fn checkpoint_snapshot(
-        &self,
-        key: UnitKey,
-        open: &Open,
-        counts: &[(u32, busbar_contract::Count)],
-        metered: bool,
-    ) -> Option<crate::governance::unit_checkpoint::UnitCheckpoint> {
-        use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
-        let m = &open.money;
-        let mut units = BTreeMap::<String, busbar_contract::Count>::new();
-        for (class, count) in counts {
-            if m.fee.is_fee(*class) {
-                continue;
-            }
-            let name = m.classes.get(*class as usize)?;
-            let previous = units.entry(name.clone()).or_default();
-            *previous = previous.checked_add(*count).ok()?;
-        }
-        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
-        let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
-            Ok(chain) => chain
-                .iter()
-                .filter(|bucket| bucket.applies_to(plane, member_set))
-                .map(|bucket| UnitTarget {
-                    bucket: bucket.bucket_id.to_string(),
-                    window: crate::governance::budget_window(bucket.window, m.arrived),
-                    group: bucket.group_name.map(str::to_string),
-                })
-                .collect(),
-            Err(_) => vec![UnitTarget {
-                bucket: m.key.id.clone(),
-                window: 0,
-                group: None,
-            }],
-        };
-        let era = m.charge.raw_era();
-        Some(UnitCheckpoint {
-            id: open.checkpoint_id,
-            revision: 0,
-            unit: key.get(),
-            principal: m.key.id.clone(),
-            group: m.key.group.clone().unwrap_or_default(),
-            arrived: m.arrived,
-            lane: String::from(m.lane.as_str()),
-            provider: open.provider.clone(),
-            era_at: era.effective_from,
-            era_entry: era.entry_id.map(|entry| entry.0),
-            budget_by_arrival_day: true,
-            units,
-            targets,
-            metered,
-            ended: false,
-            terminal: None,
-            measurement: None,
-            unread: None,
-            audit: captured_facts(self.post.as_ref(), key)
-                .or_else(|| open.checkpoint_audit.clone()),
-        })
-    }
-
     /// M10 B2b: whether `open` is a HELD SESSION (an opened or a live session, not yet ledgered)
     /// that publishes each accepted running report. On the switch's cold path every held session
     /// does (dev's dark track gated this on the seam building; the switch has no such gate). Never

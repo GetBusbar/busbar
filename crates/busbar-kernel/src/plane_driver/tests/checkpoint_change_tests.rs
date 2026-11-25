@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! SP-M2: a unit's running checkpoint is staged only when its counts (or its checkpoint facts)
-//! change; an unchanged piece still asks the shared budget whether the stream must be cut.
+//! SP-M2: an unchanged piece still asks the shared budget whether the stream must be cut.
 
 use busbar_contract::caps::OriginKind;
 use busbar_contract::measurement::UNITS_REPORTED;
 use busbar_contract::records::VirtualKey;
-use busbar_contract::stage_probe::{Derive, Scope};
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
 
 use crate::registry::Generation;
 
@@ -103,17 +100,6 @@ impl EndPost for Quiet {
     fn post(&self, _: &UnitCtx, _: Ended) {}
 }
 
-struct Recovery;
-#[async_trait::async_trait]
-impl RecoverySink for Recovery {
-    async fn persist(&self, _: &RecoveryEvent) -> Result<(), RecoveryError> {
-        Ok(())
-    }
-    async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
-        Ok(Vec::new())
-    }
-}
-
 async fn governor() -> Arc<GovState> {
     Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
@@ -122,53 +108,11 @@ async fn governor() -> Arc<GovState> {
     )
 }
 
+/// A one-cent budget shared by two units: the second unit's settlement drains it, and the first
+/// unit's next unchanged piece is still cut mid-session. (The staged-on-change half of this test,
+/// `checkpoint_staged_on_change_only`, went with the running unit checkpoint custody: DEL6 D2.)
 #[tokio::test]
-async fn checkpoint_staged_on_change_only() {
-    // A 100-frame session over three turns, under running unit custody.
-    let gov = governor().await;
-    gov.attach_recovery_sink(Arc::new(Recovery))
-        .await
-        .expect("usage recovery attaches");
-    gov.attach_unit_checkpoint_sink(
-        crate::governance::unit_checkpoint_store::fixture::sink().await,
-    )
-    .await
-    .expect("running unit custody attaches");
-    let cost = card_cost(None);
-    let money = PlaneMoney::new(gov, Arc::new(Quiet));
-    money.open(UnitKey::new(1), unit(&cost));
-    assert_eq!(money.session_opened(&ctx(1)), Ok(()));
-
-    let scope = Scope::open();
-    for frame in 0..100u32 {
-        let counted = match frame {
-            0..=32 => 30,
-            33..=65 => 75,
-            _ => 120,
-        };
-        assert_eq!(
-            money.checkpoint(&ctx(1), &reported(counted)),
-            Checkpoint::Continue,
-            "frame {frame}"
-        );
-    }
-    assert_eq!(
-        scope.count(Derive::CheckpointStage),
-        3,
-        "one staged checkpoint per turn whose counts moved"
-    );
-    money.session_ended(&ctx(1));
-    assert_eq!(
-        scope.count(Derive::CheckpointStage),
-        4,
-        "the session's end still records its terminal state"
-    );
-    money.settle_end(UnitKey::new(1), 200);
-    assert_eq!(money.open_units(), 0);
-    drop(scope);
-
-    // A one-cent budget shared by two units: the second unit's settlement drains it, and the
-    // first unit's next unchanged piece is still cut mid-session.
+async fn an_unchanged_piece_is_still_cut_once_another_unit_drains_the_shared_budget() {
     let cost = card_cost(Some(1));
     let money = PlaneMoney::new(governor().await, Arc::new(Quiet));
     money.open(UnitKey::new(1), unit(&cost));

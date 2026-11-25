@@ -2254,15 +2254,13 @@ pending restart). Before 1.6.0 they were `advanced.trusted_proxies` and `advance
 
 ### `shutdown`
 
-The shutdown drain budget (20 s, starting when listener draining begins) and the cap on finished governed requests
-awaiting settlement (20,000) are fixed engine constants, not configuration. A quarter of the drain
+The shutdown drain budget (20 s, starting when listener draining begins) is a fixed engine
+constant, not configuration. A quarter of the drain
 is a reserve: requests are cut at three quarters, then spend is settled, the audit tail sealed, the
 journal flushed and the writer retired inside the reserve. A second signal ends the drain at once.
 The exit is `0` when the writer retired, `75` when the writer did not retire but every completed
 request's spend is durable, and `70` when some completed spend is not durable (listed on stderr as
-evidence). Any requests still running at exit are listed on stderr as `open_at_exit`. At the
-pending cap, a new governed request is refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
-(`busbar_unit_checkpoints_terminal`); running requests never count.
+evidence). Any requests still running at exit are listed on stderr as `open_at_exit`.
 
 `shutdown.deregister_delay` is the readiness propagation allowance before that drain: when the
 engine is told to stop, it first reports itself not ready (`/readyz`) for this long, so a load
