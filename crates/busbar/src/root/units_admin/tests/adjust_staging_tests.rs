@@ -155,6 +155,9 @@ impl Fixture {
         let cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
         let now = busbar_kernel::store::now();
         let era = busbar_kernel::rate_apply::effective_from_at(now * 1000);
+        // THE COLD COMMIT (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by
+        // FX-B8): the served count's tail is committed by a fresh node's real money writer.
+        let mut node = crate::cold_commit::ColdNode::open(&store, 1).await;
         gov.record_usage_served_in_era(
             &cost,
             &key,
@@ -164,6 +167,10 @@ impl Fixture {
             &BTreeMap::from([("search_units".into(), 1)]),
             now,
             RawRateEra::legacy(era),
+        );
+        assert!(
+            node.commit().await > 0,
+            "the served count left in a money tail"
         );
         store
             .ledger()
@@ -266,13 +273,14 @@ impl Fixture {
         .await
         .unwrap()
     }
+    /// The key's count through the one reader (frozen shared base + every node's rows + every
+    /// correction row): the shared row has no writer since the switch.
     async fn count(&self) -> Count {
-        let stored = self
-            .store
-            .ledger()
-            .get_usage("exact-staging-key", 0)
-            .await
-            .unwrap();
+        let stored =
+            busbar_kernel::governance::batch::bucket_totals(&self.store, "exact-staging-key", 0)
+                .await
+                .unwrap()
+                .plain;
         let lane = stored.lanes.iter().find(|row| row.lane == "lane").unwrap();
         assert_eq!(lane.scale, 6);
         Count::from_stored(lane.usage_units["search_units"], lane.scale).unwrap()
