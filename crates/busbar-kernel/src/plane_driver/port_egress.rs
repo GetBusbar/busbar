@@ -1077,6 +1077,7 @@ fn request_of(
         headers: fields,
         body,
         open: open_body,
+        origin_path,
         ..
     } = exchange;
     if framed && !body.is_empty() {
@@ -1100,6 +1101,7 @@ fn request_of(
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
         open_body,
+        origin_path,
     })
 }
 
@@ -1136,6 +1138,7 @@ pub(super) fn is_request_of(
         && !request.text
         && request.scope.as_deref() == exchange.scope.as_deref().map(str::as_bytes)
         && request.no_member_auth == (exchange.outbound == OUTBOUND_NONE)
+        && request.origin_path == exchange.origin_path
 }
 
 /// The rest of a reply, read from the far end as the plane takes it, on the session's task.

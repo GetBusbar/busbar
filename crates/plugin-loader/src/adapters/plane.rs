@@ -1259,6 +1259,9 @@ struct Seen {
     /// The record before this one opened an upstream exchange (UP_CARRIER, UP_NEW) on CARRIER_DEFAULT: the one
     /// place its T_PROTOCOL may stand.
     protocol_slot: bool,
+    /// The record before this one was an H_PATH of the origin-relative form (`plane::origin_path_ok`): the one
+    /// place its UP_ORIGIN_PATH may stand (plane revision 2, DESIGN-RULING XD-MCP-4).
+    origin_slot: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     raised: bool,
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
@@ -1816,6 +1819,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     // T_PROTOCOL stands right after the UP_CARRIER or UP_NEW that opened its exchange on CARRIER_DEFAULT, once
     // (E01-NAMES: the carrier is then CARRIER_DEFAULT; the word, not a number, names the transport).
     let protocol_slot = core::mem::take(&mut s.protocol_slot);
+    // UP_ORIGIN_PATH stands right after an H_PATH of the origin-relative form, once (plane revision 2).
+    let origin_slot = core::mem::take(&mut s.origin_slot);
     if call == Call::Channel {
         match tag {
             t::CHANNEL if !core::mem::replace(&mut s.channel, true) => {}
@@ -1865,6 +1870,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::FORWARD | t::EXPECT => call == Call::Request || call == Call::Piece(p::FROM_CORE),
         t::UP_CARRIER => upstream,
         t::T_PROTOCOL => protocol_slot,
+        t::UP_ORIGIN_PATH => origin_slot,
         t::RESOURCE_ECHO => {
             call == Call::Upstream && !core::mem::replace(&mut s.resource_echo, true)
         }
@@ -1940,14 +1946,13 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.protocol_slot =
                 rec.pod::<p::UpCarrier>().map_err(fault)?.carrier == p::CARRIER_DEFAULT;
         }
-        t::RESOURCE_ECHO
-        | t::T_PROTOCOL
-        | g::H_METHOD
-        | g::H_PATH
-        | t::UP_SCOPE
-        | t::UP_BODY
-        | t::UP_MSG => s.up = true,
-        t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
+        g::H_PATH => {
+            s.up = true;
+            s.origin_slot = p::origin_path_ok(rec.body);
+        }
+        t::RESOURCE_ECHO | t::T_PROTOCOL | g::H_METHOD | t::UP_SCOPE => s.up = true,
+        t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
+        t::UP_ORIGIN_PATH => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
         t::RENDEZVOUS => {
             s.intent = true;
@@ -2126,6 +2131,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::UP_END => empty(PlaneOut::UpEnd)?,
         t::UP_CUT => empty(PlaneOut::UpCut)?,
         t::UP_OPEN => empty(PlaneOut::UpOpen)?,
+        t::UP_ORIGIN_PATH => empty(PlaneOut::UpOriginPath)?,
         t::UP_NEW => {
             let n: p::UpNew = rec.pod()?;
             check(n.exchange >= 1 && plane_carrier(n.carrier))?;
