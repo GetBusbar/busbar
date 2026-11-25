@@ -211,8 +211,12 @@ async fn a_request_in_flight_at_key_delete_that_ends_refused_gets_its_fee_refund
     let _ = cold.take();
     gov.refund_charge(grant.charge());
     gov.release_request(grant.charge());
-    drop(grant);
     let ended = cold.take();
+    // Net at end (designer ruling M10-RT-FINDINGS B; doctor RULING SW-NET): the admission's charge
+    // is in memory until the admission ends; no end reported it here, so the grant's drop does,
+    // once, after the give-backs.
+    drop(grant);
+    let charged = cold.take();
     let sum = |built: &[seam::Built], fee: bool| -> i128 {
         built
             .iter()
@@ -233,10 +237,25 @@ async fn a_request_in_flight_at_key_delete_that_ends_refused_gets_its_fee_refund
         "the request is released once: {ended:?}"
     );
     assert_eq!(sum(&ended, true), -1, "the fee is refunded once: {ended:?}");
-    // Net over the unit's life: nothing charged, nothing left over (B2E net-at-end may fold the
-    // admission into the end; the sum is the same either way).
-    assert_eq!(sum(&admitted, false) + sum(&ended, false), 0);
-    assert_eq!(sum(&admitted, true) + sum(&ended, true), 0);
+    assert!(
+        admitted.is_empty(),
+        "an admission builds no tail: {admitted:?}"
+    );
+    assert_eq!(
+        sum(&charged, false),
+        1,
+        "the request charged once: {charged:?}"
+    );
+    assert_eq!(sum(&charged, true), 1, "the fee charged once: {charged:?}");
+    // Net over the unit's life: nothing charged, nothing left over.
+    assert_eq!(
+        sum(&admitted, false) + sum(&ended, false) + sum(&charged, false),
+        0
+    );
+    assert_eq!(
+        sum(&admitted, true) + sum(&ended, true) + sum(&charged, true),
+        0
+    );
 }
 
 /// UNW RULING (a), PORT of `host_measurement_bounded_revisions_are_atomic_and_cancellation_

@@ -55,7 +55,9 @@ async fn a_laneless_failed_unit_writes_no_unnamed_lane_row_and_the_group_keeps_s
     let charge = admit(&r, 0x42, "");
     let buckets = buckets_of(&charge);
     assert_eq!(buckets.len(), 3, "the key's, the group's and the pool's");
-    let mut tails = vec![only(capture.take(), TailEvent::Alone)];
+    // Net at end (M10-RT-FINDINGS B): the admission is in memory only; its end tail carries it.
+    assert!(capture.take().is_empty(), "an admission builds no tail");
+    let mut tails = Vec::new();
 
     // The pool refuses before any member binds a lane: a laneless end with no counts.
     r.money.settle_end_as(UnitKey::new(0x42), end(503, false));
@@ -119,7 +121,7 @@ async fn a_laneless_trip_then_refusal_then_serve_counts_three_and_bills_the_serv
     for unit in [0x51u64, 0x52] {
         let charge = admit(&r, unit, "");
         buckets.extend(buckets_of(&charge));
-        tails.push(only(capture.take(), TailEvent::Alone));
+        assert!(capture.take().is_empty(), "an admission builds no tail");
         r.money.settle_end_as(UnitKey::new(unit), end(503, false));
         for built in capture.take() {
             tails.push(built.tail.expect("built"));
@@ -128,7 +130,7 @@ async fn a_laneless_trip_then_refusal_then_serve_counts_three_and_bills_the_serv
 
     // (c) past the cooldown: served on the named lane, 100 widgets and 50 gadgets.
     admit(&r, 0x53, LANE);
-    tails.push(only(capture.take(), TailEvent::Alone));
+    assert!(capture.take().is_empty(), "an admission builds no tail");
     let _ = r
         .money
         .checkpoint(&ctx(0x53), &[reported(0, 100), reported(1, 50)]);

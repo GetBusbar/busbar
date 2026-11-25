@@ -10,7 +10,7 @@
 //! - fee_debt:89: a neutral capture (a fee charged and given back) writes nothing;
 //! - fee_debt:512: a refund lands on exactly the legs (bucket, window, era) it was charged on;
 //! - fee_debt:45 and :365 (a fee settled once by its owner): a unit's fee is charged once, by its
-//!   admission's tail; its end never charges it again;
+//!   end tail (net at end, M10-RT-FINDINGS B); nothing is built at its admission;
 //! - fee_debt:288: a refused change changes nothing (all or nothing);
 //! - metering_flush_custody:293: a lost acknowledgement then an unknown outcome applies the
 //!   metering rows once, before and beside fresh arrivals;
@@ -63,12 +63,22 @@ async fn a_neutral_capture_writes_nothing() {
     assert_eq!(stored(&store, BUCKET).await, BTreeMap::new(), "no row");
 }
 
+/// NET AT END (designer ruling M10-RT-FINDINGS B; doctor RULING SW-NET): the admission's charge is
+/// in memory until its unit ends and rides that ONE end tail, so a refund on exactly the charged
+/// legs nets every fee leg of the end tail to zero; a refund on any other leg (bucket, window or
+/// era) would leave a fee cell behind.
 #[tokio::test]
 async fn a_refund_lands_on_exactly_the_legs_it_was_charged_on() {
     let r = rig().await;
     let capture = seam::capture();
     let charge = admit(&r, 1, LANE);
-    let admission = only(capture.take(), TailEvent::Alone);
+    assert!(
+        capture.take().is_empty(),
+        "an admission builds no tail before its unit ends"
+    );
+    // The legs the admission charged: what its end reports (`build::admitted`, the one builder).
+    let mut admission = MoneyTail::new();
+    crate::governance::batch::admitted(&mut admission, &charge).expect("the charge builds");
     let era = era_tag(charge.era);
     let charged = fees(&admission);
     assert_eq!(
@@ -80,31 +90,50 @@ async fn a_refund_lands_on_exactly_the_legs_it_was_charged_on() {
         "the admission charged every cell of its charge, in its cohort"
     );
 
-    // Answered 502: the fee is given back, on the same legs, nothing else.
+    // Answered 502: the fee is given back, on the same legs, nothing else, in the same tail.
     r.money.settle_end_as(UnitKey::new(1), end(502, false));
-    let refunded = fees(&only(capture.take(), TailEvent::UnitEnd { unit: 1 }));
-    let expected: BTreeMap<_, _> = charged.iter().map(|(leg, n)| (leg.clone(), -n)).collect();
-    assert_eq!(refunded, expected, "the refund uses the charged legs");
+    let ended = only(capture.take(), TailEvent::UnitEnd { unit: 1 });
+    assert_eq!(
+        fees(&ended),
+        BTreeMap::new(),
+        "the refund uses the charged legs: charge and refund net to zero on every leg"
+    );
+    for (bucket, window) in buckets_of(&charge) {
+        let requests = CellKey {
+            bucket: bucket.clone(),
+            window,
+            segment: Segment::Requests,
+        };
+        assert!(
+            ended.cells().any(|(key, n)| *key == requests && *n == 1),
+            "{bucket}: the admission rode its end tail (its request is kept)"
+        );
+    }
 }
 
+/// NET AT END (designer ruling M10-RT-FINDINGS B; doctor RULING SW-NET): a unit's fee is charged
+/// once, by its end tail; nothing is built at its admission and no other tail charges it.
 #[tokio::test]
-async fn a_unit_s_fee_is_charged_once_by_its_admission_and_never_by_its_end() {
+async fn a_unit_s_fee_is_charged_once_by_its_end_tail_and_never_at_its_admission() {
     let r = rig().await;
     let capture = seam::capture();
     let charge = admit(&r, 2, LANE);
-    let mut tails = vec![only(capture.take(), TailEvent::Alone)];
+    assert!(
+        capture.take().is_empty(),
+        "the admission charges in memory only"
+    );
     let _ = r
         .money
         .checkpoint(&ctx(2), &[reported_micros(0, 1_500_000)]);
     r.money.settle_end(UnitKey::new(2), 200);
     let ended = only(capture.take(), TailEvent::UnitEnd { unit: 2 });
-    assert!(fees(&ended).is_empty(), "the end charges no fee: {ended:?}");
-    tails.push(ended);
+    let tails = vec![ended];
     let batch = fold(tails.iter()).expect("folds");
     for (bucket, window) in buckets_of(&charge) {
         assert_eq!(
             crate::governance::batch::fee_count(&tails[0], &bucket, window),
-            1
+            1,
+            "bucket {bucket}: the end tail carries the admission's fee"
         );
         let fee: i128 = batch
             .cells()
