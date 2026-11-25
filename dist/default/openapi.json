@@ -12274,14 +12274,6 @@
         "http": 400,
         "retryable": false
       },
-      "recovery_conflict": {
-        "code": "conflict",
-        "details_schema": {
-          "type": "object"
-        },
-        "http": 409,
-        "retryable": false
-      },
       "request_too_large": {
         "code": "request_too_large",
         "details_schema": {
