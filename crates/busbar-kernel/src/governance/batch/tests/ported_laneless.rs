@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::ported_support::*;
+use crate::governance::batch::final_flush::commit::MoneyCommitError;
 use crate::governance::batch::seam;
 use crate::governance::batch::{metering_totals, MoneyTail, Segment, TailEvent};
 use crate::governance::{budget_window, metering_bucket, GovState};
@@ -220,7 +221,7 @@ async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
     // never overwrite the first process's rows.
     let store = restart(&faults).await;
     assert!(
-        Node::open(&store, 1).await.is_err(),
+        matches!(Node::open(&store, 1).await, Err(MoneyCommitError::NotFresh)),
         "a restart never reopens the dead node's id"
     );
     let mut second = Node::fresh(&store, 2).await;
@@ -268,7 +269,7 @@ async fn two_passes_over_one_pulled_range_bill_it_once() {
     let mut node = Node::fresh(&store, 4).await;
     let range: Vec<MoneyTail> = (0..4).map(|_| ended_unit()).collect();
     assert!(
-        Node::open(&store, 4).await.is_err(),
+        matches!(Node::open(&store, 4).await, Err(MoneyCommitError::NotFresh)),
         "a second pass cannot open the node's writer twice"
     );
     assert_eq!(node.flush(&range).await.unwrap(), Flushed::Applied);
@@ -296,6 +297,29 @@ fn requests_in_memory(g: &GovState, bucket: &str, window: u64) -> Option<u64> {
         .get(bucket)
         .filter(|cell| cell.window_start == window)
         .map(|cell| cell.requests)
+}
+
+/// Every chain bucket's spend, in micros at the card's current rate, by bucket (the source's
+/// `spend`, laneless.rs:557). One state per bucket: a bucket named twice is not folded away.
+fn spend_by_bucket(g: &GovState, r: &Rig) -> BTreeMap<String, i64> {
+    let states = g.budget_state(&r.cost, &r.key, NOW);
+    let by: BTreeMap<String, i64> = states
+        .iter()
+        .map(|state| (state.bucket_id.clone(), state.spend_micros_at_current_rate))
+        .collect();
+    assert_eq!(by.len(), states.len(), "one state per bucket: {states:?}");
+    by
+}
+
+/// The rig's chain, each bucket at `spend`: the key's own bucket, its group's day bucket and the
+/// pool's day bucket (the source's exact two-bucket map, laneless.rs:617, on the rig's chain,
+/// which has a pool above the group).
+fn chain_at(spend: i64) -> BTreeMap<String, i64> {
+    BTreeMap::from([
+        (KEY.to_string(), spend),
+        (BUCKET.to_string(), spend),
+        ("group:widget-pool@day".to_string(), spend),
+    ])
 }
 
 /// laneless.rs:585 (the source restarts AND re-hydrates, then asserts spend, metering and tokens):
@@ -343,15 +367,11 @@ async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
                 "incarnation {incarnation}: {bucket} reloaded, once"
             );
         }
-        let states = restarted.budget_state(&r.cost, &r.key, NOW);
-        assert!(!states.is_empty(), "the chain has budget states");
-        for state in &states {
-            assert_eq!(
-                state.spend_micros_at_current_rate, spend,
-                "incarnation {incarnation}: bucket `{}` spends the 300 widgets once",
-                state.bucket_id
-            );
-        }
+        assert_eq!(
+            spend_by_bucket(&restarted, &r),
+            chain_at(spend),
+            "incarnation {incarnation}: every bucket of the chain spends the 300 widgets once"
+        );
         let billed: Vec<_> = metering_totals(&r.store, metering_bucket(NOW))
             .await
             .expect("the metering facade reads")
@@ -430,15 +450,11 @@ async fn a_store_poisoned_by_an_unnamed_lane_row_loads_and_the_group_still_admit
             );
         }
     }
-    let states = g.budget_state(&r.cost, &r.key, NOW);
-    assert!(!states.is_empty(), "the chain has budget states");
-    for state in states {
-        assert_eq!(
-            state.spend_micros_at_current_rate, 0,
-            "bucket `{}` must price (no LaneUnpriced) at zero spend",
-            state.bucket_id
-        );
-    }
+    assert_eq!(
+        spend_by_bucket(&g, &r),
+        chain_at(0),
+        "every bucket of the chain must price (no LaneUnpriced) at zero spend"
+    );
     g.try_admit(&r.cost, &r.key, "", NOW)
         .expect("the healed group admits");
 }
