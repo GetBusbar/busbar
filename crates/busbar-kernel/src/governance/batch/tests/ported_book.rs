@@ -13,15 +13,25 @@
 //! ONCE, in governance/tests/correction_memory_tests.rs (SW-CORR, the same test verbatim).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::ported_support::*;
-use crate::governance::batch::seam;
-use crate::governance::batch::{MoneyTail, Segment};
-use crate::governance::{cohort_tag, BudgetEra, LimitBlocked};
-use crate::off_path::governance::persistence::node_cells::{Counter, UsageCell};
+use crate::governance::batch::seam::{self, Built};
+use crate::governance::batch::{MoneyTail, Segment, TailEvent};
+use crate::governance::state::ledger_adjust::{AdjustRefused, Adjustment};
+use crate::governance::{
+    cohort_lane, cohort_tag, metering_bucket, BudgetEra, LimitBlocked, ERA_FEE_UNIT,
+};
+use crate::off_path::governance::correction_candidate::{
+    apply_correction_candidate, CorrectionOutcome,
+};
+use crate::off_path::governance::correction_cells::NodeCorrectionCells;
+use crate::off_path::governance::correction_rows::read_ledger_cell;
+use crate::off_path::governance::persistence::node_cells::Counter;
 use crate::persistence::facade::CoreStore;
 use crate::plane_driver::MoneySeam;
-use busbar_contract::count::Count;
+use busbar_contract::count::{Count, COUNT_SCALE};
+use busbar_contract::records::{MeteringDelta, OpId, RecordStoreResult, UsageLedger};
 use busbar_contract::UnitKey;
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 
@@ -47,33 +57,62 @@ async fn stored_units(store: &CoreStore, bucket: &str, window: u64) -> BTreeMap<
     out
 }
 
-/// Every tail the seam built since the last take, in order.
-fn taken(capture: &seam::Capture) -> Vec<MoneyTail> {
-    capture
-        .take()
-        .into_iter()
-        .map(|built| built.tail.expect("the tail was built"))
-        .collect()
+/// Net at end (M10-RT-FINDINGS B; doctor RULING SW-NET): an admission builds no tail.
+fn nothing_at_admission(capture: &seam::Capture) {
+    let built = capture.take();
+    assert!(built.is_empty(), "an admission builds no tail: {built:?}");
+}
+
+/// The unit's money: EXACTLY ONE tail since the last take, the end of `unit` (no tail per report).
+fn one_end_tail(capture: &seam::Capture, unit: u64) -> MoneyTail {
+    let mut built = capture.take();
+    assert_eq!(
+        built.len(),
+        1,
+        "exactly one tail, the unit's end: {built:?}"
+    );
+    let Built { event, tail } = built.remove(0);
+    assert_eq!(event, TailEvent::UnitEnd { unit }, "the unit's end");
+    tail.expect("the tail was built")
+}
+
+/// The stored (requests, billable requests) of one bucket-window, summed across nodes and eras.
+async fn stored_fees(store: &CoreStore, bucket: &str, window: u64) -> (i128, i128) {
+    let held = stored_at(store, bucket, window).await;
+    let sum = |counter: Counter| -> i128 {
+        held.iter()
+            .filter(|(cell, _)| cell.counter == counter)
+            .map(|(_, n)| *n)
+            .sum()
+    };
+    (sum(Counter::Requests), sum(Counter::BillableRequests))
 }
 
 /// unit_checkpoint_book_tests:734: a unit whose reports run on and on (the custody book's revision
 /// bound) still bills its LAST report, once: on the cold path a report replaces the last one and
 /// its revision wraps (no bound that could end a unit without its counts). 1,000 cumulative
-/// reports, then the end: the in-memory cell holds the last report's 1,000 widgets, the end's
-/// tail carries them, and the real writer commits them once.
+/// reports, then the end: the admission builds no tail and the reports none either; the end's ONE
+/// tail carries the last report's 1,000 widgets, which the in-memory cell holds; the real writer
+/// commits them once with the request and its fee (the source's usage AND metering: the request
+/// and the fee are what the admission meters).
 #[tokio::test]
 async fn a_unit_whose_reports_run_on_is_still_counted_and_billed_its_last_report_once() {
     const REPORTS: u64 = 1_000;
     let r = rig().await;
     let capture = seam::capture();
     let charge = admit(&r, 0x60, LANE);
-    let mut tails = taken(&capture);
+    nothing_at_admission(&capture);
     for widgets in 1..=REPORTS {
         let _ = r.money.checkpoint(&ctx(0x60), &[reported(0, widgets)]);
     }
     r.money.settle_end(UnitKey::new(0x60), 200);
-    tails.extend(taken(&capture));
+    let tails = vec![one_end_tail(&capture, 0x60)];
     let buckets = buckets_of(&charge);
+    assert_eq!(
+        buckets.len(),
+        3,
+        "the key's bucket, its group's and the pool's: {buckets:?}"
+    );
     for (bucket, _) in &buckets {
         assert_eq!(
             widgets_in_memory(&r, bucket),
@@ -84,6 +123,11 @@ async fn a_unit_whose_reports_run_on_is_still_counted_and_billed_its_last_report
     let mut node = Node::fresh(&r.store, 61).await;
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     for (bucket, window) in &buckets {
+        assert_eq!(
+            stored_fees(&r.store, bucket, *window).await,
+            (1, 1),
+            "bucket {bucket}: the request and its fee, once"
+        );
         assert_eq!(
             stored_units(&r.store, bucket, *window).await,
             BTreeMap::from([(
@@ -158,12 +202,17 @@ async fn deleting_a_key_with_an_open_unit_keeps_what_the_unit_owes() {
     r.store.identity().put_key(&r.key).await.expect("the key");
     let capture = seam::capture();
     let charge = admit(&r, 0x61, LANE);
-    let mut tails = taken(&capture);
+    nothing_at_admission(&capture);
     r.store.identity().delete_key(KEY).await.expect("deleted");
     let _ = r.money.checkpoint(&ctx(0x61), &[reported(0, 100)]);
     r.money.settle_end(UnitKey::new(0x61), 200);
-    tails.extend(taken(&capture));
+    let tails = vec![one_end_tail(&capture, 0x61)];
     let buckets = buckets_of(&charge);
+    assert_eq!(
+        buckets.len(),
+        3,
+        "the key's bucket, its group's and the pool's: {buckets:?}"
+    );
     for (bucket, _) in &buckets {
         assert_eq!(
             widgets_in_memory(&r, bucket),
@@ -174,17 +223,7 @@ async fn deleting_a_key_with_an_open_unit_keeps_what_the_unit_owes() {
     let mut node = Node::fresh(&r.store, 62).await;
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     for (bucket, window) in &buckets {
-        let held = stored_at(&r.store, bucket, *window).await;
-        let requests: i128 = held
-            .iter()
-            .filter(|(cell, _)| cell.counter == Counter::Requests)
-            .map(|(_, n)| *n)
-            .sum();
-        let fees: i128 = held
-            .iter()
-            .filter(|(cell, _)| cell.counter == Counter::BillableRequests)
-            .map(|(_, n)| *n)
-            .sum();
+        let (requests, fees) = stored_fees(&r.store, bucket, *window).await;
         assert_eq!(requests, 1, "bucket {bucket}: the request, once");
         assert_eq!(fees, 1, "bucket {bucket}: the fee it owes, once");
         assert_eq!(
@@ -240,66 +279,192 @@ fn day_charges(cohort: BudgetEra, n: i128) -> MoneyTail {
     ])
 }
 
-/// ledger_correction_fee_split_tests:170: model and fee counts move only within their own day.
-/// Day a is charged 3 then gives 1 back; day b is charged 1 then 3 more: each day keeps exactly
-/// its own (2 and 4, for the widgets and the fee alike), never netted across days.
+/// The key's frozen shared metering of `day` on [`LANE`], priced under `version` (empty: the
+/// legacy era) at timestamp 0: what a correction of that day is judged on.
+async fn metered(store: &CoreStore, day: u64, version: &str, widgets: i128) {
+    store
+        .ledger()
+        .add_metering(&MeteringDelta {
+            pricing: None,
+            scale: COUNT_SCALE,
+            key_id: KEY.into(),
+            bucket: day,
+            lane: LANE.into(),
+            provider: String::new(),
+            requests: 1,
+            billable_requests: 1,
+            key_group_at_use: String::new(),
+            pricing_version: version.into(),
+            priced_from_ms: 0,
+            usage_units: BTreeMap::from([("widgets".to_owned(), widgets)]),
+        })
+        .await
+        .expect("the day's metering");
+}
+
+/// THE COLD CORRECTION (C1 `apply_correction_candidate` over the C2X per-node correction rows,
+/// `NodeCorrectionCells`, as `GovState::correct_usage_cold` runs it): `widgets` micro-units on
+/// [`LANE`] of the key, priced under `raw`, for a unit that arrived at `arrived` (seconds),
+/// written by `node` on the rig's group bucket.
+async fn correct(
+    store: &Arc<CoreStore>,
+    node: u64,
+    op: OpId,
+    raw: RawRateEra,
+    arrived: u64,
+    widgets: i128,
+) -> RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>> {
+    let delta = BTreeMap::from([("widgets".to_owned(), Count::from_micros(widgets))]);
+    let adjustment = Adjustment {
+        key_id: KEY,
+        set: "",
+        lane: LANE,
+        entry_era: raw.effective_from,
+        entry_id: raw.entry_id,
+        rate_card_epoch_ms: arrived * 1_000,
+        delta: &delta,
+        now: crate::store::now(),
+    };
+    apply_correction_candidate(
+        &NodeCorrectionCells::new(Arc::clone(store), node),
+        op,
+        &adjustment,
+        &[(BUCKET.to_owned(), WINDOW)],
+        None,
+        crate::store::now_ms(),
+    )
+    .await
+}
+
+fn applied(outcome: &RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>>) -> bool {
+    matches!(outcome, Ok(Ok(CorrectionOutcome::Applied(_))))
+}
+
+/// What every reader reads of the rig's group bucket in `window` (the frozen base, every node's
+/// usage rows and every node's correction rows, as one observation): the aggregate row and the
+/// dated row. No total reads below zero.
+async fn read(store: &CoreStore, window: u64) -> (UsageLedger, UsageLedger) {
+    let reading = read_ledger_cell(store, BUCKET, window)
+        .await
+        .expect("the bucket-window reads")
+        .reading()
+        .expect("the bucket-window sums");
+    assert!(
+        reading.deficits.is_empty(),
+        "no total below zero: {:?}",
+        reading.deficits
+    );
+    (reading.plain, reading.dated)
+}
+
+/// The micro-units of `unit` a reader row holds on `lane` (0 when absent).
+fn lane_units(row: &UsageLedger, lane: &str, unit: &str) -> i128 {
+    row.lanes
+        .iter()
+        .filter(|tokens| tokens.lane == lane)
+        .filter_map(|tokens| tokens.usage_units.get(unit))
+        .sum()
+}
+
+/// ledger_correction_fee_split_tests:170 THROUGH THE COLD CORRECTION: model and fee counts move
+/// only within their own day. Day a is charged 3 widgets and 3 fees, day b 1 and 1 (the source's
+/// `before`), committed by THE REAL WRITER; the operator then corrects day a down by 1 and day b
+/// up by 3 (to the source's `accepted`: a 2, b 4). Each correction moves only its own day's
+/// dated widgets, never the other day's, and no correction moves a fee: each day keeps its own
+/// fee count (3 and 1) and the aggregate keeps every fee (4).
+///
+/// CHANGED MECHANISM: the source moved a pending correction's custody branch
+/// (`positive_current`, `RawCell` capture and restore: deleted at D4); the cold correction is one
+/// candidate with no branch, so what is kept is its effect on the two days' rows.
 #[tokio::test]
 async fn model_and_fee_counts_move_only_within_the_same_day() {
     let raw = RawRateEra::legacy(0);
-    let (a, b) = (BudgetEra::at(raw, NOW - 86_400), BudgetEra::at(raw, NOW));
+    let (day_a, day_b) = (NOW - 86_400, NOW);
+    let (a, b) = (BudgetEra::at(raw, day_a), BudgetEra::at(raw, day_b));
     let (tag_a, tag_b) = (cohort_tag(a), cohort_tag(b));
     assert_ne!(tag_a, tag_b, "two days are two cohorts");
-    let tails = [
-        day_charges(a, 3),
-        day_charges(b, 1),
-        day_charges(a, -1),
-        day_charges(b, 3),
-    ];
-    let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 64).await;
-    assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
-    let fee = |tag: &str| {
-        usage_at(
-            BUCKET,
-            WINDOW,
-            "",
-            Counter::BillableRequests,
-            Some(tag.into()),
-        )
-    };
-    let widgets = |tag: &str| {
-        usage_at(
-            BUCKET,
-            WINDOW,
-            LANE,
-            Counter::Unit("widgets".into()),
-            Some(tag.into()),
-        )
-    };
+    let r = rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    metered(&r.store, metering_bucket(day_a), "", 3_000_000).await;
+    metered(&r.store, metering_bucket(day_b), "", 1_000_000).await;
+    let mut node = Node::fresh(&r.store, 64).await;
     assert_eq!(
-        stored(&store, BUCKET).await,
-        BTreeMap::from([
-            (fee(&tag_a), 2),
-            (fee(&tag_b), 4),
-            (widgets(&tag_a), 2_000_000),
-            (widgets(&tag_b), 4_000_000),
-        ]),
-        "each day keeps its own counts"
+        node.flush(&[day_charges(a, 3), day_charges(b, 1)])
+            .await
+            .unwrap(),
+        Flushed::Applied
+    );
+
+    let down = correct(
+        &r.store,
+        64,
+        OpId::from_parts(170, 1),
+        raw,
+        day_a,
+        -1_000_000,
+    )
+    .await;
+    assert!(applied(&down), "day a corrected down by 1: {down:?}");
+    let (plain, dated) = read(&r.store, WINDOW).await;
+    assert_eq!(
+        (
+            lane_units(&dated, &cohort_lane(a, LANE), "widgets"),
+            lane_units(&dated, &cohort_lane(b, LANE), "widgets"),
+            lane_units(&plain, LANE, "widgets"),
+        ),
+        (2_000_000, 1_000_000, 3_000_000),
+        "the debit moves day a's widgets only"
+    );
+
+    let up = correct(
+        &r.store,
+        64,
+        OpId::from_parts(170, 2),
+        raw,
+        day_b,
+        3_000_000,
+    )
+    .await;
+    assert!(applied(&up), "day b corrected up by 3: {up:?}");
+    let (plain, dated) = read(&r.store, WINDOW).await;
+    assert_eq!(
+        (
+            lane_units(&dated, &cohort_lane(a, LANE), "widgets"),
+            lane_units(&dated, &cohort_lane(b, LANE), "widgets"),
+            lane_units(&plain, LANE, "widgets"),
+        ),
+        (2_000_000, 4_000_000, 6_000_000),
+        "each day keeps its own widgets: a 2, b 4"
+    );
+    assert_eq!(
+        (
+            lane_units(&dated, &tag_a, ERA_FEE_UNIT),
+            lane_units(&dated, &tag_b, ERA_FEE_UNIT),
+            plain.billable_requests,
+        ),
+        (3_000_000, 1_000_000, 4),
+        "no correction moves a fee across days (or at all): a 3, b 1"
     );
 }
 
-/// ledger_correction_cases:751: two rate-card entries with the SAME timestamp; the old entry's
-/// fee is charged and refunded while the new entry's is charged, in the same window and (the
-/// source's second branch) across a window roll. The two entries' fees and units never net: old
-/// ends at zero, new keeps its one fee and its own widgets, every request counted.
+/// ledger_correction_cases:751 THROUGH THE COLD CORRECTION: two rate-card entries with the SAME
+/// timestamp. The old entry's unit (one request, its fee, 100 widgets) is committed; the operator
+/// corrects the old entry's widgets from 100 to 40; then the concurrent work commits: the old
+/// entry's fee is refunded and the new entry's charged with one more request and 7 widgets of
+/// the new entry, in the same window and (the source's second branch) across a window roll. The
+/// two entries' fees and units never net: the old fee ends at zero, the new keeps its one fee,
+/// each entry its own widgets (40 and 7), every request counted.
+///
+/// CHANGED MECHANISM: the source took a pending correction branch's positives
+/// (`take_correction_positives`, deleted at D4) and kept the old refund dependent on the unknown
+/// correction; the cold correction is decided before the concurrent work commits, so what is
+/// kept is that the correction and the refund each land on their own entry.
 #[tokio::test]
 async fn same_timestamp_fee_refunds_stay_with_their_entry_in_both_branches() {
     let old = RawRateEra::entry(0, EntryId([1; 12]));
     let new = RawRateEra::entry(0, EntryId([2; 12]));
-    let (tag_old, tag_new) = (
-        cohort_tag(BudgetEra::at(old, NOW)),
-        cohort_tag(BudgetEra::at(new, NOW)),
-    );
+    let (cohort_old, cohort_new) = (BudgetEra::at(old, NOW), BudgetEra::at(new, NOW));
+    let (tag_old, tag_new) = (cohort_tag(cohort_old), cohort_tag(cohort_new));
     assert_ne!(tag_old, tag_new, "same timestamp, two entries, two cohorts");
     for roll in [false, true] {
         let later = if roll { WINDOW + 86_400 } else { WINDOW };
@@ -308,99 +473,135 @@ async fn same_timestamp_fee_refunds_stay_with_their_entry_in_both_branches() {
             window,
             segment,
         };
-        let tails = [
-            tail_of(&[
-                (at(WINDOW, Segment::Requests), 1),
-                (
-                    at(
-                        WINDOW,
-                        Segment::Fee {
-                            era: Some(tag_old.clone()),
-                        },
-                    ),
-                    1,
-                ),
-                (
-                    at(WINDOW, unit(LANE, "widgets", Some(tag_old.clone()))),
-                    100_000_000,
-                ),
-            ]),
-            tail_of(&[
-                (at(later, Segment::Requests), 1),
-                (
-                    at(
-                        WINDOW,
-                        Segment::Fee {
-                            era: Some(tag_old.clone()),
-                        },
-                    ),
-                    -1,
-                ),
-                (
-                    at(
-                        later,
-                        Segment::Fee {
-                            era: Some(tag_new.clone()),
-                        },
-                    ),
-                    1,
-                ),
-                (
-                    at(later, unit(LANE, "widgets", Some(tag_new.clone()))),
-                    7_000_000,
-                ),
-            ]),
-        ];
-        let store = crate::real_store::core().await;
-        let mut node = Node::fresh(&store, 65).await;
-        assert_eq!(
-            node.flush(&tails).await.unwrap(),
-            Flushed::Applied,
-            "roll {roll}"
-        );
-        let mut held: BTreeMap<UsageCell, i128> = stored_at(&store, BUCKET, WINDOW).await;
-        if roll {
-            held.extend(stored_at(&store, BUCKET, later).await);
-        }
-        let mut want = BTreeMap::from([
-            (usage_at(BUCKET, later, "", Counter::Requests, None), 1),
+        let first = tail_of(&[
+            (at(WINDOW, Segment::Requests), 1),
             (
-                usage_at(
-                    BUCKET,
-                    later,
-                    "",
-                    Counter::BillableRequests,
-                    Some(tag_new.clone()),
+                at(
+                    WINDOW,
+                    Segment::Fee {
+                        era: Some(tag_old.clone()),
+                    },
                 ),
                 1,
             ),
             (
-                usage_at(
-                    BUCKET,
-                    WINDOW,
-                    LANE,
-                    Counter::Unit("widgets".into()),
-                    Some(tag_old.clone()),
-                ),
+                at(WINDOW, unit(LANE, "widgets", Some(tag_old.clone()))),
                 100_000_000,
             ),
+        ]);
+        let concurrent = tail_of(&[
+            (at(later, Segment::Requests), 1),
             (
-                usage_at(
-                    BUCKET,
-                    later,
-                    LANE,
-                    Counter::Unit("widgets".into()),
-                    Some(tag_new.clone()),
+                at(
+                    WINDOW,
+                    Segment::Fee {
+                        era: Some(tag_old.clone()),
+                    },
                 ),
+                -1,
+            ),
+            (
+                at(
+                    later,
+                    Segment::Fee {
+                        era: Some(tag_new.clone()),
+                    },
+                ),
+                1,
+            ),
+            (
+                at(later, unit(LANE, "widgets", Some(tag_new.clone()))),
                 7_000_000,
             ),
         ]);
-        *want
-            .entry(usage_at(BUCKET, WINDOW, "", Counter::Requests, None))
-            .or_default() += 1;
+        let r = rig().await;
+        r.store.identity().put_key(&r.key).await.expect("the key");
+        let day = metering_bucket(NOW);
+        metered(
+            &r.store,
+            day,
+            &EntryId([1; 12]).metering_version(),
+            100_000_000,
+        )
+        .await;
+        metered(
+            &r.store,
+            day,
+            &EntryId([2; 12]).metering_version(),
+            7_000_000,
+        )
+        .await;
+        let mut node = Node::fresh(&r.store, 65).await;
         assert_eq!(
-            held, want,
-            "roll {roll}: old fee refunded to zero, new fee kept, apart"
+            node.flush(std::slice::from_ref(&first)).await.unwrap(),
+            Flushed::Applied,
+            "roll {roll}"
         );
+        let corrected = correct(
+            &r.store,
+            65,
+            OpId::from_parts(751, 1),
+            old,
+            NOW,
+            -60_000_000,
+        )
+        .await;
+        assert!(
+            applied(&corrected),
+            "roll {roll}: the old entry corrected from 100 to 40: {corrected:?}"
+        );
+        assert_eq!(
+            node.flush(std::slice::from_ref(&concurrent)).await.unwrap(),
+            Flushed::Applied,
+            "roll {roll}"
+        );
+
+        let (plain, dated) = read(&r.store, WINDOW).await;
+        let (old_widgets, old_fee) = (
+            lane_units(&dated, &cohort_lane(cohort_old, LANE), "widgets"),
+            lane_units(&dated, &tag_old, ERA_FEE_UNIT),
+        );
+        assert_eq!(
+            (old_widgets, old_fee),
+            (40_000_000, 0),
+            "roll {roll}: the old entry keeps its corrected widgets; its fee is refunded to zero"
+        );
+        let (later_plain, later_dated) = if roll {
+            assert_eq!(
+                (plain.requests, plain.billable_requests),
+                (1, 0),
+                "roll {roll}: the old window: its request, no fee left"
+            );
+            assert_eq!(lane_units(&plain, LANE, "widgets"), 40_000_000);
+            read(&r.store, later).await
+        } else {
+            (plain, dated)
+        };
+        assert_eq!(
+            (
+                lane_units(&later_dated, &cohort_lane(cohort_new, LANE), "widgets"),
+                lane_units(&later_dated, &tag_new, ERA_FEE_UNIT),
+            ),
+            (7_000_000, 1_000_000),
+            "roll {roll}: the new entry keeps its own widgets and its one fee"
+        );
+        let (requests, billable, widgets) = (
+            later_plain.requests,
+            later_plain.billable_requests,
+            lane_units(&later_plain, LANE, "widgets"),
+        );
+        if roll {
+            assert_eq!(
+                (requests, billable, widgets),
+                (1, 1, 7_000_000),
+                "roll {roll}: the later window"
+            );
+        } else {
+            assert_eq!(
+                (requests, billable, widgets),
+                (2, 1, 47_000_000),
+                "roll {roll}: every request counted, one fee, both entries' widgets"
+            );
+        }
     }
 }
