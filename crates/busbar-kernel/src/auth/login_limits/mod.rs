@@ -349,12 +349,13 @@ impl LoginGuard {
                 "credential sign-in failures on this node passed the global alarm threshold; \
                  per-source limits are tightened while it holds");
             // A node-wide row, one a minute by its latch: outside every budget.
+            let exempt = node::ExemptSubject::Global;
             self.audit(
                 "auth.login_alarm",
                 method,
-                "global",
+                exempt.subject(),
                 60,
-                node::AuditBudget::Exempt,
+                node::AuditBudget::Exempt(exempt),
                 now,
             );
         }
@@ -684,26 +685,23 @@ impl LoginGuard {
         // begin, credential submission) are outside every budget: their latches bound them to one
         // row a minute each, and the node-wide refusal is the one row the operator must get. A
         // source's row spends the shared budget.
+        // A ceiling's subject is one of the fixed exempt subjects (`node::ExemptSubject`), never
+        // derived from the request.
+        let exempt = |code: crate::diagnostics::Diagnostic, subject: node::ExemptSubject| {
+            (code, node::AuditBudget::Exempt(subject), subject.subject())
+        };
         let (code, budget, subject) = match limiter {
-            "ceiling" => (
+            "ceiling" => exempt(LOGIN_BEGIN_CEILING, node::ExemptSubject::Node),
+            "callback_ceiling" => {
+                exempt(LOGIN_CALLBACK_THROTTLED, node::ExemptSubject::NodeCallback)
+            }
+            "credential_begin_ceiling" => exempt(
                 LOGIN_BEGIN_CEILING,
-                node::AuditBudget::Exempt,
-                principal.as_str(),
+                node::ExemptSubject::NodeCredentialBegin,
             ),
-            "callback_ceiling" => (
+            "credential_submit_ceiling" => exempt(
                 LOGIN_CALLBACK_THROTTLED,
-                node::AuditBudget::Exempt,
-                "source:node:callback",
-            ),
-            "credential_begin_ceiling" => (
-                LOGIN_BEGIN_CEILING,
-                node::AuditBudget::Exempt,
-                "source:node:credential_begin",
-            ),
-            "credential_submit_ceiling" => (
-                LOGIN_CALLBACK_THROTTLED,
-                node::AuditBudget::Exempt,
-                "source:node:credential_submit",
+                node::ExemptSubject::NodeCredentialSubmit,
             ),
             "callback" => (
                 LOGIN_CALLBACK_THROTTLED,
