@@ -741,3 +741,106 @@ async fn a_store_in_doubt_for_many_ticks_plans_nothing_new_and_never_over_admits
     }
     assert_eq!(admitted, CAP);
 }
+
+// --- (R10-LEASE2) an idle return whose outcome is unknown ---------------------------------------
+
+/// Group `fleet` capping `cap` requests a day.
+fn requests_rates(cap: u64) -> CostBasis {
+    let mut groups = BTreeMap::new();
+    groups.insert(
+        String::from("fleet"),
+        GroupCfg {
+            parent: None,
+            enabled: true,
+            limits: vec![LimitCfg {
+                of: None,
+                metric: LimitMetric::Requests,
+                amount: cap,
+                per: Some(LimitWindow::Day),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+                on_exhaustion: None,
+            }],
+            ..Default::default()
+        },
+    );
+    CostBasis::resolve_parts(None, 0, &groups)
+}
+
+/// The requests credit this node's lease holds.
+fn held_requests(node: &GovState) -> u64 {
+    node.fleet
+        .leases()
+        .get(&bucket())
+        .map_or(0, |lease| lease.granted.requests)
+}
+
+/// Admissions on `node` until the first refusal, bounded by `most` (the lease opened in memory).
+fn admit_until_refused(node: &GovState, cm: &CostBasis, key: &VirtualKey, most: u64) -> u64 {
+    let mut admitted = 0;
+    while admitted < most {
+        node.open_fleet_leases(cm, key, NOW);
+        if node.try_admit(cm, key, "", NOW).is_err() {
+            break;
+        }
+        admitted += 1;
+    }
+    admitted
+}
+
+/// R10-LEASE2, 1A's BLOCKER 1: node A's idle return APPLIES at the store and its reply is lost
+/// (the facade answers in doubt). Credit that may already be off the fleet record is never put
+/// back on A's lease: A keeps only the one admission the return left it, and the two nodes'
+/// admissions never pass the cap. RED before the fix: any failed return re-credited the lease, so
+/// A held its whole share again while the record no longer counted it, and B was granted the same
+/// room (the fleet over-admits by A's share less one). (`Fault::ApplyNeverAnswer` hangs the tick
+/// itself, whose cancellation never re-credits; the lost reply is the answer that reached the
+/// re-credit.)
+#[tokio::test]
+async fn an_idle_return_in_doubt_is_never_credited_back() {
+    const ROOM: u64 = 20;
+    let faulty = Faulty::new();
+    let (sa, sb) = (started_over(&faulty).await, started_over(&faulty).await);
+    let (a, b) = (node(&sa).await, node(&sb).await);
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
+    let cm = requests_rates(ROOM);
+    let (ka, kb) = (key("vk_bfleet_idle_doubt_a"), key("vk_bfleet_idle_doubt_b"));
+
+    tick(&a, &cm).await;
+    tick(&b, &cm).await;
+    let share = held_requests(&a);
+    assert_eq!(share, ROOM / 2, "A's first lease holds its share");
+    assert_eq!(
+        faulty.crossings().len(),
+        2,
+        "each node's first claim committed"
+    );
+
+    // A idles R ticks; its idle return is the next fleet commit, and its reply is lost.
+    faulty.arm(Fault::ApplyLoseReply);
+    for _ in 0..crate::governance::batch::ColdReadPolicy::default().refresh_ticks {
+        tick(&a, &cm).await;
+    }
+    assert_eq!(
+        faulty.crossings(),
+        [Seen::Applied, Seen::Applied, Seen::Applied],
+        "the idle return applied at the store"
+    );
+    assert_eq!(
+        held_requests(&a),
+        1,
+        "a return that may have applied is never credited back: A keeps one admission"
+    );
+
+    let mut admitted = admit_until_refused(&a, &cm, &ka, ROOM);
+    for _ in 0..6 {
+        tick(&b, &cm).await;
+        admitted += admit_until_refused(&b, &cm, &kb, ROOM);
+    }
+    assert!(
+        admitted <= ROOM,
+        "the two nodes never admit past the cap ({admitted} of {ROOM})"
+    );
+}
