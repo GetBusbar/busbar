@@ -870,9 +870,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `sha256[<index>]` plus the generation. Keep the plaintext token wherever your clients read it from: Busbar no longer holds it.
 - **A reload changes the admin credential; an apply does not.** In 1.5.5 a reload or apply that
   changed the admin token (its `token:` reference, or the secret behind it) took effect at once. In
-  1.6.0 a reload of `config.yaml` that changes, adds or removes the operator credential still takes
-  effect at once, and writes one `auth.operator.accepted` audit row naming the definition and the
-  change (never the credential). An apply or `document_patch` cannot change it: the operator
+  1.6.0 a reload of `config.yaml` that changes or adds the operator credential still takes effect at
+  once, and writes one `auth.operator.accepted` audit row per changed definition naming it and the
+  change (never the credential). A reload that removes it is refused and the running credential
+  keeps serving; restart to remove it. An apply or `document_patch` cannot change it: the operator
   credential is held to `config.yaml` and such a body is refused
   ([operator credential](operations.md#governance-and-the-admin-api)). `POST /api/v1/admin/keys/{id}/rotate` rotates the bearer credential of a minted virtual key.
 - **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
