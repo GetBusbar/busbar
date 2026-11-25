@@ -815,20 +815,25 @@ fn a_cut_while_the_carrier_holds_the_dial_lets_the_dial_go_at_the_cut() {
     };
     let mut far = Far::default();
     let effects = CutEffects(CutClient(cut));
-    let out = finish(tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        super::run_attempts(
-            &mut task,
-            &Wants::default(),
-            "chat",
-            "m",
-            &mut members,
-            &mut far,
-            &resolver,
-            &effects,
-            &NoAudits,
-        ),
-    ));
+    // The bound is made inside the runtime `finish` builds: a `timeout` made outside it has no timer to register
+    // with. Were the dial unraced, the bound elapses (`Err(Elapsed)`) and the walk's assertion below fails.
+    let out = finish(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::run_attempts(
+                &mut task,
+                &Wants::default(),
+                "chat",
+                "m",
+                &mut members,
+                &mut far,
+                &resolver,
+                &effects,
+                &NoAudits,
+            ),
+        )
+        .await
+    });
     assert!(
         asked.load(Ordering::SeqCst),
         "the carrier was asked to dial"
