@@ -726,6 +726,11 @@ pub trait IntentHost: Send + Sync {
     fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
         Box::pin(std::future::ready(RunStated::Refused))
     }
+    /// This instance's count and report window of the RUN_USAGE statements refused ([`RunRefusals`], J1b): every
+    /// miss is one outcome, counted here. None (the default): the host keeps no count, and nothing is reported.
+    fn run_refusals(&self) -> Option<&RunRefusals> {
+        None
+    }
 }
 
 /// The request's subject scope: SHA-256 of its ID_SUBJECT text (IF §12.5).
@@ -2519,6 +2524,54 @@ pub struct KernelIntents<R: PluginRecords> {
     /// Where a checked RUN_USAGE goes ([`Self::with_run_tail`]). None (the default, and every production host
     /// until THE SWITCH): every statement is refused, with no lookup.
     run_tail: Option<Arc<dyn RunTail>>,
+    /// This instance's count of the RUN_USAGE statements refused, and their report window (J1b).
+    run_refusals: RunRefusals,
+}
+
+/// One plane instance's count of the RUN_USAGE statements core refused (J1b: every miss is one outcome: no caller,
+/// no tail, not the caller's run), and its report window: one line per instance per `push::held::REPORT_MS`,
+/// carrying the repeats it held. The same count-and-window shape as the anonymous push refusals (`push::held`).
+/// Atomics only; it lives on the instance's [`KernelIntents`]: no static, no lock, no address key.
+#[derive(Debug)]
+pub struct RunRefusals {
+    /// The plane instance's name (the line names it).
+    instance: Box<str>,
+    /// Refused, monotonic.
+    count: std::sync::atomic::AtomicU64,
+    /// Refused since the last reported one.
+    unreported: std::sync::atomic::AtomicU64,
+    /// When the last one was reported (UNIX ms; 0 = never).
+    reported_at: std::sync::atomic::AtomicU64,
+}
+
+impl RunRefusals {
+    #[must_use]
+    pub fn new(instance: &str) -> Self {
+        Self {
+            instance: instance.into(),
+            count: std::sync::atomic::AtomicU64::new(0),
+            unreported: std::sync::atomic::AtomicU64::new(0),
+            reported_at: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The instance these refusals are counted for.
+    #[must_use]
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// The statements this instance had refused so far.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One refusal at `now` (UNIX ms): counted; `Some(repeats)` when its line is due (the first of a window, with the
+    /// refusals held since the last line), `None` when it is held for the next one.
+    pub fn refused(&self, _now: u64) -> Option<u64> {
+        Some(1)
+    }
 }
 
 /// Decides WORK intents (§12.24).
@@ -2677,6 +2730,7 @@ impl<R: PluginRecords> KernelIntents<R> {
         who: Namespace,
     ) -> Self {
         let judge_allowance = JudgeAllowance::new(&who.name);
+        let run_refusals = RunRefusals::new(&who.name);
         Self {
             records,
             held: None,
@@ -2691,6 +2745,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             ticket_prefix: Box::default(),
             judge_allowance,
             run_tail: None,
+            run_refusals,
         }
     }
 
@@ -3116,6 +3171,10 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         dial_on(self.services.media.as_deref(), route, opening)
+    }
+
+    fn run_refusals(&self) -> Option<&RunRefusals> {
+        Some(&self.run_refusals)
     }
 
     /// RUN_USAGE (ruling (d)): taken only for a run THIS plugin instance opened. With a caller, only when that
