@@ -186,15 +186,37 @@ fn at(usage: &SegmentedUsage, segment: &UsageSegment) -> i128 {
 
 #[test]
 fn dated_refunds_of_two_days_share_one_undated_capacity_without_double_use() {
+    // Which day the short cover holds first is not a rule (segments walk in key order), so
+    // only the order-free property is asserted: the cover is used once, by the days' own refunds.
     let capacity = segments(&[(fee(None), 5)]);
-    let mut refund = segments(&[(fee(Some(1)), -3), (fee(Some(2)), -4)]);
+    let refunds = [(fee(Some(1)), -3), (fee(Some(2)), -4)];
+    let mut refund = segments(&refunds);
     let held = refund.take_negatives_with_undated_cover(&capacity);
-    assert_eq!(at(&held, &fee(Some(1))) + at(&held, &fee(Some(2))), -5);
-    assert_eq!(at(&held, &fee(Some(1))), -3);
-    assert_eq!(at(&held, &fee(Some(2))), -2);
+    let held_total: i128 = refunds.iter().map(|(day, _)| at(&held, day)).sum();
+    assert_eq!(held_total, -5, "held = min(7 refunded, 5 of cover)");
+    for (day, own) in &refunds {
+        let kept = at(&held, day);
+        assert!(
+            *own <= kept && kept <= 0,
+            "a day holds no more than its own refund"
+        );
+        assert_eq!(kept + at(&refund, day), *own, "the rest is released");
+    }
     assert_eq!(at(&held, &fee(None)), 0, "held debt keeps its own day");
-    assert_eq!(at(&refund, &fee(Some(1))), 0);
-    assert_eq!(at(&refund, &fee(Some(2))), -2, "the rest is released");
+    assert!(
+        held.0
+            .keys()
+            .all(|segment| refunds.iter().any(|(day, _)| day == segment)),
+        "nothing is held outside the refunded days"
+    );
+    assert_eq!(
+        refunds
+            .iter()
+            .map(|(day, _)| at(&refund, day))
+            .sum::<i128>(),
+        -2,
+        "the released remainder is the rest"
+    );
     assert_eq!(
         at(&capacity, &fee(None)),
         5,
