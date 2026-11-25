@@ -25,8 +25,12 @@ use busbar_contract::yaml::prelude::{Value, ValueExt as _};
 
 const USER: &str = "alice";
 const PASSWORD: &str = "s3cret-P4ss";
-/// `base64("alice:s3cret-P4ss")` (RFC 7617).
-const BASIC: &str = "Basic YWxpY2U6czNjcmV0LVA0c3M=";
+/// `Basic base64("alice:s3cret-P4ss")` (RFC 7617), derived here rather than written out.
+fn basic() -> String {
+    use base64::Engine as _;
+    let pair = format!("{USER}:{PASSWORD}");
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair))
+}
 
 fn workdir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -230,7 +234,7 @@ fn a_1_5_5_provider_url_userinfo_boots_migrated_and_presents_the_same_basic_head
     );
     assert_eq!(
         *seen.lock().expect("the kept headers"),
-        [BASIC.to_owned()],
+        [basic()],
         "the upstream saw the 1.5.5 header once, from the basic instance"
     );
     drop(gateway);
