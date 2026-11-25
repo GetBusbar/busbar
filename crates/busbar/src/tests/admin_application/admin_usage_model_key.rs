@@ -157,6 +157,18 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
     gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
     gov.record_metering(&minted.id, &model_2, "acme", None, now);
+    // THE COLD PATH (FX-SWEEP; was `flush_metering`, a no-op since the switch, deleted by FX-B8):
+    // the served node's money flusher commits the handed tails; wait for a tick after them.
+    let handed = busbar_kernel::governance::batch::seam::generation();
+    let mut attempts = 0;
+    while busbar_kernel::governance::batch::seam::committed_before() <= handed {
+        attempts += 1;
+        assert!(
+            attempts < 200,
+            "the served node's money flusher commits the handed tails"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 
     let body = client
         .get(format!("http://{addr}/api/v1/admin/usage"))

@@ -893,13 +893,18 @@ struct RecordedReport {
     history: crate::root::kernel::PinnedHistory,
 }
 async fn observe_native_ledger(
-    core: &busbar_kernel::persistence::facade::CoreStore,
+    core: &Arc<busbar_kernel::persistence::facade::CoreStore>,
     principal: &str,
     lane: &str,
     history: &crate::root::kernel::PinnedHistory,
     at: u64,
 ) -> Vec<NativeLedgerObservation> {
-    let usage = (core.ledger().get_usage(principal, 0).await).expect("canonical usage reads");
+    // THE ONE READER (frozen shared base + every node's rows): the shared row has no writer since
+    // the switch; the fixture's spend is its cold node's rows (FX-SWEEP).
+    let usage = busbar_kernel::governance::batch::bucket_totals(core, principal, 0)
+        .await
+        .expect("canonical usage reads")
+        .plain;
     let classes = usage
         .lanes
         .iter()
@@ -949,6 +954,9 @@ async fn record_report(
     let gov = (busbar_kernel::governance::GovState::new_with_core(core.clone(), None, None))
         .await
         .unwrap();
+    // THE COLD COMMIT (FX-SWEEP; FX-B8 deleted the no-op flushes this fixture called): the
+    // admissions' and the accrual's tails are committed by a fresh node's real money writer.
+    let mut node = crate::cold_commit::ColdNode::open(&core, 1).await;
     let cost = busbar_kernel::cost::CostBasis::flat(0);
     for _ in 0..report.fee_count {
         gov.try_admit(&cost, &key, "", at.secs())
@@ -965,6 +973,7 @@ async fn record_report(
         busbar_kernel::rate_apply::era_at(at.ms()),
     )
     .expect("exact fixture accrual");
+    node.commit().await;
     RecordedReport {
         core,
         principal: principal.into(),
