@@ -199,3 +199,38 @@ fn certified_stamp_checks_exact_original_wal_identity_and_kind() {
         .verify_stamp_signature(record.node, 7, 10, &wrong, bootstrap.public_key())
         .is_err());
 }
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES; 2A-sec co-reviews): the notary
+/// certificate line, its signature domain and its record domain take names no build wrote before
+/// (a dev build wrote `audit.notary_key.v2`, `busbar.audit.notary_key.v2` and
+/// `busbar.audit.notary_key.record.v2`, and `.v1` before them); a line under the dev tag is never
+/// read as a certificate.
+#[test]
+fn a_certificate_line_uses_names_no_build_wrote_before() {
+    let (record, _) = fixture();
+    let body = notary_key_body(&record).unwrap();
+    let tag = b"audit.notary_delegation.v1";
+    assert_eq!(&body[..4], &(tag.len() as u32).to_be_bytes());
+    assert_eq!(&body[4..4 + tag.len()], tag);
+    let domain = b"busbar.audit.notary_delegation.v1\0";
+    let preimage = record
+        .certificate
+        .preimage(record.node, record.seq, record.prev_link);
+    assert_eq!(&preimage[..domain.len()], domain);
+    assert_eq!(
+        busbar_kernel_audit::NOTARY_KEY_DOMAIN,
+        "busbar.audit.notary_delegation.v1"
+    );
+    assert_eq!(
+        busbar_kernel_audit::NOTARY_KEY_RECORD_DOMAIN,
+        "busbar.audit.notary_delegation.record.v1"
+    );
+    let old = b"audit.notary_key.v2";
+    let mut dev = (old.len() as u32).to_be_bytes().to_vec();
+    dev.extend_from_slice(old);
+    dev.extend_from_slice(&body[4 + tag.len()..]);
+    assert!(
+        !matches!(notary_key_from_journal_body(&dev), Ok(Some(_))),
+        "a certificate line under the dev tag is read"
+    );
+}

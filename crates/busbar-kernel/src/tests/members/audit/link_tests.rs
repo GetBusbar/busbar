@@ -344,3 +344,26 @@ fn every_tampering_of_a_v8_chain_is_detected() {
         "a truncated tail no longer ends at the chain's head"
     );
 }
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES): the link line keeps its recipe
+/// name and layout (`busbar.audit.link.v1`) and is journalled under a tag no build wrote before
+/// (a dev build journalled it as `audit.v8`); a body under the dev tag is never read.
+#[test]
+fn a_link_line_is_journalled_under_a_tag_no_build_wrote_before() {
+    let (_, lines) = linked(1);
+    assert_eq!(lines[0].recipe.name(), "busbar.audit.link.v1");
+    assert_eq!(LINK_RECIPE, "busbar.audit.link.v1");
+    let body = journal_body(&lines[0]).expect("the body fits");
+    let tag = b"audit.link_line.v1";
+    assert_eq!(&body[..4], &(tag.len() as u32).to_be_bytes());
+    assert_eq!(&body[4..4 + tag.len()], tag);
+    let dev = super::journal_tests::reframed(&body, 1, &["audit.v8"]);
+    assert!(
+        !matches!(from_journal_body(&dev, &declared), Ok(Some(_))),
+        "a link line under the dev tag is read as a record"
+    );
+    assert!(
+        !matches!(head_from_journal_body(&dev), Ok(Some(_))),
+        "a link line under the dev tag is read as a head"
+    );
+}

@@ -966,3 +966,57 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
         "the record's scope digest is the mint row's sc_digest: {record}"
     );
 }
+
+/// `body` with its first `skip` framed texts replaced by `texts`.
+pub(super) fn reframed(body: &[u8], skip: usize, texts: &[&str]) -> Vec<u8> {
+    let mut at = 0;
+    for _ in 0..skip {
+        let len = u32::from_be_bytes(body[at..at + 4].try_into().expect("a length")) as usize;
+        at += 4 + len;
+    }
+    let mut out = Vec::new();
+    for text in texts {
+        out.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        out.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(&body[at..]);
+    out
+}
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES: unreachable read arms go): no
+/// 1.6.0 store holds a record under the dev builds' recipes `busbar.audit.digest.v2`, `.v4`,
+/// `.v5`, `.v6` (journal tags `audit.v4`, `audit.v5`, `audit.v6`; 1.5.5 named no recipe), so a
+/// body under one is never read: neither its head nor its record.
+#[test]
+fn a_body_under_a_retired_recipe_is_never_read() {
+    use busbar_kernel_audit::journal::head_from_journal_body;
+    let mut chain = AuditChain::new().sealing_as(SEALING_NODE);
+    let (record, ()) = chain
+        .seal_for_journal(
+            super::sign_tests::rich_inputs(1),
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+            |_| Ok::<(), ()>(()),
+        )
+        .expect("the stage accepts");
+    let body = journal_body(&record).expect("the body fits");
+    assert!(
+        matches!(head_from_journal_body(&body), Ok(Some(_))),
+        "this build's own body reads"
+    );
+    for retired in [
+        &["audit.v5", "busbar.audit.digest.v5"][..],
+        &["audit.v6", "busbar.audit.digest.v6"],
+        &["audit.v4", "busbar.audit.digest.v4"],
+        &["audit.v4", "busbar.audit.digest.v2", "USD"],
+    ] {
+        let forged = reframed(&body, 2, retired);
+        assert!(
+            !matches!(head_from_journal_body(&forged), Ok(Some(_))),
+            "{retired:?}: a head was read under a retired recipe"
+        );
+        assert!(
+            !matches!(from_journal_body(&forged, &declared), Ok(Some(_))),
+            "{retired:?}: a record was read under a retired recipe"
+        );
+    }
+}
