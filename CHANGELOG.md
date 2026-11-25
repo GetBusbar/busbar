@@ -7,6 +7,8 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **Busbar does not back up or restore the Store.** 1.6.0 Removed: `POST /api/v1/admin/store-restore`, which only ever refused, is gone (it answers `404` like any unknown path); back up and restore the Store with your database's own tools, and Busbar detects a restored Store at start (see [backup and restore](docs/operations.md#backup-and-restore)).
+
 - **`/metrics` and `/metrics/hooks` are served on the admin listener only.**
   1.6.0 Changed: 1.5.5 served them on the data listener (`listen`, default `:8080`) behind a virtual key, once a `module: prometheus` export instance was configured. 1.6.0 serves them only on the admin listener (`admin_listen`, default `127.0.0.1:8081`) behind the admin chain (read-only scope is enough), governed by `telemetry.enabled`; the data listener answers `404`. Repoint scrape jobs at the admin listener and give them an admin credential. See [the upgrade guide](docs/migration-1.6.md#metrics-moves-to-the-admin-listener).
 
