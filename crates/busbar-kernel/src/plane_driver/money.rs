@@ -1710,7 +1710,15 @@ impl PlaneMoney {
                 .as_ref()
                 .and_then(|units| m.cost.price_counts_nanos(&m.lane, units))
                 .map(|nanos| nanos.div_ceil(NANOS_PER_MICRO));
-            if self.session_dry(unit, &m.key.id, &remaining, micros) {
+            // The fee follows the session (reviewer 1 RULED 06:27 (2)): a session that has
+            // incurred nothing yet, no priced usage and no fee unit its plane reported (it did not
+            // open), is no cut, whatever its admission's fee left; ended so, the fee goes back.
+            // Usage that cannot be priced has incurred what it cannot say (fail closed).
+            let incurred = micros.is_none_or(|micros| micros != 0)
+                || counts
+                    .iter()
+                    .any(|&(class, n)| m.fee.is_fee(class) && !n.is_zero());
+            if incurred && self.session_dry(unit, &m.key.id, &remaining, micros) {
                 return true;
             }
         }
