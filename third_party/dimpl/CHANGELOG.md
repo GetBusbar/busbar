@@ -1,5 +1,28 @@
 # Unreleased
 
+# 0.9.0
+
+  * Update yanked crypto-bigint and remove unused cargo-deny licenses #206
+  * Update deps to fix cargo-deny; bump MSRV to 1.89.0 (breaking) #205
+  * Return slices from DTLS 1.2 cipher suite list methods (breaking) #204
+  * Reject leftover handshake epochs in DTLS 1.2/1.3 #200
+  * Discard premature ciphertext and stale plaintext handshakes #199
+  * Drop unsupported epochs before buffering DTLS records #198
+  * Drop duplicate DTLS 1.2 epoch-1 records queued before peer encryption #190
+
+# 0.8.0
+
+  * Preserve auto-client ClientHello offers across cookie retries #184
+  * Ignore and ACK DTLS 1.3 post-handshake session tickets #182
+  * ACK retransmitted DTLS 1.3 KeyUpdates after ACK loss #180
+  * Complete DTLS 1.3 shutdown when answering the peer close_notify #181
+  * Start handshake clocks at ClientHello and honor timing settings consistently #162
+  * Update OpenSSL test dependency to resolve security advisories #176
+  * Remove `HandshakePending`. All errors are fatal. (breaking) #175
+  * Return accepted byte counts from `send_application_data` (breaking) #175
+  * Parse DTLS 1.2/1.3 handshake payloads before committing transcript state #174
+  * Accept DTLS 1.3 ACKs for earlier handshake and KeyUpdate transmissions #173
+
 # 0.7.6
 
   * Reject empty required client certificates in DTLS 1.2 and 1.3 #170

@@ -32,10 +32,11 @@ pub use client_hello::ClientHello;
 pub use client_key_exchange::{ClientKeyExchange, ClientPskKeys, ExchangeKeys};
 pub use digitally_signed::DigitallySigned;
 pub use extension::{Extension, ExtensionType};
-pub use extensions::ec_point_formats::ECPointFormatsExtension;
-pub use extensions::signature_algorithms::SignatureAlgorithmsExtension;
-pub use extensions::supported_groups::SupportedGroupsExtension;
-pub use extensions::use_srtp::{SrtpProfileId, SrtpProfileVec, UseSrtpExtension};
+pub use extensions::ECPointFormatsExtension;
+pub use extensions::SignatureAlgorithmsExtension;
+pub use extensions::SupportedGroupsExtension;
+pub use extensions::UseSrtpExtension;
+pub use extensions::use_srtp::{SrtpProfileId, SrtpProfileVec};
 pub use finished::Finished;
 pub use handshake::{Body, Handshake, Header, MessageType};
 pub use hello_verify::HelloVerifyRequest;
@@ -138,7 +139,7 @@ impl Dtls12CipherSuite {
     }
 
     /// All supported cipher suites in server preference order.
-    pub const fn all() -> &'static [Dtls12CipherSuite; 4] {
+    pub const fn all() -> &'static [Dtls12CipherSuite] {
         &[
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
             Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
@@ -150,7 +151,7 @@ impl Dtls12CipherSuite {
     /// Cipher suites compatible with a given certificate's signature algorithm.
     pub fn compatible_with_certificate(
         cert_type: SignatureAlgorithm,
-    ) -> &'static [Dtls12CipherSuite; 3] {
+    ) -> &'static [Dtls12CipherSuite] {
         match cert_type {
             SignatureAlgorithm::ECDSA => &[
                 Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
@@ -201,7 +202,7 @@ impl Dtls12CipherSuite {
     }
 
     /// Supported DTLS 1.2 cipher suites in server preference order.
-    pub const fn supported() -> &'static [Dtls12CipherSuite; 4] {
+    pub const fn supported() -> &'static [Dtls12CipherSuite] {
         Self::all()
     }
 }

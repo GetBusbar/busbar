@@ -25,17 +25,16 @@ use crate::dtls12::Client;
 use crate::dtls12::client::LocalEvent;
 use crate::dtls12::context::AuthMode;
 use crate::dtls12::engine::Engine;
-use crate::dtls12::message::ECPointFormatsExtension;
 use crate::dtls12::message::PskParams;
+use crate::dtls12::message::SignatureAndHashAlgorithm;
 use crate::dtls12::message::{Body, CertificateRequest, CertificateTypeVec, Dtls12CipherSuite};
 use crate::dtls12::message::{ClientCertificateType, CompressionMethod, ContentType};
 use crate::dtls12::message::{Cookie, CurveType, DistinguishedName, ExchangeKeys, ExtensionType};
 use crate::dtls12::message::{HashAlgorithm, HelloVerifyRequest, KeyExchangeAlgorithm};
 use crate::dtls12::message::{MessageType, NamedGroup, NamedGroupVec, ProtocolVersion, Random};
 use crate::dtls12::message::{ServerHello, SessionId, SignatureAlgorithm};
-use crate::dtls12::message::{SignatureAlgorithmsExtension, SignatureAndHashAlgorithm};
 use crate::dtls12::message::{SignatureAndHashAlgorithmVec, SrtpProfileId};
-use crate::dtls12::message::{SrtpProfileVec, SupportedGroupsExtension, UseSrtpExtension};
+use crate::timer::Timeout;
 use crate::{Config, Error, InternalError, Output};
 
 /// Length of the random dummy PSK used when identity resolution fails.
@@ -58,8 +57,8 @@ pub struct Server {
     /// SessionId we provide to the client (unused/resumption not implemented).
     session_id: Option<SessionId>,
 
-    /// Cookie secret for HMAC, drawn per-server instance from the provider on first use
-    cookie_secret: Option<[u8; 32]>,
+    /// Cookie secret for HMAC, generated per-server instance
+    cookie_secret: [u8; 32],
 
     /// Storage for extension data
     extension_data: Buf,
@@ -154,19 +153,10 @@ impl Server {
         Self::new_with_engine(engine, now)
     }
 
-    /// The cookie secret: drawn from the provider's SecureRandom the first time, then kept.
-    fn cookie_secret(&mut self) -> Result<[u8; 32], Error> {
-        if let Some(secret) = self.cookie_secret {
-            return Ok(secret);
-        }
-        let secret = self.engine.rng.random()?;
-        self.cookie_secret = Some(secret);
-        Ok(secret)
-    }
-
     pub(crate) fn new_with_engine(mut engine: Engine, now: Instant) -> Server {
         engine.set_client(false);
 
+        let cookie_secret: [u8; 32] = engine.rng.random();
         let extension_data = engine.pop_buffer();
         let defragment_buffer = engine.pop_buffer();
 
@@ -175,7 +165,7 @@ impl Server {
             engine,
             random: None,
             session_id: None,
-            cookie_secret: None,
+            cookie_secret,
             extension_data,
             negotiated_srtp_profile: None,
             client_supported_groups: None,
@@ -193,6 +183,10 @@ impl Server {
 
     pub fn into_client(self) -> Client {
         Client::new_with_engine(self.engine, self.last_now)
+    }
+
+    pub fn set_handshake_deadline(&mut self, deadline: Timeout) {
+        self.engine.set_handshake_deadline(deadline);
     }
 
     pub(crate) fn state_name(&self) -> &'static str {
@@ -213,8 +207,14 @@ impl Server {
         match self
             .engine
             .parse_packet(packet)
-            .and_then(|_| self.make_progress())
-        {
+            .and_then(|is_client_hello| {
+                if is_client_hello {
+                    self.engine.start_handshake(self.last_now);
+                }
+                let result = self.make_progress();
+                self.engine.discard_undecryptable();
+                result
+            }) {
             Ok(()) => Ok(()),
             Err(e) => e.into_public_error().map_or(Ok(()), Err),
         }
@@ -230,7 +230,7 @@ impl Server {
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         self.last_now = now;
         if self.random.is_none() {
-            self.random = Some(Random::new_with_time(now, &mut self.engine.rng)?);
+            self.random = Some(Random::new_with_time(now, &mut self.engine.rng));
         }
         self.engine.handle_timeout(now)?;
         match self.make_progress() {
@@ -346,10 +346,6 @@ impl State {
             return Ok(self);
         };
 
-        // Drawn from the provider when the first ClientHello arrives, not when the server starts
-        // (handle_timeout runs this state with no hello yet); kept for every later hello.
-        let cookie_secret = server.cookie_secret()?;
-
         let Body::ClientHello(ch) = handshake.body else {
             unreachable!()
         };
@@ -385,14 +381,14 @@ impl State {
         let cookie_valid = !need_cookie
             || verify_cookie(
                 hmac_provider,
-                &cookie_secret,
+                &server.cookie_secret,
                 client_random,
                 ch.cookie,
             );
         if !cookie_valid {
             debug!("Invalid/missing cookie; sending HelloVerifyRequest");
 
-            let cookie = compute_cookie(hmac_provider, &cookie_secret, client_random)?;
+            let cookie = compute_cookie(hmac_provider, &server.cookie_secret, client_random)?;
             // Start/restart flight timer for server Flight 2 (HelloVerifyRequest)
             server.engine.flight_begin(2);
             server
@@ -439,44 +435,13 @@ impl State {
 
         debug!("Selected cipher suite: {:?}", cs);
 
-        // Process client extensions: SRTP, EMS, SupportedGroups and SignatureAlgorithms
-        let mut client_offers_ems = false;
-        let mut client_srtp_profiles: Option<SrtpProfileVec> = None;
-        let mut client_supported_groups: Option<NamedGroupVec> = None;
-        let mut client_signature_algorithms: Option<SignatureAndHashAlgorithmVec> = None;
-        for ext in ch.extensions {
-            match ext.extension_type {
-                ExtensionType::UseSrtp => {
-                    let ext_data = ext.extension_data(&server.defragment_buffer);
-                    let (_, use_srtp) =
-                        UseSrtpExtension::parse(ext_data).map_err(InternalError::from)?;
-                    client_srtp_profiles = Some(use_srtp.profiles);
-                }
-                ExtensionType::ExtendedMasterSecret => {
-                    client_offers_ems = true;
-                }
-                ExtensionType::SupportedGroups => {
-                    let ext_data = ext.extension_data(&server.defragment_buffer);
-                    let (_, groups) =
-                        SupportedGroupsExtension::parse(ext_data).map_err(InternalError::from)?;
-                    client_supported_groups = Some(groups.groups);
-                }
-                ExtensionType::EcPointFormats => {
-                    let ext_data = ext.extension_data(&server.defragment_buffer);
-                    let _ =
-                        ECPointFormatsExtension::parse(ext_data).map_err(InternalError::from)?;
-                }
-                ExtensionType::SignatureAlgorithms => {
-                    let ext_data = ext.extension_data(&server.defragment_buffer);
-                    if let Ok((_, sigs)) = SignatureAlgorithmsExtension::parse(ext_data) {
-                        client_signature_algorithms = Some(sigs.supported_signature_algorithms);
-                    } else {
-                        warn!("Failed to parse SignatureAlgorithms extension");
-                    }
-                }
-                _ => {}
-            }
-        }
+        let client_offers_ems = ch
+            .extensions
+            .iter()
+            .any(|ext| ext.extension_type == ExtensionType::ExtendedMasterSecret);
+        let client_srtp_profiles = ch.srtp_profiles();
+        let client_supported_groups = ch.supported_groups().cloned();
+        let client_signature_algorithms = ch.signature_algorithms().cloned();
 
         // EMS is mandatory
         if !client_offers_ems {
@@ -822,8 +787,7 @@ impl State {
             let (psk, psk_valid) = match resolved {
                 Some(key) => (key, true),
                 None => {
-                    let dummy: [u8; DUMMY_PSK_LEN] =
-                        server.engine.rng.random().map_err(Error::from)?;
+                    let dummy: [u8; DUMMY_PSK_LEN] = server.engine.rng.random();
                     (dummy.to_vec(), false)
                 }
             };
@@ -1094,6 +1058,22 @@ impl State {
 
     fn send_finished(self, server: &mut Server) -> Result<Self, InternalError> {
         trace!("Sending Finished message to complete handshake");
+
+        // No records from the handshake epochs may survive into application data.
+        let unexpected_record = server
+            .engine
+            .pending_records()
+            .find(|record| record.record().sequence.epoch != 1);
+        if let Some(record) = unexpected_record {
+            debug!(
+                "Unexpected epoch at handshake completion: record={:?}, handshake={:?}",
+                record.record(),
+                record.first_handshake().map(|handshake| &handshake.header),
+            );
+            return Err(
+                Error::UnexpectedMessage(crate::UnexpectedMessageError::UnexpectedEpoch).into(),
+            );
+        }
 
         server
             .engine
