@@ -45,10 +45,14 @@ use busbar_kernel::plane_driver::port_work::StoreWork;
 /// count (outboxes + writer). THE REAL MEMORY BOUND (15:33 point 6): a request reserves no place,
 /// so the tails held are at most this bound plus what is admitted in one interval (between two
 /// counts); while a tick hangs no count is published, so it is this bound plus what is admitted
-/// until the stall limit trips the latch (`stall_limit`, max(2 s, 3 x interval)). Pinned by
+/// until the stall limit trips the latch (`stall_limit`, max(2 s, 3 x interval)), PLUS the units
+/// admitted earlier and still in flight (each hands its tail at its end, whenever that is: a long
+/// unit admitted before the bound was reached still adds its tail after it). Pinned by
 /// `the_outbox_holds_at_most_its_bound_plus_what_one_interval_admitted`.
 pub(crate) const MAX_PENDING_TAILS: usize = 262_144;
-/// Bits of a tail id that number the tails of one worker's outbox (the rest name its slot).
+/// Bits of a tail id that number the tails of one worker's outbox (the rest name its slot). A tail
+/// id is unique among the tails IN FLIGHT only, not for ever: the local part wraps at 2^40 per
+/// slot, and a retired slot is reused (the writer never holds 2^40 tails of one slot at once).
 const LOCAL_BITS: u32 = 40;
 /// The last slot the remaining bits can name: THE SHARED OUTBOX, for a thread that cannot
 /// register its own (every other slot live, or the thread already tearing down its locals). A
@@ -176,7 +180,7 @@ struct RunWork {
 }
 
 /// The lane's one serving task (spawned at the first tick that queues on it, inside the runtime)
-/// and its retirement when a later generation attaches its own work.
+/// and its retirement once its generation is gone (the lane alone holds its StoreWork).
 #[derive(Default)]
 struct LaneServed {
     started: AtomicBool,
@@ -220,7 +224,7 @@ impl RunWork {
         }
     }
 
-    /// Retired by a later generation's attach: its server finishes what it holds and leaves.
+    /// Retired when its generation is gone: its server finishes what it holds and leaves.
     fn retire(&self) {
         self.served.retired.store(true, Ordering::Release);
         self.served.kick.notify_one();
@@ -244,8 +248,10 @@ pub(crate) struct TailBook {
     refused: AtomicU64,
     /// The generation the previous applied tick closed (governance's committed watermark).
     applied_generation: AtomicU64,
-    /// The published generation's run work (IX-J), replaced when a new generation attaches its own.
-    runs: Mutex<Option<RunWork>>,
+    /// Every live generation's run work (IX-J), the published one LAST (its governance raises the
+    /// admission view and resolves the finals). A reload's draining generation stays until nothing
+    /// but its lane holds its StoreWork (designer 1A-switch 17:17, wiring CHANGE 3).
+    runs: Mutex<Vec<RunWork>>,
 }
 
 impl Default for TailBook {
@@ -283,7 +289,7 @@ impl TailBook {
             ticking: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
             applied_generation: AtomicU64::new(0),
-            runs: Mutex::new(None),
+            runs: Mutex::new(Vec::new()),
         }
     }
 
@@ -316,35 +322,49 @@ impl TailBook {
         self.bound.get().map(|bound| &bound.latch)
     }
 
-    /// THE RUN WORK the money tick drives (IX-J): the published serving generation's durable WORK
-    /// and the node's governance. A later generation attaches its own (the previous one's rows are
-    /// scoped by instance and its runs close at their ceilings like any run).
-    /// The same StoreWork attached again (a publication that is an in-place edit) keeps its lane.
+    /// THE RUN WORK the money tick drives (IX-J): each live generation's durable WORK and the
+    /// published one's governance. Attached at publication (SW-ATTACH). A later generation is
+    /// ADDED as the published one; the earlier one stays on the tick (its waiting run rows are
+    /// written by its own lane, its expiry scanned) until nothing but its lane holds its StoreWork
+    /// (designer 1A-switch 17:17, wiring CHANGE 3). The same StoreWork attached again (a
+    /// publication that is an in-place edit) keeps its lane and takes the new governance.
     pub(crate) fn attach_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(current) = runs
-            .as_mut()
-            .filter(|current| Arc::ptr_eq(current.work(), &work))
+        let run_work = match runs
+            .iter()
+            .position(|run_work| Arc::ptr_eq(run_work.work(), &work))
         {
-            current.gov = gov;
-            return;
-        }
-        let next = RunWork {
-            lane: Arc::new(RunWorkLane::new(work)),
-            gov,
-            served: Arc::default(),
+            Some(at) => {
+                let mut kept = runs.remove(at);
+                kept.gov = gov;
+                kept
+            }
+            None => RunWork {
+                lane: Arc::new(RunWorkLane::new(work)),
+                gov,
+                served: Arc::default(),
+            },
         };
-        if let Some(previous) = runs.replace(next) {
-            previous.retire();
-        }
+        runs.push(run_work);
     }
 
-    /// The attached run work, cloned out (no lock is held across a tick's awaits).
-    fn run_work(&self) -> Option<RunWork> {
-        self.runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// Every live generation's run work, cloned out (no lock is held across a tick's awaits), the
+    /// published one last. A draining generation whose StoreWork nothing but its lane holds any
+    /// more (its generation and seats are gone) is dropped here: its server takes one last step
+    /// and leaves.
+    fn run_works(&self) -> Vec<RunWork> {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = runs.len().saturating_sub(1);
+        let mut at = 0;
+        runs.retain(|run_work| {
+            let keep = at == last || Arc::strong_count(run_work.work()) > 1;
+            at += 1;
+            if !keep {
+                run_work.retire();
+            }
+            keep
+        });
+        runs.clone()
     }
 
     /// Run `put` on this thread's outbox for this book (registered at its first tail, the only
@@ -493,22 +513,15 @@ impl TailBook {
         // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
         // this re-stamps the outbox, so no unsaved tail is ever unstamped.
         bound.latch.writer_holds(tokio::time::Instant::now());
-        // THE RUN-ONCE JOIN, before the tick (IX-J): every run past its close time is closed once
-        // (unread), each stated final finds its committed binding, then every held run entry
-        // boards this candidate as ONE rider (its row, its run tail's money and `W` commit together).
-        let run_work = self.run_work();
-        if let Some(run_work) = &run_work {
-            let node = writer.node();
-            run_riders::expire(runs, run_work.work(), node);
-            match run_work.gov.core_store() {
-                Ok(store) => {
-                    if let Err(error) = runs.resolve(store, node).await {
-                        tracing::warn!(?error, "the run book could not resolve its stated finals this tick; they are resolved on the next");
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "no store for the run book this tick; its stated finals wait");
-                }
+        // THE RUN-ONCE JOIN, before the tick (IX-J), in memory only: every run past its close time
+        // (each live generation's StoreWork) is closed once (unread), then every held run entry
+        // boards this candidate as ONE rider (its row, its run tail's money and `W` commit
+        // together). No store call before the tick (designer 1A-switch 17:17, wiring CHANGE 2).
+        let run_works = self.run_works();
+        let node = writer.node();
+        if !run_works.is_empty() {
+            for run_work in &run_works {
+                run_riders::expire(runs, run_work.work(), node);
             }
             run_riders::ride(runs, writer);
         }
@@ -527,12 +540,12 @@ impl TailBook {
         };
         // After the tick: each rider end told back to the run book; a committed final raises the
         // admission view on its own cells, with no tail and no metering row (IX-J REVIEW 15:53).
-        if let Some(run_work) = &run_work {
+        if let Some(published) = run_works.last() {
             run_riders::ended(
                 runs,
                 &outcome,
                 Some(&GovSpend {
-                    gov: run_work.gov.as_ref(),
+                    gov: published.gov.as_ref(),
                 }),
             );
         }
@@ -542,20 +555,48 @@ impl TailBook {
         let held = writer.pending().saturating_add(self.waiting());
         bound.latch.publish_outbox(held);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
-        // After the money commit: what it decided for the run work is QUEUED (in memory, no store
-        // call): the lane beside the writer writes the waiting rows whose binding committed (their
-        // creates wake) and settles every receipted run (IX-J REVIEW 15:53 CHANGE 5). Outside
-        // `ticking`: work rows are not money.
-        if let Some(run_work) = &run_work {
-            run_riders::after_commit(runs, &run_work.lane).await;
-            run_work.wake();
-        }
+        // The money is decided: the committed watermark moves FIRST (wiring CHANGE 1), before any
+        // run work is even queued.
         let pass = outcome.pass();
         if matches!(pass, Pass::Applied) {
             let committed = self.applied_generation.swap(closed, Ordering::AcqRel);
             seam::mark_committed(committed);
         } else {
             bound.latch.observe(tokio::time::Instant::now());
+        }
+        if let Some(published) = run_works.last() {
+            // What the commit decided for the run work is QUEUED (in memory, no store call) on
+            // every live generation's lane: each lane, beside the writer, writes its own waiting
+            // rows whose binding committed (their creates wake) and settles every receipted run
+            // (IX-J REVIEW 15:53 CHANGE 5; wiring CHANGE 1 + 3). Work rows are not money.
+            let lanes: Vec<&RunWorkLane> = run_works.iter().map(|run| run.lane.as_ref()).collect();
+            run_riders::after_commit_on_each(runs, &lanes);
+            for run_work in &run_works {
+                run_work.wake();
+            }
+            // THE BINDING LOOKUP, after the money commit and bounded (wiring CHANGE 2): each
+            // stated final finds its committed binding (known in memory, else ONE read of the
+            // unknown binding rows; none at all with no final stated) and boards the NEXT tick's
+            // candidate. A read that fails or does not answer within a quarter of the stall limit
+            // keeps every final for the next tick (`RunBook::resolve` takes them only after the
+            // read), so a hung store read never holds the money tick past the latch.
+            match published.gov.core_store() {
+                Ok(store) => {
+                    let wait = bound.latch.limit() / 4;
+                    match tokio::time::timeout(wait, runs.resolve(store, node)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(?error, "the run book could not resolve its stated finals this tick; they are resolved on the next");
+                        }
+                        Err(_) => {
+                            tracing::warn!(?wait, "the run book's binding read did not answer in time; its stated finals are kept for the next tick");
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "no store for the run book this tick; its stated finals wait");
+                }
+            }
         }
         pass
     }
