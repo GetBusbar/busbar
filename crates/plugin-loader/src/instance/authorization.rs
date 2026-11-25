@@ -12,15 +12,18 @@
 //!    answer is a plugin FAULT (the settled decoder and every other auth decoder refuse the tag);
 //! 2. a statement beside an operator value at a browser-redirect position refuses the open: the origin is taken
 //!    from one of the two, never both;
-//! 3. the stated text must be an absolute `https` URL (`http` only on a loopback host: an IP loopback address or
-//!    `localhost`), with no user info, at most `AUTHORIZATION_ENDPOINT_MAX` bytes. Core pins its ORIGIN for the
-//!    generation ([`AuthorizationOrigins`]), and that pin grants nothing else: no fetch reach, no private reach,
-//!    never an operator-named host, never written back into the operator's file.
+//! 3. a usable statement is an absolute `https` URL (`http` only on a loopback host, `busbar_contract::net::
+//!    host_is_loopback`), with no user info, a host and a port other than 0, at most `AUTHORIZATION_ENDPOINT_MAX`
+//!    bytes. Core pins its ORIGIN for the generation ([`AuthorizationOrigins`]), and that pin grants nothing else:
+//!    no fetch reach, no private reach, never an operator-named host, never written back into the operator's file
+//!    (the settle check refuses a write-back that introduces one). A statement that is not usable is IdP data:
+//!    the open proceeds with no pin and one warn. The pin has no reader yet: g4's Location check (2A R9) is its one
+//!    reader.
 //!
 //! `--validate` (which opens nothing) notes per instance where its authorization origin comes from
 //! ([`take_origin_notes`]); the composition root writes one audit row per instance when the stated origin changes
-//! between installed generations ([`StagedOrigins`], published at install). The refusal texts never repeat the stated URL (a URL with user
-//! info may carry a password).
+//! between installed generations ([`StagedOrigins`], published at install). The refusal and warn texts never
+//! repeat the stated URL (a URL with user info may carry a password).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -42,12 +45,10 @@ pub struct AuthorizationOrigins {
     /// The origin the plugin stated at open (AUTHORIZATION_ENDPOINT), None when it stated none.
     pub stated: Option<Box<str>>,
     /// The origins a browser login of this instance may be sent to for the generation, in settings order: those
-    /// of the operator's values at the image's browser-redirect positions, else the stated one. Empty: none, and a
-    /// redirect login of this instance is refused at bind.
+    /// of the operator's values at the image's browser-redirect positions, else the stated one. Empty: no pin.
+    /// NO READER YET: g4's Location check (designer 2A R9, core-only) is this pin's one reader; it answers a
+    /// login redirect only on this origin and refuses the browser login of an instance with no pin.
     pub redirect: Arc<[Box<str>]>,
-    /// Why the endpoint the plugin stated pins nothing (core's words, never the URL), None when it pinned or
-    /// nothing was stated. Only that instance's browser login is then unserved; the instance opens and verifies.
-    pub unserved: Option<Box<str>>,
 }
 
 /// The longest stated text, in bytes.
@@ -208,13 +209,13 @@ fn stated_beside(name: &str, module: &str, setting: &str) -> OpenError {
     }
 }
 
-/// Gate 3: the stated text is not a usable authorization URL; only this instance's browser login is unserved
-/// (designer 2B 16:08). Never repeats the URL.
+/// Gate 3: the warn for a stated text that is not a usable authorization URL (designer 2A R8): the open
+/// proceeds with no pin. Never repeats the URL.
 fn unusable(name: &str, module: &str, why: &str) -> String {
     format!(
             "{name} (module {module}): the authorization endpoint the plugin stated at open {why}; a browser login \
              is sent only to an absolute https URL (http only on a loopback host) with no user info, at most \
-             {STATEMENT_MAX} bytes. The instance opens and verifies; its browser login is not served. Set the \
+             {STATEMENT_MAX} bytes. The instance opens and verifies; no browser-login origin is pinned for it. Set the \
              endpoint in the instance's settings, or fix the provider's metadata"
     )
 }
@@ -236,8 +237,9 @@ impl Registry {
 
     /// Gates 1 to 3 at open, over the open's answer, the image's describe and the operator's bag in `s`: the
     /// origins the instance's browser login may be sent to for this generation. A malformed statement is a FAULT;
-    /// a statement beside an operator value at a browser-redirect position, or one that is not a usable URL,
-    /// refuses the open as CONFIG naming the instance and its module, never the URL.
+    /// a statement beside an operator value at a browser-redirect position (or a non-JSON bag under one) refuses
+    /// the open as CONFIG naming the instance and its module. A statement that is not a usable URL is IdP data
+    /// (2A R8): the open proceeds with no pin and one warn, never the URL. Nothing reads the pin yet (R9).
     pub(crate) fn pin_authorization(
         &self,
         s: &InstanceSpec<'_>,
@@ -253,7 +255,6 @@ impl Registry {
             return Ok(AuthorizationOrigins {
                 stated: None,
                 redirect: Arc::from(declared_origins(&held)),
-                unserved: None,
             });
         };
         if let Some((setting, _)) = held.first() {
@@ -262,19 +263,13 @@ impl Registry {
         let origin = match pinned_origin(text) {
             Ok(origin) => origin,
             Err(why) => {
-                let unserved = unusable(s.name, module, why);
-                tracing::warn!("{unserved}");
-                return Ok(AuthorizationOrigins {
-                    stated: None,
-                    redirect: Arc::from(Vec::new()),
-                    unserved: Some(unserved.into()),
-                });
+                tracing::warn!("{}", unusable(s.name, module, why));
+                return Ok(AuthorizationOrigins::default());
             }
         };
         Ok(AuthorizationOrigins {
             redirect: Arc::from(vec![origin.clone()]),
             stated: Some(origin),
-            unserved: None,
         })
     }
 
