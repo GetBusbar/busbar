@@ -24,7 +24,9 @@ use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED
 use busbar_plugin_abi::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED, SRC_REPORTED};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
-use super::usage::{bill, scaled, Bill, Ending, Reported, SessionUsage, UsageInvalid};
+use super::usage::{
+    bill, scaled, Bill, Ending, Reported, SessionUsage, StatedUnread, UsageInvalid,
+};
 use super::AuditSink;
 use crate::auth::route_record::Charges;
 use crate::diagnostics::{PLANE_USAGE_ROUNDED, PLANE_USAGE_UNDECLARED, PLANE_USAGE_UNREAD};
@@ -511,6 +513,10 @@ impl PortMoney {
         if let Some(stated) = usage.unread() {
             resource.push_str(" unread:");
             resource.push_str(stated.word());
+            // The 1.5.5 family, fed where truncation is known: once per unit, with its one row.
+            if stated == StatedUnread::Truncated {
+                metrics::counter!(crate::snapshot::BILLING_TRUNCATED_TOTAL).increment(1);
+            }
         }
         let anonymous = PrincipalId::anonymous();
         self.audit.record_unit(
