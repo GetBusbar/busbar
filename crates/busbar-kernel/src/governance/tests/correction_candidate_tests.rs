@@ -1398,7 +1398,6 @@ mod flush_race {
         PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
     };
     use std::sync::atomic::AtomicI64;
-    use std::time::Duration;
 
     const FR_LANE: &str = "widget-lane";
     const FR_GROUP: &str = "widgets";
