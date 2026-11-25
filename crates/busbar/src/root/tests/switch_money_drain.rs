@@ -54,6 +54,9 @@ async fn money_node(node_id: u64) -> (Arc<NativeFaults>, Arc<Node>) {
         .expect("a fresh money node");
     let node = Node::new();
     node.tails.bind(writer, latch).expect("bound once");
+    // The store's startup and the writer's take of its node row are the last store writes before
+    // the case: `applied` counts the money flusher's commits only (as switch_money_idle/_hang do).
+    faults.clear_observations();
     (faults, Arc::new(node))
 }
 
