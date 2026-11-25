@@ -30,35 +30,22 @@ impl GovState {
         for index in 0..crate::governance::GOV_SHARDS {
             let map = self.budget.shard_at(index).read();
             for (bucket, cell) in map.iter() {
-                if cell.flushing != 0 || cell.correction.is_some() {
+                if cell.flushing != 0 {
                     out.unpersisted.push(item(
                         "budget_cell",
                         format_args!(
-                            "bucket={bucket} window={} dirty={} flushing={} correction={} rolled={}",
+                            "bucket={bucket} window={} dirty={} flushing={} rolled={}",
                             cell.window_start,
                             cell.dirty,
                             cell.flushing,
-                            cell.correction.is_some(),
                             cell.rolled.len() + cell.rolled_eras.len()
                         ),
                     ));
                 }
             }
         }
-        if self.budget_flush_runner.is_running() {
-            out.in_doubt.push(item(
-                "budget_flush",
-                format_args!("a budget flush is running"),
-            ));
-        }
-        let metering = &self.pending_metering;
-        // THE SWITCH (E4, one-way): a pending metering count left in a money tail when accrued.
-        if metering.flush_runner.is_running() {
-            out.in_doubt.push(item(
-                "metering_flush",
-                format_args!("a metering flush is running"),
-            ));
-        }
+        // THE SWITCH (E4, one-way): no budget or metering flush exists; a pending metering count
+        // left in a money tail when accrued.
         if self.has_unsettled_ticket_operations()
             || !self
                 .deleting_budget_buckets
