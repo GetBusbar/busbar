@@ -15,7 +15,7 @@ use crate::versions::{CORE, CORE_MINOR, ENGINE_ANY_MAX, ENGINE_ANY_MIN, EngineVe
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct Stamp {
     pub magic: [u8; 16],           //   0  b"BUSBAR\0PLUGSTAMP"
-    pub format: u32,               //  16  3 (scan refuses formats 1 and 2)
+    pub format: u32,               //  16  1 (STAMP_FORMAT; scan refuses the dev formats 2 and 3)
     pub size: u32,                 //  20  272
     pub kind: u32,                 //  24  KindCode
     pub kind_abi: u32,             //  28  the kind contract's first number (versions::<KIND>)
