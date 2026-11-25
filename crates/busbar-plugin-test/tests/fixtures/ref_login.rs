@@ -364,7 +364,10 @@ impl Open for RefLoginCredential {
     fn describe(d: &mut Describe<'_>) {
         d.methods(auth::M_LOGIN)
             .facts(auth::FB_LOGIN_CREDENTIAL)
-            .schema(CREDENTIAL_SCHEMA);
+            .schema(CREDENTIAL_SCHEMA)
+            // INTERFACE-MOVE row 17: `url` is the operator's directory, the one setting whose value names the
+            // operator-infrastructure endpoint `check` states (as busbar-auth-ldap declares FETCH /url).
+            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url");
     }
 }
 
