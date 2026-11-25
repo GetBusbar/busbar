@@ -942,7 +942,7 @@ impl AdmitGrant {
     /// in memory only), so this call, or the drop of a grant no end reported (a rollback, an
     /// abandoned admission), is the ONE place the charge enters a tail.
     pub fn end_charge_in_tail(&self) {
-        if batch::seam::building() && !self.charge_reported.swap(true, Ordering::AcqRel) {
+        if !self.charge_reported.swap(true, Ordering::AcqRel) {
             batch::seam::add(|tail| batch::build::admitted(tail, &self.charge));
         }
     }
@@ -2064,9 +2064,8 @@ impl PendingMetering {
     }
 
     fn try_accrue(&self, key: MeterKey, add: MeterCounts) -> Result<(), CountError> {
-        // M10 dark seam: the row as accrued (off until SW).
-        let report =
-            batch::seam::building().then(|| (MeterIdentity::from(key.clone()), add.clone()));
+        // M10 seam: the row as accrued.
+        let report = (MeterIdentity::from(key.clone()), add.clone());
         let mut map = self
             .shard_for(&key.0)
             .lock()
@@ -2078,7 +2077,8 @@ impl PendingMetering {
             MAX_PENDING_METERING_PER_SHARD,
             &self.coalesced,
         );
-        if let (Ok(()), Some((identity, add))) = (&accrued, report) {
+        if accrued.is_ok() {
+            let (identity, add) = report;
             batch::seam::add(|tail| batch::build::metered(tail, identity, &add));
         }
         accrued
@@ -2091,8 +2091,8 @@ impl PendingMetering {
         key: MeterKeyRef<'_>,
         add: MeterCounts,
     ) -> Result<(), CountError> {
-        // M10 dark seam: the row as accrued (off until SW).
-        let report = batch::seam::building().then(|| add.clone());
+        // M10 seam: the row as accrued.
+        let report = add.clone();
         let accrued = self.with_probe(key, |map, probe| {
             accrue_pending_checked(
                 map,
@@ -2102,9 +2102,9 @@ impl PendingMetering {
                 &self.coalesced,
             )
         });
-        if let (Ok(()), Some(add)) = (&accrued, report) {
+        if accrued.is_ok() {
             batch::seam::add(|tail| {
-                batch::build::metered(tail, batch::build::meter_identity(key), &add)
+                batch::build::metered(tail, batch::build::meter_identity(key), &report)
             });
         }
         accrued
@@ -2118,18 +2118,15 @@ impl PendingMetering {
         key: MeterKeyRef<'_>,
         units: impl Iterator<Item = (&'u String, Count)> + Clone,
     ) -> Result<(), CountError> {
-        // M10 dark seam: the units as accrued (off until SW).
-        let report = batch::seam::building().then(|| {
-            let mut counts = MeterCounts::default();
-            for (class, n) in units.clone() {
-                counts.usage_units.insert(class.clone(), n);
-            }
-            counts
-        });
+        // M10 seam: the units as accrued.
+        let mut report = MeterCounts::default();
+        for (class, n) in units.clone() {
+            report.usage_units.insert(class.clone(), n);
+        }
         let accrued = self.try_accrue_units_probe(key, units);
-        if let (Ok(()), Some(counts)) = (&accrued, report) {
+        if accrued.is_ok() {
             batch::seam::add(|tail| {
-                batch::build::metered(tail, batch::build::meter_identity(key), &counts)
+                batch::build::metered(tail, batch::build::meter_identity(key), &report)
             });
         }
         accrued
