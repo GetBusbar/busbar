@@ -1593,6 +1593,133 @@ async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_rej
     );
 }
 
+/// Aikido 1074606944 (RED before: the stage applied only the chain's terminal `on_error` to a
+/// rewrite the plane could not apply, so the rewriting hook's named fallbacks never ran). A
+/// rewrite the plane cannot apply is the rewriting hook's failure, handled as its error or
+/// timeout is: its fallbacks are heard, then its `on_error`. A fallback that refuses refuses the
+/// request even under an advisory `on_error`; a fallback that abstains keeps the original and the
+/// terminal `on_error` then decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_the_plane_cannot_apply_is_answered_by_its_fallbacks_then_its_on_error() {
+    let with_fallback = |order: &Order, on_error: PolicyOnError, answer: HookAnswer| {
+        let mut call = rewriter(order, b"[REDACTED]", on_error);
+        Arc::get_mut(&mut call)
+            .unwrap()
+            .fallbacks
+            .push(gate(Hook::answering("fallback", order, Ok(answer))));
+        call
+    };
+
+    // The fallback refuses: its refusal is the request's, though `on_error` alone would let the
+    // original go on.
+    let order = Order::default();
+    let refused = request(&order);
+    let plane = projecting(b"the original", true);
+    let (result, records) = Box::pin(serve_recorded(
+        &plane,
+        &refused,
+        vec![with_fallback(
+            &order,
+            PolicyOnError::Weighted,
+            verdict(abi::VERB_REJECT, Some(451)),
+        )],
+        Vec::new(),
+    ))
+    .await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 451),
+        other => panic!("the fallback's refusal is the request's: {other:?}"),
+    }
+    assert_eq!(
+        ordered(&order),
+        ["rewrite", "fallback"],
+        "the fallback was heard and the money was never asked"
+    );
+    assert!(refused.pending.admitted().is_none(), "no unit was opened");
+    assert!(plane.rewrites.lock().unwrap().is_empty());
+    assert_eq!(
+        kept(&records),
+        [
+            (
+                "rewrite".to_owned(),
+                busbar_kernel_audit::HookHead::Pass,
+                true
+            ),
+            (
+                "fallback".to_owned(),
+                busbar_kernel_audit::HookHead::Veto,
+                false
+            ),
+        ]
+    );
+
+    // The fallback abstains: the original is kept and the terminal `on_error: reject` refuses.
+    let order = Order::default();
+    let terminal = request(&order);
+    let plane = projecting(b"the original", true);
+    let (result, records) = Box::pin(serve_recorded(
+        &plane,
+        &terminal,
+        vec![with_fallback(
+            &order,
+            PolicyOnError::Reject,
+            verdict(abi::VERB_ABSTAIN, None),
+        )],
+        Vec::new(),
+    ))
+    .await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => {
+            assert_eq!(refusal.status, 503);
+            assert_eq!(
+                refusal.text,
+                "A required gate could not complete. Please retry shortly."
+            );
+        }
+        other => panic!("the terminal on_error refuses the request: {other:?}"),
+    }
+    assert_eq!(ordered(&order), ["rewrite", "fallback"]);
+    assert!(terminal.pending.admitted().is_none(), "no unit was opened");
+    assert!(plane.rewrites.lock().unwrap().is_empty());
+    assert_eq!(
+        kept(&records),
+        [
+            (
+                "rewrite".to_owned(),
+                busbar_kernel_audit::HookHead::Pass,
+                true
+            ),
+            (
+                "fallback".to_owned(),
+                busbar_kernel_audit::HookHead::Pass,
+                false
+            ),
+        ]
+    );
+
+    // The fallback abstains under an advisory `on_error`: the original goes on to its money.
+    let order = Order::default();
+    let advisory = request(&order);
+    let plane = projecting(b"the original", true);
+    let (result, _) = Box::pin(serve_recorded(
+        &plane,
+        &advisory,
+        vec![with_fallback(
+            &order,
+            PolicyOnError::Weighted,
+            verdict(abi::VERB_ABSTAIN, None),
+        )],
+        Vec::new(),
+    ))
+    .await;
+    assert!(
+        matches!(result, Err(SessionError::AdmissionRefused(_))),
+        "{result:?}"
+    );
+    assert_eq!(ordered(&order), ["rewrite", "fallback", "money"]);
+    assert!(plane.rewrites.lock().unwrap().is_empty());
+}
+
 /// DES-a2a-rq C1, C2 (RED before on the record: the hook's REWRITE answer was written `modify`
 /// before the plane answered). Under any other `on_error` the plane's original is kept and the
 /// request goes on; the record says the hook failed and modified nothing. A rewrite the plane
