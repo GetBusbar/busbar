@@ -12,7 +12,7 @@ A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, 
 
 ## How to fix it
 
-Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it so the sealed state is re-sealed under the new key, then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none.
+Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it, wait until a node logs 'auth.signing_key rotation complete' (the sealed state is re-sealed under the new key), then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none. A lost key has no bypass: state sealed under a lost key cannot be recovered. The node boots again only with that key restored (as auth.signing_key, or first in auth.signing_keys_verify_only to rotate away from it), or over a store that holds no sealed state, which in 1.6.0 means a new, empty store: everything the old store kept starts over. There is no supported way to remove only the sealed rows from a store.
 
 ---
 
