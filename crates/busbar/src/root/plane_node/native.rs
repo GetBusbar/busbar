@@ -684,8 +684,17 @@ impl NativeNodeHandle {
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the
-    /// joined Task is the physical proof. No payload reached the client.
-    pub(crate) fn unregistered(&self, work_ran: bool, work_failed: bool) -> Result<(), InputError> {
+    /// joined Task is the physical proof. No payload reached the client. `answered`: the answer the
+    /// request was given once its head came (its status and timing) and the dials its walk made,
+    /// recorded onto the unit's record-to-be before its line seals (`None`: no head came, nothing
+    /// was answered). One answer, measured once: a delivery's readings, and a line already frozen,
+    /// stay as they are.
+    pub(crate) fn unregistered(
+        &self,
+        work_ran: bool,
+        work_failed: bool,
+        answered: Option<(super::Measured, u32)>,
+    ) -> Result<(), InputError> {
         let outcome = if work_failed || !work_ran {
             Outcome::Failed(StepName::Route, ReasonCode::DestinationUnreachable)
         } else {
@@ -693,7 +702,16 @@ impl NativeNodeHandle {
                 reason: ReasonCode::ClientGone,
             })
         };
-        self.with_native(|native| native.freeze_terminal(outcome, false))
+        self.with_native(|native| {
+            native.freeze_terminal(outcome, false)?;
+            // Lock order Node entry -> post, as the seal takes them.
+            if let Some((measured, attempts)) = answered {
+                if !native.delivered && native.frozen.is_none() {
+                    native.post.answered(self.key, measured, attempts);
+                }
+            }
+            Ok(())
+        })
     }
 }
 
