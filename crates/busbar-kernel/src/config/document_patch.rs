@@ -1292,9 +1292,29 @@ mod tests {
             source::SourceDocument::parse(base).is_ok(),
             "a scalar spelled the marker is ordinary text at a non-secret position"
         );
+        let marker = busbar_contract::secure::SERIALIZED_MARKER;
         let bytes = source_text(&patch(json!({"set": {"/added": 1}})), base);
         let text = std::str::from_utf8(&bytes).unwrap();
-        assert!(text.contains("public_url: <redacted>"), "{text}");
+        // The bridge writes every string scalar and key in its quoted spelling, so the edit is
+        // judged by what it reads back as: the marker stays the same text, scalar and key alike.
+        assert!(source::SourceDocument::parse(text).is_ok(), "{text}");
+        let mut expected = yaml(base);
+        expected
+            .as_mapping_mut()
+            .unwrap()
+            .insert_key(Yaml::Text("added".into()), Yaml::from(1u64));
+        let actual: Yaml = busbar_contract::yaml::from_slice(&bytes).unwrap();
+        assert_eq!(actual, expected, "{text}");
+        assert_eq!(actual.at("public_url").as_str(), Some(marker), "{text}");
+        assert!(
+            actual
+                .at("groups")
+                .as_mapping()
+                .unwrap()
+                .get_key(marker)
+                .is_some(),
+            "{text}"
+        );
     }
 
     #[test]
