@@ -758,6 +758,46 @@ async fn begin_refuses_an_authorize_url_off_the_origins_the_provider_declared() 
     }
 }
 
+/// 2B-features 19:02 J2: ONE ORIGIN FUNCTION decides the pin and the begin's `Location` check, so
+/// what the pin refuses the `Location` refuses too: an authorization URL on the pinned origin that
+/// carries user info is refused, as a declared endpoint carrying user info pins nothing. Spellings
+/// the one parser reads as the pinned origin (four slashes, a %-encoded host, an upper-case scheme)
+/// are that origin at both ends.
+#[tokio::test]
+async fn the_pin_and_the_location_check_are_one_origin_function() {
+    for url in [
+        "https://user@idp.example/authorize",
+        "https://user:pass@idp.example/authorize",
+        "https://:pass@idp.example/authorize",
+    ] {
+        let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+        port.answer(Script::RedirectTo(url));
+        let app = bound_app(port);
+        assert_eq!(
+            begin_redirect_judged(&app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1")
+                .await
+                .err(),
+            Some(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed)),
+            "{url}: user info on the pinned origin is refused, as the pin refuses it"
+        );
+    }
+    for url in [
+        "https:////idp.example/authorize",
+        "https://idp%2Eexample/authorize",
+        "HTTPS://idp.example/authorize",
+    ] {
+        let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+        port.answer(Script::RedirectTo(url));
+        let app = bound_app(port);
+        assert!(
+            begin_redirect_judged(&app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1")
+                .await
+                .is_ok(),
+            "{url}: the one parser reads it as the pinned origin"
+        );
+    }
+}
+
 // ---- FINISH-g4-plugin-login RE-REVIEW (designer B, condition 2) ----
 
 /// A hosted sign-in's identity as a login plugin answers it: the provider's stable subject, its
