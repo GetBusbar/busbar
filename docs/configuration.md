@@ -2199,7 +2199,8 @@ hosted sign-in audit rows go through the login audit gate: a minute holds one fa
 method, reason and source (one success row per method and subject), and one node writes at most
 60 failure and throttle rows a minute; success rows are never held back by that budget. The rest
 are counted in one `auth.login_throttled.suppressed` row, written once the minute has passed,
-whether or not another sign-in follows.
+whether or not another sign-in follows (by the node's audit sweep, within a minute), and at an
+orderly stop before the last audit drain, so a count held at exit is not lost.
 On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
 default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
 false`; the next start is answered 429 the same way. Redirect callbacks have a node ceiling of

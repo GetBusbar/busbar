@@ -1361,3 +1361,163 @@ fn the_begin_ceiling_and_the_callback_throttle_warn_their_own_codes() {
     assert_eq!(code_of("begin").as_deref(), Some("BUSBAR-4033"));
     assert_eq!(code_of("callback").as_deref(), Some("BUSBAR-4071"));
 }
+
+// ---- the login audit gate's suppressed-records summary is written with no later row ------------
+//
+// The round's flush tests, ported onto dev's one writer (2B-features 20:15 P2, assertions
+// unchanged): the round's audit flush tick (`flush_audit`, `flush_login_audit`) is dev's refresher
+// sweep, `LoginGuard::write_owed(now, _)`; the round's stop flush (`flush_login_audit_at_stop`) is
+// dev's shutdown writer, the guard's `Refreshable::last` (the refresher's `last_pass`, called by
+// the root's `drain_audit_queue` before the last audit drain). Dev's own test of that writer is
+// `a_suppressed_login_count_is_written_without_another_refusal_and_at_shutdown`.
+
+static FLUSHED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn capture_flushed(action: &str, resource: &str, _: &'static str, _: &str) {
+    lock(&FLUSHED).push((action.into(), resource.into()));
+}
+
+fn suppressed_summaries() -> Vec<String> {
+    lock(&FLUSHED)
+        .iter()
+        .filter(|(action, _)| action == "auth.login_throttled.suppressed")
+        .map(|(_, count)| count.clone())
+        .collect()
+}
+
+/// NOTHING GOES SILENT, EVEN WITH NO LATER ROW: the rows the login audit gate held back in a
+/// minute are written as one `auth.login_throttled.suppressed` summary once that minute has
+/// passed, though no further login row ever arrives (by the refresher's sweep, which calls
+/// [`LoginGuard::write_owed`]); a later row does not write it again.
+#[test]
+fn the_suppressed_count_is_written_once_its_minute_passes_with_no_later_row() {
+    lock(&FLUSHED).clear();
+    let guard = LoginGuard::with_sink(capture_flushed);
+    let minute = T0 - T0 % 60;
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:x", minute));
+    for _ in 0..3 {
+        assert!(!guard.admit_audit("auth.login_failed", "login:idp:declined:x", minute + 1));
+    }
+    assert!(
+        suppressed_summaries().is_empty(),
+        "nothing is summarised inside the minute"
+    );
+
+    guard.write_owed(minute + 61, 0);
+    assert_eq!(
+        suppressed_summaries(),
+        vec!["3".to_owned()],
+        "the minute passed with no further login row: its suppressed count is written"
+    );
+
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:x", minute + 120));
+    assert_eq!(
+        suppressed_summaries(),
+        vec!["3".to_owned()],
+        "and written once: a later row does not write it again"
+    );
+}
+
+static TICKED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn capture_ticked(action: &str, resource: &str, _: &'static str, _: &str) {
+    lock(&TICKED).push((action.into(), resource.into()));
+}
+
+static STOPPED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn capture_stopped(action: &str, resource: &str, _: &'static str, _: &str) {
+    lock(&STOPPED).push((action.into(), resource.into()));
+}
+
+static UNTIMED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn capture_untimed(action: &str, resource: &str, _: &'static str, _: &str) {
+    lock(&UNTIMED).push((action.into(), resource.into()));
+}
+
+/// The `auth.login_throttled.suppressed` counts `rows` holds.
+fn summaries_in(rows: &Mutex<Vec<(String, String)>>) -> Vec<String> {
+    lock(rows)
+        .iter()
+        .filter(|(action, _)| action == "auth.login_throttled.suppressed")
+        .map(|(_, count)| count.clone())
+        .collect()
+}
+
+/// A count held back in a minute with no later login row is written by the refresher's sweep
+/// once that minute has passed, and once: nothing while the minute lasts, nothing again on a
+/// later sweep.
+#[test]
+fn a_suppressed_count_with_no_later_row_is_written_by_the_audit_flush_tick() {
+    lock(&TICKED).clear();
+    let guard = LoginGuard::with_sink(capture_ticked);
+    let minute = T0 - T0 % 60;
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:tick", minute));
+    for _ in 0..2 {
+        assert!(!guard.admit_audit("auth.login_failed", "login:idp:declined:tick", minute + 1));
+    }
+    guard.write_owed(minute + 30, 0);
+    assert!(
+        summaries_in(&TICKED).is_empty(),
+        "nothing is summarised while the minute lasts"
+    );
+    guard.write_owed(minute + 61, 0);
+    assert_eq!(
+        summaries_in(&TICKED),
+        ["2"],
+        "the tick after the minute writes its suppressed count"
+    );
+    guard.write_owed(minute + 122, 0);
+    assert_eq!(summaries_in(&TICKED), ["2"], "and writes it once");
+    drop(guard);
+    assert_eq!(summaries_in(&TICKED), ["2"], "nothing is left to drop");
+}
+
+/// The stop writes what the node still holds, the current minute's count included, before the
+/// last audit drain (the guard's `Refreshable::last`): a count held at exit is never lost.
+#[test]
+fn a_suppressed_count_still_held_is_written_at_stop() {
+    use crate::refresh::Refreshable as _;
+    lock(&STOPPED).clear();
+    let guard = LoginGuard::with_sink(capture_stopped);
+    let minute = (T0 + 86_400) - (T0 + 86_400) % 60;
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:stop", minute));
+    for _ in 0..3 {
+        assert!(!guard.admit_audit("auth.login_failed", "login:idp:declined:stop", minute + 1));
+    }
+    assert!(summaries_in(&STOPPED).is_empty(), "held, not yet written");
+    guard.last();
+    assert_eq!(
+        summaries_in(&STOPPED),
+        ["3"],
+        "the stop writes the count the minute still holds"
+    );
+    guard.last();
+    drop(guard);
+    assert_eq!(summaries_in(&STOPPED), ["3"], "and writes it once");
+}
+
+/// No timer is started from the request path: a suppressed record arms nothing, so with no sweep
+/// and no later row its count stays held however long the runtime runs; the sweep's own call then
+/// writes it.
+#[tokio::test(start_paused = true)]
+async fn a_suppressed_record_starts_no_timer() {
+    lock(&UNTIMED).clear();
+    let guard = LoginGuard::with_sink(capture_untimed);
+    let minute = T0 - T0 % 60;
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:untimed", minute));
+    assert!(!guard.admit_audit(
+        "auth.login_failed",
+        "login:idp:declined:untimed",
+        minute + 1
+    ));
+    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+    assert!(
+        summaries_in(&UNTIMED).is_empty(),
+        "no task the request started wrote it: {:?}",
+        summaries_in(&UNTIMED)
+    );
+    guard.write_owed(minute + 61, 0);
+    assert_eq!(summaries_in(&UNTIMED), ["1"], "the tick's call writes it");
+}
