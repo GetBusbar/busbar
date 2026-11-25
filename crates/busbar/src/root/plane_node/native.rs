@@ -491,7 +491,8 @@ impl MoneyJoin {
 /// Wired at SW in place of [`MoneyJoin`] in `join_native`:
 /// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
 /// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
-/// then, as the dead-code escape ratchet admits no new `expect(dead_code)` (the C1 form).
+/// then, as the dead-code escape ratchet admits no new item-level escape of the dead-code lint
+/// (the C1 form).
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColdMoneyJoin {
