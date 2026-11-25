@@ -11351,6 +11351,13 @@
         },
         "noun": "egress"
       },
+      "egress.caller_credential_used": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
       "egress.credential_in_clear_admitted": {
         "data_schema": {
           "additionalProperties": true,

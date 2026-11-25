@@ -356,6 +356,27 @@ impl NativeBinding {
         }
     }
 
+    /// Rule 8, audit half: a Caller-source unit's one audit row (source, keyed fingerprint), written once per unit
+    /// (the latch lives on the unit's admitted head), under the unit's verified principal. Reads the carrier
+    /// value from the same head the resolution point read; a member of another source writes nothing.
+    pub fn audit_caller_unit(
+        &self,
+        admitted: Option<&super::caller_source::AdmittedHead>,
+        unit: u64,
+        principal: &str,
+    ) {
+        let (UpstreamCredentialSource::Caller(carrier), Some(admitted)) =
+            (&self.spec.source, admitted)
+        else {
+            return;
+        };
+        if let Some(value) = presented(carrier, admitted.head()) {
+            if admitted.first_audit() {
+                super::caller_source::audit_unit(unit, value.as_bytes(), principal);
+            }
+        }
+    }
+
     /// THE ONE RESOLUTION POINT (BYOK-MODEL rule 5): one native port call per mint, matched on the member's
     /// source. Operator: the binding's own credential, cached as its style allows. Caller: the value of the
     /// carrier assembly fixed, read from the admitted head `admitted` once, here (`caller_source::presented`),

@@ -151,19 +151,37 @@ pub fn presented<'h>(carrier: &CallerCarrier, head: &'h http::HeaderMap) -> Opti
 /// the one resolution point. Shared by the request's attempts; dropped with the unit. Its `Debug` prints
 /// presence only.
 #[derive(Clone)]
-pub struct AdmittedHead(std::sync::Arc<http::HeaderMap>);
+pub struct AdmittedHead(std::sync::Arc<AdmittedInner>);
+
+/// The captured lines, and the unit's one-time audit latch (a fact of the unit, held on it).
+struct AdmittedInner {
+    head: http::HeaderMap,
+    audited: std::sync::atomic::AtomicBool,
+}
 
 impl AdmittedHead {
     /// The captured lines, held as `head` holds them.
     #[must_use]
     pub fn new(head: http::HeaderMap) -> Self {
-        Self(std::sync::Arc::new(head))
+        Self(std::sync::Arc::new(AdmittedInner {
+            head,
+            audited: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    /// Whether this is the first time the unit asks to be audited (sets the latch; no lock).
+    #[must_use]
+    pub fn first_audit(&self) -> bool {
+        !self
+            .0
+            .audited
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
     }
 
     /// The captured lines, for the one resolution point.
     #[must_use]
     pub fn head(&self) -> &http::HeaderMap {
-        &self.0
+        &self.0.head
     }
 }
 
@@ -194,25 +212,17 @@ pub fn caller_fields<'s>(
     (!fields.is_empty()).then(|| fields.into())
 }
 
-/// The fingerprint of a caller's upstream key in usage and audit rows (rule 8): `"c_"` + 32 hex characters
-/// of HMAC-SHA256 under the deployment-derived caller-key key ([`bind_fingerprint_key`]); never the value,
-/// never a prefix of it. `None` while this node holds no deployment keyset: the rows then carry no
-/// fingerprint, never the value in its place.
+/// The fingerprint of a caller's upstream key for the unit audit row (rule 8, audit half; never a money row, a
+/// metric, a log line or an error text): `"c_"` + 32 hex characters, HMAC-SHA256 under the deployment-derived
+/// key truncated to 128 bits ([`FingerprintKey`]); never the value, never a prefix of it. `None` while this node
+/// holds no deployment keyset: the row then carries no fingerprint, never the value or a per-process stand-in.
 #[must_use]
 pub fn fingerprint(value: &[u8]) -> Option<Box<str>> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let key = FINGERPRINT_KEY.get()?;
-    let mac = busbar_contract::crypto::hmac_sha256(key.expose(&crate::seal::lend()), value).ok()?;
-    let mut out = String::with_capacity(FINGERPRINT_PREFIX.len() + 2 * FINGERPRINT_BYTES);
-    out.push_str(FINGERPRINT_PREFIX);
-    for &byte in &mac[..FINGERPRINT_BYTES] {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    Some(out.into())
+    FINGERPRINT_KEY.get()?.fingerprint(value)
 }
 
-/// The HKDF `info` the caller-key fingerprint key is derived under from the deployment keyset.
+/// The HKDF `info` the caller-key fingerprint key is derived under from the deployment keyset (the label is
+/// fixed and versioned: a change of label is a new `v`, never an edit).
 pub const FINGERPRINT_KEY_INFO: &[u8] = b"busbar.records.caller-key.v1";
 
 /// The fingerprint's prefix (a caller key's, apart from `records.user`'s `u_`).
@@ -222,13 +232,12 @@ const FINGERPRINT_PREFIX: &str = "c_";
 const FINGERPRINT_BYTES: usize = 16;
 
 /// The fingerprint key, once the deployment keyset is bound. Held as a secret, read under the kernel seal.
-static FINGERPRINT_KEY: std::sync::OnceLock<busbar_contract::redacted::Secret<[u8; 32]>> =
-    std::sync::OnceLock::new();
+static FINGERPRINT_KEY: std::sync::OnceLock<FingerprintKey> = std::sync::OnceLock::new();
 
 /// Keep the fingerprint key, derived from the deployment keyset when it is bound (boot). The first call
 /// wins: a running process never changes it.
-pub fn bind_fingerprint_key(key: [u8; 32]) {
-    let _ = FINGERPRINT_KEY.set(busbar_contract::redacted::Secret::new(key));
+pub fn bind_fingerprint_key(key: FingerprintKey) {
+    let _ = FINGERPRINT_KEY.set(key);
 }
 
 /// What the data chain of the configuration being assembled reads: the header fields its positions
@@ -511,6 +520,88 @@ pub fn bind_caller(
     }
 }
 
+/// The audit action of the row a Caller-source unit writes (BYOK-MODEL rule 8, audit half).
+pub const CALLER_CREDENTIAL_USED: &str = "egress.caller_credential_used";
+
+/// The fingerprint key and the generation of the deployment key it was derived from.
+pub struct FingerprintKey {
+    key: busbar_contract::redacted::Secret<[u8; 32]>,
+    generation: Box<str>,
+}
+
+impl FingerprintKey {
+    #[must_use]
+    pub fn new(key: busbar_contract::redacted::Secret<[u8; 32]>, generation: &str) -> Self {
+        Self {
+            key,
+            generation: generation.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    /// `"c_"` + the first 128 bits of HMAC-SHA256(key, value) in hex.
+    #[must_use]
+    pub fn fingerprint(&self, value: &[u8]) -> Option<Box<str>> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mac =
+            busbar_contract::crypto::hmac_sha256(self.key.expose(&crate::seal::lend()), value)
+                .ok()?;
+        let mut out = String::with_capacity(FINGERPRINT_PREFIX.len() + 2 * FINGERPRINT_BYTES);
+        out.push_str(FINGERPRINT_PREFIX);
+        for &byte in &mac[..FINGERPRINT_BYTES] {
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        Some(out.into())
+    }
+}
+
+/// The `resource` of the unit row a Caller-source unit writes: the source by value (the member is a Caller-source
+/// one; nothing on the request path asks), and, only while a deployment key is held, the fingerprint of the
+/// presented key and the generation of the key it was derived under (fingerprints compare within one generation).
+#[must_use]
+pub fn audit_resource(unit: u64, key: Option<&FingerprintKey>, value: &[u8]) -> String {
+    let mut out = format!("unit:{unit} source=caller");
+    if let Some((key, print)) = key.and_then(|k| k.fingerprint(value).map(|p| (k, p))) {
+        out.push_str(" fp=");
+        out.push_str(&print);
+        out.push_str(" keygen=");
+        out.push_str(key.generation());
+    }
+    out
+}
+
+/// Boot, after the deployment keyset is bound: one warning when no fingerprint key is held (Caller-source units are
+/// then audited as `source=caller` with no fingerprint, never a per-process stand-in). Said once, no code.
+pub fn warn_if_no_fingerprint_key() {
+    if FINGERPRINT_KEY.get().is_none() {
+        tracing::warn!(
+            "this node holds no deployment keyset: Caller-source units are audited as source=caller without a fingerprint"
+        );
+    }
+}
+
+/// THE ONE AUDIT ROW OF A CALLER-SOURCE UNIT, written where its key is in hand (the resolution point), once per
+/// unit (the latch is [`AdmittedHead::first_audit`]): `source=caller`, and the keyed fingerprint with its generation. Only here: never a metric label, a log
+/// line, a usage row or an error text. No deployment key: no fingerprint (the boot said so, [`warn_if_no_fingerprint_key`]).
+pub fn audit_unit(unit: u64, value: &[u8], principal: &str) {
+    let key = FINGERPRINT_KEY.get();
+    crate::audit::auditlog::emit_unit_row_now(
+        CALLER_CREDENTIAL_USED,
+        &audit_resource(unit, key, value),
+        crate::audit_ring::OUTCOME_APPLIED,
+        principal,
+    );
+}
+
 #[cfg(test)]
 #[path = "caller_source_tests.rs"]
 mod caller_source_tests;
+
+#[cfg(test)]
+#[path = "caller_source_audit_tests.rs"]
+mod caller_source_audit_tests;
