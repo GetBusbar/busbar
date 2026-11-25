@@ -90,7 +90,6 @@ pub const REASONS: &[ReasonRow] = &[
     ),
     row!("no_signing_key", "conflict", 409),
     row!("idempotency_in_flight", "conflict", 409),
-    row!("recovery_conflict", "conflict", 409),
     row!("at_key_cap", "conflict", 409),
     row!("key_revoked", "conflict", 409),
     row!("parent_without_group", "invalid_request", 400),

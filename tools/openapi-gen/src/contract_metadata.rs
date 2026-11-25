@@ -103,7 +103,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
             }
             responses.entry("413").or_insert_with(||json!({"description":"Admin request exceeds the listener body limit (request_too_large)","content":error}));
             // Ordinary admin write admission is shared by core and kernel verbs.
-            if !matches!(method, "get" | "head") || path.ends_with("/ledger/recovery") {
+            if !matches!(method, "get" | "head") {
                 responses.entry("429").or_insert_with(||json!({"description":"Per-principal administrative budget exhausted (rate_limited)","content":error}));
             }
             responses.entry("default").or_insert_with(||json!({"description":"Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.","content":error}));

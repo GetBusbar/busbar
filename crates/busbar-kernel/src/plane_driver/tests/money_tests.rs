@@ -21,9 +21,6 @@ use crate::registry::Generation;
 const NOW: u64 = 1_700_000_000;
 const INPUT: u32 = 0;
 
-#[path = "../money/selected_view_tests.rs"]
-mod selected_views;
-
 fn ctx(key: u64) -> UnitCtx {
     UnitCtx {
         call: busbar_contract::caps::CallId::UNBOUND,
@@ -44,7 +41,6 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostBasis {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount,
@@ -110,6 +106,9 @@ struct Rig {
     key: Arc<VirtualKey>,
 
     unit: UnitMoney,
+    /// THE COLD COMMIT (FX-B8; the shared-cell flushes were no-ops since the switch and are
+    /// deleted): this thread's tails, committed by the money writer as journal node 1's rows.
+    cold: tokio::sync::Mutex<crate::governance::cold_commit::ColdNode>,
 }
 
 fn admit(r: &Rig) {
@@ -126,8 +125,10 @@ async fn rig(budget_cents: Option<u64>, fee: i64) -> Rig {
 }
 
 async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
+    let store = crate::real_store::core().await;
+    let cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let gov = Arc::new(
-        GovState::new_with_core(crate::real_store::core().await, None, None)
+        GovState::new_with_core(store, None, None)
             .await
             .expect("gov"),
     );
@@ -156,6 +157,7 @@ async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
         cost,
         key,
         unit,
+        cold: tokio::sync::Mutex::new(cold),
     }
 }
 
@@ -165,6 +167,27 @@ fn reported(amount: u64) -> [UnitCount; 1] {
         source: UNITS_REPORTED,
         amount,
     }]
+}
+
+/// M10 B2b (designer 1A-switch RULING 20:29: the cold path owns it): a held session's accepted
+/// report publishes its delta at once in exactly ONE tail-only Running tail of `unit`, stating
+/// `input` more whole units on every bucket of its chain.
+fn one_running(capture: &crate::governance::batch::seam::Capture, unit: u64, input: u64) {
+    use crate::governance::batch::seam::{Built, TailEvent};
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "one tail per accepted report: {built:?}");
+    let Built { event, tail } = built.into_iter().next().expect("one tail");
+    assert_eq!(event, TailEvent::Running { unit }, "tail-only, its unit's");
+    let tail = tail.expect("the tail was built");
+    let stated = crate::governance::batch::build::unit_counts(&tail);
+    assert!(!stated.is_empty(), "the report's delta on its chain");
+    for (cell, units) in stated {
+        assert_eq!(
+            units,
+            BTreeMap::from([("input".to_string(), i128::from(input) * 1_000_000)]),
+            "the report's delta on {cell:?}"
+        );
+    }
 }
 
 async fn usage(r: &Rig) -> (Count, i64) {
@@ -481,8 +504,9 @@ async fn the_fee_unit_is_one_per_delivered_request_that_routed_upstream() {
     }
 }
 
+/// The day's metering rows once this rig's tails are committed (the one reader).
 async fn metering_rows(r: &Rig) -> Vec<busbar_contract::records::MeteringRow> {
-    r.gov.flush_metering().await;
+    r.cold.lock().await.commit().await;
     r.gov
         .metering_for_async(crate::governance::metering_bucket(NOW))
         .await
@@ -534,7 +558,7 @@ async fn a_door_unit_arriving_at_a_bucket_boundary_is_metered_in_the_bucket_it_a
     let _ = r.money.checkpoint(&ctx(1), &reported(40));
     r.money.served(&ctx(1), "m", "acme");
     r.money.settle_end(UnitKey::new(1), 200);
-    r.gov.flush_metering().await;
+    r.cold.lock().await.commit().await;
     let rows_in = async |bucket| {
         r.gov
             .metering_for_async(bucket)
@@ -791,7 +815,6 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Requests,
                 amount: 1,
@@ -1219,16 +1242,18 @@ async fn a_session_on_a_unit_with_no_money_facts_is_refused() {
 async fn a_session_writes_one_line_of_its_last_cumulative_counts_at_its_end() {
     let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
-    for n in [30, 75, 120] {
+    let capture = crate::governance::batch::seam::capture();
+    for (n, delta) in [(30, 30), (75, 45), (120, 45)] {
         assert_eq!(
             r.money.checkpoint(&ctx(1), &reported(n)),
             Checkpoint::Continue
         );
+        one_running(&capture, 1, delta);
     }
     assert_eq!(
         usage(&r).await.0,
-        Count::from(0u64),
-        "a turn is a checkpoint, never a line"
+        Count::from(120u64),
+        "a turn is no line, but each accepted running report is in the cells at once (B2b)"
     );
     r.money.session_ended(&ctx(1));
     assert_eq!(
@@ -1251,7 +1276,9 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
     for cause in [ReasonCode::ClientGone, ReasonCode::OverBudget] {
         let r = rig(None, 0).await;
         assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+        let capture = crate::governance::batch::seam::capture();
         let _ = r.money.checkpoint(&ctx(1), &reported(90));
+        one_running(&capture, 1, 90);
         r.money.cancelled(
             &ctx(1),
             &CancelBill {
@@ -1266,8 +1293,8 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
         r.money.cancelled(&ctx(1), &bill(cause, 40));
         assert_eq!(
             usage(&r).await.0,
-            Count::from(0u64),
-            "{cause:?}: a side's bill is not the line"
+            Count::from(90u64),
+            "{cause:?}: a side's bill is not the line; the published report is in the cells (B2b)"
         );
         r.money.session_ended(&ctx(1));
         assert_eq!(
@@ -1282,10 +1309,16 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
 async fn an_abandoned_session_is_billed_by_its_cleanup_and_closes() {
     let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+    let capture = crate::governance::batch::seam::capture();
     let _ = r.money.checkpoint(&ctx(1), &reported(55));
+    one_running(&capture, 1, 55);
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
     assert_eq!(r.posted.0.load(Ordering::SeqCst), 1);
-    assert_eq!(usage(&r).await.0, Count::from(0u64));
+    assert_eq!(
+        usage(&r).await.0,
+        Count::from(55u64),
+        "the published report is in the cells at once (B2b)"
+    );
     r.money.session_ended(&ctx(1));
     assert_eq!(usage(&r).await.0, Count::from(55u64));
     assert_eq!(r.money.open_units(), 0);
@@ -1365,7 +1398,6 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         }
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
-        gov.flush_budgets().await;
         let old_spend = if answered { 43 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
@@ -1908,7 +1940,6 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 1,
@@ -2294,7 +2325,6 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
             GroupCfg {
                 enabled: true,
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric: LimitMetric::Concurrent,
                     amount: 1,
@@ -2311,7 +2341,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
         r.unit.cost = r.cost.clone();
         let reservation = reserve_parent(&r);
         assert_eq!(
-            reservation.grant().held(),
+            reservation.grant.held(),
             1,
             "the reserved governor grant is real"
         );
@@ -2568,7 +2598,6 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     }
     assert_eq!(total, Count::parse("1081.6").unwrap());
     let expected = tally.money().unwrap();
-    r.gov.flush_budgets().await;
     let metering = metering_rows(&r).await;
     assert_eq!(metering.len(), 1);
     let row = &metering[0];
@@ -2576,7 +2605,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     assert_eq!(metered(row, "input"), 1_081_600_000);
     assert_eq!(row.requests, 4);
     let store = r.gov.core_store_handle().unwrap();
-    let stored = store.ledger().get_usage(&r.key.id, 0).await.unwrap();
+    let stored = crate::governance::cold_commit::stored(&store, &r.key.id, 0).await;
     let lane = stored.lanes.iter().find(|held| held.lane == "m").unwrap();
     assert_eq!(lane.scale, 6);
     assert_eq!(lane.usage_units["input"], 1_081_600_000);
@@ -2630,47 +2659,11 @@ async fn exact_store_range_checks_estimates_separately_from_reported_counts() {
     );
 }
 
-/// Durable unit custody for the UPG-H2 case: the checkpoint path, not the ordinary bill.
-#[derive(Default)]
-struct HeldRecovery(std::sync::Mutex<Vec<crate::governance::recovery::RecoveryEvent>>);
-#[async_trait::async_trait]
-impl crate::governance::recovery::RecoverySink for HeldRecovery {
-    async fn persist(
-        &self,
-        event: &crate::governance::recovery::RecoveryEvent,
-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
-        let mut held = self.0.lock().unwrap();
-        if !held.contains(event) {
-            held.push(event.clone());
-        }
-        Ok(())
-    }
-    async fn replay(
-        &self,
-    ) -> Result<
-        Vec<crate::governance::recovery::RecoveryEvent>,
-        crate::governance::recovery::RecoveryError,
-    > {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
-
 /// UPG-H2: a pool 503 ends the unit before any member binds its lane. Its terminal checkpoint
 /// (lane `""`, plane fee units only) must leave the key and its group priced, not LaneUnpriced.
 #[tokio::test]
 async fn a_laneless_failed_unit_checkpoint_leaves_the_key_and_group_priced() {
     let r = rig_with(Some(1_000), 5, plane_fees()).await;
-    r.gov
-        .attach_recovery_sink(Arc::new(HeldRecovery::default()))
-        .await
-        .unwrap();
-    r.gov
-        .attach_unit_checkpoint_sink(
-            crate::governance::unit_checkpoint_store::fixture::sink().await,
-        )
-        .await
-        .unwrap();
-    assert!(r.gov.unit_checkpoints_enabled());
     let unit = UnitKey::new(2);
     let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
     r.money.open_admitted(
@@ -2861,68 +2854,6 @@ async fn open_at_exit_reports_a_unit_open_at_shutdown_once_and_never_once_ended(
 
     r.money.settle_end(UnitKey::new(1), 200);
     assert!(exit_evidence(&r).is_empty());
-}
-
-/// SHUTDOWN-HANG 8.13: synchronously at the gate's release, the terminal checkpoint
-/// is already in the book as `ended`; and
-/// while the unit runs, its exit line carries the staged revision and no persisted one.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_live_count_falls_only_after_the_terminal_stage() {
-    let r = rig_with(Some(1_000), 5, plane_fees()).await;
-    r.gov
-        .attach_recovery_sink(Arc::new(HeldRecovery::default()))
-        .await
-        .unwrap();
-    r.gov
-        .attach_unit_checkpoint_sink(
-            crate::governance::unit_checkpoint_store::fixture::sink().await,
-        )
-        .await
-        .unwrap();
-    assert!(r.gov.unit_checkpoints_enabled());
-    for round in 0..16u64 {
-        let unit = UnitKey::new(100 + round);
-        let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
-        r.money.open_admitted(unit, r.unit.clone(), grant);
-        let _ = r.money.checkpoint(&ctx(100 + round), &reported(1_000));
-        // The rig opened unit 1 with no admission; this round judges the one admitted unit.
-        let evidence: Vec<_> = exit_evidence(&r)
-            .into_iter()
-            .filter(|open| open.unit == unit)
-            .collect();
-        assert_eq!(evidence.len(), 1);
-        let checkpoint = evidence[0].checkpoint;
-        let exit = r.gov.open_at_exit(evidence);
-        assert_eq!(exit.live, 1);
-        assert!(
-            exit.units[0].staged_revision.is_some(),
-            "the running entry is staged"
-        );
-        assert_eq!(
-            exit.units[0].persisted_revision, None,
-            "nothing persisted it yet"
-        );
-        drop(exit);
-
-        let gov = Arc::clone(&r.gov);
-        let (observed, observation) = std::sync::mpsc::channel();
-        r.gov.admissions().observe_next_release(move || {
-            let ended = gov
-                .unit_checkpoint_states()
-                .into_iter()
-                .find(|state| state.id == checkpoint)
-                .map(|state| state.ended);
-            observed.send((gov.admissions().live(), ended)).unwrap();
-        });
-        r.money.settle_end_as(unit, ended(200, false));
-        assert_eq!(
-            observation
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap(),
-            (0, Some(true)),
-            "the ended entry is staged at release, before settlement can continue"
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3237,7 +3168,6 @@ fn finish_cost(budget_cents: u64) -> Arc<CostBasis> {
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount: budget_cents,
@@ -3540,3 +3470,8 @@ async fn two_sessions_on_one_key_on_two_nodes_both_stop() {
         "node B's session stops: the fleet has nothing more to give node B"
     );
 }
+
+/// M10 B2b's live-cut tests, ported onto the switch's cold path (designer 1A-switch RULING 20:29;
+/// was declared from `money.rs` under the dark seam).
+#[path = "session_publish_cut_tests.rs"]
+mod session_publish_cut_tests;

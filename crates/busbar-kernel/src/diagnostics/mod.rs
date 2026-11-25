@@ -859,11 +859,11 @@ diagnostics! {
         "A group referenced by a key was gone by the time usage was accrued (the group was deleted between admission and accrual), so busbar degrades to ledgering the tokens on the key's own bucket only rather than lose them. The request was already admitted and served; nothing is lost. This is a per-request, self-degrading path, so it is emitted at debug.",
         "None — self-heals; tokens are preserved on the key bucket. Frequent occurrence for one key means a group is being deleted out from under active keys; reconcile the key's group assignment.";
 
-    /// Metering flush had key(s) fail to persist this tick; already aggregated to one warn per tick.
-    METERING_FLUSH_PARTIAL_FAILURE = 8008, Governance, Actionable, "metering-flush-partial-failure", "1.6.0", false,
-        "Metering flush: some keys failed to persist this tick (retained for retry)",
-        "A metering flush tick could not persist one or more keys' usage deltas to the store. busbar retains the failed deltas and retries them on the next tick, so no usage is lost. This is already collapsed to ONE aggregate warning per tick (per-key detail is at debug), so it fires at a human cadence, not per key.",
-        "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    METERING_FLUSH_PARTIAL_FAILURE = 8008, Governance, Actionable, "metering-flush-partial-failure", "1.6.0", true,
+        "Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED",
+        "RETIRED. Nothing emits this code: metering rows are committed by the cold-path batch, in the same candidate as the audit lines that carry them; there is no separate metering flush that can partly fail.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// Metering write-behind accumulator hit its cap; a new cell was coalesced into an overflow sentinel.
     METERING_PENDING_OVERFLOW_COALESCED = 8019, Governance, Actionable, "metering-pending-overflow-coalesced", "1.6.0", false,
@@ -883,11 +883,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: an admin key rotation publishes the identity commit it made and mints the new secret from that commit; there is no follow-up cache reconcile that can fail and lose the secret.",
         "Nothing emits this code.";
 
-    /// Budget flush had bucket(s) fail to persist this tick; already aggregated to one warn per tick.
-    BUDGET_FLUSH_PARTIAL_FAILURE = 8011, Governance, Actionable, "budget-flush-partial-failure", "1.6.0", false,
-        "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)",
-        "A budget flush tick could not persist one or more group-budget buckets to the store. busbar re-marks those buckets dirty and retries them on the next tick, so no spend is lost. This is already collapsed to ONE aggregate warning per tick (per-bucket detail is at debug), so it fires at a human cadence, not per bucket.",
-        "Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    BUDGET_FLUSH_PARTIAL_FAILURE = 8011, Governance, Actionable, "budget-flush-partial-failure", "1.6.0", true,
+        "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED",
+        "RETIRED. Nothing emits this code: budget counts are committed by the cold-path batch as each node's own rows, in the same candidate as the audit lines that carry them; there is no separate budget flush that can partly fail.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// --config-only boot: the config overlay was not merged; running on base config.yaml/providers.yaml alone.
     OVERLAY_IGNORED = 8012, Governance, Actionable, "safe-mode-overlay-quarantined", "1.6.0", false,
@@ -1062,10 +1062,11 @@ diagnostics! {
         example "a 1.6.0 node restarts over an amendment chain a later release extended",
         detail "unknown amendment class `content`: written by a newer busbar, or the chain is damaged; if every node runs this release, treat it as tampering (upgrade: https://getbusbar.com/download)";
 
-    /// The audit flusher has not committed for longer than the stall limit (design 2, A8).
+    /// The audit flusher or the money writer has not committed for longer than the stall limit,
+    /// max(2 s, 3 x the flush interval) (design 2, A8; `governance::batch::commit::stall_limit`).
     DURABILITY_STALLED = 2060, Audit, Actionable, "durability-stalled", "1.6.0", false,
         "Records have not been committed for longer than the stall limit; requests that need a record are refused",
-        "The audit flusher commits what every core handed over once every advanced.usage_flush_interval_ms. Its last successful commit is older than the stall limit (two seconds), or the node's journal failed. Until a commit succeeds, a request that would create a record (a metered request, an administrative request) is answered 503 with the code durability_unavailable and readiness reports not ready; a health check keeps answering. Records already handed over are kept and retried at every flush while the process lives. Service resumes by itself when a commit succeeds.",
+        "Two writers commit once every advanced.usage_flush_interval_ms: the audit flusher (what every core handed over) and the node's money writer (its batch of accrued spend and metering). The stall limit is the larger of two seconds and three flush intervals. Raised by the audit flusher when its last successful commit is older than the stall limit, or the node's journal failed: until a commit succeeds, a request that would create a record (a metered request, an administrative request) is answered 503 with the code durability_unavailable and readiness reports not ready; a health check keeps answering. Raised by the money writer when money has waited unsaved for longer than the stall limit with no batch committed: until a batch commits, a request that would create money is answered 503 with the code durability_unavailable. Records and money already handed over are kept and retried at every flush while the process lives. Service resumes by itself when a commit succeeds.",
         "Check the store's health and the field reason. If the store is unavailable, restore it: the engine resumes on its own. If reason names a failed journal, restart the process.";
 
     TERMINAL_AUDIT_STAGE_FAILED = 2051, Audit, Actionable, "terminal-audit-stage-failed", "1.6.0", false,
@@ -2149,7 +2150,7 @@ diagnostics! {
     STORE_COMMIT_FENCED_IN_DOUBT = 1011, Durability, Actionable, "store-commit-fenced-in-doubt", "1.6.0", false,
         "A store commit whose earlier send may have applied was fenced on retry",
         "A slotted commit lost its reply, and its retry found the writer's epoch no longer admitted (the writer was closed, which also deleted its slot rows). Whether the earlier send applied cannot be decided automatically, so the operation is held for reconciliation instead of being assumed either way.",
-        "Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (recovery adoption or shutdown) while a commit was in doubt.";
+        "Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (shutdown, or another node taking over the store writer) while a commit was in doubt.";
 
     STORE_INFLIGHT_EXHAUSTED = 1010, Durability, Actionable, "store-inflight-exhausted", "1.6.0", false,
         "Store in-flight queue exhausted: new store writes are refused until slots free up",
@@ -2349,14 +2350,14 @@ diagnostics! {
     /// Some completed spend was not in durable custody at a non-retired exit.
     SHUTDOWN_SPEND_UNPERSISTED = 9020, Boot, Actionable, "shutdown-spend-unpersisted", "1.6.0", false,
         "Completed spend not in durable custody at exit (exit 70)",
-        "At a shutdown that could not retire the writer, at least one finished request's spend (a terminal unit checkpoint, a budget cell, a metering count or a correction) was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.",
+        "At a shutdown that could not retire the writer, at least one finished request's spend was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.",
         "Restore the store, then reconcile the listed items through the audited admin correction path. Find why the drain could not persist them (store outage or latency at shutdown).";
 
-    /// Governed admission is refused while the gateway drains or the settlement backlog is at its cap.
+    /// Governed admission is refused while the gateway drains.
     GOVERNED_ADMISSION_PAUSED = 8030, Governance, Actionable, "governed-admission-paused", "1.6.0", false,
-        "Governed admission paused (draining, or finished requests await settlement)",
-        "New governed requests are refused with a 503: either the gateway is shutting down (cause=drain, reason drain, retry on another instance) or the number of finished governed requests whose spend still awaits settlement in the store reached its cap (cause=custody_full, reason durability_unavailable, Retry-After 1). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once per episode; an Info line follows when the backlog falls below 90% of the cap.",
-        "For custody_full, check the store's latency and throughput: settlement is slower than governed arrival. For drain, route traffic to another instance until this one restarts.";
+        "Governed admission paused (the gateway is draining)",
+        "New governed requests are refused with a 503 because the gateway is shutting down (cause=drain, reason drain, retry on another instance). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once, when the drain closes governed admission.",
+        "Route traffic to another instance until this one restarts.";
 
     /// Readiness reason: the process is shutting down.
     READINESS_STOPPING = 9027, Boot, Actionable, "readiness-stopping", "1.6.0", false,
@@ -2410,12 +2411,11 @@ diagnostics! {
         "Every member of every seat this generation published is suppressed by its breaker (an upstream outage the probes or traffic recorded). /healthz answers 503 \"no usable lanes\", /readyz answers 503 and GET /info readiness names this reason with the time the last usable lane went down (since_ms).",
         "Check the upstreams' availability; readiness returns once a half-open probe succeeds on any lane.";
 
-    /// The store refused a whole unit checkpoint or recovery batch; the rest of that flush uses smaller
-    /// batches.
-    UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", false,
-        "A unit checkpoint flush batch was refused whole; smaller batches were used",
-        "The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.",
-        "None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", true,
+        "A unit checkpoint flush batch was refused whole; smaller batches were used — RETIRED",
+        "RETIRED. Nothing emits this code: the unit checkpoint and recovery custody pipeline was removed before 1.6.0 shipped; a finished unit's money rides the cold-path batch beside its audit line, which splits a large tick into consecutive appends by the store's declared bound.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// A fleet cap bucket refuses admissions until the window ends: its stored record is pre-release, or its unit
     /// list is invalid (a unit named twice or an impossible unit name).
@@ -2436,6 +2436,24 @@ diagnostics! {
         "A money step at a unit's end was refused and its money was not carried",
         "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
         "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
+
+    /// A run's stated usage, binding or close was refused (Unbound, Rebound, Restated, a late final, Unstatable, Corrupt, Unwritable).
+    RUN_RECEIPT_REFUSED = 8035, Governance, Actionable, "run-receipt-refused", "1.6.0", false,
+        "A run's stated usage was refused and nothing was billed by it",
+        "A run's stated usage, binding or close was refused and nothing was billed by it. The cause is one of: no billing binding for the run id (Unbound: the run was not opened through this gateway, or its binding is gone); a second binding naming another payer (Rebound); a different final for a run that already has a receipt (Restated: the digest of run id, class and count differs); a final that arrived after the run was closed unread at its ceiling and the 10-minute margin (a late final); a final its binding cannot bill (Unstatable: another payer, a payer bucket with no window, or no pricing version); a stored run row that does not decode (Corrupt); or a run row the money candidate refused alone (Unwritable). Each refusal is counted, and the log line names the run instance and reference and the cause.",
+        "The log line names the run (instance and reference) and the cause. A single Unbound, Rebound or Restated refusal needs no action; a repeated one means the plane reports a run it did not open, or states two different finals for one run: fix the plane. Unstatable or Corrupt means the payer or the stored row needs inspection. Unwritable and a late final are bills not written for a run already served: the line carries the cells, the deltas and the pricing version; enter them as a usage correction. Run receipts a terminal money writer still holds at shutdown are reported as BUSBAR-8036, not here.";
+
+    /// One unit's money tail was refused alone by the money writer, or held by a writer that ended for good; its money is not billed.
+    MONEY_TAIL_REFUSED = 8036, Governance, Actionable, "money-tail-refused", "1.6.0", false,
+        "One unit's money tail was refused and its money was not billed",
+        "The money writer did not bill one unit's money tail, for one of two reasons. It refused the tail on its own: alone its encoding is larger than the commit bound the store declares (the only proof of size: a busy store or a plain refusal never refuses a tail), its counts or the node's total with it leave the exact range, or it carries selected money (never written); every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. Or the writer ended for good (fenced, or refused and paged) while it held the tail: it never writes again and a restart takes a new node id, so no process bills that tail; each tail it held, and the money of each run receipt it held (its owner is never told), is logged once and kept until the process ends. A refused run receipt is reported under its own code. The unit was already served: its money is NOT billed. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.",
+        "Correct the bill from the log line: apply its cells and deltas to the named buckets, and its metering rows under their pricing version. A single refusal needs nothing more. Only a repeated TooLarge refusal means one unit's money exceeds the store's commit bound: raise the store's request limit. An Overflow refusal (a count or total out of the exact range) or a Selected refusal (selected money, never written) is not about size: raise no limit, and report it with the line. For a line logged at a terminal end, act first on the writer's own paged reason; if the line says in_doubt=true, or its reason names reconciliation or a watermark that is not the node's own, the batch may have applied: compare the node's rows before correcting, and never bill it twice.";
+
+    /// A ledger segment total read below zero: read as zero there; a usage segment is repaired once, a metering total is counted.
+    LEDGER_TOTAL_READ_BELOW_ZERO = 8037, Governance, Actionable, "ledger-total-read-below-zero", "1.6.0", false,
+        "A ledger segment total read below zero and was read as zero",
+        "One segment of a ledger total (a bucket window's requests, its fee base in one era, or one unit on one lane in one era; or one counter of a metering row) was read below zero: the frozen base plus every node's signed rows plus the corrections summed below zero. That segment reads as zero; every other segment and every whole counter (the sum of its segments) reads as stored. A usage segment is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick by the node whose repair lands, and reported once then. A metering total has no correction rows: it reads as zero for that counter, and every read of it is counted and reported with the day, the metering identity and the deficit.",
+        "For a usage segment, nothing to do: the repair is already made; the log line names the bucket, the window, the segment and the deficit. For a metering total, the invoice row of that identity and day reads zero for the counter named: keep the store and the log lines as evidence and report it, since a signed remainder is written under its session's day and this is not expected.";
 
     /// A config removes or replaces auth.signing_key without a rotation while state is sealed under it; refused.
     SIGNING_KEY_IN_USE = 8040, Governance, Actionable, "signing-key-in-use", "1.6.0", false,

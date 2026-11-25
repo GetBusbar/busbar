@@ -30,7 +30,6 @@ async fn fixture() -> (Arc<GovState>, PlaneMoney, UnitMoney) {
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 8,
@@ -146,8 +145,8 @@ async fn failed_phase_activation_removes_only_the_new_open_and_rolls_back_once()
 }
 
 #[tokio::test]
-async fn selected_fee_observer_neither_participates_nor_retains_the_admission_hold() {
-    use crate::governance::unit_checkpoint::partitions::{CapturedFee, FeeResult};
+async fn the_fee_completion_observer_neither_participates_nor_retains_the_admission_hold() {
+    use crate::governance::selected::partitions::FeeResult;
 
     for child_incurred in [false, true] {
         let (gov, money, unit) = fixture().await;
@@ -164,21 +163,25 @@ async fn selected_fee_observer_neither_participates_nor_retains_the_admission_ho
                 FeeRefund::CallerStatus,
             )
             .unwrap();
-        let (captured, observer) = money.shard(UnitKey::new(1))[&UnitKey::new(1)]
-            .fee
-            .selected_fee();
-        let observer = observer.expect("original fee owner has a nonparticipating observer");
-        assert!(matches!(captured, CapturedFee::PendingOwner { .. }));
-        assert!(
-            captured.basis().lane.is_none(),
-            "original flat fee, not child lane"
+        // The fee account's completion observer (what the native ordinary terminal reads): the
+        // child shares the owner's one account and is not its owner.
+        let observer = Arc::clone(
+            &money.shard(UnitKey::new(1))[&UnitKey::new(1)]
+                .fee
+                .account
+                .completion,
         );
-        let (child_fee, child_observer) = money.shard(UnitKey::new(2))[&UnitKey::new(2)]
-            .fee
-            .selected_fee();
-        assert!(matches!(child_fee, CapturedFee::NotOwner { .. }));
-        assert_eq!(child_fee.basis(), captured.basis());
-        assert!(child_observer.is_none());
+        assert!(money.shard(UnitKey::new(1))[&UnitKey::new(1)].fee.owner);
+        assert!(
+            observer.observe().is_none(),
+            "the fee is pending while its owner runs"
+        );
+        {
+            let shard = money.shard(UnitKey::new(2));
+            let child = &shard[&UnitKey::new(2)].fee;
+            assert!(!child.owner);
+            assert!(Arc::ptr_eq(&child.account.completion, &observer));
+        }
         drop(parent);
 
         money.settle_end(UnitKey::new(1), 503);
@@ -241,96 +244,6 @@ async fn child_activation_refusal_does_not_mark_original_fee_incurred() {
     }
 }
 
-#[tokio::test]
-async fn attempt_owned_scope_class_refuses_before_paid_observation_create_or_attach() {
-    use crate::governance::unit_checkpoint::partitions::{
-        Disposition, PartitionedUsageV1, SessionOrigin,
-    };
-    use crate::governance::unit_checkpoint::UnitCheckpoint;
-    use crate::plane_driver::money::native_attempt::NativeMoney;
-    use crate::plane_driver::{ObservationPolicy, ObservationRuntimeError};
-    use std::collections::BTreeSet;
-
-    let (gov, money, mut unit) = fixture().await;
-    unit.classes = Arc::from(vec!["tokens.in".to_owned()]);
-    money
-        .install_native_pending(UnitKey::new(1), pending(&gov, &unit), |_, _, _| Ok(()))
-        .unwrap();
-    {
-        let mut shard = money.shard(UnitKey::new(1));
-        let open = shard.get_mut(&UnitKey::new(1)).unwrap();
-        let (fee, _) = open.fee.selected_fee();
-        let checkpoint = UnitCheckpoint {
-            id: open.checkpoint_id,
-            revision: 0,
-            unit: 1,
-            principal: unit.key.id.clone(),
-            group: "g".into(),
-            arrived: NOW,
-            lane: String::new(),
-            provider: None,
-            era_at: open.money.charge.raw_era().effective_from,
-            era_entry: open.money.charge.raw_era().entry_id.map(|id| id.0),
-            budget_by_arrival_day: true,
-            units: BTreeMap::new(),
-            targets: Vec::new(),
-            metered: false,
-            ended: false,
-            terminal: None,
-            audit: None,
-            measurement: None,
-            unread: None,
-            partitions: Some(PartitionedUsageV1 {
-                version: 1,
-                request_set: unit.member_set.as_str().into(),
-                routing_generation: 0,
-                attempt_limit: 1,
-                declared_classes: BTreeSet::from(["tokens.in".into()]),
-                attempt_classes: BTreeSet::from(["tokens.in".into()]),
-                physical_classes: BTreeSet::from(["tokens.in".into()]),
-                session_origin: SessionOrigin {
-                    instance: "native".into(),
-                    lane: "native\u{1f}".into(),
-                    provider: None,
-                },
-                fee,
-                session: None,
-                attempts: Vec::new(),
-                far_end_answered: false,
-                caller_bytes_committed: false,
-                disposition: Disposition::Running,
-                final_target: None,
-            }),
-        };
-        // Frozen ownership facts, with no accepted usage and no synthetic selection authority.
-        open.native = Some(NativeMoney::from_accepted(Arc::new(checkpoint)));
-    }
-    let policy = ObservationPolicy {
-        instance: "native".into(),
-        destination: "provider".into(),
-        serving_subject: "native\u{1f}m0".into(),
-        accounting_namespace: "usage".into(),
-        classes: vec![0],
-        rated_subjects: Vec::new(),
-        reserve_nanos: 1,
-        ordered_revisions: true,
-    };
-    assert!(matches!(
-        money
-            .issue_observation_scope(UnitKey::new(1), &policy)
-            .await,
-        Err(ObservationRuntimeError::LegacyOverlap),
-    ));
-    assert!(matches!(
-        money
-            .attach_observation_scope(UnitKey::new(1), &policy, [0; 32])
-            .await,
-        Err(ObservationRuntimeError::LegacyOverlap),
-    ));
-    assert!(money.observation_scope(UnitKey::new(1)).is_none());
-    assert_eq!(totals(&gov, &unit).await, (1, 5));
-}
-
 /// What each cell a charge reached holds, as the tail's cell keys spell it: the requests and the
 /// fee segments (flat base by cohort) under the cell's window. Zero rows left out.
 fn charged_cells(
@@ -388,7 +301,7 @@ fn moved_cells(
 /// KEY, exactly what the admission's own tail states it charged (`build::admitted`: the request
 /// and the fee on every cell, at the window and cohort it landed on), in the same step that ends
 /// the admission, so it nets to nothing and builds no tail. A crash at any point bills nothing.
-/// Dark, the counts are today's.
+/// Uncaptured, the counts are the old path's literal totals.
 #[tokio::test]
 async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
     use crate::governance::batch::{build, seam, MoneyTail};
@@ -437,11 +350,18 @@ async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
     assert_eq!(totals(&gov, &unit).await, (0, 0));
     drop(capture);
 
-    assert!(!seam::building());
+    // Uncaptured (the switch has no dark mode to turn off: the seam always reports, and with no
+    // capture or sink a finished tail is kept by nobody), the same admission and rollback leave
+    // the old path's literal totals: (1, 5) admitted, (0, 0) rolled back.
+    assert_eq!(
+        charged_cells(&gov, &charge),
+        before,
+        "the rollback left the cells as they were before the admission"
+    );
     let dark = pending(&gov, &unit);
     assert_eq!(totals(&gov, &unit).await, (1, 5));
     drop(dark);
     assert_eq!(totals(&gov, &unit).await, (0, 0), "today's rollback");
     let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
+    assert!(capture.take().is_empty(), "nothing was built uncaptured");
 }

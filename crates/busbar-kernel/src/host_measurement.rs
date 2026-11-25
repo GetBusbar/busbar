@@ -3,7 +3,7 @@
 //! Host-attributed raw measurements. Plugins supply indexed cumulative quantities;
 //! identity, operation lineage, accounting targets and the rate era stay in the host.
 use crate::governance::{
-    unit_checkpoint::{UnitCheckpoint, UnitTarget},
+    selected::{UnitCheckpoint, UnitTarget},
     GovState,
 };
 use crate::hashing::Sha256;
@@ -20,7 +20,6 @@ pub(crate) const MAX_REVISIONS: usize = 4096;
 const MAX_OPERATIONS: usize = 256;
 const MAX_TEXT: usize = 1024;
 const MAX_CLASS_TEXT: usize = 256;
-pub(crate) const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Written internally tagged by `kind`. Read through [`OriginWire`], never through serde's
 /// internally tagged reader: that one buffers the object and replays every number through
@@ -314,9 +313,6 @@ impl MeasurementRuntime {
         slot: u32,
     ) -> Result<Arc<MeasurementOperation>, Refusal> {
         let gov = self.gov.upgrade().ok_or(Refusal::Unavailable)?;
-        if !gov.unit_checkpoints_enabled() {
-            return Err(Refusal::Unavailable);
-        }
         let mut operations = self.operations.lock().unwrap_or_else(|p| p.into_inner());
         operations.retain(|_, operation| !operation.settled());
         if operations.len() >= self.capacity {
@@ -385,7 +381,6 @@ impl MeasurementRuntime {
             targets,
             metered: false,
             ended: false,
-            terminal: None,
             audit: None,
             measurement: Some(MeasurementEvidence {
                 version: 1,
@@ -398,7 +393,6 @@ impl MeasurementRuntime {
                 reported_revision: 0,
             }),
             unread: None,
-            partitions: None,
         };
         let operation = Arc::new(MeasurementOperation {
             gov,
@@ -546,73 +540,66 @@ impl MeasurementOperation {
                 .position(|name| name == class)
                 .is_some_and(|index| observed & (1u64 << index) != 0)
         });
-        if !self.gov.unit_checkpoints_enabled() {
-            return;
-        }
+        // UNWIRE: no running custody; a non-terminal report is carried by the terminal accrual.
         if terminal {
-            // M10 dark seam: what this hand-off applies is ONE tail: the request unit's own
-            // (joined to its end when open on this thread), or a tail-only item for system work.
-            // The refusal above (no custody, no measurement) is kept as it is; off until SW.
-            let _tail = match snapshot.unit {
-                0 => crate::governance::batch::seam::tail_only(),
-                unit => crate::governance::batch::seam::within_unit(unit),
-            };
-            // Its metering row, as its terminal custody files it (the durable accrual meters
-            // nothing in memory): added only once its counts published, from the step that
-            // publishes them (not run when nothing is applied here).
-            let meter =
-                crate::governance::batch::seam::building().then(|| measured_meter(&snapshot));
-            self.gov.finish_unit_checkpoint_then(snapshot, || {
-                if let Some((identity, counts)) = meter {
-                    crate::governance::batch::seam::add(|tail| {
-                        crate::governance::batch::build::metered(tail, identity, &counts)
-                    });
-                }
-            });
+            // The terminal counts and their metering row accrue in memory and their tail rides the
+            // batch (SW-B3, SW-HOST). A refused accrual (refused whole: no cell, no meter) is
+            // coded and counted, never silent (HOST2).
+            if let Err(error) = self.gov.accrue_measured_terminal(&snapshot) {
+                refused_terminal(self.id, &snapshot, &error);
+            }
             state.released = true;
             state.snapshot = None;
-        } else {
-            self.gov.stage_unit_checkpoint(snapshot);
         }
         state.handed_off = state.history.len();
     }
     fn settled(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.released && !self.gov.unit_checkpoint_pending(&self.id)
+        state.released
     }
 }
 
-/// The metering row a measurement's terminal custody files (`unit_terminal_events`): the
-/// dedicated measurement lane as its member (never merged with a member or plane lane), no
-/// provider, no metered request, every class it ledgered. Only the M10 dark tail reads it.
-fn measured_meter(
-    snapshot: &UnitCheckpoint,
-) -> (
-    crate::governance::MeterIdentity,
-    crate::governance::MeterCounts,
-) {
-    let counts = crate::governance::MeterCounts {
-        pricing: None,
-        requests: 0,
-        usage_units: crate::off_path::governance::runtime::unit_checkpoint_counts_usage_units(
-            &snapshot.units,
-            |_, count| !count.is_zero(),
-        ),
-    };
-    let key: crate::governance::MeterKey = (
-        snapshot.principal.clone(),
-        crate::governance::metering_bucket(snapshot.arrived),
-        snapshot.lane.clone(),
-        String::new(),
-        snapshot.era_at,
-        snapshot.group.clone(),
-        snapshot
-            .era()
-            .entry_id
-            .map(|id| id.metering_version())
-            .unwrap_or_default(),
+/// The site a refused host-measurement terminal accrual is coded and counted under.
+const SITE_TERMINAL: &str = "host_measurement_terminal";
+
+/// A host measurement's terminal accrual was REFUSED (designer 1A-switch SW-HOST NOTE, HOST2):
+/// refused whole, so none of its cells and not its metering row is posted, and the measurement is
+/// released: its counts are NOT billed and nothing retries them. Coded once (BUSBAR-8034, site
+/// `host_measurement_terminal`) with what a correction needs (the unit, the operation, the
+/// principal, its group, lane, arrival and era, every target and every counted class), and counted
+/// in `busbar_money_results_refused_total{site}`.
+#[cold]
+fn refused_terminal(id: [u8; 16], snapshot: &UnitCheckpoint, error: &impl std::fmt::Display) {
+    metrics::counter!(crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL, "site" => SITE_TERMINAL)
+        .increment(1);
+    let targets = snapshot
+        .targets
+        .iter()
+        .map(|target| format!("{}@{}", target.bucket, target.window))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let units = snapshot
+        .units
+        .iter()
+        .map(|(class, count)| format!("{class}={count}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::diag_error!(
+        crate::diagnostics::MONEY_RESULT_REFUSED,
+        site = SITE_TERMINAL,
+        unit = snapshot.unit,
+        operation = %hex::encode(id),
+        principal = %snapshot.principal,
+        group = %snapshot.group,
+        lane = %snapshot.lane,
+        arrived = snapshot.arrived,
+        era_at = snapshot.era_at,
+        targets = %targets,
+        units = %units,
+        %error,
+        "a host-measured terminal accrual was refused whole: its counts and metering row are NOT \
+         billed and it is not retried (correct the bill from this line)"
     );
-    (key.into(), counts)
 }
 
 #[cfg(test)]

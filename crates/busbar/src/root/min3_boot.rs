@@ -7,7 +7,7 @@
 //! After the deployment identity is established and rechecked, serving opens receive complete shared
 //! record and directory owners and the immutable prefix of successfully opened secret instances.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -338,6 +338,8 @@ pub(crate) struct Booted {
     pub(crate) deployment: [u8; 16],
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
+    /// This generation's run work is attached to the node's money tick ([`attach_run_work`]).
+    runs_attached: AtomicBool,
     /// A later generation's trust admissions, not yet in the shared book (TRUST-RELOAD-STAGE): the candidate
     /// hands them to its App ([`busbar_kernel::state::App::stage_trust`]), whose publication commits them. `None`
     /// for the initial boot, which committed its own.
@@ -367,6 +369,13 @@ impl Booted {
     #[cfg(test)]
     pub(crate) fn hard_down_every_lane(&self, now: u64) {
         self.channel_accounts.hard_down_every_route(now);
+    }
+
+    /// Whether this generation's run work (its StoreWork with the node's governance) is attached
+    /// to the node's money tick ([`attach_run_work`]).
+    #[cfg(test)]
+    pub(crate) fn runs_attached(&self) -> bool {
+        self.runs_attached.load(Ordering::Acquire)
     }
 
     /// Commit this generation's capped members once, immediately before request admission switches.
@@ -461,6 +470,23 @@ static RECOVERY_REQUESTS: AtomicU64 = AtomicU64::new(1);
 /// (core cannot recover, IF §12.24 step 1). A boot that took the old path has no MIN-3 instances.
 pub(crate) fn set_recovery_ready(booted: &Booted, ready: bool) {
     booted.work.set_recovery_ready(ready);
+}
+
+/// THE RUN-ONCE JOIN's work (IX-J): the published generation's durable WORK and the node's
+/// governance, attached to the node's money tail book so its money tick expires, rides, ends and
+/// settles runs (`TailBook::commit`). Decided once at config PUBLICATION (SW-ATTACH): the boot
+/// generation when it is published (`min3_candidate::Workers::start`) and every later publication
+/// (`Workers::activate`, the publication callback), so a reload's new StoreWork becomes the
+/// published one as it is published, while the draining generation's StoreWork stays on the tick
+/// until it is gone (`TailBook::attach_runs`); never on the recovery scheduler's cadence. No
+/// governance: nothing.
+pub(crate) fn attach_run_work(booted: &Booted, app: &busbar_kernel::state::App) {
+    if let Some(gov) = app.governance.as_ref() {
+        super::plane_node::node()
+            .tails
+            .attach_runs(Arc::clone(&booted.work), Arc::clone(gov));
+        booted.runs_attached.store(true, Ordering::Release);
+    }
 }
 
 /// One recovery pass over the MIN-3 plane seats (IF §12.24 step 3), on the scheduler's cadence: per seat with a
@@ -2840,7 +2866,6 @@ pub(crate) struct ServingReady {
     images: Arc<super::boot::images::FileImages>,
     channel_accounts: Arc<ChannelAccounts>,
     hook_plan: hooks::Plan,
-    selected_policy: Option<super::min3_selected_policy::CapturedSelectedPolicy>,
     provider_plan: super::min3_provider_plan::Plan,
     provider_catalogs: busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs,
     implicit_auth: std::collections::BTreeSet<String>,
@@ -3335,18 +3360,6 @@ fn prepare_serving_owned(
                 .map(|seat| (name.clone(), seat))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
-    let selected_policy = (!converting)
-        .then(|| {
-            super::min3_selected_policy::capture(
-                &effective_images,
-                cfg,
-                &instances,
-                catalogs,
-                &declared,
-                &registrations,
-            )
-        })
-        .transpose()?;
     let mut next_destination = registrations
         .values()
         .flat_map(|seat| seat.members.iter().map(|member| member.destination.get()))
@@ -3542,7 +3555,6 @@ fn prepare_serving_owned(
         images: effective_images,
         channel_accounts,
         hook_plan,
-        selected_policy,
         provider_plan,
         provider_catalogs: catalogs.clone(),
         implicit_auth,
@@ -3609,14 +3621,13 @@ pub(crate) async fn finish(
         super::boot::workers::PreparedWorkers,
         super::exports::ports::Exports,
         Arc<Booted>,
-        busbar_kernel::governance::selected_policy::PendingSelectedPolicy,
     ),
     String,
 > {
     let store = startup
         .store()
         .ok_or("S6 did not retain the admitted Store")?;
-    let (startup, workers, exports, native, policy) = finish_with_store(
+    let (startup, workers, exports, native) = finish_with_store(
         ready,
         store,
         Some(startup),
@@ -3631,7 +3642,6 @@ pub(crate) async fn finish(
         workers,
         exports,
         native,
-        policy,
     ))
 }
 
@@ -3651,7 +3661,6 @@ pub(super) async fn finish_with_store(
         super::boot::workers::PreparedWorkers,
         super::exports::ports::Exports,
         Arc<Booted>,
-        busbar_kernel::governance::selected_policy::PendingSelectedPolicy,
     ),
     String,
 > {
@@ -3684,7 +3693,6 @@ pub(super) async fn finish_with_store(
         images,
         channel_accounts,
         hook_plan,
-        selected_policy,
         provider_plan,
         mut provider_catalogs,
         implicit_auth,
@@ -3715,18 +3723,11 @@ pub(super) async fn finish_with_store(
         audiences,
         plane_facts,
     } = ready;
-    let selected_policy = match (selected_policy, environment.as_ref()) {
-        (Some(policy), Some(environment)) => Some(
-            policy
-                .compile(
-                    Arc::clone(&environment.app.cost),
-                    environment.app.selected_predecessor(),
-                )
-                .map_err(|errors| errors.join("\n"))?,
-        ),
-        (None, None) if converting => None,
-        _ => return Err("serving composition lost its selected policy authority".into()),
-    };
+    // A serving composition has a candidate environment; only a configuration conversion runs
+    // without one.
+    if environment.is_some() == converting {
+        return Err("serving composition lost its candidate authority".into());
+    }
     let hook_environment = environment
         .as_ref()
         .map(|environment| hooks::Environment::new(hook_plan, environment.app))
@@ -4240,8 +4241,6 @@ pub(super) async fn finish_with_store(
     protected_resources.dedup();
     busbar_kernel::issuer::seam::settle(environment.app.issuer(), protected_resources).await?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
-    let selected_policy =
-        selected_policy.ok_or("serving composition lost its captured selected policy")?;
     let owners = super::min3_admin_auth::owners(
         environment.app,
         &auth_policy,
@@ -4511,6 +4510,7 @@ pub(super) async fn finish_with_store(
         core,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
+        runs_attached: AtomicBool::new(false),
         staged_trust,
         metrics: Mutex::new(Some(
             staged_metrics.configured(instances.iter().map(|i| (i.kind, i.name.as_str()))),
@@ -4555,7 +4555,6 @@ pub(super) async fn finish_with_store(
         workers,
         super::exports::ports::Exports::new(export_doors)?,
         booted,
-        selected_policy,
     ))
 }
 

@@ -1885,7 +1885,7 @@ for them. A plane that declares no member-set path has no member sets.
 | `gates` | The ordered list of gating hooks on a pool. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tier` | A pool member's tier, written in a member object (`{name, tier}`). |
 | `repeatable` | The operations a pool may perform twice. |
-| `work` | Bounds on asynchronous work handles: `max_live` and `retain_s`. Busbar's, never part of the plane's settings. |
+| `work` | Bounds on asynchronous work handles: `max_live` and `retain_s`. Busbar's, never part of the plane's settings. `max_live` is fleet-wide for runs: each node counts its own live runs plus the other nodes' live runs its last money tick read, so the fleet can exceed it by at most the runs the other nodes open within one tick interval (`advanced.usage_flush_interval_ms`); a node that has just started writes no run before its first tick has counted the other nodes' runs and its own earlier ones, and refuses a create that count finds past the bound. A run is closed with its usage unread 10 minutes after its ceiling (the opening time plus the lifetime its plane stated), never at it; a final read after that close bills nothing and is counted and logged (BUSBAR-8035) with its bill for a correction. |
 | `timeout` | A registration's wall-clock bound on one attempt to reach it. |
 | `rate_card` | The plane's rate card, one lane per entry. See [Per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). |
 | `fees` | The plane's `per_request` and `per_session` fees. |
@@ -2315,15 +2315,13 @@ pending restart). Before 1.6.0 they were `advanced.trusted_proxies` and `advance
 
 ### `shutdown`
 
-The shutdown drain budget (20 s, starting when listener draining begins) and the cap on finished governed requests
-awaiting settlement (20,000) are fixed engine constants, not configuration. A quarter of the drain
+The shutdown drain budget (20 s, starting when listener draining begins) is a fixed engine
+constant, not configuration. A quarter of the drain
 is a reserve: requests are cut at three quarters, then spend is settled, the audit tail sealed, the
 journal flushed and the writer retired inside the reserve. A second signal ends the drain at once.
 The exit is `0` when the writer retired, `75` when the writer did not retire but every completed
 request's spend is durable, and `70` when some completed spend is not durable (listed on stderr as
-evidence). Any requests still running at exit are listed on stderr as `open_at_exit`. At the
-pending cap, a new governed request is refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
-(`busbar_unit_checkpoints_terminal`); running requests never count.
+evidence). Any requests still running at exit are listed on stderr as `open_at_exit`.
 
 `shutdown.deregister_delay` is the readiness propagation allowance before that drain: when the
 engine is told to stop, it first reports itself not ready (`/readyz`) for this long, so a load
@@ -2549,7 +2547,7 @@ This setting does not decide how money is recorded. Spend and request counts fol
 `advanced.usage_flush_interval_ms` below in both modes. On a normal shutdown the flusher makes one
 last flush when shutdown begins.
 
-**When the flusher cannot commit** (store down, disk full) for longer than 2 seconds, new
+**When the flusher cannot commit** (store down, disk full) for longer than the stall limit (the larger of 2 seconds and three flush intervals), new
 billable requests are refused with the "durability unavailable" refusal, and `BUSBAR-2060` is
 logged once. Service resumes by itself after the next good commit. See
 [operations.md](operations.md#audit-flusher-stall).
@@ -2574,8 +2572,9 @@ widens the loss window.
 
 **What can be lost:** on a crash (kill -9, power loss) up to this many milliseconds of accrued
 spend and request counts while the store commits. While it cannot commit, billable requests are
-refused only once the flusher has been unable to commit for 2 seconds, so a crash during such a
-stall can lose up to this interval plus 2 seconds of answered requests' spend, request counts and
+refused only once the flusher has been unable to commit for the stall limit, the larger of
+2 seconds and three times this interval (`BUSBAR-2060`), so a crash during such a stall can lose
+up to this interval plus the stall limit of answered requests' spend, request counts and
 audit lines, and those of requests admitted before the refusal began that finish after
 it. A graceful shutdown flushes fully. The code refuses values above
 946,080,000,000 ms (30 years). The shortest interval is 1 ms: the writer waits on the runtime's

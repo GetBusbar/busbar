@@ -104,8 +104,6 @@ busbar_plugin_label_refused_total counter [] - -\n\
 busbar_plugin_request_headers_truncated_total counter [] - -\n\
 busbar_plugin_response_headers_rejected_total counter [] - -\n\
 busbar_rate_card_history_alarms_total counter [] - -\n\
-busbar_recovery_adoption_held_operations gauge [] count -\n\
-busbar_recovery_adoption_held_total counter [] - -\n\
 busbar_request_duration_seconds histogram [ingress_protocol,pool] seconds -\n\
 busbar_request_phase_client_errors_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce] - -\n\
 busbar_request_phase_duration_bin_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce,upper_bound_ms] - -\n\
@@ -117,6 +115,8 @@ busbar_request_phase_observations_dropped_total counter [reason] - -\n\
 busbar_requests_total counter [ingress_protocol,outcome,pool] - plane_carried\n\
 busbar_route_policy_rejections_total counter [policy,pool,status] - plane_carried\n\
 busbar_route_policy_selections_total counter [policy,pool] - plane_carried\n\
+busbar_run_rider_unknown_total counter [] - -\n\
+busbar_run_spend_unposted_total counter [] - -\n\
 busbar_store_slots gauge [state] - -\n\
 busbar_tap_notifications_dropped_total counter [] - plane_carried\n\
 busbar_telemetry_overflow_replays_total counter [] - -\n\
@@ -124,8 +124,6 @@ busbar_telemetry_request_capture_refusals_total counter [reason] - -\n\
 busbar_telemetry_request_cells gauge [state] - -\n\
 busbar_telemetry_request_reserved_bytes gauge [] bytes -\n\
 busbar_translations_total counter [from,to] - plane_carried\n\
-busbar_unit_checkpoints_terminal gauge [] count -\n\
-busbar_unit_checkpoints_terminal_oldest_age_seconds gauge [] seconds -\n\
 busbar_unit_refusals_total counter [instance,reason] - -\n\
 busbar_upstream_attempts_total counter [lane,pool] - plane_carried\n\
 busbar_upstream_failures_total counter [disposition,lane,pool] - plane_carried\n\

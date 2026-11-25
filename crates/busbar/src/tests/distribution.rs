@@ -372,6 +372,12 @@ mod admin_application_service_store_usage;
 #[path = "admin_application/service_usage_adjustment.rs"]
 mod admin_application_service_usage_adjustment;
 
+#[path = "admin_application/admin_usage_cold_route.rs"]
+mod admin_application_admin_usage_cold_route;
+
+#[path = "admin_application/admin_usage_eras_cold.rs"]
+mod admin_application_admin_usage_eras_cold;
+
 #[path = "kernel_application/central2_handler_panic.rs"]
 mod kernel_application_central2_handler_panic;
 
@@ -398,9 +404,6 @@ mod kernel_application_central2_config_export;
 
 #[path = "admin_application/admin_custody_outcomes.rs"]
 mod admin_application_admin_custody_outcomes;
-
-#[path = "kernel_application/recovery_flusher_actual.rs"]
-mod kernel_application_recovery_flusher_actual;
 
 #[path = "kernel_application/auth_governance_routes.rs"]
 mod kernel_application_auth_governance_routes;

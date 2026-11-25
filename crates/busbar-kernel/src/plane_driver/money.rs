@@ -15,20 +15,25 @@ use busbar_contract::{Count, UnitKey};
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::AuditSink as _;
 use crate::cost::CostBasis;
-use crate::governance::unit_checkpoint::AuditFacts;
+use crate::governance::selected::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
 use crate::teller::{Ended, UnitCtx};
 
 mod native_admission;
-pub(super) mod native_attempt;
 pub use native_admission::{AdmissionRollback, NativeAdmissionError};
-mod native_fee;
 mod native_ordinary;
-mod native_terminal;
 pub use native_ordinary::NativeOrdinaryTerminalSlot;
-pub use native_terminal::SelectedTerminalReceipt;
-mod selected_view;
-pub use selected_view::UsageView;
+
+/// The original money owner's report of a transferred native ordinary terminal
+/// ([`NativeOrdinaryTerminalSlot::ordinary_usage`]): the serving lane, the recipe attribution and
+/// the exact usage fold captured from the verified Open.
+pub enum UsageView {
+    Legacy {
+        lane: String,
+        attribution: String,
+        usage: Arc<UsageFold>,
+    },
+}
 mod observations;
 pub(crate) use observations::budget_id as observation_budget_id;
 pub use observations::{ObservationPolicy, ObservationRuntimeError};
@@ -300,38 +305,13 @@ impl ParentMoney {
 /// One actual admission reserved for a later child. Its financial participation is linear:
 pub struct ReservationMoney {
     money: Arc<UnitMoney>,
-    held: ReservedAdmission,
+    /// Declared before `grant` (as `Open::fee` is). The order is no longer what keeps the money
+    /// whole: the participation carries its own grant reference (`FeeParticipation::grant`), so
+    /// its charge and the refund it settles ride ONE tail whatever drops first (designer
+    /// 1A-SWITCH SW-NET; freeze item N1).
+    fee: FeeParticipation,
+    grant: Arc<AdmitGrant>,
     book: Arc<()>,
-}
-
-/// A reservation's admission grant and fee participation, released TOGETHER (M10 net at end):
-/// dropped unadopted (expired, returned, a failed adoption), the participation's refund and, when
-/// it was the admission's last holder, the admission's charge (`AdmitGrant::drop`) are ONE tail,
-/// netted, joined to a unit end open on this thread. The release order is unchanged: the grant,
-/// then the participation. `None` only once adopted.
-struct ReservedAdmission(Option<(Arc<AdmitGrant>, FeeParticipation)>);
-
-impl Drop for ReservedAdmission {
-    fn drop(&mut self) {
-        if let Some((grant, fee)) = self.0.take() {
-            let _tail = crate::governance::batch::seam::grouped();
-            drop(grant);
-            drop(fee);
-        }
-    }
-}
-
-impl ReservationMoney {
-    /// The reserved governor grant (kernel tests).
-    #[cfg(test)]
-    pub(crate) fn grant(&self) -> &AdmitGrant {
-        let (grant, _) = self
-            .held
-            .0
-            .as_ref()
-            .expect("an unadopted reservation holds its grant");
-        grant
-    }
 }
 
 /// Linear host reservation bound to a verified ticket and actual source provenance.
@@ -503,19 +483,22 @@ struct FeeState {
     children: usize,
     parent_refund: Option<bool>,
     child_incurred: bool,
+    /// SW-SEG: the fee owner ended refused with nothing spent, so the request its admission took
+    /// is released; the release is a reversal of the admission's charge, so it is applied by the
+    /// LAST participant, inside the end that reports the charge ([`FeeParticipation`]'s drop).
+    release_owed: bool,
 }
 
 struct FeeAccount {
     gov: Arc<GovState>,
     money: Arc<UnitMoney>,
-    // FEE-DEBT r1: the original native observer. Not a participant; never refunds or charges.
-    observer: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
     state: Mutex<FeeState>,
-    /// Where the final fee result is published (read by selected checkpoints without participating).
-    completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
+    /// Where the final fee result is published (read by the native ordinary terminal without participating).
+    completion: Arc<crate::governance::selected::partitions::SelectedFeeCompletion>,
     /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
     /// owner and every child or reservation sharing it) has settled: the same step that settles
-    /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold.
+    /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold;
+    /// each participant keeps it ([`FeeParticipation::grant`], taken from here when it joins).
     grant: std::sync::Weak<AdmitGrant>,
 }
 
@@ -523,12 +506,42 @@ struct FeeParticipation {
     account: Arc<FeeAccount>,
     owner: bool,
     refundable: bool,
+    /// FREEZE ITEM N1: the admission's grant, held by the participation ITSELF (strong), so the
+    /// last participant to end always finds it alive in its drop, whatever other holder (its
+    /// `Open` or `ReservationMoney` sibling, a native slot, a node entry) went first: the charge
+    /// is carried into the grouped scope beside the release and the refund, and leaves in their
+    /// ONE tail; no grant drop can hand it alone before them. A field drops after `Drop::drop`
+    /// runs, so this reference is the last thing the participation lets go. `None` only for an
+    /// admission with no grant (`PlaneMoney::open`), which charges nothing.
+    grant: Option<Arc<AdmitGrant>>,
+}
+
+impl FeeParticipation {
+    /// A participant of `account`'s admission, holding the admission's grant (taken from the
+    /// account's link while the joining caller still holds a strong reference: the new `Open`'s
+    /// grant, the parent `Open`'s in the shard, the captured `ParentMoney`'s, or the pending
+    /// native admission's).
+    fn new(account: Arc<FeeAccount>, owner: bool, refundable: bool) -> Self {
+        let grant = account.grant.upgrade();
+        Self {
+            account,
+            owner,
+            refundable,
+            grant,
+        }
+    }
 }
 
 impl Drop for FeeParticipation {
     fn drop(&mut self) {
-        use crate::governance::unit_checkpoint::partitions::FeeResult;
-        let result = {
+        use crate::governance::selected::partitions::FeeResult;
+        // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the charge, the owed
+        // release and the refund the last participant applies below ride the unit end open here,
+        // or, with none open (a reservation or a child ending last outside a unit end), ONE tail
+        // of their own, handed when this drop ends: never apart, so no money commit can fall
+        // between a charge and its give-back.
+        let _one = crate::governance::batch::seam::grouped();
+        let (result, release) = {
             let mut state = locked(&self.account.state);
             if self.owner {
                 state.parent_refund = Some(self.refundable);
@@ -536,45 +549,55 @@ impl Drop for FeeParticipation {
                 state.children -= 1;
                 state.child_incurred |= !self.refundable;
             }
-            (state.children == 0 && state.parent_refund.is_some()).then(|| {
+            let result = (state.children == 0 && state.parent_refund.is_some()).then(|| {
                 if state.parent_refund == Some(true) && !state.child_incurred {
                     FeeResult::Refunded
                 } else {
                     FeeResult::Charged
                 }
-            })
+            });
+            // SW-SEG: the owner's owed release, taken once, by the last participant only.
+            let release = result.is_some() && std::mem::take(&mut state.release_owed);
+            (result, release)
         };
+        // M10 net at end: the admission's last participant ended here, inside its end: its charge
+        // rides that ONE tail now, netted with the refund below, even when a holder (a native
+        // slot's request, a node entry) keeps the grant past this end (`end_charge_in_tail`:
+        // once; the grant's drop then reports nothing). Reported before the refund, so outside a
+        // unit end the charge's tail never follows its refund's. The grant is this
+        // participation's own (N1): alive here even when every other holder already went.
+        let grant = result.and(self.grant.as_ref());
+        if let Some(grant) = grant {
+            grant.end_charge_in_tail();
+        }
+        // SW-SEG: the request the refused-unspent owner released, in this same end, after the
+        // charge it reverses: the two always net in one tail (a release can never commit a batch
+        // before its charge and be repaired away). Only the money release is here; the grant's
+        // concurrency slots and drain hold are released as before (below, and at its drop).
+        if release {
+            self.account.gov.release_request(&self.account.money.charge);
+        }
         if result == Some(FeeResult::Refunded) {
             // Fee reports decide whether this admission earned its charge. Only the charge
             // receipt identifies which counts this owner actually paid on each wallet.
-            self.account.gov.refund_charge_observed(
-                &self.account.money.charge,
-                self.account.observer.as_deref(),
-            );
+            self.account.gov.refund_charge(&self.account.money.charge);
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
             // Every participant has settled: the admission's slots are free in this same step,
             // before its record can be read, never before (SESSION-SLOT-ORDER).
-            if let Some(grant) = self.account.grant.upgrade() {
+            if let Some(grant) = grant {
                 // HARD BUDGETS OF A UNIT (design d): the last participant to post normally gave
                 // the admission's hold on capped windows back in the step that published its
                 // counts ([`Open::settling_grant`]). A hold still held here (the last to end posted
                 // nothing: a reservation, a refused post, or a child that posted while the owner
                 // still ran) is given back now, under the budget shard guards: every participant
-                // posted its counts before it ended. A selected unit's hold is no longer here once
-                // its terminal transfer was owned: its pending checkpoint entry took it, and the
-                // apply that posts its counts (possibly after this) gives it back. A selected Open
-                // that ends with no transfer posts nothing more here, so its hold goes now.
+                // posted its counts before it ended.
                 let m = &self.account.money;
                 self.account
                     .gov
-                    .settle_unit_hold(&m.cost, &m.key, &grant, &m.member_set);
+                    .settle_unit_hold(&m.cost, &m.key, grant, &m.member_set);
                 grant.settled();
-                // M10 net at end: the admission's last participant ended here, inside its end:
-                // its charge rides that ONE tail now, netted with the refund above, even when a
-                // holder (a native slot's request, a node entry) keeps the grant past this end.
-                grant.end_charge_in_tail();
             }
             self.account.completion.complete(result);
         }
@@ -583,7 +606,6 @@ impl Drop for FeeParticipation {
 
 pub(super) struct Open {
     ordinary_terminal: Option<Arc<NativeOrdinaryTerminalSlot>>,
-    native: Option<native_attempt::NativeMoney>,
     spend_ceiling_micros: Option<u64>,
     observation: Option<Arc<crate::persistence::observations::BoundScope>>,
     observation_started: bool,
@@ -598,7 +620,7 @@ pub(super) struct Open {
     /// The unit's last captured audit facts, shared with every checkpoint taken from them.
     checkpoint_audit: Option<AuditFacts>,
     identity: Arc<()>,
-    /// Declared before [`Self::grant`], so it drops first: the last participant finds the
+    /// Declared before `grant`, so it drops first: the last participant finds the
     /// admission's grant alive and gives any hold on capped windows still held back under the
     /// budget shard guards ([`FeeParticipation`]'s drop), after this Open posted its counts.
     fee: FeeParticipation,
@@ -646,14 +668,15 @@ pub(super) struct Open {
     pub(super) unit_overshoot:
         smallvec::SmallVec<[(busbar_contract::kept::Text, &'static str, Count); 1]>,
 
-    /// M10 B2b (dark): the usage counts this held session's accepted running reports already
-    /// published to the cells, by class name ([`PlaneMoney::publish_running`]). Its end bills
-    /// only the remainder beyond them. Empty unless sessions publish (`seam::sessions_publish`).
+    /// M10 B2b: the usage counts this held session's accepted running reports already published
+    /// to the cells, by class name ([`PlaneMoney::publish_running`]). Its end bills only the
+    /// SIGNED remainder over them. Empty for every unit that is not a held session.
     published: crate::governance::batch::SessionCursor,
 
-    /// M10 net at end (dark): the tail an ORDINARY unit's cancel billed, held until the unit
-    /// finishes. The Open is dropped inside its settlement's end, so the held tail joins that ONE
-    /// tail there (designer ruling: one tail per ordinary unit).
+    /// M10 net at end: the tail an ORDINARY unit's cancel billed, held until the unit finishes.
+    /// The Open is dropped inside its settlement's end, so the held tail joins that ONE tail there
+    /// (designer ruling: one tail per ordinary unit). Declared last: it drops after the fee
+    /// participation reported the admission's charge into the same end.
     held_tail: HeldTail,
 }
 
@@ -701,7 +724,6 @@ impl Open {
         checkpoint_audit: Option<AuditFacts>,
     ) -> Self {
         Self {
-            native: None,
             ordinary_terminal: None,
             spend_ceiling_micros: None,
             observation: None,
@@ -915,11 +937,11 @@ impl PlaneMoney {
         let account = Arc::new(FeeAccount {
             gov: self.gov.clone(),
             money: money.clone(),
-            observer: None,
             state: Mutex::new(FeeState {
                 children: 0,
                 parent_refund: None,
                 child_incurred: false,
+                release_owed: false,
             }),
             completion: Arc::default(),
             grant: grant
@@ -929,11 +951,7 @@ impl PlaneMoney {
         let open = Open::new(
             money,
             grant,
-            FeeParticipation {
-                account,
-                owner: true,
-                refundable: false,
-            },
+            FeeParticipation::new(account, true, false),
             captured_facts(self.post.as_ref(), key),
         );
         let replaced = {
@@ -1022,15 +1040,8 @@ impl PlaneMoney {
         locked(&account.state).children += 1;
         Ok(ReservationMoney {
             money: open.money.clone(),
-            held: ReservedAdmission(Some((
-                grant.clone(),
-                FeeParticipation {
-                    account,
-                    owner: false,
-
-                    refundable: true,
-                },
-            ))),
+            grant: grant.clone(),
+            fee: FeeParticipation::new(account, false, true),
             book: self.book.clone(),
         })
     }
@@ -1092,11 +1103,7 @@ impl PlaneMoney {
         money.lane = lane;
         money.classes = classes;
         money.fee = fee;
-        let ReservationMoney { mut held, .. } = reservation;
-        let (grant, mut fee) = held
-            .0
-            .take()
-            .expect("an unadopted reservation holds its admission");
+        let ReservationMoney { grant, mut fee, .. } = reservation;
 
         fee.refundable = false;
         let open = Open::new(
@@ -1233,13 +1240,9 @@ impl PlaneMoney {
             Ok(Open::new(
                 Arc::new(money),
                 Some(parent.grant.clone()),
-                FeeParticipation {
-                    account,
-                    owner: false,
-                    // No child effects are admitted until activation succeeds. A failed
-                    // insertion must not mark an otherwise refundable parent fee incurred.
-                    refundable: true,
-                },
+                // No child effects are admitted until activation succeeds. A failed
+                // insertion must not mark an otherwise refundable parent fee incurred.
+                FeeParticipation::new(account, false, true),
                 checkpoint_audit,
             ))
         };
@@ -1314,7 +1317,7 @@ impl PlaneMoney {
             let mut all = self.shard(key);
             if all
                 .get(&key)
-                .is_some_and(|open| open.native.is_some() || open.ordinary_terminal.is_some())
+                .is_some_and(|open| open.ordinary_terminal.is_some())
             {
                 return;
             }
@@ -1346,9 +1349,6 @@ impl PlaneMoney {
             {
                 return Err(NativeAdmissionError::NotLive);
             }
-            if open.native.is_some() {
-                return Err(NativeAdmissionError::SelectedTerminalRequired);
-            }
             // A funded native ordinary Open transfers only through its original slot; the
             // boolean removal is not a terminal receipt.
             if open.ordinary_terminal.is_some() {
@@ -1369,28 +1369,42 @@ impl PlaneMoney {
         // Only the charge's owner releases its request count: a child or reservation shares
         // the parent's admission (and a copy of its charge) but took no request of its own.
         if open.fee.owner && open.releases_request(end) {
-            self.gov.release_request(&open.money.charge);
+            // SW-SEG: the release reverses the admission's request, so it rides the ONE tail of
+            // the charge it reverses: it is OWED here and applied by the admission's last
+            // participant, beside the charge and the refund ([`FeeParticipation`]'s drop). With
+            // no child that is this unit's own participation, dropped below inside this end;
+            // with a child still live, the in-memory request count drops when the child ends.
+            locked(&open.fee.account.state).release_owed = true;
         }
         if !open.ledgered {
             let delivered = (200..=299).contains(&caller_status);
             let fold = open.usage_fold();
             let counts = fold.counts();
-            if !self.finish_checkpoint_unread(key, &open, counts, delivered, open.unread) {
-                let settling = open.settling_grant().map(Arc::as_ref);
-                self.bill(
-                    &open.money,
-                    open.provider.as_deref(),
-                    counts,
-                    &open.published,
-                    settling,
-                    || delivered,
-                );
-            }
+            let settling = open.settling_grant().map(Arc::as_ref);
+            self.bill(
+                &open.money,
+                open.provider.as_deref(),
+                counts,
+                &open.published,
+                settling,
+                || delivered,
+            );
         }
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
         // Its participation ends here, as before: a refund it completes is in the unit's tail.
         drop(open);
         drop(tail);
+    }
+
+    /// TEST ONLY (FX-B9B's NEEDS, the port of the custody book's revision bound): set the open
+    /// unit's checkpoint revision, so a test reaches its wrap (`u32`, `wrapping_add` per replacing
+    /// checkpoint) without 2^32 reports. `false`: no such open unit.
+    #[cfg(test)]
+    pub(crate) fn set_revision_for_test(&self, key: UnitKey, rev: u32) -> bool {
+        self.shard(key)
+            .get_mut(&key)
+            .map(|open| open.rev = rev)
+            .is_some()
     }
 
     /// The unit's last reported counts by class (tests read what the unit last reported).
@@ -1407,13 +1421,7 @@ impl PlaneMoney {
     #[must_use]
     pub fn usage_fold(&self, key: UnitKey) -> Option<Arc<UsageFold>> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get_mut(&key).and_then(|open| {
-            if let Some(native) = &open.native {
-                UsageFold::selected(native.checkpoint(), &open.money.classes).map(Arc::new)
-            } else {
-                Some(open.usage_fold())
-            }
-        })
+        self.shard(key).get_mut(&key).map(|open| open.usage_fold())
     }
 
     /// The unit's serving lane with its usage fold, under one shard lock: the late accrual's
@@ -1421,13 +1429,9 @@ impl PlaneMoney {
     #[must_use]
     pub fn usage(&self, key: UnitKey) -> Option<(String, Arc<UsageFold>)> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get_mut(&key).and_then(|open| {
-            if open.native.is_some() {
-                None
-            } else {
-                Some((String::from(open.money.lane.as_str()), open.usage_fold()))
-            }
-        })
+        self.shard(key)
+            .get_mut(&key)
+            .map(|open| (String::from(open.money.lane.as_str()), open.usage_fold()))
     }
 
     /// [`PlaneMoney::usage`] with the unit's sealed attribution (ADMIN-API-1.6 §3.2): its key's
@@ -1436,10 +1440,7 @@ impl PlaneMoney {
     #[must_use]
     pub fn attributed_usage(&self, key: UnitKey) -> Option<(String, String, Arc<UsageFold>)> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get_mut(&key).and_then(|open| {
-            if open.native.is_some() {
-                return None;
-            }
+        self.shard(key).get_mut(&key).map(|open| {
             let m = &open.money;
             let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
             let attribution = busbar_kernel_audit::attribution(
@@ -1447,11 +1448,11 @@ impl PlaneMoney {
                 member_set,
                 open.provider.as_deref().unwrap_or_default(),
             );
-            Some((
+            (
                 String::from(m.lane.as_str()),
                 attribution,
                 open.usage_fold(),
-            ))
+            )
         })
     }
 
@@ -1460,18 +1461,9 @@ impl PlaneMoney {
     #[must_use]
     pub fn serving<R>(&self, key: UnitKey, read: impl FnOnce(&str) -> R) -> Option<R> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get(&key).and_then(|open| {
-            if let Some(native) = &open.native {
-                let parts = native.checkpoint().partitions.as_ref()?;
-                let target = parts.final_target?;
-                return parts
-                    .attempts
-                    .iter()
-                    .find(|attempt| attempt.preparation == target)
-                    .map(|attempt| read(&attempt.usage.lane));
-            }
-            Some(read(open.money.lane.as_str()))
-        })
+        self.shard(key)
+            .get(&key)
+            .map(|open| read(open.money.lane.as_str()))
     }
 
     #[must_use]
@@ -1483,133 +1475,22 @@ impl PlaneMoney {
         self.post.checkpoint_decoded(key, class);
     }
 
-    fn checkpoint_snapshot(
-        &self,
-        key: UnitKey,
-        open: &Open,
-        counts: &[(u32, busbar_contract::Count)],
-        metered: bool,
-    ) -> Option<crate::governance::unit_checkpoint::UnitCheckpoint> {
-        if open.native.is_some() {
-            return None;
-        }
-        use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
-        let m = &open.money;
-        let mut units = BTreeMap::<String, busbar_contract::Count>::new();
-        for (class, count) in counts {
-            if m.fee.is_fee(*class) {
-                continue;
-            }
-            let name = m.classes.get(*class as usize)?;
-            let previous = units.entry(name.clone()).or_default();
-            *previous = previous.checked_add(*count).ok()?;
-        }
-        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
-        let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
-            Ok(chain) => chain
-                .iter()
-                .filter(|bucket| bucket.applies_to(plane, member_set))
-                .map(|bucket| UnitTarget {
-                    bucket: bucket.bucket_id.to_string(),
-                    window: crate::governance::budget_window(bucket.window, m.arrived),
-                    group: bucket.group_name.map(str::to_string),
-                })
-                .collect(),
-            Err(_) => vec![UnitTarget {
-                bucket: m.key.id.clone(),
-                window: 0,
-                group: None,
-            }],
-        };
-        let era = m.charge.raw_era();
-        Some(UnitCheckpoint {
-            id: open.checkpoint_id,
-            revision: 0,
-            unit: key.get(),
-            principal: m.key.id.clone(),
-            group: m.key.group.clone().unwrap_or_default(),
-            arrived: m.arrived,
-            lane: String::from(m.lane.as_str()),
-            provider: open.provider.clone(),
-            era_at: era.effective_from,
-            era_entry: era.entry_id.map(|entry| entry.0),
-            budget_by_arrival_day: true,
-            units,
-            targets,
-            metered,
-            ended: false,
-            terminal: None,
-            measurement: None,
-            unread: None,
-            partitions: None,
-            audit: captured_facts(self.post.as_ref(), key)
-                .or_else(|| open.checkpoint_audit.clone()),
-        })
+    /// M10 B2b: whether `open` is a HELD SESSION (an opened or a live session, not yet ledgered)
+    /// that publishes each accepted running report. On the switch's cold path every held session
+    /// does (dev's dark track gated this on the seam building; the switch has no such gate). Never
+    /// a native ordinary unit: its terminal transfer posts its whole usage fold
+    /// (`drive_ordinary_terminal_cold`), so a published part would bill twice.
+    fn publishes_running(open: &Open) -> bool {
+        (open.session || open.live) && !open.ledgered && open.ordinary_terminal.is_none()
     }
 
-    fn finish_checkpoint(
-        &self,
-        key: UnitKey,
-        open: &Open,
-        counts: &[(u32, busbar_contract::Count)],
-        metered: bool,
-    ) -> bool {
-        self.finish_checkpoint_unread(key, open, counts, metered, None)
-    }
-
-    fn finish_checkpoint_unread(
-        &self,
-        key: UnitKey,
-        open: &Open,
-        counts: &[(u32, busbar_contract::Count)],
-        metered: bool,
-        unread: Option<ReasonCode>,
-    ) -> bool {
-        if !self.gov.unit_checkpoints_enabled() {
-            return false;
-        }
-        if let Some(mut snapshot) = self.checkpoint_snapshot(key, open, counts, metered) {
-            snapshot.unread =
-                unread.map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
-            busbar_contract::stage_probe::tick(
-                busbar_contract::stage_probe::Derive::CheckpointStage,
-            );
-            // The admission's last unit gives its hold on capped windows back in the step that
-            // publishes its counts, under the same shard guards (design d).
-            let settling = open.settling_grant();
-            self.gov.finish_unit_checkpoint_then(snapshot, || {
-                if let Some(grant) = settling {
-                    grant.give_back_units();
-                }
-            });
-        } else {
-            tracing::error!(unit = key.get(), checkpoint = %hex::encode(open.checkpoint_id),
-                "terminal unit count conversion failed; running custody remains unresolved");
-        }
-        // An invalid terminal report cannot fall back to an independently owned ordinary bill.
-        true
-    }
-
-    /// M10 B2b (dark): whether `open` is a HELD SESSION (an opened or a live session, not yet
-    /// ledgered, not native) that publishes each accepted running report: only while the seam
-    /// builds with sessions publishing, and never beside the unit custody pipeline (which posts
-    /// the whole session at its end).
-    fn publishes_running(&self, open: &Open) -> bool {
-        (open.session || open.live)
-            && !open.ledgered
-            && open.native.is_none()
-            && crate::governance::batch::seam::sessions_publish()
-            && !self.gov.unit_checkpoints_enabled()
-    }
-
-    /// M10 B2b (dark): PUBLISH a held session's accepted running report. Its delta since the
-    /// session's last published total (`stated`: its cumulative usage counts by class name) is
-    /// posted as a settlement posts (today's accrual: cells over the chain and the era its
-    /// admission carried, at its arrival window, and the metering rows of its classes) inside a
-    /// `seam::running` tail, a TAIL-ONLY outbox item. Called under the unit's shard guard, so the
-    /// unit's end cannot run between the post and the cursor's move; the cursor moves only once
-    /// the post applied, so a refused post is billed by the end. Nothing new: nothing posted, no
-    /// item.
+    /// M10 B2b: PUBLISH a held session's accepted running report. Its delta since the session's
+    /// last published total (`stated`: its cumulative usage counts by class name) is posted as a
+    /// settlement posts (cells over the chain and the era its admission carried, at its arrival
+    /// window, and the metering rows of its classes) inside a `seam::running` tail, a TAIL-ONLY
+    /// outbox item. Called under the unit's shard guard, so the unit's end cannot run between the
+    /// post and the cursor's move; the cursor moves only once the post applied, so a refused post
+    /// is billed by the end. Nothing new: nothing posted, no item.
     fn publish_running(&self, key: UnitKey, open: &mut Open, stated: &BTreeMap<String, Count>) {
         let mut cursor = open.published.clone();
         let Ok(delta) = cursor.advance(stated) else {
@@ -1741,22 +1622,22 @@ impl PlaneMoney {
         }
     }
 
-    /// `published`: what this held session's running reports already published to the cells
-    /// (M10 B2b; empty unless sessions publish): added back to what remains, so the session's
-    /// cumulative usage is judged against the remaining before its own part, as today.
+    /// `own`: what this held session's running reports already published to the cells (M10 B2b;
+    /// `None` for any other unit): added back to what remains, so the session's cumulative usage
+    /// is judged against the remaining before its own part, as before ([`before_published`]).
     fn dry(
         &self,
         unit: UnitKey,
         m: &UnitMoney,
         counts: &[(u32, Count)],
-        published: &BTreeMap<String, Count>,
+        own: Option<&OwnPublished>,
     ) -> bool {
         let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let mut remaining = self
             .gov
             .session_budget_remaining(&m.cost, &m.key, m.arrived, plane, member_set);
-        if !published.is_empty() {
-            before_published(&mut remaining, m, published);
+        if let Some(own) = own.filter(|own| !own.counts.is_empty()) {
+            before_published(&mut remaining, m, own);
         }
         let money = remaining.hard.is_some() || remaining.finish.is_some();
         if !money && remaining.units.is_empty() {
@@ -1964,27 +1845,52 @@ impl PlaneMoney {
     }
 }
 
-/// M10 B2b: the remaining a held session's cut is judged against, BEFORE the session's own
-/// published usage (`published`, already in the cells the remaining was read from): each money
-/// remaining gains the published usage's price (rounded DOWN to whole micros, so the cut is never
-/// later than today's), each unit remaining the published count of that unit. Exact for a hard
-/// limit of a unit: whether a cell's remaining floored at zero or not, the session (which never
-/// reports below what it published) is cut at the same report. A finish limit's crossing is audited
-/// at the same report with the same overshoot; after the session's own published usage passes the
-/// limit, the overshoot it keeps counts from that published usage, not from the limit.
+/// M10 B2b: what a held session's running reports already published, read under its shard guard
+/// with the report being judged: its published counts, and the overshoots it already counted
+/// against `on_exhaustion: finish` limits ([`Open::overshoot`], [`Open::unit_overshoot`]).
+struct OwnPublished {
+    counts: BTreeMap<String, Count>,
+    overshoot: Option<(busbar_contract::kept::Text, u64)>,
+    unit_overshoot: smallvec::SmallVec<[(busbar_contract::kept::Text, &'static str, Count); 1]>,
+}
+
+/// M10 B2b: a held session's own PUBLISHED usage added back to what its budgets have left, so its
+/// cumulative report is judged against the remaining before its own part (its running reports
+/// moved the cells at once, so the remaining the cut reads already holds them): the money budgets'
+/// remaining grows by the published usage's price (floored to the micro), each unit's remaining by
+/// the published count of that unit. A hard limit cuts at the same report as before: the session
+/// never reports below what it published, so a remaining read as zero (the read floors it) cuts
+/// it as the remaining before its own part did. A finish limit's crossing is audited at the same
+/// report with the same overshoot; ONCE THE SESSION'S OWN PUBLISHED USAGE PASSED IT (the read
+/// floors the remaining at zero, so where the limit stood is no longer in it), the limit stood at
+/// the published usage less the overshoot the session already counted against it, so each later
+/// report counts exactly what it adds beyond that.
 fn before_published(
     remaining: &mut crate::governance::SessionRemaining,
     m: &UnitMoney,
-    published: &BTreeMap<String, Count>,
+    own: &OwnPublished,
 ) {
-    let priced = m
-        .cost
-        .price_counts_nanos(m.lane.as_str(), published)
+    let published = &own.counts;
+    let nanos = m.cost.price_counts_nanos(m.lane.as_str(), published);
+    let floored = nanos
         .map(|nanos| nanos / NANOS_PER_MICRO)
         .and_then(|micros| i64::try_from(micros).ok());
-    if let Some(micros) = priced {
+    // Priced as a report is priced when its overshoot is counted (`dry`: rounded up).
+    let ceiled = nanos
+        .map(|nanos| nanos.div_ceil(NANOS_PER_MICRO))
+        .and_then(|micros| i64::try_from(micros).ok());
+    let finish_limit = remaining.finish_limit.clone();
+    let counted = own
+        .overshoot
+        .as_ref()
+        .filter(|(limit, _)| finish_limit.as_ref() == Some(limit))
+        .map(|(_, counted)| i64::try_from(*counted).unwrap_or(i64::MAX));
+    if let Some(micros) = floored {
         remaining.hard = remaining.hard.map(|held| held.saturating_add(micros));
-        remaining.finish = remaining.finish.map(|held| held.saturating_add(micros));
+        remaining.finish = remaining.finish.map(|held| match (counted, ceiled) {
+            (Some(counted), Some(spent)) if held <= 0 => spent.saturating_sub(counted),
+            _ => held.saturating_add(micros),
+        });
     }
     for budget in &mut remaining.units {
         let Ok(used) = used_of(budget.unit, m.lane.as_str(), published) else {
@@ -1993,9 +1899,17 @@ fn before_published(
         budget.hard = budget
             .hard
             .map(|held| held.checked_add(used).unwrap_or(held));
-        budget.finish = budget
-            .finish
-            .map(|held| held.checked_add(used).unwrap_or(held));
+        let counted = own
+            .unit_overshoot
+            .iter()
+            .find(|(limit, unit, _)| {
+                *unit == budget.unit && budget.finish_limit.as_ref() == Some(limit)
+            })
+            .map(|(_, _, counted)| *counted);
+        budget.finish = budget.finish.map(|held| match counted {
+            Some(counted) if held <= Count::ZERO => used.checked_sub(counted).unwrap_or(held),
+            _ => held.checked_add(used).unwrap_or(held),
+        });
     }
 }
 
@@ -2101,9 +2015,6 @@ impl MoneySeam for PlaneMoney {
         let Some(open) = all.get_mut(&ctx.key) else {
             return Checkpoint::Continue;
         };
-        if open.native.is_some() {
-            return Checkpoint::Unpriced;
-        }
         if !adds_up(&open.money.classes, units)
             || units.iter().any(|u| {
                 units_bill(u.source) && u.amount != 0 && open.observation_classes.contains(&u.class)
@@ -2111,11 +2022,11 @@ impl MoneySeam for PlaneMoney {
         {
             return Checkpoint::Unpriced;
         }
-        // M10 B2b (dark): a held session publishes each accepted report as it comes. A report
-        // that lowers a class below what the session already published cannot be honoured (a
-        // tail never unpublishes money): it is refused as invalid usage, counted, and the session
-        // runs on its previous totals (the end bills them; BUSBAR-5046 when it was the last).
-        let stated = if self.publishes_running(open) {
+        // M10 B2b: a held session publishes each accepted report as it comes. A report that
+        // lowers a class below what the session already published cannot be honoured (a tail
+        // never unpublishes money): it is refused as invalid usage, counted, and the session runs
+        // on its previous totals (the end bills them).
+        let stated = if Self::publishes_running(open) {
             named(
                 &open.money.classes,
                 usage_only(&open.money, reported(units)),
@@ -2182,23 +2093,6 @@ impl MoneySeam for PlaneMoney {
                 open.checkpoint_audit = Some(audit);
             }
         }
-        if !unchanged && self.gov.unit_checkpoints_enabled() && !open.ledgered {
-            let counts = reported(units);
-            let Some(snapshot) = self.checkpoint_snapshot(
-                ctx.key,
-                open,
-                &counts,
-                bills(usage_only(&open.money, counts.iter().copied())),
-            ) else {
-                open.snapshot_refused = true;
-                return Checkpoint::Unpriced;
-            };
-            open.snapshot_refused = false;
-            busbar_contract::stage_probe::tick(
-                busbar_contract::stage_probe::Derive::CheckpointStage,
-            );
-            self.gov.stage_unit_checkpoint(snapshot);
-        }
         if past_ceiling {
             if let Some(stated) = &stated {
                 self.publish_running(ctx.key, open, stated);
@@ -2212,23 +2106,24 @@ impl MoneySeam for PlaneMoney {
         }
         let money = Arc::clone(&open.money);
         // What this session already published is in the cells the cut reads: the cut judges the
-        // session's usage against the remaining before its own published part, as today.
-        let published = if stated.is_some() {
-            open.published.tailed().clone()
-        } else {
-            BTreeMap::new()
-        };
+        // session's usage against the remaining before its own published part, as before.
+        let own = stated.as_ref().map(|_| OwnPublished {
+            counts: open.published.tailed().clone(),
+            overshoot: open.overshoot.clone(),
+            unit_overshoot: open.unit_overshoot.clone(),
+        });
         let identity = stated.as_ref().map(|_| Arc::clone(&open.identity));
         drop(all);
-        let verdict = if self.dry(ctx.key, &money, &reported(units), &published) {
+        let verdict = if self.dry(ctx.key, &money, &reported(units), own.as_ref()) {
             Checkpoint::Cut
         } else {
             Checkpoint::Continue
         };
+        // The accepted report is published once judged (a cut report too: its usage was taken).
         if let Some((stated, identity)) = stated.as_ref().zip(identity) {
             let mut all = self.shard(ctx.key);
             if let Some(open) = all.get_mut(&ctx.key) {
-                if Arc::ptr_eq(&open.identity, &identity) && self.publishes_running(open) {
+                if Arc::ptr_eq(&open.identity, &identity) && Self::publishes_running(open) {
                     self.publish_running(ctx.key, open, stated);
                 }
             }
@@ -2239,31 +2134,24 @@ impl MoneySeam for PlaneMoney {
     fn cancelled(&self, ctx: &UnitCtx, bill: &CancelBill) {
         // M10 dark seam: what this end applies is the unit's tail (off until SW).
         let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
-        let (money, provider, settling, removed, durable, published, holds, identity) = {
+        let (money, provider, settling, removed, published, holds, identity) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
             };
-            if open.native.is_some() || open.ledgered || open.session {
+            if open.ledgered || open.session {
                 return;
             }
             open.ledgered = true;
-            let durable = self.finish_checkpoint_unread(
-                ctx.key,
-                open,
-                &bill.billed,
-                bills(usage_only(&open.money, bill.billed.iter().copied())),
-                bill.unread.or(open.unread),
-            );
             let money = open.money.clone();
             let provider = open.provider.clone();
             // Ledgered: the unit takes no new participant, so whether it is the last is settled.
             let settling = open.settling_grant().cloned();
             // Ledgered: what its running reports published is billed by this end alone.
             let published = std::mem::take(&mut open.published);
-            // An ORDINARY unit (not a held session) still open after its cancel: its tail waits
-            // for its settlement (designer ruling, M10 net at end: one tail per ordinary unit).
-            // Read before the abandoned Open is removed: `open` borrows the map.
+            // M10 NET AT END (designer ruling, finding 1): an ORDINARY unit (not a held session)
+            // still open after its cancel keeps this end's tail until its settlement, which carries
+            // it in the unit's ONE tail. Read before the abandoned Open is removed.
             let holds = !open.abandoned && !open.live;
             let identity = Arc::clone(&open.identity);
             let removed = if open.abandoned {
@@ -2272,25 +2160,22 @@ impl MoneySeam for PlaneMoney {
                 None
             };
             (
-                money, provider, settling, removed, durable, published, holds, identity,
+                money, provider, settling, removed, published, holds, identity,
             )
         };
-        if !durable {
-            self.bill(
-                &money,
-                provider.as_deref(),
-                &bill.billed,
-                &published,
-                settling.as_deref(),
-                || bills(usage_only(&money, bill.billed.iter().copied())),
-            );
-        }
+        self.bill(
+            &money,
+            provider.as_deref(),
+            &bill.billed,
+            &published,
+            settling.as_deref(),
+            || bills(usage_only(&money, bill.billed.iter().copied())),
+        );
         drop(removed);
         if !holds {
             drop(tail);
             return;
         }
-        // Built only while the seam builds: dark, nothing is held.
         let Some(built) = tail.hold() else {
             return;
         };
@@ -2317,7 +2202,6 @@ impl MoneySeam for PlaneMoney {
         let removed = {
             let mut all = self.shard(ctx.key);
             match all.get_mut(&ctx.key) {
-                Some(open) if open.native.is_some() => None,
                 Some(open) if !open.ledgered && open.finished => {
                     all.remove(&ctx.key).map(|open| (open, true))
                 }
@@ -2334,26 +2218,33 @@ impl MoneySeam for PlaneMoney {
         if let Some((open, owed)) = removed {
             if owed {
                 let counts = reported(&open.last);
-                if !self.finish_checkpoint_unread(
-                    ctx.key,
-                    &open,
+                let settling = open.settling_grant().map(Arc::as_ref);
+                self.bill(
+                    &open.money,
+                    open.provider.as_deref(),
                     &counts,
-                    bills(usage_only(&open.money, counts.iter().copied())),
-                    open.unread,
-                ) {
-                    let settling = open.settling_grant().map(Arc::as_ref);
-                    self.bill(
-                        &open.money,
-                        open.provider.as_deref(),
-                        &counts,
-                        &open.published,
-                        settling,
-                        || bills(usage_only(&open.money, counts.iter().copied())),
-                    );
+                    &open.published,
+                    settling,
+                    || bills(usage_only(&open.money, counts.iter().copied())),
+                );
+                // THE SWITCH (designer SWA condition 1, UNW hole 1): no custody carries the
+                // usage-unread mark any more; it rides the unit's money tail.
+                if let Some(reason) = open.unread {
+                    crate::governance::batch::seam::add(|tail| tail.mark_unread(reason.as_str()));
                 }
             } else if !open.ledgered {
-                // Empty abandoned units still retire their last running snapshot.
-                self.finish_checkpoint(ctx.key, &open, &[], false);
+                // THE SWITCH (B2): an empty abandoned unit has no checkpoint to retire it, so it is
+                // billed explicitly (zero counts: the fee stands, the settling grant goes back) and
+                // that applied effect is its tail.
+                let settling = open.settling_grant().map(Arc::as_ref);
+                self.bill(
+                    &open.money,
+                    open.provider.as_deref(),
+                    &[],
+                    &open.published,
+                    settling,
+                    || false,
+                );
             }
 
             drop(open);
@@ -2364,16 +2255,13 @@ impl MoneySeam for PlaneMoney {
 
     fn finished(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_some() {
-                return;
-            }
             open.finished = true;
         }
     }
 
     fn session_opened(&self, ctx: &UnitCtx) -> Result<(), ReasonCode> {
         match self.shard(ctx.key).get_mut(&ctx.key) {
-            Some(open) if !open.ledgered && open.native.is_none() => {
+            Some(open) if !open.ledgered => {
                 open.session = true;
                 Ok(())
             }
@@ -2383,7 +2271,7 @@ impl MoneySeam for PlaneMoney {
 
     fn session_live(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if !open.ledgered && open.native.is_none() {
+            if !open.ledgered {
                 open.live = true;
             }
         }
@@ -2392,25 +2280,18 @@ impl MoneySeam for PlaneMoney {
     fn session_ended(&self, ctx: &UnitCtx) {
         // M10 dark seam: what this end applies is the unit's tail (off until SW).
         let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
-        let (money, provider, counts, settling, removed, durable, published) = {
+        let (money, provider, counts, settling, removed, published) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
             };
-            if open.native.is_some() || open.ledgered || !open.session {
+            if open.ledgered || !open.session {
                 return;
             }
             open.ledgered = true;
             let money = open.money.clone();
             let provider = open.provider.clone();
             let counts = reported(&open.last);
-            let durable = self.finish_checkpoint_unread(
-                ctx.key,
-                open,
-                &counts,
-                bills(usage_only(&open.money, counts.iter().copied())),
-                open.unread,
-            );
             // Ledgered: the unit takes no new participant, so whether it is the last is settled.
             let settling = open.settling_grant().cloned();
             // Ledgered: what its running reports published is billed by this end alone.
@@ -2420,29 +2301,22 @@ impl MoneySeam for PlaneMoney {
             } else {
                 None
             };
-            (
-                money, provider, counts, settling, removed, durable, published,
-            )
+            (money, provider, counts, settling, removed, published)
         };
-        if !durable {
-            self.bill(
-                &money,
-                provider.as_deref(),
-                &counts,
-                &published,
-                settling.as_deref(),
-                || bills(usage_only(&money, counts.iter().copied())),
-            );
-        }
+        self.bill(
+            &money,
+            provider.as_deref(),
+            &counts,
+            &published,
+            settling.as_deref(),
+            || bills(usage_only(&money, counts.iter().copied())),
+        );
         drop(removed);
         drop(tail);
     }
 
     fn served(&self, ctx: &UnitCtx, member: &str, provider: &str) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_some() {
-                return;
-            }
             if !open.laned {
                 Arc::make_mut(&mut open.money).lane.write().push_str(member);
             }
@@ -2457,9 +2331,6 @@ impl MoneySeam for PlaneMoney {
             return;
         }
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_some() {
-                return;
-            }
             let money = Arc::make_mut(&mut open.money);
             // `<plane><SEP><lane>`, keeping the plane prefix already there, in the lane's own buffer.
             let plane = busbar_kernel_ledger::cost::split_plane_lane(money.lane.as_str())
@@ -2480,15 +2351,13 @@ impl MoneySeam for PlaneMoney {
 
     fn dialled(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_none() {
-                open.dialled = true;
-            }
+            open.dialled = true;
         }
     }
 
     fn unread(&self, ctx: &UnitCtx, reason: ReasonCode) -> bool {
         match self.shard(ctx.key).get_mut(&ctx.key) {
-            Some(open) if open.native.is_none() && !open.ledgered => {
+            Some(open) if !open.ledgered => {
                 let first = open.unread.is_none();
                 open.unread.get_or_insert(reason);
                 first
@@ -2528,7 +2397,3 @@ mod checkpoint_change_tests;
 #[cfg(test)]
 #[path = "tests/unit_budget_cut_tests.rs"]
 mod unit_budget_cut_tests;
-
-#[cfg(test)]
-#[path = "tests/session_publish_cut_tests.rs"]
-mod session_publish_cut_tests;

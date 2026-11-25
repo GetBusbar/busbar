@@ -9,13 +9,11 @@ use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::state::ledger_adjust::{ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET};
-use crate::governance::{cohort_lane, era_bucket, metering_bucket, BudgetEra, GovState};
+use crate::governance::{metering_bucket, GovState};
 use busbar_contract::count::COUNT_SCALE;
 use busbar_contract::records::correction::canonical_ledger;
-use busbar_contract::records::{
-    LaneTokens, LaneTokensDelta, MeteringDelta, ScopeRef, UsageDelta, VirtualKey,
-};
-use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+use busbar_contract::records::{LaneTokens, MeteringDelta, ScopeRef, VirtualKey};
+use busbar_kernel_ledger::cost::RawRateEra;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -691,7 +689,6 @@ async fn an_over_large_correction_is_refused_whole_and_writes_nothing() {
 async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_bucket() {
     crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let limit = |pool: Option<&str>| LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: 1_000,
@@ -904,6 +901,149 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
     );
 }
 
+/// A store whose rows change under every read: before each of the first `churns` commits another
+/// node accrues one widget on the target row, so that commit's guard fails. Counts the plans
+/// (one key read each) and the commits sent.
+struct Churning {
+    inner: NodeRows,
+    churns: AtomicUsize,
+    plans: AtomicUsize,
+    commits: AtomicUsize,
+}
+
+impl Churning {
+    fn new(inner: NodeRows, churns: usize) -> Self {
+        Self {
+            inner,
+            churns: AtomicUsize::new(churns),
+            plans: AtomicUsize::new(0),
+            commits: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl CorrectionCells for Churning {
+    type Guard = Seen;
+    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+        self.inner.receipt(op).await
+    }
+    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
+        self.plans.fetch_add(1, Ordering::SeqCst);
+        self.inner.key_live(key_id).await
+    }
+    async fn metering(
+        &self,
+        day: u64,
+        key_id: &str,
+    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
+        self.inner.metering(day, key_id).await
+    }
+    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
+        self.inner.usage(at).await
+    }
+    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
+        self.commits.fetch_add(1, Ordering::SeqCst);
+        let churn = self
+            .churns
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if churn {
+            book(&self.inner.book).put("c", &at(KEY, 0), LANE, WIDGETS, units(1));
+        }
+        self.inner.commit(candidate).await
+    }
+}
+
+#[tokio::test]
+async fn rows_that_change_on_every_re_read_end_at_plan_attempts_with_the_retryable_conflict() {
+    // Port of money/FL's ledger_correction_cases
+    // a_capacity_refusal_on_rows_that_change_on_every_re_read_answers_the_retryable_conflict:
+    // the cold correction's rebuild bound (correction_candidate.rs `conflicts >= PLAN_ATTEMPTS`).
+    let changes = delta(&[(WIDGETS, units(-6))]);
+
+    // Every commit conflicts: exactly PLAN_ATTEMPTS plans and commits, then EXHAUSTED.
+    let fx = fixture("a", units(10), units(10));
+    let churning = Churning::new(
+        NodeRows {
+            book: fx.book.clone(),
+            node: "b",
+        },
+        usize::MAX,
+    );
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        correct(&churning, OpId::from_parts(9, 6), &changes, fx.now),
+    )
+    .await
+    .expect("a view that keeps changing must end at its bound, not loop");
+    match outcome {
+        Err(error) => {
+            assert!(
+                error.to_string().contains("usage correction unresolved"),
+                "the retryable conflict, got {error}"
+            );
+            assert_eq!(
+                error.0, EXHAUSTED,
+                "the bound's answer: its rows kept changing"
+            );
+        }
+        Ok(answer) => panic!(
+            "a view nobody could confirm must not be answered with a final answer: {answer:?}"
+        ),
+    }
+    assert_eq!(
+        churning.commits.load(Ordering::SeqCst),
+        PLAN_ATTEMPTS,
+        "one commit per plan, no attempt past the bound"
+    );
+    assert_eq!(
+        churning.plans.load(Ordering::SeqCst),
+        PLAN_ATTEMPTS,
+        "no plan past the bound"
+    );
+    {
+        let b = book(&fx.book);
+        assert_eq!(b.applied, 0, "nothing applied");
+        assert!(
+            b.receipts.is_empty(),
+            "no receipt: a retry with the same op is safe"
+        );
+        assert_eq!(b.node_count("b", &at(KEY, 0), LANE, WIDGETS), 0);
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, WIDGETS),
+            units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS).unwrap(),
+            "only the churn landed"
+        );
+    }
+
+    // One conflict fewer than the bound: the last attempt allowed commits from a fresh read.
+    let fx = fixture("a", units(10), units(10));
+    let churning = Churning::new(
+        NodeRows {
+            book: fx.book.clone(),
+            node: "b",
+        },
+        PLAN_ATTEMPTS - 1,
+    );
+    let outcome = correct(&churning, OpId::from_parts(9, 7), &changes, fx.now).await;
+    assert!(
+        matches!(&outcome, Ok(Ok(CorrectionOutcome::Applied(deltas))) if deltas.iter().any(|d| d.address == at(KEY, 0) && d.unit == WIDGETS && d.micros == units(-6))),
+        "{outcome:?}"
+    );
+    assert_eq!(churning.commits.load(Ordering::SeqCst), PLAN_ATTEMPTS);
+    assert_eq!(churning.plans.load(Ordering::SeqCst), PLAN_ATTEMPTS);
+    let b = book(&fx.book);
+    assert_eq!(b.applied, 1, "applied once");
+    assert_eq!(b.node_count("b", &at(KEY, 0), LANE, WIDGETS), units(-6));
+    assert_eq!(
+        b.count(&at(KEY, 0), LANE, WIDGETS),
+        units(10) + units(1) * i128::try_from(PLAN_ATTEMPTS - 1).unwrap() - units(6),
+        "the debit against the last fresh read"
+    );
+}
+
 #[tokio::test]
 async fn the_same_op_id_with_another_intent_is_refused_and_writes_nothing() {
     let fx = fixture(SHARED, units(10), units(10));
@@ -935,14 +1075,37 @@ fn an_admin_action_id_names_one_operation() {
     assert_ne!(correction_op_id(None), correction_op_id(None));
 }
 
-// ---- equivalence with today's path (native store, GovState::adjust_usage_exact_async) ----
+// ---- a table of cases, both layouts, each against its own written-out answer ----
+//
+// THE SWITCH (D4) retired today's shared-row path this table was compared against: every case now
+// states what it must end in (CH4), so the table needs no second implementation.
 
-/// One case: historical and dated widgets on the key's bucket, metered widgets on the day, the delta.
+/// One case: historical and dated widgets on the key's bucket, metered widgets on the day, the
+/// delta, and what it must end in.
 struct Case {
     historical: i128,
     dated: i128,
     metered: i128,
     changes: &'static [(&'static str, i128)],
+    expected: Expected,
+}
+
+/// What one case must end in.
+enum Expected {
+    /// Applied: the historical and dated segments per unit afterwards; the audit rows hold the
+    /// changes (a credit on `adjust:usage+`, a debit's magnitude on `adjust:usage-`).
+    Applied {
+        historical: &'static [(&'static str, i128)],
+        dated: &'static [(&'static str, i128)],
+    },
+    /// Exceeds on the bucket, which held this many widgets.
+    ExceedsBucket(i128),
+    /// Exceeds on the day's metering, which held this many widgets.
+    ExceedsMetering(i128),
+    /// Unplaced: the window holds no segment of the lane.
+    Unplaced,
+    /// Empty: the delta moves nothing.
+    Empty,
 }
 
 const CASES: &[Case] = &[
@@ -952,6 +1115,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(-2))],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(7))],
+            dated: &[(WIDGETS, units(1))],
+        },
     },
     // The dated day to zero, the remainder from the historical segment.
     Case {
@@ -959,6 +1126,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(-5))],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(5))],
+            dated: &[],
+        },
     },
     // A credit lands on the dated day.
     Case {
@@ -966,6 +1137,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(4))],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(7))],
+            dated: &[(WIDGETS, units(7))],
+        },
     },
     // Exceeds on the bucket.
     Case {
@@ -973,6 +1148,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(20),
         changes: &[(WIDGETS, units(-11))],
+        expected: Expected::ExceedsBucket(units(10)),
     },
     // Exceeds on the day's metering.
     Case {
@@ -980,6 +1156,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(5),
         changes: &[(WIDGETS, units(-6))],
+        expected: Expected::ExceedsMetering(units(5)),
     },
     // Fractional, two classes, one never seen before.
     Case {
@@ -987,6 +1164,10 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, -2_500_000), (GADGETS, 1_500_000)],
+        expected: Expected::Applied {
+            historical: &[(WIDGETS, units(7))],
+            dated: &[(WIDGETS, 500_000), (GADGETS, 1_500_000)],
+        },
     },
     // Unplaced: the window holds no segment of the lane.
     Case {
@@ -994,6 +1175,7 @@ const CASES: &[Case] = &[
         dated: 0,
         metered: units(5),
         changes: &[(WIDGETS, units(-1))],
+        expected: Expected::Unplaced,
     },
     // Empty.
     Case {
@@ -1001,117 +1183,136 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, 0)],
+        expected: Expected::Empty,
     },
 ];
-
-fn lane_delta(lanes: &[(String, i128)]) -> UsageDelta {
-    UsageDelta {
-        lanes: lanes
-            .iter()
-            .filter(|(_, micros)| *micros != 0)
-            .map(|(lane, micros)| LaneTokensDelta {
-                scale: COUNT_SCALE,
-                lane: lane.clone(),
-                usage_units: BTreeMap::from([(WIDGETS.to_owned(), *micros)]),
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
 
 fn canonical(mut row: UsageLedger) -> UsageLedger {
     canonical_ledger(&mut row).expect("a canonical row");
     row
 }
 
+/// A row entry: (row, lane, unit, signed micro-units).
+type Entry = (UsageAddress, String, String, i128);
+
+/// The usage rows of the key's bucket `id` (window 0) holding `historical` on the historical
+/// segment of `raw` and `dated` on its segment dated `now`: the plain row and the dated row.
+fn case_rows(
+    id: &str,
+    raw: RawRateEra,
+    now: u64,
+    historical: &[(&str, i128)],
+    dated: &[(&str, i128)],
+) -> Vec<Entry> {
+    let mut rows = Vec::new();
+    for (segment, counts) in [
+        (BudgetEra::from(raw), historical),
+        (BudgetEra::at(raw, now), dated),
+    ] {
+        for (unit, micros) in counts.iter().filter(|(_, micros)| *micros != 0) {
+            rows.push((at(id, 0), LANE.to_owned(), (*unit).to_owned(), *micros));
+            rows.push((
+                at(&era_bucket(id), 0),
+                cohort_lane(segment, LANE),
+                (*unit).to_owned(),
+                *micros,
+            ));
+        }
+    }
+    rows
+}
+
+impl Case {
+    /// The rows seeded before the correction.
+    fn seeded(&self, id: &str, raw: RawRateEra, now: u64) -> Vec<Entry> {
+        case_rows(
+            id,
+            raw,
+            now,
+            &[(WIDGETS, self.historical)],
+            &[(WIDGETS, self.dated)],
+        )
+    }
+
+    /// Every row the correction reads, as it must read afterwards: refused, as seeded with no
+    /// audit row; applied, the stated segments and the changes on the day's audit rows.
+    fn after(&self, id: &str, raw: RawRateEra, now: u64) -> Vec<Entry> {
+        let Expected::Applied { historical, dated } = &self.expected else {
+            return self.seeded(id, raw, now);
+        };
+        let day = metering_bucket(now);
+        let slot = adjustment_slot(id, LANE, raw);
+        let mut rows = case_rows(id, raw, now, historical, dated);
+        for (unit, micros) in self.changes {
+            let bucket = if *micros > 0 {
+                ADJUST_UP_BUCKET
+            } else {
+                ADJUST_DOWN_BUCKET
+            };
+            rows.push((
+                at(bucket, day),
+                slot.clone(),
+                (*unit).to_owned(),
+                micros.abs(),
+            ));
+        }
+        rows
+    }
+
+    /// The refusal the case must answer (`None`: applied), on the key's bucket `bucket`.
+    fn refusal(&self, bucket: &str, day: u64) -> Option<AdjustRefused> {
+        let widgets = self
+            .changes
+            .iter()
+            .find(|(unit, _)| *unit == WIDGETS)
+            .map_or(0, |(_, micros)| *micros);
+        let exceeds = |bucket: String, count: i128| AdjustRefused::Exceeds {
+            bucket,
+            class: WIDGETS.to_owned(),
+            count: Count::from_micros(count),
+            delta: Count::from_micros(widgets),
+        };
+        match self.expected {
+            Expected::Applied { .. } => None,
+            Expected::ExceedsBucket(count) => Some(exceeds(bucket.to_owned(), count)),
+            Expected::ExceedsMetering(count) => Some(exceeds(format!("metering@{day}"), count)),
+            Expected::Unplaced => Some(AdjustRefused::Unplaced {
+                bucket: bucket.to_owned(),
+                window: 0,
+                class: WIDGETS.to_owned(),
+            }),
+            Expected::Empty => Some(AdjustRefused::Empty),
+        }
+    }
+}
+
+/// C1 over both layouts (today's shared cell; per-node rows seeded on node `a`, corrected from
+/// node `b`) answers every case of the table as written out: the same outcome, and every row it
+/// reads (plain, dated, both audit rows) summed as a fresh reader sees it.
 #[tokio::test]
-async fn the_candidate_matches_todays_path_for_a_table_of_cases() {
+async fn the_candidate_answers_a_table_of_cases_on_both_layouts() {
     let raw = RawRateEra::entry(0, EntryId([91; 12]));
     for (index, case) in CASES.iter().enumerate() {
-        let store = crate::real_store::core().await;
-        let gov = GovState::new_with_core(store.clone(), None, None)
-            .await
-            .expect("a native store");
         let id = format!("vk_c1_eq_{index}");
-        let key = VirtualKey {
-            id: id.clone(),
-            generation_hash: format!("h:{id}"),
-            name: id.clone(),
-            enabled: true,
-            revision: 1,
-            ..Default::default()
-        };
-        store.identity().put_key(&key).await.expect("key persists");
-        let cost = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
         let now = crate::store::now();
         let day = metering_bucket(now);
-        let plain = case.historical + case.dated;
-        if plain != 0 {
-            store
-                .ledger()
-                .add_usage(&id, 0, &lane_delta(&[(LANE.to_owned(), plain)]))
-                .await
-                .expect("plain row");
-            store
-                .ledger()
-                .add_usage(
-                    &era_bucket(&id),
-                    0,
-                    &lane_delta(&[
-                        (cohort_lane(BudgetEra::from(raw), LANE), case.historical),
-                        (cohort_lane(BudgetEra::at(raw, now), LANE), case.dated),
-                    ]),
-                )
-                .await
-                .expect("dated row");
-        }
-        store
-            .ledger()
-            .add_metering(&MeteringDelta {
-                pricing: None,
-                scale: COUNT_SCALE,
-                key_id: id.clone(),
-                bucket: day,
-                lane: LANE.into(),
-                provider: String::new(),
-                requests: 1,
-                billable_requests: 1,
-                key_group_at_use: String::new(),
-                pricing_version: EntryId([91; 12]).metering_version(),
-                priced_from_ms: 0,
-                usage_units: BTreeMap::from([(WIDGETS.to_owned(), case.metered)]),
-            })
-            .await
-            .expect("metering row");
-        let addresses = [
-            at(&id, 0),
-            at(&era_bucket(&id), 0),
-            at(ADJUST_UP_BUCKET, day),
-            at(ADJUST_DOWN_BUCKET, day),
-        ];
-        // Seed both layouts with what the store holds now (per-node: all of it on node a).
+        let metering = MeteringRow {
+            pricing_version: EntryId([91; 12]).metering_version(),
+            ..metering_row(&id, case.metered)
+        };
         let shared: Shared = Arc::new(Mutex::new(Book::default()));
         let nodes: Shared = Arc::new(Mutex::new(Book::default()));
-        let metering: Vec<MeteringRow> = store.ledger().list_metering(day).await.expect("metering");
         for (target, node) in [(&shared, SHARED), (&nodes, "a")] {
             let mut b = book(target);
             b.keys.insert(id.clone(), true);
-            b.metering.insert(day, metering.clone());
-            for address in &addresses {
-                let row = store
-                    .ledger()
-                    .get_usage(&address.bucket_id, address.window_start)
-                    .await
-                    .expect("row");
-                for lane in row.lanes {
-                    for (unit, n) in lane.usage_units {
-                        let micros = Count::from_stored(n, lane.scale)
-                            .expect("a stored count")
-                            .micros();
-                        b.put(node, address, &lane.lane, &unit, micros);
-                    }
-                }
+            b.metering.insert(day, vec![metering.clone()]);
+            for (row, lane, unit, micros) in case.seeded(&id, raw, now) {
+                b.put(node, &row, &lane, &unit, micros);
             }
+        }
+        let mut expected = Book::default();
+        for (row, lane, unit, micros) in case.after(&id, raw, now) {
+            expected.put(SHARED, &row, &lane, &unit, micros);
         }
         let changes = delta(case.changes);
         let adjustment = Adjustment {
@@ -1124,19 +1325,14 @@ async fn the_candidate_matches_todays_path_for_a_table_of_cases() {
             delta: &changes,
             now,
         };
-        let today = gov
-            .adjust_usage_exact_async(&cost, &adjustment)
-            .await
-            .expect("today's path reads");
-        let targets = correction_targets(&cost, &key, "", now);
-        let history = crate::rate_apply::dated_history();
+        let targets = vec![(id.clone(), 0)];
         let op = OpId::from_parts(10, u64::try_from(index).expect("a small index"));
         let on_shared = apply_correction_candidate(
             &SharedCell(shared.clone()),
             op,
             &adjustment,
             &targets,
-            history.as_deref(),
+            None,
             crate::store::now_ms(),
         )
         .await
@@ -1149,38 +1345,338 @@ async fn the_candidate_matches_todays_path_for_a_table_of_cases() {
             op,
             &adjustment,
             &targets,
-            history.as_deref(),
+            None,
             crate::store::now_ms(),
         )
         .await
         .expect("the per-node layout reads");
         for (name, outcome) in [("shared", &on_shared), ("per-node", &on_nodes)] {
-            match (&today, outcome) {
-                (Ok(()), Ok(CorrectionOutcome::Applied(_))) => {}
-                (Err(was), Err(got)) => {
-                    assert_eq!(was, got, "case {index}, {name}: the same refusal")
+            match (case.refusal(&id, day), outcome) {
+                (None, Ok(CorrectionOutcome::Applied(_))) => {}
+                (Some(want), Err(got)) => {
+                    assert_eq!(&want, got, "case {index}, {name}: the refusal")
                 }
-                (was, got) => panic!("case {index}, {name}: today {was:?}, candidate {got:?}"),
+                (want, got) => panic!("case {index}, {name}: want {want:?}, got {got:?}"),
             }
         }
-        for address in &addresses {
-            let fresh = canonical(
-                store
-                    .ledger()
-                    .get_usage(&address.bucket_id, address.window_start)
-                    .await
-                    .expect("row"),
-            );
+        for address in [
+            at(&id, 0),
+            at(&era_bucket(&id), 0),
+            at(ADJUST_UP_BUCKET, day),
+            at(ADJUST_DOWN_BUCKET, day),
+        ] {
+            let want = canonical(expected.total(&address));
             assert_eq!(
-                canonical(book(&shared).total(address)),
-                fresh,
+                canonical(book(&shared).total(&address)),
+                want,
                 "case {index}, shared, {address:?}"
             );
             assert_eq!(
-                canonical(book(&nodes).total(address)),
-                fresh,
+                canonical(book(&nodes).total(&address)),
+                want,
                 "case {index}, per-node, {address:?}"
             );
         }
+    }
+}
+
+/// THE SWITCH (SW-CORR) against the FL race (money/FL, ledger_correction.rs): the FL test
+/// `minimum_signed_delta_and_full_unsigned_downward_net_keep_their_magnitudes` corrects counts
+/// served a moment ago while the flusher runs. A correction of counts this node holds in memory
+/// reads the committed rows, THEN the node's memory (`NodeCorrectionCells::usage`). The money
+/// writer's commit and the acknowledgement of it landing between the two leaves neither the stale
+/// rows nor the memory (its debt is acknowledged) holding the counts: a valid correction must not
+/// be refused (Unplaced, Exceeds) on a view the store no longer holds.
+mod flush_race {
+    use super::*;
+    use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
+    use crate::governance::batch::seam;
+    use crate::governance::state::ledger_adjust::KERNEL_TEST_NODE;
+    use crate::off_path::governance::correction_cells::{NodeCorrectionCells, RowsSeen};
+    use busbar_contract::persistence::{
+        BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Page,
+        PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
+    };
+    use std::sync::atomic::AtomicI64;
+
+    const FR_LANE: &str = "widget-lane";
+    const FR_GROUP: &str = "widgets";
+    const FR_POOL: &str = "widget-pool";
+    const FR_KEY: &str = "vk_widgets_race";
+
+    type Hook = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>;
+
+    /// The actual store, counting the reads and scans that complete and running a one-shot hook
+    /// right after the N-th of them counted from the moment it is armed.
+    struct Raced {
+        inner: Arc<dyn PersistenceBackend>,
+        counted: AtomicUsize,
+        remaining: AtomicI64,
+        hook: Mutex<Option<Hook>>,
+    }
+    impl Raced {
+        async fn after(&self) {
+            self.counted.fetch_add(1, Ordering::SeqCst);
+            if self.remaining.load(Ordering::SeqCst) > 0
+                && self.remaining.fetch_sub(1, Ordering::SeqCst) == 1
+            {
+                let hook = self.hook.lock().unwrap().take();
+                if let Some(hook) = hook {
+                    hook().await;
+                }
+            }
+        }
+    }
+    impl PersistenceBackend for Raced {
+        fn info(&self) -> BackendInfo {
+            self.inner.info()
+        }
+        fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+            Box::pin(async move {
+                let result = self.inner.read(request).await;
+                self.after().await;
+                result
+            })
+        }
+        fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+            Box::pin(async move {
+                let result = self.inner.scan(request).await;
+                self.after().await;
+                result
+            })
+        }
+        fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+            self.inner.clock(dataset)
+        }
+        fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+            self.inner.commit(prepared, key)
+        }
+    }
+
+    /// The node's cells, arming the hook at the first usage row the plan reads: it runs after the
+    /// last committed-rows read of that row's cell and before the node's memory is read.
+    struct RacedCells<'a> {
+        inner: NodeCorrectionCells<'a>,
+        backend: Arc<Raced>,
+        reads_of_one_cell: i64,
+        armed: AtomicBool,
+    }
+    impl CorrectionCells for RacedCells<'_> {
+        type Guard = RowsSeen;
+        async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+            self.inner.receipt(op).await
+        }
+        async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
+            self.inner.key_live(key_id).await
+        }
+        async fn metering(
+            &self,
+            day: u64,
+            key_id: &str,
+        ) -> RecordStoreResult<(Vec<MeteringRow>, RowsSeen)> {
+            self.inner.metering(day, key_id).await
+        }
+        async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, RowsSeen)> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.backend
+                    .remaining
+                    .store(self.reads_of_one_cell, Ordering::SeqCst);
+            }
+            let read = self.inner.usage(at).await;
+            self.backend.remaining.store(0, Ordering::SeqCst);
+            read
+        }
+        async fn commit(
+            &self,
+            candidate: &CorrectionCandidate<RowsSeen>,
+        ) -> RecordStoreResult<Commit> {
+            self.inner.commit(candidate).await
+        }
+        async fn settle(
+            &self,
+            candidate: Option<&CorrectionCandidate<RowsSeen>>,
+        ) -> RecordStoreResult<bool> {
+            self.inner.settle(candidate).await
+        }
+    }
+
+    fn per_day(amount: u64) -> Vec<LimitCfg> {
+        vec![LimitCfg {
+            of: None,
+            metric: LimitMetric::Requests,
+            amount,
+            per: Some(LimitWindow::Day),
+            scope: None,
+            on_exhaust: None,
+            downgrade_to: None,
+            on_exhaustion: None,
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_flush_landing_between_the_read_and_the_memory_does_not_refuse_a_valid_correction() {
+        let groups = BTreeMap::from([
+            (
+                FR_POOL.to_string(),
+                GroupCfg {
+                    parent: None,
+                    enabled: true,
+                    limits: per_day(1_000_000),
+                    ..Default::default()
+                },
+            ),
+            (
+                FR_GROUP.to_string(),
+                GroupCfg {
+                    parent: Some(FR_POOL.into()),
+                    enabled: true,
+                    limits: per_day(1_000_000),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
+        let key = Arc::new(VirtualKey {
+            id: FR_KEY.into(),
+            generation_hash: format!("h:{FR_KEY}"),
+            name: FR_KEY.into(),
+            enabled: true,
+            group: Some(FR_GROUP.into()),
+            revision: 1,
+            ..Default::default()
+        });
+        let backend = Arc::new(Raced {
+            inner: crate::real_store::native_backend().await,
+            counted: AtomicUsize::new(0),
+            remaining: AtomicI64::new(0),
+            hook: Mutex::new(None),
+        });
+        let store = crate::real_store::core_over(backend.clone()).await;
+        let gov = Arc::new(
+            GovState::new_with_core(Arc::clone(&store), None, None)
+                .await
+                .expect("native Store constructs"),
+        );
+        store.identity().put_key(&key).await.expect("the key");
+        let capture = seam::capture();
+        let now = crate::store::now();
+        let era = crate::rate_apply::effective_from_at(crate::store::now_ms());
+        gov.try_admit(&cost, &key, "", now).expect("admitted");
+        gov.record_counts_served_in_era(
+            &cost,
+            &key,
+            "",
+            FR_LANE,
+            None,
+            &BTreeMap::from([("widgets".to_string(), Count::from(100u64))]),
+            now,
+            RawRateEra::legacy(era),
+        )
+        .expect("accrued, in memory only");
+        store
+            .ledger()
+            .add_metering(&MeteringDelta {
+                pricing: None,
+                scale: 0,
+                key_id: FR_KEY.into(),
+                bucket: metering_bucket(now),
+                lane: FR_LANE.into(),
+                provider: String::new(),
+                requests: 1,
+                billable_requests: 1,
+                key_group_at_use: String::new(),
+                pricing_version: String::new(),
+                priced_from_ms: era,
+                usage_units: BTreeMap::from([("widgets".to_string(), 100)]),
+            })
+            .await
+            .expect("the day's metering");
+        let built: Vec<(TailId, crate::governance::batch::MoneyTail)> = capture
+            .take()
+            .into_iter()
+            .enumerate()
+            .map(|(at, built)| {
+                (
+                    TailId(u64::try_from(at).expect("a few tails")),
+                    built.tail.expect("the tail was built"),
+                )
+            })
+            .collect();
+        assert!(!built.is_empty(), "the counts left in money tails");
+        let writer = MoneyWriter::open(
+            Arc::clone(&store),
+            KERNEL_TEST_NODE,
+            MoneyLatch::new(1_000_000, tokio::time::Instant::now()),
+        )
+        .await
+        .expect("a fresh node opens");
+        let targets = correction_targets(&cost, &key, "", now);
+        assert!(!targets.is_empty(), "the key's chain");
+        // How many reads and scans one cell's committed-rows read takes: the hook runs after the
+        // last of them, so the rows are those of before the flush and the memory is read after.
+        let first = at(&targets[0].0, targets[0].1);
+        backend.counted.store(0, Ordering::SeqCst);
+        NodeCorrectionCells::with_memory(Arc::clone(&store), KERNEL_TEST_NODE, &gov)
+            .usage(&first)
+            .await
+            .expect("a probe read of the first target");
+        let reads_of_one_cell = i64::try_from(backend.counted.load(Ordering::SeqCst)).unwrap();
+        assert!(reads_of_one_cell > 0, "a row read reads the store");
+        // The flush: the money writer commits the tails, and its commit is acknowledged to the
+        // cells (the release pass), as the money flusher does on each tick.
+        let flushing = Arc::clone(&gov);
+        *backend.hook.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let mut writer = writer;
+                writer.tick(built).await;
+                seam::mark_committed(seam::generation().saturating_add(1));
+                flushing.release_tailed_budgets();
+            })
+        }));
+        let cells = RacedCells {
+            inner: NodeCorrectionCells::with_memory(Arc::clone(&store), KERNEL_TEST_NODE, &gov),
+            backend: Arc::clone(&backend),
+            reads_of_one_cell,
+            armed: AtomicBool::new(true),
+        };
+        let delta = BTreeMap::from([("widgets".to_string(), Count::from_micros(-60_000_000))]);
+        let adj = Adjustment {
+            key_id: FR_KEY,
+            set: "",
+            lane: FR_LANE,
+            entry_era: era,
+            entry_id: None,
+            rate_card_epoch_ms: now * 1_000,
+            delta: &delta,
+            now,
+        };
+        let history = crate::rate_apply::dated_history();
+        let outcome = apply_correction_candidate(
+            &cells,
+            correction_op_id(None),
+            &adj,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await
+        .expect("the correction reads");
+        assert!(
+            backend.hook.lock().unwrap().is_none(),
+            "the flush landed between the read and the judgement"
+        );
+        match outcome {
+            Err(refused @ (AdjustRefused::Unplaced { .. } | AdjustRefused::Exceeds { .. })) => {
+                panic!(
+                    "a valid correction was refused for good on a view the store no longer \
+                     holds: {refused:?}"
+                )
+            }
+            other => assert!(
+                matches!(other, Ok(CorrectionOutcome::Applied(_))),
+                "the correction is applied on the rows the store holds: {other:?}"
+            ),
+        }
+        drop(capture);
     }
 }
