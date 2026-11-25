@@ -852,3 +852,168 @@ fn a_format_record_read_under_a_foreign_clock_authority_refuses_the_step() {
         "the refusal names the foreign clock authority: {refused}"
     );
 }
+
+/// Where every pre-release (1.6.0 development) build kept its manifest (`busbar.format1`), named
+/// by its bytes: the store a dev build wrote is planted there whatever this build calls its own
+/// manifest namespace.
+const DEV_MANIFEST_NS: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
+
+/// The record format the dev builds wrote last (after the dev chain's 1 -> 2 step): the number the
+/// switch's own `RECORD_FORMAT` also reads, so only where the manifest lives tells them apart.
+const DEV_FORMAT: u32 = 2;
+
+/// A store exactly as a pre-release (1.6.0 development) build at format 2 left it, with `rows`
+/// beside it: its manifest (this store's own, at [`DEV_FORMAT`], no step under way) only in
+/// [`DEV_MANIFEST_NS`], its first start published, and a business row. Returns the dev process's
+/// store and every row planted (address and bytes), for the caller to prove each one untouched.
+fn dev_format_two_store(
+    rt: &tokio::runtime::Runtime,
+    backend: &std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    rows: Vec<(NamespaceId, Vec<u8>, Vec<u8>)>,
+) -> (Store, Vec<(NamespaceId, Vec<u8>, Vec<u8>)>) {
+    let old = Store::new(
+        rt.block_on(crate::root::real_store::core_over(backend.clone())),
+        rt.handle().clone(),
+    );
+    let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+    let ns = NamespaceId(manifest.namespace);
+    let mut dev_manifest = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
+    for at in [8, 12, 16, 20] {
+        dev_manifest[at..at + 4].copy_from_slice(&DEV_FORMAT.to_le_bytes());
+    }
+    assert_eq!(dev_manifest[72..76], [0; 4], "no step under way");
+    // Its first start published away (absent), as every older-format fixture above.
+    let mut moved = Candidate::default();
+    moved.delete.push((ns, manifest.key.clone()));
+    moved
+        .delete
+        .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
+    assert_eq!(old.commit(moved).unwrap(), Committed::Applied);
+    let mut planted = vec![
+        (DEV_MANIFEST_NS, b"active".to_vec(), dev_manifest),
+        (DATA_NS, vec![1], b"v".to_vec()),
+    ];
+    planted.extend(rows);
+    plant(&old, planted.clone());
+    (old, planted)
+}
+
+/// B6 (designer full read 23:00, BLOCKER 6, bar 1): the production boot admission
+/// (`admit_format`, as S6 calls it: initializing an empty store allowed) over a store a dev build
+/// wrote at record format 2 refuses it, naming a pre-release build, and NOTHING is written: no
+/// commit is even attempted through the store, every row the dev build left reads as it wrote it,
+/// no manifest or step cursor appears where this build keeps its own, and the dev process's epoch
+/// is not fenced.
+fn dev_store_refused_and_untouched(
+    rt: &tokio::runtime::Runtime,
+    backend: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    old: &Store,
+    planted: &[(NamespaceId, Vec<u8>, Vec<u8>)],
+) {
+    let watched = std::sync::Arc::new(Watched::over(backend));
+    let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        watched.clone();
+    let refused = match rt.block_on(crate::root::boot::admit_format(admitting, true)) {
+        Ok(_) => panic!("a store a pre-release build wrote at format 2 was admitted as current"),
+        Err(refused) => refused,
+    };
+    for part in ["PRE-RELEASE", "pre-release", "nothing was written"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        watched.commits(),
+        0,
+        "nothing was written: no commit was even attempted ({refused})"
+    );
+    for (ns, key, bytes) in planted {
+        assert_eq!(
+            old.read(*ns, key).unwrap().map(|v| v.to_vec()),
+            Some(bytes.clone()),
+            "the dev build's row {ns:?}/{key:?} is as it wrote it"
+        );
+    }
+    let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+    let ns = NamespaceId(manifest.namespace);
+    assert_ne!(
+        ns, DEV_MANIFEST_NS,
+        "this build keeps its manifest elsewhere"
+    );
+    assert_eq!(
+        old.read(ns, &manifest.key).unwrap().map(|m| m.to_vec()),
+        None,
+        "no manifest was written beside the dev one"
+    );
+    assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
+    assert_eq!(
+        old.read(DEV_MANIFEST_NS, b"step")
+            .unwrap()
+            .map(|c| c.to_vec()),
+        None
+    );
+    let mut late = Candidate::default();
+    late.put
+        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+    assert_eq!(
+        old.commit(late).unwrap(),
+        Committed::Applied,
+        "the dev process's epoch is not fenced"
+    );
+}
+
+/// B6 (a): a format-2 dev store holding pre-release custody (a unit checkpoint of a registered
+/// node and a pre-release fleet cap record): before, it read as Current, so the pre-step scan
+/// never ran and the boot admitted it. Refused at admission, nothing written; the dev build that
+/// wrote it can still open it and settle.
+#[test]
+fn a_format_two_dev_store_with_custody_is_refused_at_boot_and_nothing_is_written() {
+    const UNIT_CHECKPOINTS: &[u8; 16] = b"busbar.unitcp.v1";
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let node = 0x0123_4567_89ab_cdefu64;
+    let registered = busbar_kernel::persistence::scoped::migration_address(
+        true,
+        busbar_kernel::persistence::boot_identity::INSTANCE,
+        busbar_kernel::persistence::boot_identity::NODE_SCHEMA,
+        b"host:dev-host",
+    )
+    .unwrap();
+    let (old, planted) = dev_format_two_store(
+        &rt,
+        &backend,
+        vec![
+            (
+                NamespaceId(registered.namespace),
+                registered.key,
+                node.to_be_bytes().to_vec(),
+            ),
+            (
+                partition(UNIT_CHECKPOINTS, &[&node.to_be_bytes()]),
+                [&UNIT_CHECKPOINTS[..], &node.to_be_bytes(), b"unit-1"].concat(),
+                b"a running unit's checkpoint".to_vec(),
+            ),
+            (
+                FLEET_CAPS_NS,
+                b"group:brick@total".to_vec(),
+                PRE_RELEASE_FLEET_RECORD.to_vec(),
+            ),
+        ],
+    );
+    dev_store_refused_and_untouched(&rt, backend, &old, &planted);
+}
+
+/// B6 (b): a format-2 dev store whose dev node is still RUNNING (its writer lease live in the node
+/// registry): before, it read as Current and the live-lease check never ran, so a switched node
+/// and a dev node shared the rows, neither seeing the other's spend. Refused at admission, nothing
+/// written, the live dev node's lease untouched.
+#[test]
+fn a_format_two_dev_store_with_a_live_dev_lease_is_refused_at_boot_and_nothing_is_written() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let live_until = store_now_ms(&rt, &backend) + 60_000;
+    let (old, planted) = dev_format_two_store(
+        &rt,
+        &backend,
+        vec![lease_row(&writer_lease_key(1, 0x42), live_until)],
+    );
+    dev_store_refused_and_untouched(&rt, backend, &old, &planted);
+}
