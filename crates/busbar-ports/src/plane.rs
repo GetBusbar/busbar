@@ -44,6 +44,22 @@ pub mod core_carrier {
     pub const FRAMED_DUPLEX: u32 = 3;
 }
 
+/// The one place the bounds of a plane's W_* wants are held: the plugin loader proves an answer's accept grammar
+/// against them, the kernel reads the proved wants and judges none of it again (INTERFACE-MOVE MC1).
+pub mod wants {
+    /// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
+    pub const STICKY_KEY_MAX: usize = 256;
+
+    /// The most W_NEEDS the walk an RV_ACCEPT states may carry.
+    pub const ACCEPT_NEEDS_MAX: usize = 16;
+
+    /// Whether `key` is a W_* want key (0x100..=0x1FF, §8.6: the wants a FORWARD, or an RV_ACCEPT, states).
+    #[must_use]
+    pub fn is_want(key: u32) -> bool {
+        (0x100..0x200).contains(&key)
+    }
+}
+
 /// The core admission bits ([`route_who`]) of one route, from its caller class (CALLER_*), its
 /// RouteRec.flags and its D_ROUTE_ADMISSION words `(scope, money, callers)`: the one derivation (the
 /// loader fills `RouteInfo.auth` with it; the kernel's `Who::of_route` reads the same rule).
