@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A sealed record survives the journal: `audit.v4` keeps the whole record, and reading it back
+//! A sealed record survives the journal: its journal body keeps the whole record, and reading it back
 
 /// AN OUTCOME TAG THAT DOES NOT RE-RENDER IS REFUSED, never mapped to a different reason — the
 #[test]
