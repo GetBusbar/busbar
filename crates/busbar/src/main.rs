@@ -2368,6 +2368,12 @@ mod source_escapes;
 #[path = "tests/generated_escapes.rs"]
 mod generated_escapes;
 
+/// The cold commit of a root test that boots no node (FX-SWEEP): the process's tail sink and one
+/// journal node's real money writer.
+#[cfg(test)]
+#[path = "tests/cold_commit.rs"]
+pub(crate) mod cold_commit;
+
 #[cfg(all(test, distribution_root))]
 #[path = "../../../dist/default/tests/common/root_install.rs"]
 mod dist_root_install;

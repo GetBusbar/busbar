@@ -792,13 +792,14 @@ async fn accrued_on_the_book(
     card_yaml: Option<&str>,
     units: &[(&str, u64)],
 ) -> (Result<i64, String>, BTreeMap<String, u64>) {
-    let gov = busbar_kernel::governance::GovState::new_with_core(
-        crate::root::real_store::core().await,
-        None,
-        None,
-    )
-    .await
-    .expect("a governance book over the actual product store");
+    let store = crate::root::real_store::core().await;
+    let gov = busbar_kernel::governance::GovState::new_with_core(store.clone(), None, None)
+        .await
+        .expect("a governance book over the actual product store");
+    // THE COLD COMMIT (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by FX-B8):
+    // the usage's tail is committed by a fresh node's real money writer, and the row is read
+    // through the one reader (the shared row has no writer since the switch).
+    let mut node = crate::cold_commit::ColdNode::open(&store, 1).await;
     let card: Option<BTreeMap<String, busbar_kernel::config::RateEntryCfg>> =
         card_yaml.map(|yaml| busbar_contract::yaml::from_str(yaml).expect("the card parses"));
     let cost = busbar_kernel::cost::CostBasis::resolve_parts(card.as_ref(), 0, &BTreeMap::new());
@@ -824,42 +825,38 @@ async fn accrued_on_the_book(
         .map(|(class, count)| ((*class).to_string(), *count))
         .collect();
     gov.record_usage(&cost, &key, "", OPEN_LANE, &counts, OPEN_AT);
+    node.commit().await;
     let spend = gov
         .usage_for_async(&cost, &key.id, OPEN_AT)
         .await
         .map(|usage| usage.expect("the key exists").spend_cents)
         .map_err(|refusal| format!("{refusal:?}"));
-    let lines = gov
-        .core_store_handle()
-        .unwrap()
-        .ledger()
-        .get_usage(
-            &key.id,
-            busbar_kernel::governance::budget_window(
-                busbar_kernel::governance::WINDOW_TOTAL,
-                OPEN_AT,
-            ),
-        )
-        .await
-        .expect("the governance ledger reads")
-        .lanes
-        .iter()
-        .find(|row| row.lane == OPEN_LANE)
-        .map(|row| {
-            row.usage_units
-                .iter()
-                .filter(|(_, count)| **count > 0)
-                .map(|(class, count)| {
-                    (
-                        class.clone(),
-                        busbar_contract::count::Count::from_stored(*count, row.scale)
-                            .and_then(busbar_contract::count::Count::whole_u64)
-                            .expect("the fixture records exact nonnegative whole units"),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let lines = busbar_kernel::governance::batch::bucket_totals(
+        &store,
+        &key.id,
+        busbar_kernel::governance::budget_window(busbar_kernel::governance::WINDOW_TOTAL, OPEN_AT),
+    )
+    .await
+    .expect("the governance ledger reads")
+    .plain
+    .lanes
+    .iter()
+    .find(|row| row.lane == OPEN_LANE)
+    .map(|row| {
+        row.usage_units
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(class, count)| {
+                (
+                    class.clone(),
+                    busbar_contract::count::Count::from_stored(*count, row.scale)
+                        .and_then(busbar_contract::count::Count::whole_u64)
+                        .expect("the fixture records exact nonnegative whole units"),
+                )
+            })
+            .collect()
+    })
+    .unwrap_or_default();
     (spend, lines)
 }
 

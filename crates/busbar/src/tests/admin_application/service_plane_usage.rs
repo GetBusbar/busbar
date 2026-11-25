@@ -334,10 +334,14 @@ struct UsageRead {
     rate_card_version: Option<String>,
 }
 
+/// Serve, run `record` on the served deployment, and read the admin usage once the served node's
+/// money flusher committed every tail handed so far (FX-SWEEP: FX-B8 deleted the no-op metering
+/// flush; the read is the one reader over the committed rows).
 async fn read(
     app: busbar_kernel::state::App,
     prepared: crate::distribution::rig::native_admin::Prepared,
     bucket: Option<u64>,
+    record: impl FnOnce(),
 ) -> UsageRead {
     // A booted deployment ([`app`]) already keeps its rate-card history in the Store; an unbooked
     // one ([`app_unbooked`]) has the Store bound for it here, with nothing booted into it.
@@ -353,6 +357,17 @@ async fn read(
             .expect("the bound rate-card history opens over the boot card");
     }
     let served = prepared.serve(app).await;
+    record();
+    let handed = busbar_kernel::governance::batch::seam::generation();
+    let mut attempts = 0;
+    while busbar_kernel::governance::batch::seam::committed_before() <= handed {
+        attempts += 1;
+        assert!(
+            attempts < 200,
+            "the served node's money flusher commits the handed tails"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let addr = served.addr;
     let query = bucket
         .map(|bucket| format!("?window={bucket}"))
@@ -448,16 +463,13 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     let (app, prepared) =
         app_unbooked(CostBasis::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
     assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
-    let gov = app.governance.as_ref().unwrap();
+    let gov = Arc::clone(app.governance.as_ref().unwrap());
     let now = busbar_kernel::store::now();
     let usage = busbar_contract::billing::TokenUsage {
         input: 11,
         output: 7,
         ..Default::default()
     };
-    for _ in 0..3 {
-        gov.record_metering(KEY, LANE, PROVIDER, Some(&usage), now);
-    }
     // This case exercises a deployment with no history source for reads. The native listener
     // still opens its money book normally; only the optional dated-read source is absent.
     let rows = busbar_kernel::preflight::root_rows();
@@ -466,7 +478,14 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
         ..rows
     });
     assert!(busbar_kernel::rate_apply::dated_history().is_none());
-    let view = read(app, prepared, None).await;
+    // The three metered calls are made on the served deployment: an unbooked one binds its money
+    // book (the tail sink) only when it serves, and its money flusher commits them (FX-SWEEP).
+    let view = read(app, prepared, None, || {
+        for _ in 0..3 {
+            gov.record_metering(KEY, LANE, PROVIDER, Some(&usage), now);
+        }
+    })
+    .await;
     busbar_kernel::preflight::publish_root_rows(rows);
     assert_eq!(
         view.total.spend_micros, 750_090_000,
@@ -524,7 +543,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
         })
         .await
         .unwrap();
-    let view = read(app, prepared, Some(bucket)).await;
+    let view = read(app, prepared, Some(bucket), || {}).await;
     let call_count = i64::try_from(CALLS).unwrap();
     let class_cost = call_count * i64::try_from(OLD_CALL_MICROS).unwrap();
     let request_cost = call_count * OLD_REQUEST_MINOR * MICROS_PER_MINOR;
@@ -569,7 +588,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
         .unwrap()
         .expect("the key's usage")
         .spend_cents;
-    let view = read(app, prepared, None).await;
+    let view = read(app, prepared, None, || {}).await;
     (book, view.total.spend_micros)
 }
 
@@ -787,7 +806,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
         .unwrap()
         .expect("the key's usage")
         .spend_cents;
-    let view = read(app, prepared, None).await;
+    let view = read(app, prepared, None, || {}).await;
     (book, view)
 }
 
