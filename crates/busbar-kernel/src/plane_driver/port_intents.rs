@@ -58,6 +58,7 @@ use super::port_services::{MediaHeld, Services};
 use super::port_session::{Answer, Calls, Effects, SessionError, Task, UsageItem, Violation};
 use super::usage::UsageInvalid;
 use crate::channels::SessionSignals;
+use crate::governance::batch::run_tail::{RunBinding, RunId, RunUsage};
 use crate::hashing::Sha256;
 use crate::plane_grants::TicketMint;
 use crate::plugin_records::{
@@ -182,16 +183,72 @@ pub enum RunCaller<'a> {
     Recovery { polled: &'a str },
 }
 
-/// Where a run's final usage goes once core has checked who states it (IX-D's `RunTail` is the money side's).
-/// Installed on [`KernelIntents::with_run_tail`]; none is installed until THE SWITCH, so every statement is
-/// [`RunStated::Refused`] and nothing is billed.
-pub trait RunTail: Send + Sync + 'static {
-    /// Hands `statement` (already checked: `who`'s run, its caller finds it) to the run's tail.
+/// Whether a [`RunStatement`] names a run of the stating instance that its caller finds (ruling (d)): a future
+/// the sink awaits before it takes the statement, and a sink that takes none never polls (no lookup).
+pub type RunOwned<'a> = BoxFut<'a, bool>;
+
+/// WHERE A RUN'S MONEY GOES (RUN-ONCE-WIRE ruling (d), (e)): a create's binding and a run's final usage, handed
+/// to the node's money book (IX-D's `RunTail` is the money side's). Installed by ASSEMBLY, never checked per
+/// statement: the money sink when the node's money book is bound, else [`RefusedRuns`], which also leaves
+/// recovery not ready (so no run is opened: WORK_OPEN answers `R_UNSUPPORTED`, nothing dispatched).
+pub trait RunUsageSink: Send + Sync + 'static {
+    /// Whether this sink bills runs: an assembly fact, read once where recovery is made ready.
+    fn bills(&self) -> bool;
+    /// A create's binding of `run` (RunOp::Bind), pushed in the call that takes the run's live charge. `false`:
+    /// not taken (no money book, or its inbox full): the create is refused, nothing dispatched.
+    fn bind(&self, run: RunId, binding: RunBinding) -> bool;
+    /// Hands `statement` (`who`'s, its caller found by `owned`) to the run's tail (RunOp::State): one inbox push,
+    /// no store call.
     fn state<'a>(
         &'a self,
         who: &'a Namespace,
         statement: &'a RunStatement<'a>,
+        owned: RunOwned<'a>,
     ) -> BoxFut<'a, RunStated>;
+}
+
+/// THE REFUSING SINK, assembled where the node carries no money book: binds nothing and takes no statement
+/// (never polling its ownership check: no lookup). Recovery stays not ready under it ([`RunUsageSink::bills`]).
+pub struct RefusedRuns;
+
+impl RunUsageSink for RefusedRuns {
+    fn bills(&self) -> bool {
+        false
+    }
+
+    fn bind(&self, _run: RunId, _binding: RunBinding) -> bool {
+        false
+    }
+
+    fn state<'a>(
+        &'a self,
+        _who: &'a Namespace,
+        _statement: &'a RunStatement<'a>,
+        _owned: RunOwned<'a>,
+    ) -> BoxFut<'a, RunStated> {
+        Box::pin(std::future::ready(RunStated::Refused))
+    }
+}
+
+impl RunStatement<'_> {
+    /// The run's final usage as the money book holds it: `who`'s run named by its WK_REF text, the evidence, and
+    /// each USAGE row at the ledger's micro-unit scale. `None`: the run text is no work reference, or a row's
+    /// scale is past its bound.
+    #[must_use]
+    pub fn usage(&self, who: &Namespace) -> Option<RunUsage> {
+        let reference = crate::host_work::parse_reference(self.run.as_bytes())?;
+        let run = RunId::new(&who.name, reference).ok()?;
+        let mut units = std::collections::BTreeMap::new();
+        for row in self.rows {
+            let (count, _) = super::usage::scaled(row.amount, row.scale)?;
+            units.insert(String::from(&*row.class), count);
+        }
+        Some(RunUsage {
+            run,
+            evidence: self.evidence,
+            units,
+        })
+    }
 }
 
 /// What became of a [`RunStatement`]. The stating answer never waits on it: a statement that is lost before
@@ -238,11 +295,13 @@ pub enum Intent {
         check: u32,
         ops: Span,
     },
+    /// `lifetime_s`: a WORK_OPEN's run lifetime (WK_LIFETIME): the open is a RUN, billed once (RUN-ONCE-WIRE).
     Work {
         check: u32,
         op: u32,
         target: Option<Span>,
         reference: Option<Span>,
+        lifetime_s: Option<u32>,
     },
     /// `recs` = the nested records core's push queue copies and owns.
     Push {
@@ -256,6 +315,13 @@ pub enum Intent {
         flags: u32,
         ttl_s: u64,
         recs: Span,
+    },
+    /// A PUSH_TARGET a pending admission's screen judged and answered (2A-sec ruling (c), 25 Nov 02:30): its write,
+    /// held with the request's other writes and made at admission. `slot` = the judged target the session's
+    /// [`Resolver`] keeps until then; None: the screen refused it, and it writes nothing. Core's own: no plane
+    /// states it.
+    PushTargetJudged {
+        slot: Option<u32>,
     },
     /// The held PUSH: `recs` = PUSH_REF (`<reference>.<task>`), BODY. Resolved in memory; answered in P_PUSH.
     PushHeld {
@@ -605,6 +671,15 @@ pub trait IntentHost: Send + Sync {
     fn work<'a>(&'a self, _intent: &'a WorkIntent<'a>) -> BoxFut<'a, WorkOutcome<'a>> {
         Box::pin(std::future::ready(WorkOutcome::unsupported()))
     }
+    /// A WORK_OPEN of a RUN (RUN-ONCE-WIRE): opened, bound to `open`'s payer and recorded before it answers.
+    /// The default is the fail-closed answer.
+    fn open_run<'a>(
+        &'a self,
+        _intent: &'a WorkIntent<'a>,
+        _open: RunOpen,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
     fn push<'a>(&'a self, ttl_s: u64, recs: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>>;
     /// PUSH_TARGET as `setter` (None: no verified, non-anonymous caller with a governed key): Ok = the target's
     /// reference (a SET) or None (a DELETE); Err = a generic REFUSED code. The default refuses.
@@ -615,6 +690,28 @@ pub trait IntentHost: Send + Sync {
         _ttl_s: u64,
         _recs: &'a [u8],
     ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
+    /// PUSH_TARGET at a pending admission's screen (2A-sec ruling (c), 25 Nov 02:30): judged as
+    /// [`Self::push_target`] judges it (the setter and its admitted key, the address and its destination's trust,
+    /// the task's owner and the caps), and nothing written. Ok = the judged target, its reference (a SET) answered
+    /// to the plane now; [`Self::write_push_target`] writes it at admission. Err = the generic REFUSED code
+    /// [`Self::push_target`] would answer. The default refuses.
+    fn judge_push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        _flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
+    /// Writes a target [`Self::judge_push_target`] judged, at admission, with the request's other held writes.
+    /// Err = a generic REFUSED code: it could not be written now. The default refuses.
+    fn write_push_target(
+        &self,
+        _judged: crate::push::held::JudgedTarget,
+    ) -> BoxFut<'_, Result<(), u32>> {
         Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
     /// The held PUSH: resolved in memory, never a store call (a DATA unit's push). Err = a generic REFUSED code.
@@ -876,6 +973,9 @@ pub struct Resolver<'h> {
     books: Option<&'h dyn super::port_serve::Books>,
     /// A recovery poll's polled work reference ([`Self::with_recovery`]): the session has no caller.
     polled: Option<&'h str>,
+    /// The PUSH_TARGETs the pending admission's screen judged, by [`Intent::PushTargetJudged`] slot: each taken
+    /// once, when admission writes it; dropped with the session when the request is refused first.
+    judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -935,6 +1035,7 @@ impl<'h> Resolver<'h> {
             handle: std::sync::Mutex::new(Handle::Unset),
             books: None,
             polled: None,
+            judged: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1015,11 +1116,13 @@ impl<'h> Resolver<'h> {
     }
 
     /// One media row (`crate::media::unit`: opened or refused) on the session's books, and in the trace.
+    /// Written to the audit chain at once (`Books::audit_now`), never kept back until the unit retires:
+    /// a held session outlives its request, and the operator reads its open while it lasts.
     #[cold]
     fn media_audit(&self, verdict: u32, action: &'static str, resource: String) {
         tracing::info!(audit = action, route = self.route, resource = %resource, "a media session row");
         if let Some(books) = self.books {
-            books.audit(&super::port_money::AuditRow {
+            books.audit_now(&super::port_money::AuditRow {
                 verdict,
                 action: action.into(),
                 resource: resource.into(),
@@ -1154,6 +1257,13 @@ impl<'h> Resolver<'h> {
     /// as WORK binds to it. `Err` names why core refuses the statement itself, before the host is asked (no
     /// lookup): no verified principal, the anonymous one (its subject is every open-chain caller's), or a
     /// delegate (its subject names the root key, as for WORK_OPEN).
+    /// The payer of a run this request opens (RUN-ONCE-WIRE ruling (b)): decided at create from the request's
+    /// admitted money ([`super::request_admission::AdmittedRequest::run_payer`]). `None`: the request was not
+    /// admitted as a governed, charged unit.
+    fn run_payer(&self) -> Option<RunBinding> {
+        self.pending?.admitted()?.request.run_payer()
+    }
+
     fn run_caller(&self) -> Result<RunCaller<'h>, &'static str> {
         if let Some(polled) = self.polled {
             return Ok(RunCaller::Recovery { polled });
@@ -1206,6 +1316,71 @@ impl<'h> Resolver<'h> {
         })
     }
 
+    /// A pending admission's screen judges the PUSH_TARGETs of one answer (2A-sec ruling (c), 25 Nov 02:30): each
+    /// is judged now as the verified setter ([`IntentHost::judge_push_target`]) and answered now, in intent order,
+    /// into the P_PUSH records returned; nothing is written. Each is replaced in `intents` by its held write
+    /// ([`Intent::PushTargetJudged`]): a judged target's, made only at admission ([`Self::write_judged`]), or a
+    /// refused one's, which writes nothing.
+    pub(super) async fn judge_push_targets(
+        &self,
+        intents: &mut [Intent],
+        lent: &Lent,
+    ) -> Option<Reply> {
+        let mut pushed: Option<Reply> = None;
+        for intent in intents.iter_mut() {
+            let Intent::PushTarget {
+                check,
+                flags,
+                ttl_s,
+                recs,
+            } = *intent
+            else {
+                continue;
+            };
+            let judged = self
+                .host
+                .judge_push_target(self.push_setter(), flags, ttl_s, lent.bytes(recs))
+                .await;
+            let (status, reference) = match &judged {
+                Ok(judged) => (0, judged.reference().unwrap_or("")),
+                Err(status) => (*status, ""),
+            };
+            let put = encode_push_answers(
+                pushed.get_or_insert_with(Reply::new),
+                &[(PLANE_PUSH_TARGET, check, status, reference)],
+            );
+            debug_assert!(put.is_ok(), "PUSH_TARGET answers fit a Reply");
+            let slot = judged.ok().map(|judged| {
+                let mut kept = self
+                    .judged
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let slot = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+                kept.push(Some(judged));
+                slot
+            });
+            *intent = Intent::PushTargetJudged { slot };
+        }
+        pushed
+    }
+
+    /// Writes the PUSH_TARGET the screen judged in `slot`, at admission, with the request's other held writes
+    /// ([`IntentHost::write_push_target`]). Err = the generic REFUSED code it could not be written with (a slot
+    /// is written once: a second ask is `R_INVALID`).
+    pub(super) async fn write_judged(&self, slot: u32) -> Result<(), u32> {
+        let slot = usize::try_from(slot).unwrap_or(usize::MAX);
+        let judged = self
+            .judged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(slot)
+            .and_then(Option::take);
+        match judged {
+            Some(judged) => self.host.write_push_target(judged).await,
+            None => Err(R_INVALID),
+        }
+    }
+
     /// Applies `intents` in answer order and returns the pieces to deliver, in the IF order. `reads` is the
     /// task's read buffer: what a LOOKUP, a TRUST_STATE or a TRUST_VERIFY reads from the host lies there until
     /// it is encoded.
@@ -1216,12 +1391,26 @@ impl<'h> Resolver<'h> {
         held: &mut Channels,
         reads: &mut Reads,
     ) -> Pieces<'i> {
+        self.resolve_answered(intents, lent, held, reads, None)
+            .await
+    }
+
+    /// [`Self::resolve`], its P_PUSH piece opened by `pushed`: the PUSH_TARGETs a pending admission's screen
+    /// judged in the same answer ([`Self::judge_push_targets`]), delivered in the IF order with its reads.
+    pub(super) async fn resolve_answered<'i>(
+        &self,
+        intents: &[Intent],
+        lent: &'i Lent,
+        held: &mut Channels,
+        reads: &mut Reads,
+        mut pushed: Option<Reply>,
+    ) -> Pieces<'i> {
         // STORE, DELETE, COMMIT, PUSH and SIGNAL first, in answer order; LOOKUP and WORK read what they wrote.
         // A failed write's key is the first kind of piece, so it is delivered from here as it fails.
         let mut pieces = Pieces::new();
         let mut committed: Option<Reply> = None;
-        // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET).
-        let mut pushed: Option<Reply> = None;
+        // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET), after those
+        // the screen judged (`pushed`).
         let mut channel_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         let mut rendezvous_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         // HANDLE before everything else: it decides the anonymous caller's scope for every intent here.
@@ -1404,7 +1593,10 @@ impl<'h> Resolver<'h> {
                 | Intent::Credential { .. }
                 | Intent::MemberSetHealth { .. }
                 | Intent::Issue { .. }
-                | Intent::Handle { .. } => {}
+                | Intent::Handle { .. }
+                // Answered at the screen, and written by the session's stage before its answer is resolved
+                // (`Task::resolve_stage`, which ends the request when it cannot be): nothing here.
+                | Intent::PushTargetJudged { .. } => {}
             }
         }
         let kinds = [
@@ -1958,6 +2150,7 @@ impl<'h> Resolver<'h> {
                 op,
                 target,
                 reference,
+                lifetime_s,
             } = intent
             else {
                 continue;
@@ -1980,6 +2173,21 @@ impl<'h> Resolver<'h> {
                     crate::host_work::DELEGATED_OPENS_NO_WORK
                 );
                 WorkOutcome::refused(R_DENIED)
+            } else if let (WORK_OPEN, Some(lifetime_s)) = (*op, *lifetime_s) {
+                // RUN-ONCE-WIRE: a run is opened only with its payer, decided here from the request's
+                // ADMITTED chain (in memory, no store call); none (no admitted, governed request): refused,
+                // nothing dispatched.
+                match self.run_payer() {
+                    Some(payer) => {
+                        let open = RunOpen {
+                            lifetime_s,
+                            payer,
+                            deadline: self.deadline,
+                        };
+                        self.host.open_run(&asked, open).await
+                    }
+                    None => WorkOutcome::refused(R_UNSUPPORTED),
+                }
             } else {
                 self.host.work(&asked).await
             };
@@ -2220,22 +2428,42 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             {
                 return Err(SessionError::Violation(Violation::BadRecords));
             }
-            let intents = std::mem::take(&mut answer.intents);
+            let mut intents = std::mem::take(&mut answer.intents);
             let lent = std::mem::take(&mut answer.lent);
             if screening && !intents.is_empty() {
                 // A HANDLE is neither: it names the scope the answer's own intents run in, so it
                 // is asked with the answer's reads and held with its writes.
                 let reads = intents.iter().any(prerequisite);
-                let writes = intents
-                    .iter()
-                    .any(|intent| !prerequisite(intent) && !scopes(intent));
+                // A PUSH_TARGET is answered at the screen (below), so no plane awaits it as a held write.
+                let awaited = intents.iter().any(|intent| {
+                    !prerequisite(intent)
+                        && !scopes(intent)
+                        && !matches!(intent, Intent::PushTarget { .. })
+                });
                 if screen == Screen::Hooks
-                    && writes
+                    && awaited
                     && answer.forward.is_none()
                     && answer.client.is_empty()
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
+                // 2A-sec ruling (c), 25 Nov 02:30 (the a2a push deadlock): a PUSH_TARGET is judged now (the
+                // verified setter, its admitted key, the destination's trust) and its verdict answered now, with
+                // the answer's reads; its write is held with the other writes and made only at admission, so a
+                // request refused later (by a hook, by the money) leaves no target, and a refused target leaves
+                // nothing to write. The plane forwards only once it has the answer: held, it would never come.
+                // Every target judged leaves its write (`Intent::PushTargetJudged`) in the answer, so its
+                // answers (P_PUSH) are delivered below, with the reads, by the answer that holds it.
+                let mut pushed = None;
+                if intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+                {
+                    pushed = resolver.judge_push_targets(&mut intents, &lent).await;
+                }
+                let writes = intents
+                    .iter()
+                    .any(|intent| !prerequisite(intent) && !scopes(intent));
                 // This answer's writes are held with every earlier one before its reads are
                 // weighed: the resolver applies an answer's writes before its reads, so a read
                 // here that could see a held write would read what the plane did not mean.
@@ -2255,20 +2483,31 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                     return Err(SessionError::HookPrerequisite);
                 }
                 if writes {
-                    if reads {
-                        // The reads are answered now, ahead of the writes they cannot see; the
-                        // answer is handed back holding its writes (and the HANDLE they run in).
-                        let now: Vec<Intent> = intents
-                            .iter()
-                            .filter(|intent| prerequisite(intent) || scopes(intent))
-                            .cloned()
-                            .collect();
+                    if reads || pushed.is_some() {
+                        // The reads are answered now, ahead of the writes they cannot see, with the
+                        // judged targets' answers; the answer is handed back holding its writes (and
+                        // the HANDLE they run in).
+                        let now: Vec<Intent> = if reads {
+                            intents
+                                .iter()
+                                .filter(|intent| prerequisite(intent) || scopes(intent))
+                                .cloned()
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         rounds += 1;
                         if rounds > MAX_ROUNDS {
                             return Err(SessionError::Violation(Violation::IntentStorm));
                         }
                         let pieces = resolver
-                            .resolve(&now, &lent, &mut self.held, &mut self.reads)
+                            .resolve_answered(
+                                &now,
+                                &lent,
+                                &mut self.held,
+                                &mut self.reads,
+                                pushed.take(),
+                            )
                             .await;
                         for piece in pieces {
                             let next = self.piece(
@@ -2320,6 +2559,20 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             rounds += 1;
             if rounds > MAX_ROUNDS {
                 return Err(SessionError::Violation(Violation::IntentStorm));
+            }
+            // 2A-sec ruling (c): the admission writes the PUSH_TARGETs its screen judged, with the answer's other
+            // held writes. The plane was answered the target at the screen and forwards on it, so one that cannot
+            // be written now ends the request: nothing reaches the agent without its target.
+            for intent in &intents {
+                if let Intent::PushTargetJudged { slot: Some(slot) } = intent {
+                    if let Err(status) = resolver.write_judged(*slot).await {
+                        tracing::warn!(
+                            status,
+                            "a push target judged before admission could not be written at it: the request ends"
+                        );
+                        return Err(SessionError::CoreRefused(status));
+                    }
+                }
             }
             let pieces = resolver
                 .resolve(&intents, &lent, &mut self.held, &mut self.reads)
@@ -2429,6 +2682,9 @@ impl HeldWrites {
                 Intent::Delete { key, .. } => {
                     self.keys.insert(lent.bytes(*key).into());
                 }
+                // A judged PUSH_TARGET (2A-sec ruling (c)) writes core's own held-target table, which no read
+                // of a plane reaches (no LOOKUP, WORK or TRUST): no read sees it.
+                Intent::PushTargetJudged { .. } => {}
                 intent if prerequisite(intent) || scopes(intent) => {}
                 intent if accepts(intent) => {
                     self.accepted = true;
@@ -2572,9 +2828,9 @@ pub struct KernelIntents<R: PluginRecords> {
     /// This instance's refused-FORWARD count and report window (MC3, `forward_walk_refused`): atomics, made here at
     /// instance open, dropped with the instance.
     walk_refusals: super::port_session::WalkRefusals,
-    /// Where a checked RUN_USAGE goes ([`Self::with_run_tail`]). None (the default, and every production host
-    /// until THE SWITCH): every statement is refused, with no lookup.
-    run_tail: Option<Arc<dyn RunTail>>,
+    /// Where a run's money goes ([`Self::with_run_usage`]): installed by assembly, never an `Option` checked per
+    /// statement (RUN-ONCE-WIRE ruling (e)). [`RefusedRuns`] (the default) takes nothing, with no lookup.
+    run_usage: Arc<dyn RunUsageSink>,
     /// This instance's count of the RUN_USAGE statements refused, and their report window (J1b).
     run_refusals: RunRefusals,
 }
@@ -2620,6 +2876,16 @@ impl RunRefusals {
     }
 }
 
+/// A WORK_OPEN of a RUN (RUN-ONCE-WIRE): the plane-stated lifetime, the payer decided at create from the
+/// request's admitted chain, and the request's deadline the create waits to (its run recorded first).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOpen {
+    pub lifetime_s: u32,
+    pub payer: RunBinding,
+    /// `None`: the host's own ceiling ([`Namespace::caller`]).
+    pub deadline: Option<Instant>,
+}
+
 /// Decides WORK intents (§12.24).
 pub trait WorkDecider: Send + Sync + 'static {
     fn decide<'a>(
@@ -2627,6 +2893,15 @@ pub trait WorkDecider: Send + Sync + 'static {
         who: &'a Namespace,
         intent: &'a WorkIntent<'a>,
     ) -> BoxFut<'a, WorkOutcome<'a>>;
+    /// A WORK_OPEN of a RUN ([`RunOpen`]). The default is the fail-closed answer.
+    fn open_run<'a>(
+        &'a self,
+        _who: &'a Namespace,
+        _intent: &'a WorkIntent<'a>,
+        _open: RunOpen,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
 }
 
 /// Durable paid work (IF §12.24): the store-backed rows over `host_work/` and the recovery runtime over
@@ -2656,6 +2931,21 @@ pub trait DurableWork: Send + Sync + 'static {
         principal: &'a [u8],
         reference: &'a str,
     ) -> BoxFut<'a, Result<(), u32>>;
+    /// WORK_OPEN of a RUN (RUN-ONCE-WIRE): the run opened with no store call, its binding pushed to the money book
+    /// in the same call that takes its live charge, then the create waits (at most to `deadline`) for its binding
+    /// and work row to commit. Ok = the reference text: only then may the paid create go. The default is
+    /// `R_UNSUPPORTED` (core cannot bill a run here: nothing is dispatched).
+    fn open_run<'a>(
+        &'a self,
+        _plane: &'a Caller<'_>,
+        _principal: &'a [u8],
+        _target: &'a str,
+        _lifetime_s: u32,
+        _payer: RunBinding,
+        _deadline: Instant,
+    ) -> BoxFut<'a, Result<Box<str>, u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
     /// The scheduler side (§12.24 step 3): live rows of this instance not held by a running recovery session. Each
     /// `RecoveryWork` releases its hold when it drops.
     fn recoverable<'a>(
@@ -2691,6 +2981,43 @@ impl WorkDecider for DurableDecider {
         intent: &'a WorkIntent<'a>,
     ) -> BoxFut<'a, WorkOutcome<'a>> {
         Box::pin(self.decided(who, intent))
+    }
+
+    /// A RUN's WORK_OPEN: the same target check as any open, then [`DurableWork::open_run`], waiting at most to
+    /// the request's deadline (else the host's own ceiling).
+    fn open_run<'a>(
+        &'a self,
+        who: &'a Namespace,
+        intent: &'a WorkIntent<'a>,
+        open: RunOpen,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(async move {
+            let Some(target) = intent.target.filter(|t| (self.recovers)(t)) else {
+                return WorkOutcome::refused(R_INVALID);
+            };
+            let plane = who.caller();
+            let deadline = open.deadline.unwrap_or(plane.deadline);
+            match self
+                .work
+                .open_run(
+                    &plane,
+                    intent.identity,
+                    target,
+                    open.lifetime_s,
+                    open.payer,
+                    deadline,
+                )
+                .await
+            {
+                Ok(reference) => WorkOutcome {
+                    status: 0,
+                    state: WORK_LIVE,
+                    reference: Cow::Owned(reference.into()),
+                    target: Cow::Borrowed(""),
+                },
+                Err(code) => WorkOutcome::refused(code),
+            }
+        })
     }
 }
 
@@ -2791,16 +3118,16 @@ impl<R: PluginRecords> KernelIntents<R> {
             ticket_prefix: Box::default(),
             judge_allowance,
             walk_refusals: super::port_session::WalkRefusals::new(),
-            run_tail: None,
+            run_usage: Arc::new(RefusedRuns),
             run_refusals,
         }
     }
 
-    /// A RUN_USAGE this instance's run is stated by its finder (or its own recovery poll) is handed to `tail`
-    /// instead of refused. Nothing installs one until THE SWITCH (dark).
+    /// The run money sink (RUN-ONCE-WIRE): a RUN_USAGE this instance's run is stated by its finder (or its own
+    /// recovery poll) is handed to `sink`. Assembly installs the node's money sink when its money book is bound.
     #[must_use]
-    pub fn with_run_tail(mut self, tail: Arc<dyn RunTail>) -> Self {
-        self.run_tail = Some(tail);
+    pub fn with_run_usage(mut self, sink: Arc<dyn RunUsageSink>) -> Self {
+        self.run_usage = sink;
         self
     }
 
@@ -3019,6 +3346,14 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         self.work.decide(&self.who, intent)
     }
 
+    fn open_run<'a>(
+        &'a self,
+        intent: &'a WorkIntent<'a>,
+        open: RunOpen,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        self.work.open_run(&self.who, intent, open)
+    }
+
     fn push<'a>(&'a self, ttl_s: u64, recs: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
         Box::pin(async move {
             let who = self.who.caller();
@@ -3057,6 +3392,55 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                 _ => Err(Refusal::Invalid),
             };
             done.map_err(Refusal::status)
+        })
+    }
+
+    fn judge_push_target<'a>(
+        &'a self,
+        setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        ttl_s: u64,
+        recs: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        use crate::push::held::Refusal;
+        Box::pin(async move {
+            // Unconfigured = absent: a plane that declares no held push holds no target.
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
+            let who = self.who.caller();
+            // Judged as `push_target` judges it, the address resolved only once the setter stands; nothing
+            // is written until the admission writes it (`write_push_target`).
+            let judged = match flags {
+                0 => {
+                    self.push
+                        .judge_set_target(&who, setter.as_ref(), ttl_s, recs, SetJudge(self))
+                        .await
+                }
+                PT_DELETE => {
+                    self.push
+                        .judge_delete_target(&who, setter.as_ref(), recs)
+                        .await
+                }
+                _ => Err(Refusal::Invalid),
+            };
+            judged.map_err(Refusal::status)
+        })
+    }
+
+    fn write_push_target(
+        &self,
+        judged: crate::push::held::JudgedTarget,
+    ) -> BoxFut<'_, Result<(), u32>> {
+        Box::pin(async move {
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
+            let who = self.who.caller();
+            self.push
+                .write_judged_target(&who, judged)
+                .await
+                .map_err(crate::push::held::Refusal::status)
         })
     }
 
@@ -3231,13 +3615,11 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
     /// caller finds the run: the instance's own WORK_FIND, decided by its [`WorkDecider`] on `who` exactly as a
     /// WORK_FIND the caller stated (another instance's run, or another principal's, answers as no run). A
     /// recovery poll has no caller: it is checked by instance alone, the run being the one of this instance's
-    /// rows core polled. No run tail installed (every production host until THE SWITCH): refused, no lookup.
+    /// rows core polled. The check is handed to the assembled sink unpolled: [`RefusedRuns`] (no money book)
+    /// refuses with no lookup; the money sink awaits it, then pushes once.
     fn run_usage<'a>(&'a self, statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
-        Box::pin(async move {
-            let Some(tail) = self.run_tail.as_deref() else {
-                return RunStated::Refused;
-            };
-            let ours = match statement.caller {
+        let owned: RunOwned<'a> = Box::pin(async move {
+            match statement.caller {
                 RunCaller::Recovery { polled } => !polled.is_empty() && polled == statement.run,
                 RunCaller::Principal(identity) => {
                     let find = WorkIntent {
@@ -3248,12 +3630,9 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                     };
                     self.work.decide(&self.who, &find).await.status == 0
                 }
-            };
-            if !ours {
-                return RunStated::Refused;
             }
-            tail.state(&self.who, statement).await
-        })
+        });
+        self.run_usage.state(&self.who, statement, owned)
     }
 }
 

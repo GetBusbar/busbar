@@ -26,8 +26,8 @@ use busbar_ports::PortError;
 
 use super::{
     DurableDecider, DurableWork, IntentHost, IssueRecord, KernelIntents, Looked, Namespace,
-    Resolver, RunCaller, RunStated, RunStatement, RunTail, TrustItems, WorkDecider, WorkIntent,
-    WorkOutcome,
+    Resolver, RunCaller, RunOwned, RunStated, RunStatement, RunUsageSink, TrustItems, WorkDecider,
+    WorkIntent, WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_session::{
@@ -138,6 +138,11 @@ enum It {
         dest: &'static str,
         class: u32,
         flags: u32,
+    },
+    /// PUSH_TARGET (check 6, ttl 60): `flags` 0 = SET, PT_DELETE = DELETE; `recs` = its nested records.
+    PushTarget {
+        flags: u32,
+        recs: Vec<u8>,
     },
 }
 
@@ -254,6 +259,12 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 class: *class,
                 flags: *flags,
                 dest,
+            }),
+            It::PushTarget { flags, recs } => sink(PlaneOut::PushTarget {
+                check: 6,
+                flags: *flags,
+                ttl_s: 60,
+                recs: Records::new(recs),
             }),
         }
     }
@@ -398,6 +409,8 @@ struct Host {
     work_identity: Mutex<Vec<u8>>,
     /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
     audited: std::sync::Arc<Mutex<Vec<String>>>,
+    /// What a PUSH_TARGET is answered: None = the target's reference `ref-1`, else this refusal.
+    push_refused: Option<u32>,
 }
 
 impl Host {
@@ -475,6 +488,46 @@ impl IntentHost for Host {
 
     fn mint<'a>(&'a self, m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(async move { self.mint_now(m) })
+    }
+
+    /// A PUSH_TARGET set or deleted at once: the write, noted as `push_target set <flags>`.
+    fn push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        self.note(format!("push_target set {flags}"));
+        Box::pin(std::future::ready(match self.push_refused {
+            Some(code) => Err(code),
+            None => Ok(Some("ref-1".into())),
+        }))
+    }
+
+    /// A PUSH_TARGET judged at a pending admission's screen: noted as `push_target judged <flags>`, nothing
+    /// written; answered as `push_target` answers.
+    fn judge_push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        self.note(format!("push_target judged {flags}"));
+        Box::pin(std::future::ready(match self.push_refused {
+            Some(code) => Err(code),
+            None => Ok(crate::push::held::JudgedTarget::by_host(Some("ref-1"))),
+        }))
+    }
+
+    /// The judged target's write, at admission: noted as `push_target set`.
+    fn write_push_target(
+        &self,
+        _judged: crate::push::held::JudgedTarget,
+    ) -> BoxFut<'_, Result<(), u32>> {
+        self.note("push_target set");
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn issue_recorded(&self, issue: &IssueRecord<'_>) {
@@ -3078,6 +3131,164 @@ fn the_admission_screen_answers_reads_beside_a_held_write_they_cannot_see() {
     );
 }
 
+/// A PUSH_TARGET SET as plane-a2a states it for a task's push config: POST to the caller's webhook.
+fn push_target_set() -> It {
+    use busbar_plugin_abi::plane::tag as plane;
+    let mut recs = Reply::new();
+    recs.put_text(g::H_METHOD, "POST").unwrap();
+    recs.put_text(plane::PUSH_URL, "https://hook.example/cb")
+        .unwrap();
+    recs.put_text(plane::PUSH_REF, "task-1").unwrap();
+    It::PushTarget {
+        flags: 0,
+        recs: recs.as_bytes().to_vec(),
+    }
+}
+
+/// The PUSH_TARGET answers of a P_PUSH piece: (check, status, reference).
+fn push_answers(bytes: &[u8]) -> Vec<(u32, u32, String)> {
+    Records::new(bytes)
+        .map(|rec| {
+            let rec = rec.unwrap();
+            assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::PUSH_TARGET);
+            let (ans, tail) = rec.pod_tail::<busbar_plugin_abi::plane::PushAns>().unwrap();
+            (
+                ans.check,
+                ans.status,
+                String::from_utf8(tail.to_vec()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The PUSH_TARGET writes the host was asked to make.
+fn push_target_writes(host: &Host) -> usize {
+    host.seen()
+        .iter()
+        .filter(|call| call.starts_with("push_target set"))
+        .count()
+}
+
+/// 2A-sec RULING 02:30 (c), the a2a push deadlock (loop 40752: c_a2a_push_url_set_time and e2e_push_delivery
+/// agents_push answered 502, `a pending admission ended before its unit opened step="screen"
+/// error=HookPrerequisite`). plane-a2a states a task's PUSH_TARGET beside the TRUST check on its agent, and forwards
+/// only once core answered the target. At the pending admission's screen core judges the target and answers it at
+/// once, beside the trust word (P_PUSH ahead of P_TRUST, the IF order), and writes nothing: the target is a held
+/// write, made only at admission. A target the judge refuses is answered refused at once, and nothing of it is
+/// written at admission either.
+#[test]
+fn a_push_target_beside_a_trust_check_is_answered_at_the_admission_screen_and_nothing_is_written() {
+    for refused in [None, Some(R_DENIED)] {
+        let script = Script {
+            request: vec![push_target_set(), It::TrustServes { item: None }],
+            ..Script::default()
+        };
+        let host = Host {
+            push_refused: refused,
+            ..Host::default()
+        };
+        let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+        let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+        let mut held = Vec::new();
+        if let Err(error) =
+            finish(task.resolve_before_admission(first, &mut held, &resolver, &Quiet))
+        {
+            panic!("{refused:?}: the push target is judged at the screen, not refused: {error:?}");
+        }
+        let got = script.got();
+        assert_eq!(
+            got.iter()
+                .map(|(from, flags, _)| (*from, *flags))
+                .collect::<Vec<_>>(),
+            [
+                (FROM_CORE, busbar_plugin_abi::plane::P_PUSH),
+                (FROM_CORE, P_TRUST)
+            ],
+            "{refused:?}: the target is answered now, ahead of the trust word"
+        );
+        let answered = match refused {
+            None => (6, 0, "ref-1".to_owned()),
+            Some(code) => (6, code, String::new()),
+        };
+        assert_eq!(push_answers(&got[0].2), [answered], "{refused:?}");
+        assert!(
+            host.seen()
+                .iter()
+                .any(|call| call.starts_with("trust_serves")),
+            "{refused:?}: the trust check is answered beside it: {:?}",
+            host.seen()
+        );
+        assert_eq!(
+            push_target_writes(&host),
+            0,
+            "{refused:?}: nothing is written before admission: {:?}",
+            host.seen()
+        );
+        if refused.is_some() {
+            // The admission resolves what the screen held: a refused target holds nothing.
+            for answer in held {
+                finish(task.resolve(answer, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+            }
+            assert_eq!(push_target_writes(&host), 0, "{:?}", host.seen());
+            assert_eq!(script.got().len(), 2, "answered once, at the screen");
+        }
+    }
+}
+
+/// 2A-sec RULING 02:30 (c): the push target judged at the screen is written at admission, once, with the other
+/// writes the screen held (here the session record a request renews), and the plane is not answered it again.
+#[test]
+fn a_push_target_judged_at_the_screen_is_written_at_admission_with_the_other_held_writes() {
+    let script = Script {
+        request: vec![
+            It::Store {
+                flags: 0,
+                ttl_s: 30,
+                key: b"ses/1".to_vec(),
+                value: b"renewed".to_vec(),
+            },
+            push_target_set(),
+            It::TrustServes { item: None },
+        ],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    let mut held = Vec::new();
+    if let Err(error) = finish(task.resolve_before_admission(first, &mut held, &resolver, &Quiet)) {
+        panic!("the push target is judged at the screen, not refused: {error:?}");
+    }
+    let screened = host.seen();
+    assert!(
+        !screened.iter().any(|call| call.starts_with("store")) && push_target_writes(&host) == 0,
+        "every write waits for the admission: {screened:?}"
+    );
+    // The admission: the held answers are resolved under the open unit, as `port_serve::drive_answers` does.
+    for answer in held {
+        finish(task.resolve(answer, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    }
+    let admitted = host.seen();
+    assert!(
+        admitted.iter().any(|call| call.starts_with("store ses/1")),
+        "the other held write is made: {admitted:?}"
+    );
+    assert_eq!(
+        push_target_writes(&host),
+        1,
+        "the target is written once, at admission: {admitted:?}"
+    );
+    let pushed = script
+        .got()
+        .iter()
+        .filter(|(_, flags, _)| *flags == busbar_plugin_abi::plane::P_PUSH)
+        .count();
+    assert_eq!(
+        pushed, 1,
+        "the plane was answered the target once, at the screen"
+    );
+}
+
 /// A read that could see a held write is still refused at either screen, and nothing escapes: the
 /// held write's own key, a prefix over it, and a write held by an earlier answer alike.
 #[test]
@@ -3259,17 +3470,35 @@ struct Tail {
     stated: Mutex<Vec<String>>,
 }
 
-impl RunTail for Tail {
+impl RunUsageSink for Tail {
+    fn bills(&self) -> bool {
+        true
+    }
+
+    fn bind(
+        &self,
+        _run: crate::governance::batch::run_tail::RunId,
+        _binding: crate::governance::batch::run_tail::RunBinding,
+    ) -> bool {
+        false
+    }
+
     fn state<'a>(
         &'a self,
         who: &'a Namespace,
         statement: &'a RunStatement<'a>,
+        owned: RunOwned<'a>,
     ) -> BoxFut<'a, RunStated> {
-        self.stated
-            .lock()
-            .unwrap()
-            .push(format!("{} {}", who.name, statement.run));
-        Box::pin(std::future::ready(RunStated::Stated))
+        Box::pin(async move {
+            if !owned.await {
+                return RunStated::Refused;
+            }
+            self.stated
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", who.name, statement.run));
+            RunStated::Stated
+        })
     }
 }
 
@@ -3300,7 +3529,7 @@ async fn production(
         Box::new(|_: &str| false),
     )));
     match tail {
-        Some(tail) => host.with_run_tail(Arc::clone(tail) as Arc<dyn RunTail>),
+        Some(tail) => host.with_run_usage(Arc::clone(tail) as Arc<dyn RunUsageSink>),
         None => host,
     }
 }

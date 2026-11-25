@@ -641,7 +641,7 @@ async fn oidc_image_signs_in_through_the_hosted_login() {
     let page = response.text().await.expect("the refusal page's body");
     assert_eq!(status, 400, "a nonce mismatch is refused: {page}");
     assert!(
-        page.contains("Sign-in couldn't be verified"),
+        page.contains("Sign-in couldn&#39;t be verified"),
         "the refusal says the sign-in couldn't be verified: {page}"
     );
     assert!(
@@ -672,7 +672,7 @@ async fn oidc_image_signs_in_through_the_hosted_login() {
         "the outage page carries the provider's Retry-After"
     );
     assert!(
-        page.contains("Couldn't reach your provider") && !page.contains("id=\"key\""),
+        page.contains("Couldn&#39;t reach your provider") && !page.contains("id=\"key\""),
         "the provider-unavailable page, with no key: {page}"
     );
 }

@@ -80,9 +80,12 @@ struct Lease {
     merged: Merged,
     /// The lease could not move a cold-read merge into `base` (its figures could not be derived,
     /// or more than [`MERGES_HELD`] were held and every one lowered a figure): it can no longer
-    /// tell this node's consumption from the others', so for the rest of its window it refuses
-    /// every admission, asks for nothing and returns nothing (fails closed, SW-FLEET BLOCKER 1).
-    /// A restart in the same window keeps it ([`Lease::reopened`]); only the window's roll clears it.
+    /// tell this node's consumption from the others', so it refuses every admission, asks for
+    /// nothing and returns nothing (fails closed, SW-FLEET BLOCKER 1). A restart in the same
+    /// window keeps it ([`Lease::reopened`]). It clears at the window's roll, or (c2: a `total`
+    /// window never rolls) when the tick re-bases the lease ([`GovState::rebase_blind_leases`]):
+    /// a fresh `base` read off the cell, its grant forfeited, its first claim reading the fleet's
+    /// floor.
     blind: bool,
     /// What the leases this one replaced in the same window judged and this one does not, by
     /// metric key ([`CarriedMetric`]): kept in memory until the window rolls, so a cap removed and
@@ -123,8 +126,9 @@ struct Lease {
     /// fee: the one source; the downgrade read, [`FleetCaps::check_read`], records nothing). Never
     /// priced separately: the tick's renewal asks room for one more admission at exactly this fee
     /// ([`GovState::renew_fleet_grants`]), never a fee of its own. Kept by every restart
-    /// ([`Lease::reopened`]): the bucket's admissions still pay it in the next window. 0 until an
-    /// admission judged on the lease (the renewal then asks for one minor unit, [`demand`]).
+    /// ([`Lease::reopened`], [`Lease::rebased`]): the bucket's admissions still pay it in the next
+    /// window. 0 until an admission judged on the lease (the renewal then asks for one minor unit,
+    /// [`demand`]).
     /// Not seeded at open (R10-LEASE, review c-c): a warmed lease belongs to no request and no
     /// plane, and a bucket's admissions may charge several planes' fees, so any seed would be a
     /// fee priced apart from admission. The warm first ask does not need it: it asks for the
@@ -995,8 +999,9 @@ impl GovState {
     /// cap list dropping a metric or an answer that came too late never leaves the fleet refusing
     /// under its cap until the window rolls. A return that fails is tried again on the next tick.
     /// Then an idle lease's credit above one admission goes back ([`Self::return_idle`]).
-    /// SINGLE FLIGHT (designer 1, c1): its ONE caller is [`Self::renew_fleet_grants`], which runs
-    /// it first on every tick it plans, and the housekeeping tick is that renewal's one caller;
+    /// SINGLE FLIGHT (designer 1, c1): its ONE caller is [`Self::renew_fleet_grants`] (through
+    /// `renew_leases`), which runs it first on every tick it plans, and the housekeeping tick is
+    /// that renewal's one caller;
     /// two returns racing would each give back the same debt (over-admission). Nothing here runs
     /// on a request.
     async fn return_owed(&self, ledger: &FleetCapStore, cost: &crate::cost::CostBasis, now: u64) {
@@ -1262,6 +1267,9 @@ impl GovState {
     /// that dies holding unspent credit never returns it, so the fleet admits less than its cap in
     /// that window, by at most what the dead node held unspent, and never more; the window's end
     /// retires the record, and the next window is granted from nothing.
+    ///
+    /// c2: whatever the renewal answers, the tick then re-bases every blind lease of the current
+    /// window ([`Self::rebase_blind_leases`]); its floored claim is the next tick's.
     pub async fn renew_fleet_grants(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1274,6 +1282,68 @@ impl GovState {
         // current window before anything is planned, so this tick claims for each: a bucket no
         // request reached yet is warm before its first request.
         self.warm_fleet_leases(cost, now);
+        let renewed = self.renew_leases(cost, now).await;
+        self.rebase_blind_leases(cost, now);
+        renewed
+    }
+
+    /// c2, A BLIND LEASE CLEARS ON THE TICK, off the request path: every blind lease of the
+    /// current window that is not refused and whose cell is not lost (that one waits for the cold
+    /// read to re-seed the cell) restarts as [`Lease::rebased`] says, measuring from the cell's
+    /// figures read now. A rolling window would clear it at the roll anyway; a `total` window
+    /// never rolls (`budget_window` is 0 for ever), so without this its blind lease refused until
+    /// the process restarted. The re-based lease holds nothing and refuses until its first claim,
+    /// on the next tick, reads the fleet's floor and is answered; as any restart's first ask
+    /// (FLEET-FIRST-LEASE (ii)) that claim asks for the per-node share of the room
+    /// ([`Self::first_share`]), never the whole room of a fleet. Lock order as everywhere: the
+    /// bucket's shard lock, then the leases, held together while the cell is read and the lease
+    /// replaced, so no cold-read merge lands between the read and the new `base`. No await and
+    /// no store call. Its one caller is [`Self::renew_fleet_grants`] (single flight).
+    fn rebase_blind_leases(&self, cost: &crate::cost::CostBasis, now: u64) {
+        let blind: Vec<String> = self
+            .fleet
+            .leases()
+            .iter()
+            .filter(|(_, lease)| {
+                lease.blind && !lease.refused && lease.window == budget_window(lease.kind, now)
+            })
+            .map(|(bucket_id, _)| bucket_id.clone())
+            .collect();
+        for bucket_id in blind {
+            let cells = self.budget.read(&bucket_id);
+            let cell = cells.get(bucket_id.as_str());
+            let mut leases = self.fleet.leases();
+            let Some(lease) = leases.get_mut(bucket_id.as_str()).filter(|lease| {
+                lease.blind && !lease.refused && lease.window == budget_window(lease.kind, now)
+            }) else {
+                continue;
+            };
+            if lease.lost_cell(cell) {
+                continue;
+            }
+            // A cell whose figures cannot be derived is refused at admission anyway: the lease
+            // stays blind and the next tick tries again.
+            let Some(current) = figures_with(
+                &lease.caps,
+                lease.unit,
+                &lease.extras,
+                cell,
+                lease.window,
+                cost,
+            ) else {
+                continue;
+            };
+            *lease = lease.rebased(current, cell);
+            tracing::warn!(bucket = %bucket_id, window = lease.window, "fleet cap: a blind lease re-based on this node's cell; its unspent grant stays counted by the fleet (forfeited), and its next claim reads the fleet's floor");
+        }
+    }
+
+    /// The renewal itself, [`Self::renew_fleet_grants`]'s first half (fleet caps on).
+    async fn renew_leases(
+        &self,
+        cost: &crate::cost::CostBasis,
+        now: u64,
+    ) -> Result<usize, crate::persistence::fleet_caps::Error> {
         // SW-FLEET BLOCKER 1 (a), FIRST, before any early return below: EVERY lease of the current
         // window settles the cold read's merges it holds, exhausted and refused ones too (a refused one is
         // never renewed, so nothing else settles it while idle), so a lease reaches its bound of
@@ -1791,21 +1861,56 @@ impl Lease {
         true
     }
 
-    /// The lease goes blind for the rest of its window ([`Lease::blind`]): the merges it holds are
-    /// dropped (nothing can move them any more), and it is reported once.
+    /// The lease goes blind until the tick re-bases it or its window rolls ([`Lease::blind`]): the
+    /// merges it holds are dropped (nothing can move them any more), and it is reported once.
     fn go_blind(&mut self, bucket_id: Option<&str>, why: &'static str) {
         self.merged.pending.clear();
         if self.blind {
             return;
         }
         self.blind = true;
-        tracing::warn!(bucket = bucket_id.unwrap_or("(read on settle)"), window = self.window, why, "fleet cap: other nodes' spend cannot be told from this node's; admissions on this bucket are refused until the window ends");
+        tracing::warn!(bucket = bucket_id.unwrap_or("(read on settle)"), window = self.window, why, "fleet cap: other nodes' spend cannot be told from this node's; admissions on this bucket are refused until the tick re-bases the lease and its floored claim lands");
+    }
+
+    /// c2, THE RE-BASE OF A BLIND LEASE: the lease that replaces this blind one in its own window,
+    /// measuring from `current`, the figures of `cell` read under its shard lock (the bucket's
+    /// cell now, which the lease measures from here on). It carries nothing the blind event made
+    /// unreadable: no `base`, no grant, no merge, no carried metric and nothing owed. MONEY-SAFE:
+    /// what this node spent under the blind lease is bounded by the grant it held (every admission
+    /// settled its merges before it judged, so the blind event came before any misjudged one), and
+    /// that grant is FORFEITED, never returned: the fleet ledger keeps counting it, so the fleet
+    /// admits less, never more, by what the blind lease held unspent (as a dead node's stranded
+    /// credit). From `current` on, consumption is this node's spend since the re-base plus the
+    /// others' merges recorded from here, and the first claim reads the fleet's floor
+    /// (`floored` false: the store's figures for the window, never below `current`), so the
+    /// record counts everything the cell already holds before anything more is granted. A
+    /// refused or exhausted answer of the window stands; a new generation, so an answer asked for
+    /// the blind one is owed back, never adopted. As every restart it keeps [`Lease::fee`] (no
+    /// fact of the window or of the cell) and starts the idle reading afresh (`seen_used`,
+    /// `idle_ticks`, `spent`: it holds nothing to return, and its first claim is a first ask).
+    fn rebased(&self, current: Figures, cell: Option<&BudgetCell>) -> Self {
+        let mut lease = Self::open_with(
+            self.window,
+            self.kind,
+            self.caps,
+            self.unit,
+            self.extras.clone(),
+            current,
+        );
+        lease.generation = self.generation.wrapping_add(1);
+        lease.fee = self.fee;
+        lease.exhausted = self.exhausted;
+        lease.exhausted_on = self.exhausted_on;
+        lease.room_spend = self.room_spend;
+        lease.refused = self.refused;
+        lease.cell = cell.map(|cell| Arc::downgrade(&cell.live));
+        lease
     }
 
     /// Move every cold-read merge recorded on this lease ([`Merged`]) into `base`, with the cost
     /// basis the reader of `base` holds. A merge whose figures cannot be derived is never skipped
     /// (SW-FLEET BLOCKER 1 (c): skipped, a merge that lowered the others leaves `base` too high):
-    /// the lease goes blind and refuses for the rest of its window.
+    /// the lease goes blind and refuses until the tick re-bases it ([`Lease::rebased`]).
     fn settle(&mut self, cost: &crate::cost::CostBasis) {
         if self.merged.pending.is_empty() {
             return;
@@ -1892,9 +1997,11 @@ impl Lease {
         if self.window != window || self.kind != kind {
             return lease;
         }
-        // A blind lease stays blind for the rest of its window (FX-FLEET, BLOCKER 4): the bases it
-        // carries are the ones the blind event proved it can no longer correct, so a restart in the
-        // same window (a cap change at config apply or at admission) must not judge on them again.
+        // A blind lease stays blind across a restart in its window (FX-FLEET, BLOCKER 4): the
+        // bases it carries are the ones the blind event proved it can no longer correct, so a
+        // restart in the same window (a cap change at config apply or at admission) must not judge
+        // on them again. Only the tick's re-base ([`Lease::rebased`]), which carries none of
+        // them, clears it inside the window.
         lease.blind = self.blind;
         // FX-FLEET2: the carried bases are measured against the same cell: a lost one stays lost
         // until the cold read re-seeds the bucket's cell.
@@ -2647,3 +2754,7 @@ mod fee_renewal_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_lease_share_cases.rs"]
 mod lease_share_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_blind_rebase_cases.rs"]
+mod blind_rebase_cases;
