@@ -458,10 +458,12 @@ crate::kind! {
         /// Round 10, durable paid work (§12.24). op = WORK_OPEN (tail: nested WK_TARGET, the path + query of
         /// the poll core will deliver; it must match one of this plane's ROUTE_RECOVERY routes, then WK_LIFETIME:
         /// U32Rec, the run's lifetime in whole seconds, 1..=RUN_LIFETIME_MAX_S, required: a provider fact the plane
-        /// knows; anything else is FAULT BadRecords) | WORK_FIND (tail: WK_REF) | WORK_SETTLE (tail: WK_REF). A run
+        /// knows) | WORK_FIND (tail: WK_REF) | WORK_SETTLE (tail: WK_REF). A run
         /// whose final usage the plane states with RUN_USAGE is settled by core when its run receipt commits; the
         /// plane writes no settle of its own for it (WORK_SETTLE stays for work that states no run usage). A
-        /// lifetime of 0 or past RUN_LIFETIME_MAX_S is refused with BUSBAR-7116. Core binds the row to the
+        /// WORK_OPEN whose lifetime is missing, 0 or past RUN_LIFETIME_MAX_S has ONE outcome: the answer is FAULT
+        /// BadRecords, refused whole, nothing in it takes effect; that same refusal is what the operator log names
+        /// BUSBAR-7116 (`plane-run-lifetime-invalid`), never a plane-visible code. Core binds the row to the
         /// request's verified principal
         /// (the verified principal's identity, or the restored principal of an RQ_RECOVERY request); possession of a
         /// reference grants nothing to another principal. Answered by WORK_ANS (P_WORK), after the store commit.
