@@ -1887,6 +1887,22 @@ pub fn unpinned(protocol: &str, op: &str, kind: MessageKind) -> bool {
         .any(|(p, o, k, _)| *p == protocol && *o == op && *k == kind)
 }
 
+/// THE GUARD of [`UNPINNED`]: a skip can never hide a pinned message. Every row names a message the
+/// llm table's `shapes.tsv` defines NO shape for; the day the corpus pins one, this fails and the
+/// row leaves the list, so that message is judged again.
+pub fn unpinned_hides_no_shape() {
+    let table = load_table("llm");
+    let hidden: Vec<String> = UNPINNED
+        .iter()
+        .filter(|(protocol, op, kind, _)| table.shapes.has(protocol, op, *kind))
+        .map(|(protocol, op, kind, needs)| format!("{protocol} {op} {kind:?} ({needs})"))
+        .collect();
+    assert!(
+        hidden.is_empty(),
+        "XDIALECT llm: UNPINNED skips messages shapes.tsv pins a shape for: {hidden:?}"
+    );
+}
+
 /// A message held to its pinned shape, as [`Shapes::check`] holds it, but for the one requirement a
 /// pinned document contradicts itself on, struck as the plane's guard strikes it (busbar-plane-models
 /// `tests/vendor_spec.rs` `cohere_document`, `tests/xdialect_table.rs` `amend`): Cohere's
