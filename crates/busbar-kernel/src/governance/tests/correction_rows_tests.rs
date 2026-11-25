@@ -1132,3 +1132,116 @@ async fn hydrate_reads_the_correction_rows_and_never_refuses_the_refund_race() {
         .expect("below zero is read as zero, never refused");
     assert_eq!(units_of(&totals.plain, WIDGETS), 0);
 }
+
+// ---- the Store-only check, per segment (CH4) ----
+
+/// A plain row (`BUCKET`, `WINDOW`) and its dated row as the Store alone holds them: `plain`
+/// widgets on the plain lane, `dated` of them on one dated era (the rest undated).
+fn stored_pair(plain: i128, dated: i128) -> Vec<RowsSeen> {
+    let era = BudgetEra::at(RawRateEra::legacy(1), WINDOW);
+    let row = |lane: String, micros: i128| UsageLedger {
+        requests: 0,
+        billable_requests: 0,
+        lanes: vec![LaneTokens {
+            scale: COUNT_SCALE,
+            lane,
+            usage_units: BTreeMap::from([(WIDGETS.to_owned(), micros)]),
+        }],
+    };
+    vec![
+        RowsSeen {
+            stored: Some((row_at(BUCKET, WINDOW), row(LANE.to_owned(), plain))),
+            ..RowsSeen::default()
+        },
+        RowsSeen {
+            stored: Some((
+                row_at(&era_bucket(BUCKET), WINDOW),
+                row(cohort_lane(era, LANE), dated),
+            )),
+            ..RowsSeen::default()
+        },
+    ]
+}
+
+/// A candidate over `guards` that moves the plain lane's widgets by `plain` and the dated era's by
+/// `dated` (0: no dated delta).
+fn leaning(guards: Vec<RowsSeen>, plain: i128, dated: i128) -> CorrectionCandidate<RowsSeen> {
+    let era = BudgetEra::at(RawRateEra::legacy(1), WINDOW);
+    let mut deltas = vec![CellDelta {
+        address: row_at(BUCKET, WINDOW),
+        lane: LANE.to_owned(),
+        unit: WIDGETS.to_owned(),
+        micros: plain,
+    }];
+    if dated != 0 {
+        deltas.push(CellDelta {
+            address: row_at(&era_bucket(BUCKET), WINDOW),
+            lane: cohort_lane(era, LANE),
+            unit: WIDGETS.to_owned(),
+            micros: dated,
+        });
+    }
+    CorrectionCandidate {
+        op: OpId::from_parts(31, 1),
+        receipt: [0; 32],
+        guards,
+        deltas,
+    }
+}
+
+/// Area 4 (CHANGE): the Store-only check judges every segment, the derived undated one included.
+/// The committed rows hold 5 widgets, all on a dated era; a debit of 5 on the undated segment
+/// (plain -5, no dated delta) passes a check of the plain row (5 - 5 = 0), yet the undated
+/// segment holds 0 on the committed rows: sent, it would take that segment below zero and the
+/// below-zero repair would erase the correction. It leans on memory.
+#[test]
+fn the_store_only_check_judges_the_undated_segment_too() {
+    assert!(
+        NodeCorrectionCells::leans_on_memory(&leaning(
+            stored_pair(units(5), units(5)),
+            units(-5),
+            0
+        ))
+        .expect("judged"),
+        "a debit of the undated segment beyond what the committed rows hold there leans on memory"
+    );
+    // Controls: the undated segment holds the debit; a dated debit the dated era holds.
+    assert!(
+        !NodeCorrectionCells::leans_on_memory(&leaning(
+            stored_pair(units(10), units(5)),
+            units(-5),
+            0
+        ))
+        .expect("judged"),
+        "the undated segment holds 5"
+    );
+    assert!(
+        !NodeCorrectionCells::leans_on_memory(&leaning(
+            stored_pair(units(5), units(5)),
+            units(-5),
+            units(-5)
+        ))
+        .expect("judged"),
+        "the dated era holds 5 and the undated segment is not moved"
+    );
+    // Both moved: plain -7 with the era -2 takes 5 undated, which it holds; plain -8 with the era
+    // -2 takes 6 undated, past its 5 (while the plain row, 10 - 8, and the era, 5 - 2, both hold).
+    assert!(
+        !NodeCorrectionCells::leans_on_memory(&leaning(
+            stored_pair(units(10), units(5)),
+            units(-7),
+            units(-2)
+        ))
+        .expect("judged"),
+        "5 undated of the 5 held"
+    );
+    assert!(
+        NodeCorrectionCells::leans_on_memory(&leaning(
+            stored_pair(units(10), units(5)),
+            units(-8),
+            units(-2)
+        ))
+        .expect("judged"),
+        "6 undated of the 5 held leans on memory"
+    );
+}
