@@ -34,9 +34,10 @@ use super::AuditSink;
 use super::{NativeAdmissionError, ParentMoney};
 use crate::cost::CostBasis;
 use crate::door::UnitKeyMint;
-use crate::governance::{GovState, LimitBlocked};
+use crate::governance::{AdmitGrant, GovState, LimitBlocked};
 use crate::registry::Generation;
 use crate::teller::UnitCtx;
+use busbar_kernel_ledger::cost::FeeUnits;
 
 /// What admitting one request needs.
 pub struct Admit {
@@ -45,6 +46,9 @@ pub struct Admit {
     pub lane: busbar_contract::kept::Text,
     /// The instance's declared usage classes, in its Statement's order: a count's class indexes them.
     pub classes: Arc<[String]>,
+    /// The fee units the instance declares ([`super::port::PortDriver::declared_fee_units`]),
+    /// decided once as its driver binds: the only fee units its request is charged.
+    pub fee_units: FeeUnits,
     /// The resolved caller key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
     /// The generation's cost table the request was admitted under.
@@ -217,13 +221,14 @@ impl PortBilling {
         let Admit {
             lane,
             classes,
+            fee_units,
             key,
             cost,
             arrived,
         } = admit;
         // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
         let member_set = String::from(lane.as_str());
-        let grant = self.gov.try_admit(&cost, &key, &member_set, arrived)?;
+        let grant = admit_declared(&self.gov, &cost, &key, &member_set, arrived, fee_units)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
         self.money.open_admitted(
@@ -328,6 +333,29 @@ impl PortBilling {
     pub fn settle(&self, unit: UnitKey, end: UnitEnd) {
         self.money.settle_end_as(unit, end);
     }
+}
+
+/// One request of a plane's seat (a unit [`PortBilling::open`] opens, a line of its line
+/// session) admitted on `key`'s budget chain at the seat's lane `member_set`, charged only the
+/// fee units its plane declares (`declared`,
+/// [`super::port::PortDriver::declared_fee_units`]): never a zero-priced leg of one it does not
+/// declare (reviewer 1, RULED 06:27 (3)).
+///
+/// # Errors
+/// The admission's refusal ([`GovState::try_admit`]); a refusal charged nothing.
+#[expect(
+    clippy::result_large_err,
+    reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+)]
+pub fn admit_declared(
+    gov: &GovState,
+    cost: &CostBasis,
+    key: &VirtualKey,
+    member_set: &str,
+    now: u64,
+    declared: FeeUnits,
+) -> Result<AdmitGrant, LimitBlocked> {
+    gov.try_admit_route(cost, key, member_set, now, None, declared, true, &[])
 }
 
 /// The unit's end for a request answered `caller_status`. `ran` = the session ran; a request that was refused

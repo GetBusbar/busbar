@@ -781,6 +781,7 @@ mod nest_custody {
         fn admit(&self, key: &Arc<VirtualKey>) -> Admit {
             Admit {
                 lane: PortSeat::instance_lane("seat"),
+                fee_units: busbar_kernel::auth::route_record::FeeUnits::NONE,
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(key),
                 cost: Arc::clone(&self.cost),
