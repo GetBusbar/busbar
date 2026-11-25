@@ -600,3 +600,68 @@ fn the_generator_refuses_a_bad_scheme_port_row() {
         assert!(refused.is_err(), "{why} must be refused:\n{broken}");
     }
 }
+
+/// DEFAULT-PORTS d2 (2A-sec+2A-move 23:01): "an absent table means zero rows, allowed (URLs left as written +
+/// report), never refused." No `[package.metadata.busbar.scheme-ports]`, the header alone, or the header over
+/// comments alone is zero rows and an empty `SCHEME_PORTS`, never a refused build.
+#[test]
+fn an_absent_or_empty_scheme_port_table_is_zero_rows_never_refused() {
+    for (why, manifest) in [
+        ("no table", ""),
+        ("the header alone", "[package.metadata.busbar.scheme-ports]\n"),
+        (
+            "the header over comments alone",
+            "[package.metadata.busbar.scheme-ports]\n# no row\n\n[package.metadata.busbar.after]\nk = \"v\"\n",
+        ),
+    ] {
+        let rows = std::panic::catch_unwind(|| generator::scheme_port_rows(manifest));
+        assert!(rows.is_ok(), "{why}: zero rows, never refused");
+        assert_eq!(rows.ok(), Some(Vec::new()), "{why}: zero rows");
+        let source = std::panic::catch_unwind(|| linked_source(manifest, &|_| true).0);
+        assert!(source.is_ok(), "{why}: the build is never refused");
+        assert!(
+            source
+                .unwrap_or_default()
+                .contains("static SCHEME_PORTS: &[(&str, u16)] = &[\n];\n"),
+            "{why}: an empty SCHEME_PORTS"
+        );
+    }
+}
+
+/// DEFAULT-PORTS d2 (2A-sec+2A-move 23:01): "it is upgrade data for any 1.5.5 config, so an exclude list (FIPS)
+/// never filters it". The rows are read from the table alone: the same whatever features the build enables, and
+/// whether or not the plugin a row is keyed by is linked at all (its dependency, feature and linked rows gone, as
+/// a build that excludes it has them).
+#[test]
+fn the_scheme_port_rows_are_the_same_whatever_the_build_links_or_excludes() {
+    let linked = format!(
+        "[features]\nneutral-a = []\n[package.metadata.busbar.linked]\nneutral-a = \"neutral-a\"\n\
+         [package.metadata.busbar.linked-axes]\n\
+         neutral-a = \"min3-images\"\n{SCHEME_PORT_MANIFEST}"
+    );
+    let rows = generator::scheme_port_rows(SCHEME_PORT_MANIFEST);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        generator::scheme_port_rows(&linked),
+        rows,
+        "the plugin linked or not: the same rows"
+    );
+    let table = |source: &str| {
+        let start = source
+            .find("static SCHEME_PORTS")
+            .expect("SCHEME_PORTS is generated");
+        let end = start + source[start..].find("];\n").expect("SCHEME_PORTS ends");
+        source[start..end].to_owned()
+    };
+    let enabled = table(&linked_source(&linked, &|_| true).0);
+    assert_eq!(
+        table(&linked_source(&linked, &|_| false).0),
+        enabled,
+        "the plugin's feature off: the same SCHEME_PORTS"
+    );
+    assert_eq!(
+        table(&linked_source(SCHEME_PORT_MANIFEST, &|_| false).0),
+        enabled,
+        "the plugin excluded (no dependency, feature or linked row): the same SCHEME_PORTS"
+    );
+}
