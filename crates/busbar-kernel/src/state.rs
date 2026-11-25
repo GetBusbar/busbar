@@ -1206,6 +1206,9 @@ impl AppHandle {
     /// applier that panics cannot skip the others or the asynchronous phase (the native root joins
     /// the generation it retired there): every callback runs, and the first panic resumes after.
     async fn finish_apply(&self, next: &Arc<App>) {
+        if let Some(governance) = &next.governance {
+            governance.apply_fleet_cap_lists(&next.cost).await;
+        }
         let appliers = self
             .appliers
             .lock()
