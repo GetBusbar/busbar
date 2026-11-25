@@ -1403,7 +1403,7 @@ async fn run(
     let root::boot_app::ReadyCandidate {
         startup: store_admission,
         app,
-        book,
+        mut book,
         limits: boot_limits,
         node_lease_task,
         ..
@@ -1428,6 +1428,9 @@ async fn run(
     // The one flusher of every core's audit state (design 2, A3): it starts with the bound journal
     // and before any listener loop makes a core.
     let core_flusher = tokio::spawn(root::plane_node::node().run_watched_core_flusher());
+    // THE SWITCH: the cold read of other nodes' spend leaves the book here; its loop starts with
+    // the governance tick below.
+    let cold_reads = book.cold_reads.take();
     let book = Some(book);
     // The same durably confirmed generation becomes live before any producer starts.
     boot_limits.keep().notify();
@@ -1502,20 +1505,19 @@ async fn run(
     let observation_reservation = export_observers
         .reserve(serving_ready.export_names())
         .unwrap_or_else(|error| die(error));
-    let (store_admission, mut generation_workers, exports, native, selected_policy) =
-        root::min3_boot::finish(
-            serving_ready,
-            store_admission,
-            services.kernel(),
-            busbar_kernel::plane_driver::port_work::governed_binder(
-                app.governance.clone(),
-                app.role_bindings().clone(),
-            ),
-            Some(root::min3_boot::ServingEnvironment::new(&app)),
-            &observation_reservation,
-        )
-        .await
-        .unwrap_or_else(|error| die(error));
+    let (store_admission, mut generation_workers, exports, native) = root::min3_boot::finish(
+        serving_ready,
+        store_admission,
+        services.kernel(),
+        busbar_kernel::plane_driver::port_work::governed_binder(
+            app.governance.clone(),
+            app.role_bindings().clone(),
+        ),
+        Some(root::min3_boot::ServingEnvironment::new(&app)),
+        &observation_reservation,
+    )
+    .await
+    .unwrap_or_else(|error| die(error));
 
     let listener_plan = Arc::new(
         root::min3_listener_plan::NativeListenerPlan::new(listener_needs, &native.framers)
@@ -1529,9 +1531,6 @@ async fn run(
     )
     .unwrap_or_else(|error| die_list("config errors", [error]));
     let mut app = Arc::unwrap_or_clone(app);
-    selected_policy
-        .install_initial(&mut app)
-        .unwrap_or_else(|error| die(error));
     app.secret_resolver = Arc::clone(&native.resolver);
     // `/stats` reads the served path through the breakers these seats record into (D5008).
     app.breaker_readout = Some(Arc::clone(&native.breakers));
@@ -1732,8 +1731,8 @@ async fn run(
         });
     }));
 
-    // Governed admission keeps its fixed terminal-backlog cap
-    // (`governance::drain::MAX_PENDING_CHECKPOINTS`), set when the gate is built.
+    // THE SWITCH: governed admission has no terminal-backlog (checkpoint) gate; money's
+    // backpressure is the money latch at `money_gate` (stall and outbox bound).
     let governance = app_handle.load().governance.clone();
     // The core watch rides the housekeeping tick (the budget flusher's loop); with no governance there is no
     // such tick and the watch wakes on the same configured interval itself.
@@ -1745,6 +1744,16 @@ async fn run(
     });
     if governance.is_none() {
         tokio::spawn(Arc::clone(&core_watch).run_alone());
+    }
+    // THE SWITCH (point 1 (f)): other nodes' spend is merged by the cold-read loop, one tick per
+    // `usage_flush_interval_ms`, on this control runtime (never on a request).
+    if let (Some(gov), Some(reads)) = (governance.clone(), cold_reads) {
+        tokio::spawn(root::durability::run_cold_reads(
+            gov,
+            reads,
+            app_handle.clone(),
+            shutdown_tx.subscribe(),
+        ));
     }
     let budget_flusher = governance.clone().map(|gov| {
         tokio::spawn(busbar_kernel::governance::run_budget_flusher(
@@ -1773,13 +1782,9 @@ async fn run(
         .as_ref()
         .and_then(|book| book.audit.as_ref().map(|audit| (book, audit)))
     {
-        // SEALING-FIX §3.9 floor (b): an Ephemeral journal's cut never passes the oldest audit
-        // line a checkpoint in custody names. Weak: governance owns the book's sinks.
-        let floor = governance.as_ref().map(|gov| {
-            let gov = Arc::downgrade(gov);
-            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-                as root::durability::notary::FloorHints
-        });
+        // SEALING-FIX §3.9 floor (b) is gone with unit custody (UNWIRE): no checkpoint names a line,
+        // so the cut has no custody floor.
+        let floor: Option<root::durability::notary::FloorHints> = None;
         audit.start_notary(
             audit_seal_every,
             Arc::clone(&drain_clock),
@@ -2367,6 +2372,12 @@ mod source_escapes;
 #[cfg(test)]
 #[path = "tests/generated_escapes.rs"]
 mod generated_escapes;
+
+/// The cold commit of a root test that boots no node (FX-SWEEP): the process's tail sink and one
+/// journal node's real money writer.
+#[cfg(test)]
+#[path = "tests/cold_commit.rs"]
+pub(crate) mod cold_commit;
 
 #[cfg(all(test, distribution_root))]
 #[path = "../../../dist/default/tests/common/root_install.rs"]

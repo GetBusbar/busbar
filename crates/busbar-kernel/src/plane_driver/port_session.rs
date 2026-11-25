@@ -96,7 +96,6 @@ use super::HeadFields;
 
 #[path = "port_prepared.rs"]
 mod prepared;
-pub(crate) use prepared::PreparedExchange;
 pub use prepared::RequestDeclaration;
 use prepared::{FrozenUsage, PreparationFacts};
 
@@ -447,7 +446,6 @@ pub enum Violation {
 /// Why a session call produced no usable answer.
 #[derive(Debug)]
 pub enum SessionError {
-    SelectedRefused(super::port_egress::SelectedSendError),
     /// A core-owned running-unit refusal, rendered through the actual route's mapping.
     CoreRefused(u32),
     /// The original request's one monetary admission refused before effects.
@@ -620,7 +618,8 @@ pub struct ExMsgItem {
 pub struct Answer {
     pub(super) command_channel: bool,
     emitted: bool,
-    attempt_usage: Vec<AttemptUsageItem>,
+    /// The answer stated an attempt's usage (ATTEMPT_USAGE): no admitted attempt takes it.
+    attempt_usage: bool,
     attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
     preparation: PreparationFacts,
     resource_echo: Option<ResourceEcho>,
@@ -674,27 +673,6 @@ pub struct Answer {
     default_exchange: u32,
     head: Option<(u16, HeadFields)>,
     trailers: Option<HeadFields>,
-}
-
-#[derive(Debug)]
-struct AttemptUsageItem {
-    attempt: u32,
-    class: Box<str>,
-    amount: u64,
-    scale: u32,
-    source: busbar_ports::codec::fallback_wire::UsageSource,
-}
-
-impl AttemptUsageItem {
-    fn borrowed(&self) -> busbar_ports::codec::fallback_wire::AttemptUsage<'_> {
-        busbar_ports::codec::fallback_wire::AttemptUsage {
-            attempt: self.attempt,
-            class: &self.class,
-            amount: self.amount,
-            scale: self.scale,
-            source: self.source,
-        }
-    }
 }
 
 /// Effects the plane's answer has outside the client, applied at once, in sink order. `Sync`: a session's effects
@@ -1448,27 +1426,6 @@ impl Once {
 }
 
 impl Answer {
-    fn audit_session_rounding(&mut self, unit: u64) {
-        let mut after = None;
-        while let Some(class) = next_class(
-            self.usage
-                .iter()
-                .filter(|usage| {
-                    super::usage::scaled(usage.amount, usage.scale)
-                        .is_some_and(|(_, rounded)| rounded)
-                })
-                .map(|usage| &*usage.class),
-            after,
-        ) {
-            after = Some(class);
-            self.audits.push(AuditRow {
-                verdict: AUDIT_DEGRADED,
-                action: super::port_money::ACTION_ROUNDED.into(),
-                resource: crate::cold::plane_driver::rounded_class_resource(unit, class),
-            });
-        }
-    }
-
     /// An answer to a `piece` that named `exchange`: a body-only answer belongs to it.
     pub(crate) fn for_exchange(exchange: u32) -> Self {
         Self {
@@ -1560,20 +1517,14 @@ impl Answer {
                 }
                 self.preparation.estimates(estimates)?;
             }
-            PlaneOut::AttemptUsage(usage) => {
+            PlaneOut::AttemptUsage(_) => {
                 if !matches!(origin, Origin::Piece(FROM_UPSTREAM) | Origin::End)
                     || (matches!(origin, Origin::Piece(_)) && self.default_exchange != 0)
                     || self.attempt_end.is_some()
                 {
                     return Err(Violation::BadRecords);
                 }
-                self.attempt_usage.push(AttemptUsageItem {
-                    attempt: usage.attempt,
-                    class: usage.class.into(),
-                    amount: usage.amount,
-                    scale: usage.scale,
-                    source: usage.source,
-                });
+                self.attempt_usage = true;
             }
             PlaneOut::AttemptUsageEnd(end) => {
                 if !matches!(origin, Origin::Piece(FROM_UPSTREAM) | Origin::End)
@@ -2141,14 +2092,6 @@ impl Answer {
     }
 }
 
-/// The least class after `after`. Walked from `None`, the rounded classes come out ascending and each once (the
-/// order and dedup of the degraded audit rows) without collecting them into a set.
-fn next_class<'a>(classes: impl Iterator<Item = &'a str>, after: Option<&str>) -> Option<&'a str> {
-    classes
-        .filter(|class| after.is_none_or(|after| *class > after))
-        .min()
-}
-
 /// Upstream exchange items come in `upstream`, `piece` and `probe` answers only.
 fn upstream_placed(origin: Origin) -> Result<(), Violation> {
     match origin {
@@ -2167,8 +2110,6 @@ fn fact_val(value: FactRef<'_>) -> FactVal {
 /// One plane session under core's hand.
 pub struct Task<'k, K: Calls + ?Sized> {
     command_called: bool,
-    active_attempt: Option<super::NativeAttempt>,
-    pending: Option<Arc<super::port_admission::Pending>>,
     data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
     declaration: Arc<FrozenUsage>,
     /// A session class that the declaration refuses (an attempt class) has been named by an earlier answer.
@@ -2365,8 +2306,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let labels = super::port_serve::labels_of(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
-            active_attempt: None,
-            pending: effects.admission_owner().cloned(),
             data,
             declaration,
             session_class_refused: false,
@@ -2429,8 +2368,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .map_err(SessionError::Port)?;
         let mut task = Self {
             command_called: false,
-            active_attempt: None,
-            pending: None,
             data: None,
             declaration,
             session_class_refused: false,
@@ -2521,7 +2458,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
             || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
-            || !super::port_upstream::attempts_driven(data, false)
+            || !super::port_upstream::attempts_driven(data)
         {
             return Err(SessionError::NotDriven);
         }
@@ -2554,31 +2491,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let answer = self.settle(called, answer)?;
         buffered.release();
         Ok(answer)
-    }
-
-    pub(crate) fn install_attempt(
-        &mut self,
-        attempt: super::NativeAttempt,
-    ) -> Result<(), SessionError> {
-        if self.active_attempt.is_some()
-            || !attempt.accepts(&self.request_declaration()?)
-            || match (self.data.as_ref(), attempt.data()) {
-                (Some(expected), Some(actual)) => !Arc::ptr_eq(expected, actual),
-                (None, None) => false,
-                _ => true,
-            }
-        {
-            return Err(SessionError::NotDriven);
-        }
-        self.active_attempt = Some(attempt);
-        Ok(())
-    }
-
-    pub(crate) fn finish_attempt(&mut self) -> Result<(), SessionError> {
-        if let Some(attempt) = self.active_attempt.take() {
-            attempt.seal().map_err(|_| SessionError::NotDriven)?;
-        }
-        Ok(())
     }
 
     /// OUTPUT-GATE: an output gate refused a held window whose client END core then dropped with it,
@@ -2718,20 +2630,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(Some(answer))
     }
 
-    pub(crate) fn answered_attempt(&mut self) -> Result<(), SessionError> {
-        if let Some(attempt) = self.active_attempt.as_mut() {
-            attempt.answered().map_err(|_| SessionError::NotDriven)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn served_attempt(&mut self) -> Result<(), SessionError> {
-        if let Some(attempt) = self.active_attempt.as_mut() {
-            attempt.served().map_err(|_| SessionError::NotDriven)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn bind_admission(
         &mut self,
         pending: &super::port_admission::Pending,
@@ -2754,15 +2652,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         {
             return Err(SessionError::NotDriven);
         }
-        if admitted.selected.is_some()
-            && self
-                .pending
-                .as_ref()
-                .is_none_or(|owner| !std::ptr::eq(owner.as_ref(), pending))
-        {
-            return Err(SessionError::NotDriven);
-        }
-        self.selected_session_usage(&self.usage)?;
         pending.accept_admission()?;
         self.admitted = Some((admitted.request.clone(), pending.routes()));
         Ok(())
@@ -2831,8 +2720,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let origin = Origin::Piece(from);
         let calls = self.calls;
         // What the piece says of the walk is known before the plane answers it: an issue in the
-        // answer to the far end's END is judged on that END.
-        self.once.walk_piece(from, exchange, flags, bytes);
+        // answer to the far end's END is judged on that END. A media leg held on exchange 0 (the
+        // datagram leg the attempt dialled, §12.13) is no far-end reply: its stream heads and
+        // ends never say what the walk answered.
+        let leg_zero = exchange == 0
+            && self
+                .held
+                .get(&0)
+                .is_some_and(|held| super::port_channels::Held::rendezvous(&**held));
+        if !leg_zero {
+            self.once.walk_piece(from, exchange, flags, bytes);
+        }
         // Answer first: whether the session holds an accepted rendezvous exchange now, as the plane answers.
         self.once.bridge_held = self.holds_accepted();
         let once = &mut self.once;
@@ -2893,7 +2791,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             })
             .map_err(SessionError::Port)?;
         let answer = self.checked(answer)?;
-        self.finish_attempt()?;
         buffered.release();
         Ok(answer.seal())
     }
@@ -2957,13 +2854,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// The session ceiling the plane states (D_SESSION_CEILING_S), in whole seconds; `0` = none.
     pub(super) fn session_ceiling_secs(&self) -> u64 {
         self.calls.session_ceiling_secs()
-    }
-
-    pub(crate) fn selected_attempts(&self) -> bool {
-        self.declaration.declaration().facts()
-            & (busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE
-                | busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES)
-            != 0
     }
 
     /// Whether the session is still open.
@@ -3073,7 +2963,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // EX_MSG to an exchange that holds no channel, or holds a rendezvous, stays refused.
             let channels = super::port_upstream::attempts_driven(
                 self.data.as_ref().map(|data| data.selected().is_some()),
-                false,
             );
             let held = &self.held;
             let refused = if answer.emitted {
@@ -3305,73 +3194,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let usage = self
             .validated_usage(&answer)
             .inspect_err(|_| self.session = None)?;
-        if self
-            .pending
-            .as_ref()
-            .and_then(|pending| pending.admitted())
-            .is_some_and(|unit| unit.selected.is_some())
-            && usage.last().iter().any(|report| {
-                !usage.declares(&report.class)
-                    || super::usage::scaled(report.amount, report.scale).is_none()
-            })
-        {
+        // An attempt's usage belongs to an admitted attempt, and no walk admits one: it is a broken answer.
+        if answer.attempt_usage || answer.attempt_end.is_some() {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
-        }
-        if !answer.attempt_usage.is_empty() || answer.attempt_end.is_some() {
-            let Some(attempt) = self.active_attempt.as_mut() else {
-                self.session = None;
-                return Err(SessionError::Violation(Violation::BadRecords));
-            };
-            let mut reports: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
-            reports.extend(answer.attempt_usage.iter().map(AttemptUsageItem::borrowed));
-            let rounded = attempt
-                .observe(&reports, answer.attempt_end)
-                .map_err(|error| {
-                    self.session = None;
-                    match error {
-                        super::NativeAttemptError::Usage => {
-                            SessionError::Violation(Violation::BadRecords)
-                        }
-                        _ => SessionError::NotDriven,
-                    }
-                })?;
-            if rounded {
-                let mut after = None;
-                while let Some(class) = next_class(
-                    answer
-                        .attempt_usage
-                        .iter()
-                        .filter(|usage| {
-                            super::usage::scaled(usage.amount, usage.scale)
-                                .is_some_and(|(_, rounded)| rounded)
-                        })
-                        .map(|usage| &*usage.class),
-                    after,
-                ) {
-                    after = Some(class);
-                    answer.audits.push(AuditRow {
-                        verdict: AUDIT_DEGRADED,
-                        action: super::port_money::ACTION_ROUNDED.into(),
-                        resource: crate::cold::plane_driver::rounded_class_resource(
-                            self.invocation
-                                .as_ref()
-                                .expect("committed task has invocation")
-                                .unit(),
-                            class,
-                        ),
-                    });
-                }
-            }
-        }
-        let session_rounded = self.selected_session_usage(&usage)?;
-        if session_rounded {
-            answer.audit_session_rounding(
-                self.invocation
-                    .as_ref()
-                    .expect("selected task has invocation")
-                    .unit(),
-            );
         }
         self.usage = usage;
         self.session_class_refused = session_class_refused;
@@ -3408,30 +3234,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             }
         }
         Ok(usage)
-    }
-
-    fn selected_session_usage(&self, usage: &SessionUsage) -> Result<bool, SessionError> {
-        let Some(money) = self
-            .pending
-            .as_ref()
-            .and_then(|pending| pending.admitted())
-            .and_then(|admitted| admitted.selected.as_ref())
-        else {
-            return Ok(false);
-        };
-        let rounded = money
-            .observe_session(&self.request_declaration()?, usage)
-            .map_err(|error| match error {
-                super::NativeAttemptError::Usage => SessionError::Violation(Violation::BadRecords),
-                _ => SessionError::NotDriven,
-            })?;
-        match money.checkpoint().map_err(|_| SessionError::NotDriven)? {
-            super::Checkpoint::Continue => Ok(rounded),
-            super::Checkpoint::Cut => Err(SessionError::CoreRefused(
-                busbar_plugin_abi::fail::refused::R_BUDGET,
-            )),
-            super::Checkpoint::Unpriced => Err(SessionError::NotDriven),
-        }
     }
 }
 

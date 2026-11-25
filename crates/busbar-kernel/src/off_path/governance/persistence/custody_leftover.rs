@@ -32,21 +32,27 @@
 //!
 //! Bounded: one page per unit-checkpoint partition and, per recovery partition, pages only until
 //! the first page holding a pending head; the fleet cap namespace is read whole (one record per
-//! capped bucket and window). Not called yet: the SWITCH commit calls
-//! [`leftover_custody`] at boot, before the cold path writes, and refuses with
-//! [`CustodyLeftover::refusal`]. Today's pipeline still writes these rows.
+//! capped bucket and window). Boot calls [`leftover_custody`] before the journal opens and the
+//! cold path writes (`crates/busbar/src/root/boot.rs`, `boot_app::refuse_leftover_custody`) and
+//! refuses with [`CustodyLeftover::refusal`]. The cold path writes none of them.
 
 use std::sync::Arc;
 
 use busbar_contract::{
     diagnostic::Coded,
     kinds::StoreError,
-    persistence::{Address, Failure, NamespaceId, Page, Read, ReadResult, Scan},
+    persistence::{
+        Address, Failure, NamespaceId, Page, PersistenceBackend, Read, ReadResult, Scan,
+    },
 };
 use futures::{stream, StreamExt};
 
 use super::ledger::LOGICAL_RECEIPTS;
-use crate::persistence::{boot_identity::BootIdentity, facade::CoreStore, keys, partition};
+use crate::persistence::{
+    boot_identity::BootIdentity,
+    facade::{CoreStore, Limits},
+    keys, partition,
+};
 
 /// `unit_checkpoint_store.rs` `FAMILY`.
 const UNIT_CHECKPOINTS: NamespaceId = NamespaceId(*b"busbar.unitcp.v1");
@@ -111,6 +117,24 @@ pub async fn leftover_custody(
         return Ok(Some(found));
     }
     recovery_heads(store).await
+}
+
+/// [`leftover_custody`] over a store NOT YET ADMITTED (THE SWITCH, SW-BRICK): the record-format
+/// admission runs it on a store still at an older format BEFORE the step that would advance it, so
+/// a refusal leaves the store exactly as it was and the build that wrote it can still open it and
+/// settle (BUSBAR-9029's remedy). The scan runs over a read-only attachment
+/// (`CoreStore::read_only`): it holds no writer authority and cannot write. `limits` are the
+/// admission's read budgets.
+///
+/// # Errors
+/// As [`leftover_custody`]; also an attachment the backend's identity refuses.
+pub async fn leftover_custody_before_admission(
+    backend: Arc<dyn PersistenceBackend>,
+    limits: Limits,
+) -> Result<Option<CustodyLeftover>, StoreError> {
+    let store = CoreStore::read_only(backend, limits)
+        .map_err(|error| StoreError::Rejected(format!("custody scan attachment: {error:?}")))?;
+    leftover_custody(&Arc::new(store)).await
 }
 
 /// The fleet cap records a pre-release build wrote (`busbar.fleetcap1`): their count figure has no
@@ -303,6 +327,45 @@ async fn page(
         }))
         .await
         .map_err(failure)
+}
+
+/// A pre-release recovery head's frozen shape (`persistence/recovery.rs` `Head`, deleted by D4):
+/// read only to validate a historical record before its address is named.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyHead {
+    version: u8,
+    node: u64,
+    sequence: u64,
+    #[allow(dead_code)]
+    revision: u64,
+    #[allow(dead_code)]
+    event_digest: [u8; 32],
+}
+
+/// The address of a historical recovery head (`busbar.usage-recovery-head.v1`, whose record key
+/// was the original full operation id): `RECOVERY ‖ operation` in the operation's first-byte
+/// partition, after its exact frozen shape is checked. The record import names it so the head
+/// lands where this scan finds it (and refuses the boot); moved here from the deleted recovery
+/// owner (D4), unchanged.
+pub(crate) fn legacy_head_address(operation: &[u8], value: &[u8]) -> Result<Address, String> {
+    let operation: &[u8; 16] = operation
+        .try_into()
+        .map_err(|_| String::from("invalid historical recovery operation identity"))?;
+    let head: LegacyHead = busbar_contract::json::parse(value)
+        .map_err(|_| String::from("invalid historical recovery head"))?;
+    if head.version != 1 || head.node == 0 || head.sequence == 0 {
+        return Err("invalid historical recovery head".into());
+    }
+    // One allocation at the final size: the namespace tag, then the operation id.
+    let mut key = vec![0u8; RECOVERY_HEADS.0.len() + operation.len()];
+    let (tag, id) = key.split_at_mut(RECOVERY_HEADS.0.len());
+    tag.copy_from_slice(&RECOVERY_HEADS.0);
+    id.copy_from_slice(operation);
+    Ok(Address {
+        namespace: partition::namespace(RECOVERY_HEADS, &[&operation[..1]]).0,
+        key,
+    })
 }
 
 fn failure(failure: Failure) -> StoreError {

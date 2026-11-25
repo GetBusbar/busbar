@@ -6,6 +6,7 @@
 mod escapes;
 pub mod git_history;
 mod lints;
+mod no_custody_callers;
 pub mod scan;
 
 use std::path::Path;

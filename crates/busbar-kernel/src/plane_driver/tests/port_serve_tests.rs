@@ -542,15 +542,6 @@ fn a_resource_scoped_route_cannot_execute_without_completed_admission() {
 
 #[test]
 fn pending_money_refusal_holds_emits_even_without_hooks() {
-    pending_money_refusal(0);
-}
-
-#[test]
-fn selected_declaration_never_uses_the_ordinary_money_callback() {
-    pending_money_refusal(busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES);
-}
-
-fn pending_money_refusal(usage_facts: u64) {
     use crate::host_services::{
         InvocationContext, KernelServices, Nest, NestDone, NestRoute, ServingGeneration,
     };
@@ -624,7 +615,6 @@ fn pending_money_refusal(usage_facts: u64) {
         }
     }
     let plane = Plane {
-        usage_facts,
         request: vec![It::Emit, It::Respond(200), It::End],
         ..Plane::default()
     };
@@ -647,16 +637,11 @@ fn pending_money_refusal(usage_facts: u64) {
             carrier: None,
         },
     );
-    if usage_facts == 0 {
-        assert!(
-            matches!(result, Err(SessionError::AdmissionRefused(_))),
-            "{result:?}"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    } else {
-        assert!(matches!(result, Err(SessionError::NotDriven)), "{result:?}");
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-    }
+    assert!(
+        matches!(result, Err(SessionError::AdmissionRefused(_))),
+        "{result:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(!pending.context().effects_allowed());
 }
 
@@ -778,6 +763,7 @@ fn tc1_an_ungranted_callers_credential_is_never_captured_on_the_serve_path() {
         .expect("a header carrier no chain position reads");
         for ((at, _), target) in plan.targets.iter_mut() {
             if *at == walk {
+                target.credential_mode = busbar_contract::config::UpstreamCreds::Passthrough;
                 target.caller_carrier = Some(carrier.clone());
             }
         }
@@ -2741,7 +2727,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
 /// Owner decision 18, money on the head of an upgrade: the unit's money is admitted before the walk, as for
 /// any forwarded request. A key the money callback refuses is answered as any refused request is: no member
 /// is dialled, the caller's side is never read for a message, and no 101 is written. (The setup is
-/// `pending_money_refusal`'s, with a client side that takes messages and a walk that could dial.)
+/// `pending_money_refusal_holds_emits_even_without_hooks`'s, with a client side that takes messages and a walk that could dial.)
 #[test]
 fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     use crate::host_services::{

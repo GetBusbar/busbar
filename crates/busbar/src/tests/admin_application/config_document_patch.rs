@@ -1380,11 +1380,6 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
         self.inner.unloaded_plane_refusal(keys)
     }
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
-        self.inner.fee_debt_owner()
-    }
 }
 
 /// UPG-A30c: a write that leaves a door plane awaiting a restart is refused on an in-memory Store,

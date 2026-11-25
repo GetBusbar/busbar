@@ -59,7 +59,6 @@ pub(crate) enum Phase {
     Settle,
     Records,
     Money,
-    MoneyFallback,
     Seal,
     Journal,
     Audit,
@@ -67,12 +66,11 @@ pub(crate) enum Phase {
 }
 
 /// Every phase, in discriminant order: the progress line stores the current one as its index.
-const PHASES: [Phase; 9] = [
+const PHASES: [Phase; 8] = [
     Phase::Requests,
     Phase::Settle,
     Phase::Records,
     Phase::Money,
-    Phase::MoneyFallback,
     Phase::Seal,
     Phase::Journal,
     Phase::Audit,
@@ -86,7 +84,6 @@ impl Phase {
             Phase::Settle => "settle",
             Phase::Records => "records",
             Phase::Money => "money",
-            Phase::MoneyFallback => "money_fallback",
             Phase::Seal => "seal",
             Phase::Journal => "journal",
             Phase::Audit => "audit",
@@ -315,6 +312,14 @@ impl Progress {
         let records = kernel.as_ref().map_or(0, |k| k.pending().queued());
         // The kernel's door-era open units are deleted (cut); the native seams are the only producer.
         let open_units = self.node.native_open_unit_count();
+        // FX-B5: the money still unsaved (the outbox and the writer), never a hard-coded zero: unit
+        // checkpoints, corrections and budget flights have no custody after the switch and are not
+        // printed.
+        let money_tails = if self.node.tails.holds() {
+            "held"
+        } else {
+            "none"
+        };
         let journal = sources
             .and_then(|s| s.journal.as_ref())
             .map_or(0, |j| j.pending_records());
@@ -332,16 +337,13 @@ impl Progress {
             .map(|armed| Instant::now().saturating_duration_since(armed))
             .unwrap_or_default();
         format!(
-            "shutdown drain: phase={} remaining={{checkpoints={}, terminal_checkpoints={}, \
-             corrections={}, budget_flights={}, metering={}, records={records}, \
+            "shutdown drain: phase={} remaining={{money_tails={money_tails}, \
+             terminal_checkpoints={}, metering={}, records={records}, \
              audit_unstamped=n/a, audit_queue={}, journal_records={journal}}} \
              live_admissions={} open_units={open_units} open_joins={} held_units=n/a \
              predecessor_fence={fence} elapsed={:.1}s",
             phase.name(),
-            remaining.checkpoints,
             remaining.terminal_checkpoints,
-            remaining.corrections,
-            remaining.budget_flights,
             remaining.metering,
             if busbar_kernel::audit::auditlog::has_unsettled_audit() {
                 "pending"
@@ -843,8 +845,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         }
     }
 
-    // [2] money_stop, then the money driver's join, until C3. A panicked driver is replaced by
-    // the fallback; nothing is aborted.
+    // [2] money_stop, then the money driver's join, until C3. THE SWITCH: the driver writes no
+    // money (its last pass releases fleet leases only); money rides the core flusher's batches and
+    // the final batch below. There is no fallback: a driver that failed wrote nothing.
     drain.clock().stop_money();
     drain.enter(Phase::Money);
     if let Some(flusher) = flusher {
@@ -857,24 +860,6 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
                 failures.push(format!(
                     "background accounting flusher did not complete: {error}"
                 ));
-                if let Some(gov) = &governance {
-                    match drain
-                        .bounded(
-                            Phase::MoneyFallback,
-                            DrainHandle::spawn(money_fallback(gov.clone(), drain.clock().clone())),
-                            Cut::Seal,
-                        )
-                        .await
-                    {
-                        Joined::Done(Ok(failed)) => failures.extend(failed),
-                        Joined::Done(Err(error)) => {
-                            failures.push(format!("money fallback failed: {error}"))
-                        }
-                        Joined::Detached(_) => {
-                            failures.push("money fallback did not finish by the seal cut".into())
-                        }
-                    }
-                }
             }
             Joined::Detached(_) => {
                 failures.push("money driver did not finish by the seal cut".into());
@@ -1055,72 +1040,77 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
 
     // [5] Close staging, flush the journal, drain the admin audit queue, then the checks.
     drain.enter(Phase::Journal);
-    match drain
-        .bounded(
-            Phase::Journal,
-            DrainHandle::adopt(core_flusher),
-            Cut::Deadline,
-        )
-        .await
-    {
-        Joined::Done(Ok(())) => {}
-        Joined::Done(Err(error)) => {
-            failures.push(format!("periodic core audit flusher failed: {error}"))
-        }
-        Joined::Detached(_) => {
-            failures.push("periodic core audit flusher still owns staging at the deadline".into());
-            return incomplete(drain, gov, &late, "core_flusher", &failures);
-        }
-    }
     let runtime = book.as_ref().map(|book| book.runtime_journal.clone());
-    if let Some(runtime) = &runtime {
-        // The cores' last lines are staged while staging is still open: a line handed over just
-        // before shutdown is committed by the flush below, not left in its core.
+    {
+        // THE SWITCH (B6; designer 1 point 3): ONE awaited final batch, WHETHER OR NOT a journal
+        // runtime exists: every money tail still held is committed by the money writer (and the
+        // cores' last lines by the audit flush when audit is on) in one pass, retried within the
+        // deadline; only an applied batch closes staging and drains the journal's own last
+        // originals. THE HAND-OVER (FX-B5): the money flusher kept committing through [1]..[4];
+        // the final batch seals, then its first pass joins the core flusher (which ends only once
+        // the money flusher stopped at its first boundary after the seal) before it commits, so
+        // no periodic flusher ever commits beside or after the final pass.
         let node = Arc::clone(drain.node());
+        let journal = runtime.clone();
+        let until = drain.until(Cut::Deadline).unwrap_or_else(Instant::now);
+        let retry = busbar_kernel::config::limits::flush_interval();
         match drain
             .bounded(
                 Phase::Journal,
-                DrainHandle::spawn(async move { node.flush_cores().await }),
+                DrainHandle::spawn(async move {
+                    node.final_batch(
+                        core_flusher,
+                        move || async move {
+                            let Some(journal) = journal else {
+                                return Ok(());
+                            };
+                            journal.stop_staging().map_err(|error| {
+                                format!("journal staging did not close: {error:?}")
+                            })?;
+                            journal.flush().await.map_err(|error| {
+                                format!("journal originals remain unresolved: {error:?}")
+                            })
+                        },
+                        until,
+                        retry,
+                    )
+                    .await
+                }),
                 Cut::Deadline,
             )
             .await
         {
-            Joined::Done(Ok(Ok(()))) => {}
-            Joined::Done(Ok(Err(error))) => {
-                failures.push(format!("audit lines of the cores were not staged: {error}"))
+            Joined::Done(Ok((ended, flusher_failed))) => {
+                use busbar_kernel::governance::batch::final_flush::Ended;
+                failures.extend(flusher_failed);
+                match ended {
+                    Ended::Retired { .. } => {}
+                    Ended::NotRetired { reason, .. } => failures.push(reason),
+                    Ended::Fenced { reason, .. } | Ended::Unavailable { reason, .. } => {
+                        failures.push(format!("the final batch was not applied: {reason}"));
+                        return incomplete(drain, gov, &late, "final_flush", &failures);
+                    }
+                }
             }
             Joined::Done(Err(error)) => {
-                failures.push(format!("final audit flush of the cores failed: {error}"))
+                failures.push(format!("final batch driver failed: {error}"));
+                return incomplete(drain, gov, &late, "final_flush", &failures);
             }
             Joined::Detached(_) => {
-                failures.push("final audit flush of the cores reached the deadline".into());
-                return incomplete(drain, gov, &late, "core_flush", &failures);
+                failures.push("the final batch reached the deadline".into());
+                return incomplete(drain, gov, &late, "final_flush", &failures);
             }
         }
-        if let Err(error) = runtime.stop_staging() {
-            failures.push(format!("journal staging did not close: {error:?}"));
-        }
-        let journal = runtime.clone();
-        match drain
-            .bounded(
-                Phase::Journal,
-                DrainHandle::spawn(async move { journal.flush().await }),
-                Cut::Deadline,
-            )
-            .await
+        if runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.pending_records() != 0)
         {
-            Joined::Done(Ok(Ok(()))) => {}
-            Joined::Done(Ok(Err(error))) => {
-                failures.push(format!("journal originals remain unresolved: {error:?}"))
-            }
-            Joined::Done(Err(error)) => {
-                failures.push(format!("journal final driver failed: {error}"))
-            }
-            Joined::Detached(_) => failures
-                .push("journal flush deadline reached; exact originals remain retained".into()),
-        }
-        if runtime.pending_records() != 0 {
             failures.push("native journal still owns unpublished originals".into());
+        }
+        // Read ALWAYS (designer 1 point 3): money still held after the final batch is unsaved.
+        if drain.node().tails.holds() {
+            failures.push("money tails remain uncommitted after the final batch".into());
+            return incomplete(drain, gov, &late, "final_flush", &failures);
         }
     }
     // A late audit producer must leave a visible failure after journal closure. The record
@@ -1228,6 +1218,18 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             Joined::Detached(_) => {}
         }
     }
+    // THE SWITCH (designer 1A point 3): money is judged AT THE EXIT DECISION, not only after the
+    // final batch: a tail handed between that read and here (a late unit end) is unsaved, and the
+    // exit is 70, never 0.
+    if drain.node().tails.holds() {
+        return incomplete(
+            drain,
+            gov,
+            &late,
+            "final_flush",
+            &["money tails were handed after the final batch and remain uncommitted".to_string()],
+        );
+    }
     print_exit_snapshot();
     line_code
 }
@@ -1241,7 +1243,20 @@ fn incomplete(
     failures: &[String],
 ) -> i32 {
     let custody = gov.map(|g| g.spend_custody()).unwrap_or_default();
-    let code = custody.exit_code();
+    // THE SWITCH (E4): money is unsaved while the final batch did not apply, or, before the final
+    // batch ran, while the node still holds a money tail no commit has taken. In-memory cells are
+    // never evidence: their counts left in tails when they were applied.
+    let node = drain.node();
+    let money_unsaved = node.tails.holds()
+        || node
+            .final_flush
+            .ended()
+            .is_some_and(|ended| !ended.applied());
+    let code = if money_unsaved {
+        busbar_kernel::governance::drain::EXIT_SPEND_UNSAVED
+    } else {
+        custody.exit_code()
+    };
     let live = gov.map_or(0, |g| g.admissions().live());
     busbar_kernel::diag_warn!(
         busbar_kernel::diagnostics::SHUTDOWN_DRAIN_INCOMPLETE,
@@ -1270,7 +1285,7 @@ fn incomplete(
             eprintln!("busbar: shutdown {list} {} {}", item.kind, item.detail);
         }
     }
-    if custody.spend_unsaved() {
+    if money_unsaved || custody.spend_unsaved() {
         busbar_kernel::diag_error!(
             busbar_kernel::diagnostics::SHUTDOWN_SPEND_UNPERSISTED,
             unpersisted = custody.unpersisted.len(),
@@ -1355,68 +1370,6 @@ fn audit_failure(joined: Joined<Result<(), String>>) -> Option<String> {
         Joined::Done(Ok(Err(error))) => Some(error),
         Joined::Done(Err(error)) => Some(format!("administrative audit driver failed: {error}")),
         Joined::Detached(_) => Some("administrative audit drain did not finish by its cut".into()),
-    }
-}
-
-/// The panic fallback for [M]: today's three drives, budgets final and metering final first,
-/// then the unit drive under the paced C3 halt. It never closes staging or flushes the journal,
-/// so the seal phase can still stage its final page.
-async fn money_fallback(gov: Arc<GovState>, clock: Arc<DrainClock>) -> Vec<String> {
-    let mut failures = Vec::new();
-    let c3 = clock
-        .armed_at()
-        .map_or_else(Instant::now, |at| clock.limit(at, Cut::Seal));
-    let budget_owner = gov.clone();
-    match tokio::spawn(async move { budget_owner.flush_budgets_final().await }).await {
-        Ok(flushed) => tracing::info!(flushed, "budget shutdown flush completed"),
-        Err(error) => failures.push(format!("budget final driver failed: {error}")),
-    }
-    let metering_owner = gov.clone();
-    match tokio::spawn(async move { metering_owner.flush_metering_final().await }).await {
-        Ok(flushed) => tracing::info!(flushed, "metering shutdown flush completed"),
-        Err(error) => failures.push(format!("metering final driver failed: {error}")),
-    }
-    let paced = PacedHalt::new(clock, c3);
-    match tokio::spawn(async move { gov.flush_unit_checkpoints_until(&|| paced.halt()).await })
-        .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => failures.push(format!("unit checkpoints remain unresolved: {error}")),
-        Err(error) => failures.push(format!("unit checkpoint driver failed: {error}")),
-    }
-    failures
-}
-
-/// Stops before a batch that, at the previous batch's pace, would end after C3. A batch slower
-/// than the one before it can still cross C3; [2] then detaches the fallback (stated limit).
-pub(crate) struct PacedHalt {
-    clock: Arc<DrainClock>,
-    c3: Instant,
-    origin: Instant,
-    /// Nanoseconds since `origin` of the previous read; `u64::MAX` before the first.
-    last_ns: AtomicU64,
-}
-
-impl PacedHalt {
-    pub(crate) fn new(clock: Arc<DrainClock>, c3: Instant) -> Self {
-        Self {
-            clock,
-            c3,
-            origin: Instant::now(),
-            last_ns: AtomicU64::new(u64::MAX),
-        }
-    }
-
-    pub(crate) fn halt(&self) -> bool {
-        let now = Instant::now();
-        let at = u64::try_from(now.duration_since(self.origin).as_nanos()).unwrap_or(u64::MAX);
-        let prev = self.last_ns.swap(at, Ordering::Relaxed);
-        let step = if prev == u64::MAX {
-            Duration::ZERO
-        } else {
-            Duration::from_nanos(at.saturating_sub(prev))
-        };
-        self.clock.expired() || now + step >= self.c3
     }
 }
 
@@ -1584,3 +1537,23 @@ mod export_tests;
 #[cfg(test)]
 #[path = "tests/shutdown_deregister.rs"]
 mod deregister_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_gate.rs"]
+mod switch_gate_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_latch.rs"]
+mod switch_money_latch_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_hang.rs"]
+mod switch_money_hang_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_idle.rs"]
+mod switch_money_idle_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_drain.rs"]
+mod switch_money_drain_tests;

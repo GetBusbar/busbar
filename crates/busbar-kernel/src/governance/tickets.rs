@@ -208,7 +208,9 @@ struct TicketOperation {
     principal: Arc<VirtualKey>,
     expires_at: u64,
     delivered: AtomicBool,
-    runner: super::BudgetFlushRunner,
+    /// Serializes this operation's attempts: an attempt runs only while holding it, and a
+    /// caller that finds it held does not wait (it skips or refuses).
+    runner: tokio::sync::Mutex<()>,
 }
 
 impl TicketOperation {
@@ -399,7 +401,7 @@ impl GovState {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         crate::off_path::governance::state::tickets_any_unsettled(&*pending, |operation| {
-            !operation.delivered.load(Ordering::Acquire) || operation.runner.is_running()
+            !operation.delivered.load(Ordering::Acquire) || operation.runner.try_lock().is_err()
         })
     }
     fn ticket_operation(&self, id: &str) -> Option<Arc<TicketOperation>> {
@@ -622,7 +624,7 @@ impl GovState {
                     }
                 }
             };
-            let Ok(_running) = operation.runner.enter(false).await else {
+            let Ok(_running) = operation.runner.try_lock() else {
                 continue;
             };
             if matches!(
@@ -646,7 +648,7 @@ impl GovState {
         crate::off_path::governance::state::tickets_settle(
             &self.ticket_operations.pending,
             |operation| async move {
-                let Ok(_running) = operation.runner.enter(false).await else {
+                let Ok(_running) = operation.runner.try_lock() else {
                     return false;
                 };
                 if matches!(
@@ -787,7 +789,7 @@ impl GovState {
             return None;
         }
         let operation = self.ticket_operation(&identity.id)?;
-        let _running = operation.runner.enter(false).await.ok()?;
+        let _running = operation.runner.try_lock().ok()?;
         let Rows::Spend { original } = &operation.rows else {
             return None;
         };
@@ -922,8 +924,7 @@ impl GovState {
             .insert(operation.key(), operation.clone());
         let _running = operation
             .runner
-            .enter(false)
-            .await
+            .try_lock()
             .map_err(|_| TicketRefusal::NotKept)?;
         if !matches!(
             self.ticket_attempt(&operation).await,

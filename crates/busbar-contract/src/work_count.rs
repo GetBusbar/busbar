@@ -214,6 +214,61 @@ pub fn task_spawns() -> u64 {
     TASK_SPAWNS.load(Ordering::Relaxed)
 }
 
+/// The store round trips noted while a watch is open ([`watch_store_trips`]): `None` = no watch.
+#[cfg(feature = "test-support")]
+static STORE_TRIPS_SEEN: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Test support (work-budget diagnosis): open (`true`) or close (`false`) the watch of store round
+/// trips, returning what was noted since the last call. While the watch is open, every
+/// [`note_store_trip`] records its op and the host frames that submitted it, so a round trip counted
+/// where the budget allows none (before an answer) names its origin.
+#[cfg(feature = "test-support")]
+pub fn watch_store_trips(open: bool) -> Vec<String> {
+    let mut seen = STORE_TRIPS_SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let noted = seen.take().unwrap_or_default();
+    if open {
+        *seen = Some(Vec::new());
+    }
+    noted
+}
+
+/// Where the loader counts a [`Work::StoreRoundTrip`]: `what` names the method and `detail` the
+/// request. Recorded, with the host frames on the submitting stack, only while a
+/// [`watch_store_trips`] watch is open; a no-op without `test-support`.
+#[inline]
+pub fn note_store_trip(what: &'static str, detail: &dyn core::fmt::Debug) {
+    #[cfg(feature = "test-support")]
+    {
+        let mut seen = STORE_TRIPS_SEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(seen) = seen.as_mut() {
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            let frames: Vec<&str> = trace
+                .lines()
+                .map(str::trim)
+                .filter(|line| {
+                    line.contains("busbar")
+                        && !line.starts_with("at ")
+                        && !line.contains("work_count")
+                        && !line.contains("adapters::store")
+                })
+                .take(12)
+                .collect();
+            let detail: String = format!("{detail:?}").chars().take(400).collect();
+            seen.push(format!(
+                "{what} {detail} thread={:?} frames=[{}]",
+                std::thread::current().name(),
+                frames.join(" <- ")
+            ));
+        }
+    }
+    #[cfg(not(feature = "test-support"))]
+    let _ = (what, detail);
+}
+
 /// A host section that must neither call into a plugin nor wait for the store, held open by a
 /// [`Quiet`] for its whole length: the admission gate's exclusive section (a publication), during
 /// which every admission on every core waits.

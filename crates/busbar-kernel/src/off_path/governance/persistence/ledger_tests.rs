@@ -885,69 +885,6 @@ async fn prune_replans_when_a_partition_is_created_after_index_scan() {
     assert!(state.rows.contains_key(&index_address(USAGE, 2).unwrap()));
 }
 
-/// RESOLVE-EVIDENCE (i): the not-landed rule takes an empty usage cell as proof that an operation
-/// never applied only in a window `usage_window_is_proof` accepts. The one wired delete of a usage
-/// row, the dated-usage horizon prune (`purge_usage_windows`, `before = now - horizon`), must never
-/// reach such a window, even run by a node whose clock is up to a day minus a second ahead.
-#[tokio::test]
-async fn the_usage_prune_never_deletes_a_row_the_not_landed_rule_takes_as_proof() {
-    use crate::governance::{SECS_PER_DAY, USAGE_WINDOW_HORIZON_SECS};
-    use crate::off_path::governance::raw_recovery::usage_window_is_proof;
-    let backend = Arc::new(Backend::default());
-    let store = attach(backend.clone()).await;
-    let now = crate::store::now();
-    let oldest_proof = now - (USAGE_WINDOW_HORIZON_SECS - SECS_PER_DAY);
-    let proof = [0, oldest_proof, now - SECS_PER_DAY, now];
-    let past = now - USAGE_WINDOW_HORIZON_SECS - SECS_PER_DAY;
-    for (counter, window) in proof.iter().chain([&past]).enumerate() {
-        store
-            .ledger()
-            .add_usage_batch_deduped(
-                OpId::from_parts(31, counter as u64),
-                &[("proof", *window, delta(1))],
-            )
-            .await
-            .unwrap();
-    }
-    for window in proof {
-        assert!(usage_window_is_proof(window, now), "{window}");
-    }
-    assert!(!usage_window_is_proof(oldest_proof - 1, now));
-    assert!(!usage_window_is_proof(past, now));
-    // The production prune's bound, on a pruner a day less a second ahead of this node.
-    let ahead = now + SECS_PER_DAY - 1;
-    let before = ahead.saturating_sub(USAGE_WINDOW_HORIZON_SECS);
-    assert_eq!(store.ledger().prune_usage_before(before).await.unwrap(), 1);
-    for window in proof {
-        assert_eq!(
-            store
-                .ledger()
-                .get_usage("proof", window)
-                .await
-                .unwrap()
-                .requests,
-            1,
-            "the prune deleted window {window}, which the not-landed rule takes as proof"
-        );
-    }
-    assert_eq!(
-        store
-            .ledger()
-            .get_usage("proof", past)
-            .await
-            .unwrap()
-            .requests,
-        0
-    );
-    // Every window the rule accepts lies at or after the prune bound, around the boundary.
-    for offset in 0..(3 * SECS_PER_DAY) {
-        let window = oldest_proof - SECS_PER_DAY + offset;
-        if usage_window_is_proof(window, now) {
-            assert!(window == 0 || window >= before, "{window}");
-        }
-    }
-}
-
 /// Production sources across the workspace: every `.rs` under `crates/*/src`, without test files
 /// (`tests` directories, `tests.rs`, `*_tests.rs`), each line stripped of `//` comments.
 fn production_sources() -> Vec<(String, String)> {
@@ -1073,10 +1010,7 @@ fn nothing_deletes_a_ledger_row_the_not_landed_rule_reads() {
     }
     assert_eq!(
         named,
-        [
-            "busbar-kernel/src/off_path/governance/unit_checkpoint.rs",
-            "busbar-kernel/src/persistence/observations.rs",
-        ],
+        ["busbar-kernel/src/persistence/observations.rs",],
         "a new reader or writer of the ledger's namespaces must be judged against the rule"
     );
     let observations = &sources

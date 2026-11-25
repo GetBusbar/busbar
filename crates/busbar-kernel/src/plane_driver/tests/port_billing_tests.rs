@@ -244,7 +244,6 @@ fn a_native_child_does_not_take_a_second_concurrency_hold() {
         "g".into(),
         GroupCfg {
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 1,
@@ -371,7 +370,6 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
         "g".to_string(),
         GroupCfg {
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount: 5,
@@ -511,7 +509,6 @@ mod routed {
         // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
         crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
         LimitCfg {
-            selected: None,
             of: None,
             metric,
             amount,

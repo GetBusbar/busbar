@@ -101,7 +101,9 @@ impl HeadFeed {
         }
     }
 
-    /// Publish a recovery line only if it is newer than the head (SEALING-FIX §3.5).
+    /// Publish a recovery line only if it is newer than the head (SEALING-FIX §3.5). TEST ONLY since
+    /// the switch: its production caller (unit_checkpoint_audit.rs) is deleted with checkpoint signing (FX-C2).
+    #[cfg(test)]
     pub(crate) fn publish_max(&self, head: &Head) {
         self.original.unwitnessed();
         if self.cell.publish_max(head) {

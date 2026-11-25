@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! EXTRACT-IF-SWEEPS r4 S2 and S1: the scrape reaps only the banks whose threads exited (it does
-//! not scan every live bank), and the metering tick takes whole shards.
+//! not scan every live bank). (The S1 metering tick went with the metering flush, D3.)
 
 use super::*;
 
@@ -79,49 +79,4 @@ fn pool_sum(pool: &str) -> f64 {
         })
         .map(|s| s.value.parse::<f64>().expect("a numeric sample"))
         .sum()
-}
-
-#[test]
-fn the_metering_tick_takes_every_unretained_cell_and_keeps_the_retained_ones() {
-    let shards: Vec<_> = (0..4)
-        .map(|s| {
-            let mut m: foldhash::HashMap<u32, u32> = foldhash::HashMap::default();
-            for k in (0..32).filter(|k| k % 4 == s) {
-                m.insert(k, k * 10);
-            }
-            std::sync::Mutex::new(m)
-        })
-        .collect();
-    let retained: foldhash::HashSet<u32> = [1, 6, 11, 99].into_iter().collect();
-    let mut flight = std::collections::VecDeque::new();
-    crate::off_path::governance::state::metering_flush_take_unretained(
-        &shards,
-        &retained,
-        &mut flight,
-        |(k, v)| (v != 0).then_some((k, v)),
-    );
-    let mut taken: Vec<_> = flight.into_iter().collect();
-    taken.sort_unstable();
-    let expected: Vec<_> = (1..32)
-        .filter(|k| ![1, 6, 11].contains(k))
-        .map(|k| (k, k * 10))
-        .collect();
-    assert_eq!(taken, expected, "only nonzero, unretained counts are taken");
-
-    let mut left: Vec<_> = shards
-        .iter()
-        .flat_map(|s| {
-            s.lock()
-                .unwrap()
-                .iter()
-                .map(|(&key, &count)| (key, count))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    left.sort_unstable();
-    assert_eq!(
-        left,
-        vec![(1, 10), (6, 60), (11, 110)],
-        "retained cells keep their counts for further coalescing"
-    );
 }

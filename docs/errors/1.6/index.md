@@ -359,10 +359,10 @@ The thousands digit is the area.
 | [BUSBAR-8005](/docs/1.6/errors/BUSBAR-8005/) | Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8006](/docs/1.6/errors/BUSBAR-8006/) | Self-serve refresh: cache reconcile failed after tombstoning the prior binding — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8007](/docs/1.6/errors/BUSBAR-8007/) | Group missing at accrual (tokens ledgered to the key bucket only) | 1.6.0 |
-| [BUSBAR-8008](/docs/1.6/errors/BUSBAR-8008/) | Metering flush: some keys failed to persist this tick (retained for retry) | 1.6.0 |
+| [BUSBAR-8008](/docs/1.6/errors/BUSBAR-8008/) | Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8009](/docs/1.6/errors/BUSBAR-8009/) | delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8010](/docs/1.6/errors/BUSBAR-8010/) | rotate_key: new generation committed, but cache reconcile failed (new secret not returned) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-8011](/docs/1.6/errors/BUSBAR-8011/) | Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) | 1.6.0 |
+| [BUSBAR-8011](/docs/1.6/errors/BUSBAR-8011/) | Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8012](/docs/1.6/errors/BUSBAR-8012/) | CONFIG ONLY: config overlay not merged (running on base config alone) | 1.6.0 |
 | [BUSBAR-8013](/docs/1.6/errors/BUSBAR-8013/) | Provider api_key did not resolve (degraded to an empty key) — RETIRED, see BUSBAR-8020 *(retired)* | 1.6.0 |
 | [BUSBAR-8014](/docs/1.6/errors/BUSBAR-8014/) | auth.chain is empty — OPEN RELAY (every request admitted unauthenticated) | 1.6.0 |
@@ -381,11 +381,14 @@ The thousands digit is the area.
 | [BUSBAR-8027](/docs/1.6/errors/BUSBAR-8027/) | A plane member's upstream credential lapsed or was revoked at its source | 1.6.0 |
 | [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied | 1.6.0 |
 | [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (draining, or finished requests await settlement) | 1.6.0 |
-| [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used | 1.6.0 |
+| [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (the gateway is draining) | 1.6.0 |
+| [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8032](/docs/1.6/errors/BUSBAR-8032/) | A fleet cap bucket is refused for this window (pre-release record or invalid unit list) | 1.6.0 |
 | [BUSBAR-8033](/docs/1.6/errors/BUSBAR-8033/) | A ledger total read below zero — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8034](/docs/1.6/errors/BUSBAR-8034/) | A money step at a unit's end was refused and its money was not carried | 1.6.0 |
+| [BUSBAR-8035](/docs/1.6/errors/BUSBAR-8035/) | A run's stated usage was refused and nothing was billed by it | 1.6.0 |
+| [BUSBAR-8036](/docs/1.6/errors/BUSBAR-8036/) | One unit's money tail was refused and its money was not billed | 1.6.0 |
+| [BUSBAR-8037](/docs/1.6/errors/BUSBAR-8037/) | A ledger segment total read below zero and was read as zero | 1.6.0 |
 | [BUSBAR-8040](/docs/1.6/errors/BUSBAR-8040/) | auth.signing_key cannot be removed or replaced while state is sealed under it (refused) | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
 | [BUSBAR-8102](/docs/1.6/errors/BUSBAR-8102/) | The admin request carries no valid admin credential | 1.6.0 |

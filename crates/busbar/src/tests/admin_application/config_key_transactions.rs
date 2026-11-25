@@ -1181,11 +1181,6 @@ impl busbar_kernel::appbuild::RootRules for ProbedCheck {
     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
         self.inner.unloaded_plane_refusal(keys)
     }
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
-        self.inner.fee_debt_owner()
-    }
 }
 
 /// The stand-in for a heavy configuration's validation: blocking, non-yielding work.
@@ -1314,10 +1309,5 @@ impl busbar_kernel::appbuild::RootRules for SlowCheck {
     }
     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
         self.inner.unloaded_plane_refusal(keys)
-    }
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
-        self.inner.fee_debt_owner()
     }
 }

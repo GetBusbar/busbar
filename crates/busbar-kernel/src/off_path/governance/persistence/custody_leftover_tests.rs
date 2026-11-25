@@ -49,8 +49,8 @@ async fn node(core: &Arc<CoreStore>, host: &str) -> u64 {
 
 /// A pending unit checkpoint head of `node`, at the pre-release writer's address.
 fn checkpoint_at(node: u64, id: [u8; 16]) -> Address {
-    let mut key =
-        crate::off_path::governance::runtime::unit_checkpoint_store_prefix(&UNIT_FAMILY.0, node);
+    // The pre-release writer's key: the family, the node, the checkpoint id (as the scan reads it).
+    let mut key = [&UNIT_FAMILY.0[..], &node.to_be_bytes()[..]].concat();
     key.extend_from_slice(&id);
     Address {
         namespace: partition::namespace(UNIT_FAMILY, &[&node.to_be_bytes()]).0,
@@ -65,7 +65,8 @@ fn head(operation: [u8; 16]) -> (Address, Vec<u8>) {
         [5u8; 32]
     )
     .into_bytes();
-    let Ok(at) = crate::governance::persistence::recovery::legacy_head_address(&operation, &value)
+    let Ok(at) =
+        crate::governance::persistence::custody_leftover::legacy_head_address(&operation, &value)
     else {
         panic!("a valid pre-release recovery head");
     };

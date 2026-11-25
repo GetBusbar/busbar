@@ -62,11 +62,6 @@ impl RootRules for ConfigRules {
     fn held_document(&self, path: &Path) -> Option<SecureString> {
         crate::root::migrate::held(path)
     }
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
-        Some(crate::root::plane_node::fee_debt_owner())
-    }
 }
 
 /// Reads after the bootstrap Store opens must preserve the images and inputs that opened it.
@@ -186,12 +181,6 @@ impl RootRules for ProtectedRules {
                 .iter()
                 .map(|decl| (decl.config_section, decl.fallback)),
         )
-    }
-
-    fn fee_debt_owner(
-        &self,
-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
-        self.reader.fee_debt_owner()
     }
 }
 
@@ -783,17 +772,11 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         .governance
         .as_ref()
         .ok_or(Permanent("candidate governance is missing"))?;
-    governance
-        .resume_correction_verdicts(&candidate.app.cost)
-        .await
-        .map_err(|_| Permanent("candidate correction recovery refused"))?;
-    governance
-        .flush_unit_checkpoints()
-        .await
-        .map_err(|_| Permanent("candidate checkpoint recovery refused"))?;
-    let _ = governance.settle_ticket_operations().await;
-    let _ = governance.flush_budgets().await;
-    let _ = governance.flush_metering().await;
+    // THE SWITCH (D1): no custody to resume or flush. Corrections commit as their own candidate
+    // with their receipt (C1), unit checkpoints have no sink, and the shared budget and metering
+    // cells are never written after the switch (a write here would sit beside the node rows every
+    // reader sums: a double count). Ticket operations are idempotent and settle on the tick.
+    let _settled_tickets = governance.settle_ticket_operations().await;
     let prices = crate::root::kernel::ROOT_RATE_CARD
         .rate_card_store()
         .ok_or(Permanent("candidate prices were not hydrated"))?;
@@ -965,3 +948,28 @@ mod awaiting_restart_tests {
             .is_empty());
     }
 }
+
+/// THE SWITCH (D1, B5D's NEEDS): the boot's answer to the pre-release custody scan, before the
+/// cold path writes anything. `Ok(None)`: the store holds no 1.6.0-dev custody. `Ok(Some(_))`:
+/// refused with BUSBAR-9029 and its two ways out. `Err(_)` (a store failure, or a StaleScan after
+/// the scan's bounded retries): refused too, as a scan that could not complete, never read as
+/// "none found". The caller's boot refusal codes it (BUSBAR-9007 at `main::die`).
+pub(crate) fn refuse_leftover_custody(
+    scanned: Result<
+        Option<busbar_kernel::governance::persistence::custody_leftover::CustodyLeftover>,
+        busbar_contract::kinds::StoreError,
+    >,
+) -> Result<(), String> {
+    match scanned {
+        Ok(None) => Ok(()),
+        Ok(Some(leftover)) => Err(leftover.refusal().to_string()),
+        Err(error) => Err(format!(
+            "pre-release custody scan could not complete, so the store cannot be proven free of \
+             1.6.0-dev custody (nothing was found because nothing could be read): {error:?}"
+        )),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/switch_boot.rs"]
+mod switch_boot_tests;

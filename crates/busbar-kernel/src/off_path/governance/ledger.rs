@@ -2,19 +2,18 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `governance::ledger` off-path code (see `crate::off_path::governance`): operator-issued usage
-//! adjustments and their correction custody (`ledger_adjust`, `ledger_correction`,
-//! `ledger_correction_recovery`), the admin usage-adjustment and priced-bucket views, and the
-//! retained-correction replay at boot or recovery. None of it runs per request.
+//! adjustments (`ledger_adjust`), the admin usage-adjustment and priced-bucket views. The
+//! correction custody and its replay are deleted (D4): a correction is one deduped candidate (C1).
+//! None of it runs per request.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use busbar_contract::count::{Count, COUNT_SCALE};
-use busbar_contract::records::correction::{UsageAddress, UsageChange, SLOT_SEP};
+use busbar_contract::count::Count;
+use busbar_contract::records::correction::SLOT_SEP;
 use busbar_contract::records::{RecordStoreError, RecordStoreResult, UsageLedger};
-use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+use busbar_kernel_ledger::cost::RawRateEra;
 
-use crate::governance::recovery::RecoveryChild;
-use crate::governance::{BudgetEra, UsageAdjustment};
+use crate::governance::UsageAdjustment;
 
 /// `ledger_adjust`: an adjustment's raw slot name, `key SEP lane SEP era`. Off the request path:
 /// rendered once per operator usage correction (`correct_usage_with_parent`, `check_metered`).
@@ -168,39 +167,6 @@ pub(crate) fn ledger_adjust_net_adjustments(
     Ok(result)
 }
 
-/// `ledger_correction`: the retained correction `owns` picks, scanned out of the few unresolved
-/// corrections (recovery, operator verdicts and correction custody only).
-pub(crate) fn ledger_corrections_find<T: Clone>(
-    corrections: &foldhash::HashMap<String, T>,
-    owns: impl Fn(&T) -> bool,
-) -> Option<T> {
-    corrections.values().find(|pending| owns(pending)).cloned()
-}
-
-/// `ledger_correction`: whether any retained correction matches (the admin usage-adjustment view).
-pub(crate) fn ledger_corrections_any<T>(
-    corrections: &foldhash::HashMap<String, T>,
-    matches: impl Fn(&T) -> bool,
-) -> bool {
-    corrections.values().any(matches)
-}
-
-/// `ledger_correction`: the budget shards a correction's targets live on, in lock order (ascending,
-/// each once).
-pub(crate) fn ledger_correction_shard_order(shards: impl Iterator<Item = usize>) -> Vec<usize> {
-    let mut order: Vec<usize> = shards.collect();
-    order.sort();
-    order.dedup();
-    order
-}
-
-/// `ledger_correction`: a correction step's staging buffer, sized once to what the step can stage
-/// (one entry per target, per pending correction or per moved unit) so filling it never
-/// reallocates.
-pub(crate) fn ledger_correction_staging<T>(len: usize) -> Vec<T> {
-    Vec::with_capacity(len)
-}
-
 /// `ledger_correction`: the (bucket, window) targets a correction lands on, ordered and each once,
 /// recording each group bucket's owning groups in `owners`.
 pub(crate) fn ledger_correction_targets<'a>(
@@ -221,224 +187,4 @@ pub(crate) fn ledger_correction_targets<'a>(
     targets.sort();
     targets.dedup();
     targets
-}
-
-/// `ledger_correction`: the candidate replacement rows, starting as copies of the expected rows.
-pub(crate) fn ledger_correction_replacements(
-    snapshots: &BTreeMap<UsageAddress, UsageLedger>,
-) -> BTreeMap<UsageAddress, UsageLedger> {
-    snapshots.clone()
-}
-
-/// `ledger_correction`: the conditional request's usage changes, in address order: each expected
-/// row with its canonical replacement.
-pub(crate) fn ledger_correction_usage_changes(
-    snapshots: BTreeMap<UsageAddress, UsageLedger>,
-    replacements: &mut BTreeMap<UsageAddress, UsageLedger>,
-) -> Result<Vec<UsageChange>, &'static str> {
-    snapshots
-        .into_iter()
-        .map(|(address, expected)| {
-            let mut replacement = replacements.remove(&address).expect("same raw row set");
-
-            busbar_contract::records::correction::canonical_ledger(&mut replacement)?;
-            Ok::<_, &'static str>(UsageChange {
-                address,
-                expected,
-                replacement,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-}
-
-/// `ledger_correction`: drop a window's rolled debt from a correction branch (it is re-staged or
-/// has moved into the correction).
-pub(crate) fn ledger_correction_release_window<T>(windows: &mut Vec<(u64, T)>, window: u64) {
-    windows.retain(|(at, _)| *at != window);
-}
-
-/// `ledger_correction`: the flush baselines (plain and dated) of a lane a correction cut adds to a
-/// cell: both start at the cut's counts.
-pub(crate) fn ledger_correction_baselines(
-    cur: &BTreeMap<String, Count>,
-) -> (BTreeMap<String, Count>, BTreeMap<String, Count>) {
-    (cur.clone(), cur.clone())
-}
-
-/// `ledger_correction`: a new raw lane's unit counts, holding one unit.
-pub(crate) fn ledger_correction_unit_map(unit: &str, count: i128) -> BTreeMap<String, i128> {
-    let mut units = BTreeMap::new();
-    units.insert(unit.into(), count);
-    units
-}
-
-/// `ledger_correction_recovery`: the child operation `owns` picks among a custody's handoffs.
-pub(crate) fn ledger_correction_recovery_handoff(
-    handoffs: &[RecoveryChild],
-    owns: impl Fn(&RecoveryChild) -> bool,
-) -> Option<&RecoveryChild> {
-    handoffs.iter().find(|child| owns(child))
-}
-
-/// `ledger_correction_recovery`: the custody's copy of a cell's group owners.
-pub(crate) fn ledger_correction_recovery_owners(owners: &BTreeSet<String>) -> BTreeSet<String> {
-    owners.clone()
-}
-
-/// A count era as correction custody stores it.
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RawEra {
-    effective_from: u64,
-    entry_id: Option<[u8; 12]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    day: Option<u64>,
-}
-
-impl From<BudgetEra> for RawEra {
-    fn from(cohort: BudgetEra) -> Self {
-        Self {
-            effective_from: cohort.raw.effective_from,
-            entry_id: cohort.raw.entry_id.map(|id| id.0),
-            day: cohort.day,
-        }
-    }
-}
-
-impl RawEra {
-    pub(crate) fn cohort(self) -> RecordStoreResult<BudgetEra> {
-        if self
-            .day
-            .is_some_and(|day| crate::governance::metering_bucket(day) != day)
-        {
-            return Err(RecordStoreError::fixed(
-                "invalid budget day in correction custody",
-            ));
-        }
-        Ok(BudgetEra {
-            raw: RawRateEra {
-                effective_from: self.effective_from,
-                entry_id: self.entry_id.map(EntryId),
-            },
-            day: self.day,
-        })
-    }
-}
-
-/// One lane of a custody cell.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RawLane {
-    pub(crate) lane: String,
-    pub(crate) era: RawEra,
-    pub(crate) current: BTreeMap<String, Count>,
-    pub(crate) flushed: BTreeMap<String, Count>,
-    pub(crate) flushed_era: BTreeMap<String, Count>,
-}
-
-/// A signed raw debt as custody stores it: decimal counts at `scale`.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RawDebt {
-    #[serde(default)]
-    scale: u32,
-    requests: String,
-    billable_requests: String,
-    lanes: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-impl RawDebt {
-    /// A debt's custody record from its signed totals and per-lane unit counts (exact micros),
-    /// or `None` when a lane repeats.
-    pub(crate) fn of_lanes<'a>(
-        requests: i128,
-        billable_requests: i128,
-        lanes: impl Iterator<Item = (&'a str, &'a BTreeMap<String, i128>)>,
-    ) -> Option<Self> {
-        let mut rows = BTreeMap::new();
-        for (lane, usage_units) in lanes {
-            let units = usage_units
-                .iter()
-                .map(|(unit, count)| (unit.clone(), count.to_string()))
-                .collect();
-            if rows.insert(lane.to_owned(), units).is_some() {
-                return None;
-            }
-        }
-        Some(Self {
-            scale: COUNT_SCALE,
-            requests: requests.to_string(),
-            billable_requests: billable_requests.to_string(),
-            lanes: rows,
-        })
-    }
-
-    /// The debt read back: its signed totals and one `lane(name, units)` per lane (exact
-    /// micros), or `invalid`'s error for the first count that does not parse or scale.
-    pub(crate) fn restore_with<M, E>(
-        self,
-        invalid: impl Fn(&dyn std::fmt::Display) -> E,
-        lane: impl Fn(String, BTreeMap<String, i128>) -> M,
-    ) -> Result<(i128, i128, Vec<M>), E> {
-        let signed = |count: &str| {
-            count
-                .parse::<i128>()
-                .map_err(|_| invalid(&"invalid signed raw debt in custody"))
-        };
-        let requests = signed(&self.requests)?;
-        let billable_requests = signed(&self.billable_requests)?;
-        let scale = self.scale;
-        let lanes = self
-            .lanes
-            .into_iter()
-            .map(|(name, units)| {
-                let usage_units = units
-                    .into_iter()
-                    .map(|(unit, count)| {
-                        Ok((
-                            unit,
-                            Count::from_stored(signed(&count)?, scale)
-                                .map_err(|e| invalid(&e))?
-                                .micros(),
-                        ))
-                    })
-                    .collect::<Result<_, E>>()?;
-                Ok(lane(name, usage_units))
-            })
-            .collect::<Result<_, E>>()?;
-        Ok((requests, billable_requests, lanes))
-    }
-}
-
-/// A budget cell as correction custody stores it.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RawCell {
-    pub(crate) group_owners: BTreeSet<String>,
-    pub(crate) window_start: u64,
-    pub(crate) requests: u64,
-    pub(crate) billable_requests: u64,
-    pub(crate) flushed_requests: u64,
-    pub(crate) flushed_billable_requests: u64,
-    pub(crate) lanes: Vec<RawLane>,
-    pub(crate) fee_eras: Vec<(RawEra, u64)>,
-    pub(crate) flushed_fee_eras: Vec<(RawEra, u64)>,
-    pub(crate) rolled: Vec<(u64, RawDebt)>,
-    pub(crate) rolled_eras: Vec<(u64, RawDebt)>,
-    pub(crate) last_touch: u64,
-}
-
-/// One correction target as custody stores it: both raw branches of the cell, and any negative
-/// debt the quarantined correction absorbed.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RawTarget {
-    pub(crate) bucket: String,
-    pub(crate) window: u64,
-    pub(crate) before: RawCell,
-    pub(crate) accepted: RawCell,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) absorbed_plain: Option<RawDebt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) absorbed_dated: Option<RawDebt>,
 }

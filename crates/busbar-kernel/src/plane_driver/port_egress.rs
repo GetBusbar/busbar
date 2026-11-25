@@ -61,11 +61,6 @@ use super::verify_step::SeatVerify;
 use crate::teller::Kernel;
 use crate::upstreams::UpstreamDef;
 
-#[path = "port_selected_send.rs"]
-mod selected_send;
-pub(crate) use selected_send::SelectedFailure;
-pub use selected_send::{OwnedPreparation, SelectedHandoff, SelectedOpen, SelectedSendError};
-
 /// The actual immutable definition retained by the route materializer.
 #[derive(Clone)]
 pub struct TargetDefinition(Arc<UpstreamDef>);
@@ -323,8 +318,8 @@ impl PortUpstream for OperatorUpstream {
     }
 }
 
-/// The member in hand: its candidate, its preparation number, its provider and its target definition.
-type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
+/// The member in hand: its candidate and its provider.
+type InHand = (Candidate, Box<str>);
 
 /// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
 /// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider catalog entry is a member of
@@ -339,7 +334,7 @@ fn money_lane(member: &Candidate) -> &str {
 fn money_follows<F: FarEnd>(s: &Shared<'_, F>, member: &Candidate) {
     if let Some(pending) = &s.pending {
         s.selected.with(|held| {
-            if let Some((selected, _, provider, _)) = held
+            if let Some((selected, provider)) = held
                 .as_ref()
                 .filter(|(selected, ..)| selected.qualified_member == member.qualified_member)
             {
@@ -375,7 +370,6 @@ struct Shared<'a, F: FarEnd> {
     sight: Owned<bool>,
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
-    preparations: Owned<u32>,
     /// Whether the member in hand has already carried an exchange. Later exchanges must
     /// finish its prior admission and open a fresh one through `FarEnd::followup`.
     member_sent: Owned<bool>,
@@ -478,109 +472,9 @@ impl<F: FarEnd> Shared<'_, F> {
     }
 }
 
-/// Actual eligibility from this walk, consumed once by the selected money owner.
-pub(crate) struct SelectedWalkAttempt {
-    walk: RequestWalk,
-    target: Candidate,
-    preparation: u32,
-    provider: Box<str>,
-    definition: Option<TargetDefinition>,
-}
-impl SelectedWalkAttempt {
-    pub(crate) fn walk(&self) -> &RequestWalk {
-        &self.walk
-    }
-    pub(crate) fn target(&self) -> &Candidate {
-        &self.target
-    }
-    pub(crate) fn member_set(&self) -> &str {
-        &self.target.member_set
-    }
-    pub(crate) fn qualified_member(&self) -> &str {
-        &self.target.qualified_member
-    }
-    pub(crate) fn preparation(&self) -> u32 {
-        self.preparation
-    }
-    pub(crate) fn resource(&self) -> Option<&str> {
-        self.target.resource.as_deref()
-    }
-    pub(crate) fn provider(&self) -> &str {
-        &self.provider
-    }
-    pub(crate) fn definition(&self) -> Option<&Arc<UpstreamDef>> {
-        self.definition.as_ref().map(TargetDefinition::as_arc)
-    }
-}
-
 /// A walk over any [`FarEnd`]: the [`Members`] and the [`UpSend`] of one session, sharing its far end.
 pub struct EgressWalk<'a, F: FarEnd> {
     shared: Shared<'a, F>,
-}
-
-/// Test orchestration over the real request, walk, admission and preparation producers.
-/// It does not construct any selection or money token, and returns the still-live Task.
-#[cfg(test)]
-pub(crate) async fn prepare_fixture<
-    'k,
-    'w,
-    K: super::port_session::Calls + ?Sized,
-    F: FarEnd + Send,
->(
-    calls: &'k K,
-    request: &busbar_ports::plane::PlaneIn<'_>,
-    body: &[u8],
-    effects: &dyn super::port_session::Effects,
-    pending: Arc<super::port_admission::Pending>,
-    walk: EgressWalk<'w, F>,
-) -> Result<
-    (
-        super::port_session::Task<'k, K>,
-        super::PreparedRateAttempt,
-        EgressWalk<'w, F>,
-    ),
-    super::port_session::SessionError,
-> {
-    use super::port_session::{Buffered, SessionError, Task};
-    let walk = walk
-        .pending(Arc::clone(&pending))
-        .map_err(|_| SessionError::NotDriven)?;
-    let held = Buffered::new(effects);
-    let (mut task, first) = Task::begin(calls, request, body, &held)?;
-    if !first.intents.is_empty() || !first.ex_msgs.is_empty() {
-        return Err(SessionError::NotDriven);
-    }
-    let forward = first.forward.ok_or(SessionError::NotDriven)?;
-    let wants = forward.walk().clone();
-    let mut members = walk.members();
-    pending.admit(
-        Some(&mut members),
-        Some(&wants),
-        task.request_declaration()?,
-    )?;
-    task.bind_admission(&pending)?;
-    held.release();
-    let target = members.next(&wants).await.ok_or(SessionError::NotDriven)?;
-    let prepared = task
-        .prepare_selected(&target, 1, "", "", effects)?
-        .ok_or(SessionError::NotDriven)?;
-    let selection = walk
-        .sender()
-        .take_selected(&target, prepared.attempt())
-        .ok_or(SessionError::NotDriven)?;
-    let prepared = if let Some(data) = task.data() {
-        prepared.bind_resource(&selection, Arc::clone(data))?
-    } else {
-        prepared
-    };
-    let money = pending
-        .admitted()
-        .and_then(|admitted| admitted.selected.as_ref())
-        .ok_or(SessionError::NotDriven)?;
-    let prepared = money
-        .prepare(selection, prepared)
-        .map_err(|_| SessionError::NotDriven)?;
-    Ok((task, prepared, walk))
 }
 
 impl<'a, F: FarEnd> EgressWalk<'a, F> {
@@ -608,7 +502,6 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 sighting: false,
                 sight: Owned::new(false),
                 picks: Owned::new(0),
-                preparations: Owned::new(0),
                 member_sent: Owned::new(false),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
                 exhausted_wait: Owned::new(None),
@@ -683,36 +576,6 @@ pub struct WalkMembers<'s, 'a, F: FarEnd>(&'s Shared<'a, F>);
 
 /// [`UpSend`] over a [`FarEnd`].
 pub struct WalkSend<'s, 'a, F: FarEnd>(&'s Shared<'a, F>);
-
-impl<F: FarEnd> WalkSend<'_, '_, F> {
-    /// Consumes only the current eligible member of this exact admitted walk.
-    pub(crate) fn take_selected(
-        &mut self,
-        target: &Candidate,
-        preparation: u32,
-    ) -> Option<SelectedWalkAttempt> {
-        let shared = self.0;
-        let walk = shared.request_walk.as_ref()?;
-        let admitted = shared.admitted.get()?;
-        if !admitted.is_live() || !admitted.accepts_walk(walk) {
-            return None;
-        }
-        let (target, preparation, provider, definition) = shared.selected.with(|selected| {
-            let (actual, ordinal, _, _) = selected.as_ref()?;
-            if actual != target || *ordinal != preparation {
-                return None;
-            }
-            selected.take()
-        })?;
-        Some(SelectedWalkAttempt {
-            walk: walk.clone(),
-            target,
-            preparation,
-            provider,
-            definition,
-        })
-    }
-}
 
 /// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`). FC_MEMBER_DOWN is the
 /// member down for every request until its breaker recovers, whatever the verdict (on an attempt that
@@ -897,19 +760,13 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     // The names in hand are the pick's own: moved in, nothing copied.
                     s.names.set((name, member_set));
                     s.member_sent.set(false);
-                    let preparation = s.preparations.get().checked_add(1)?;
-                    s.preparations.set(preparation);
                     s.picked.set(Some(Picked {
                         lane: candidate.qualified_member.clone(),
                         provider: provider.as_str().into(),
                         route_wait,
                     }));
-                    s.selected.set(Some((
-                        candidate.clone(),
-                        preparation,
-                        provider.as_str().into(),
-                        target.definition,
-                    )));
+                    s.selected
+                        .set(Some((candidate.clone(), provider.as_str().into())));
                     return Some(candidate);
                 }
                 Pick::Exhausted {
@@ -1129,32 +986,6 @@ fn request_of(
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
     matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) && exchange.msgs.is_empty()
-}
-
-/// Whether `request` is what [`request_of`] builds from these parts for `request.attempt_no`, compared in
-/// place: the selected path's custody keeps its exchange and asks only whether a request is its own.
-pub(super) fn is_request_of(
-    request: &OutboundRequest,
-    member: &str,
-    member_set: &str,
-    exchange: &UpExchange,
-) -> bool {
-    if !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
-        return false;
-    }
-    let (Some(method), Some(path)) = (exchange.method.as_deref(), exchange.path.as_deref()) else {
-        return false;
-    };
-    request.member == member
-        && request.member_set == member_set
-        && request.verb == method.as_bytes()
-        && request.target == path.as_bytes()
-        && request.fields == exchange.headers
-        && request.body == exchange.body
-        && request.need == 0
-        && !request.text
-        && request.scope.as_deref() == exchange.scope.as_deref().map(str::as_bytes)
-        && request.no_member_auth == (exchange.outbound == OUTBOUND_NONE)
 }
 
 /// The rest of a reply, read from the far end as the plane takes it, on the session's task.
@@ -1470,65 +1301,6 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         = Chunks<'a, F>
     where
         Self: 'a;
-
-    async fn open_selected<'a>(
-        &'a mut self,
-        owned: OwnedPreparation,
-    ) -> Result<SelectedOpen<Chunks<'a, F>>, SelectedSendError> {
-        let pending = Arc::clone(
-            self.0
-                .pending
-                .as_ref()
-                .ok_or_else(SelectedSendError::internal)?,
-        );
-        let selection = self
-            .take_selected(owned.prepared.target(), owned.prepared.attempt())
-            .ok_or_else(SelectedSendError::internal)?;
-        let prepared = match owned.data {
-            Some(data) => owned
-                .prepared
-                .bind_resource(&selection, data)
-                .map_err(|_| SelectedSendError::internal())?,
-            None => owned.prepared,
-        };
-        let money = pending
-            .admitted()
-            .and_then(|unit| unit.selected.as_ref())
-            .ok_or_else(SelectedSendError::internal)?;
-        // An attempt whose estimates do not fit a budget of a unit is a quota refusal, unsent.
-        let prepared = money
-            .prepare(selection, prepared)
-            .map_err(|error| match error {
-                super::NativeAttemptError::Blocked => SelectedSendError(SelectedFailure::Quota),
-                _ => SelectedSendError::backend(),
-            })?;
-        let mut handoff = SelectedHandoff::new(pending, prepared)?;
-        let s = self.0;
-        let far = s.far.get().ok_or_else(SelectedSendError::internal)?;
-        // The attempt's custody keeps its exchange for `commit` and `accepts_request`: the copy is written
-        // here, once, where it is made. Its messages ride beside the request, as [`open_on`] takes them.
-        let mut exchange = handoff
-            .exchange()
-            .ok_or_else(SelectedSendError::internal)?
-            .clone();
-        let queued = std::mem::take(&mut exchange.msgs);
-        let request = s
-            .request(exchange)
-            .ok_or_else(SelectedSendError::internal)?;
-        let open_body = request.open_body;
-        s.open_attempt(far);
-        let sent = far.send_selected(s.token, request, &mut handoff).await;
-        let attempt = handoff.take_committed()?;
-        Ok(SelectedOpen {
-            opened: if sent {
-                read_open_with_messages(far, s.token, open_body, queued, Some(&s.attempt)).await
-            } else {
-                s.attempt_failed(far);
-                Err(SendFailed)
-            },
-            attempt,
-        })
-    }
 
     async fn open<'a>(
         &'a mut self,

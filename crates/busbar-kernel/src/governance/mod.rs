@@ -49,22 +49,15 @@ mod current_credential_tests;
 #[path = "tests/delegate_use_tests.rs"]
 mod delegate_use_tests;
 pub(crate) mod exact_debt;
-pub mod fee_debt;
 // Fleet-exact hard caps on a shared store (BUDGET-FLEET-CAP).
 pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
-pub mod recovery;
-use exact_debt::{BudgetFlushFlight, BudgetFlushRunner, ExactUsageDelta};
-mod metering_flush;
-pub(crate) mod raw_recovery;
-pub mod selected_policy;
-pub(crate) mod selected_resource;
-pub mod unit_checkpoint;
+use exact_debt::ExactUsageDelta;
+pub mod selected;
 mod unit_checkpoint_counts;
 pub mod unit_window;
 pub mod units;
-pub use crate::off_path::governance::unit_checkpoint_store;
 
 use crate::diagnostics::{
     diag_debug, diag_warn, GOVERNANCE_KEY_RESERVED_NAMESPACE_COLLISION, LIMIT_WINDOW_UNRECOGNIZED,
@@ -205,8 +198,6 @@ pub(crate) struct BudgetCell {
     pub(crate) flushing: usize,
     /// Window identities still owned by off-lock flush snapshots.
     pub(crate) flushing_windows: std::collections::BTreeMap<u64, usize>,
-    /// Both possible raw states of an unresolved correction. Ordinary mutations update both.
-    pub(crate) correction: Option<Box<CorrectionBranch>>,
     pub(crate) window_start: u64,
     /// ADMISSION count: incremented once per admitted request, NEVER refunded. This backs the
     /// `requests`-LIMIT metric, so a caller cannot escape the requests cap by hammering failing
@@ -217,11 +208,8 @@ pub(crate) struct BudgetCell {
     /// derives from this, never from `requests`. Charged with `requests` at admission; a non-2xx
     /// outcome decrements ONLY this via `refund_bucket`.
     pub(crate) billable_requests: u64,
-    /// The additive-flush watermark: durably acknowledged counts, or counts whose exact outbound
-    /// debt has transferred to `budget_flushes`. That owner retains every unconfirmed chunk. Each
-    /// flush transfers only the delta (current - flushed) into an owned native ledger request.
-    /// Unknown outcomes retain the original operation, body and first-send custody; retries
-    /// resolve that same logical receipt before publishing acknowledgement.
+    /// The additive-flush watermark: the counts already carried (since THE SWITCH: committed in a
+    /// money tail, `acknowledge_tailed`).
     pub(crate) flushed_requests: u64,
     /// The billable-request flush watermark (twin of `flushed_requests` for the fee-base counter).
     pub(crate) flushed_billable_requests: u64,
@@ -235,12 +223,24 @@ pub(crate) struct BudgetCell {
     pub(crate) flushed_fee_eras: RawFeeEras,
     /// THE ROLLED WINDOWS' UNACKNOWLEDGED DELTAS, each under the window it was earned in. A roll to
     /// a newer window moves what the old window held past its last acknowledged flush here
-    /// ([`BudgetCell::roll`]) instead of discarding it; `flush_budgets` drains them to the store
-    /// under their OWN window and parks a failed one back, so a store outage across a boundary
-    /// loses nothing. Empty in steady state.
+    /// ([`BudgetCell::roll`]) instead of discarding it. THE SWITCH (C3): their money already left
+    /// in a money tail under its OWN window; the release pass (`acknowledge_tailed`) lets them go
+    /// once that tail committed. Empty in steady state.
     pub(crate) rolled: Vec<(u64, ExactUsageDelta)>,
     pub(crate) rolled_eras: Vec<(u64, ExactUsageDelta)>,
     pub(crate) dirty: bool,
+    /// THE SWITCH (RT F3): the money generation (`batch::seam::generation`: one relaxed load, no
+    /// clock) the last change that set `dirty` read. The change's counts left in a money tail when
+    /// it was applied; the cell is clean again only once the node's money flusher committed every
+    /// tail of a later generation (`batch::seam::committed_before`), never before: a group delete
+    /// or a sweep must not drop a cell whose charge is still in flight.
+    pub(crate) dirtied: u64,
+    /// THE SWITCH (parallel review, fees net at end): the admissions charged on this cell that are
+    /// still live. An in-flight admission's charge is in no tail until its unit ends, so no removal
+    /// (key delete, sweep, group cleanup) may drop the cell while one lives, nor before the commit
+    /// watermark passed the last one's end ([`LiveAdmissions::idle`]). Shared with each live grant;
+    /// a roll keeps it.
+    pub(crate) live: std::sync::Arc<LiveAdmissions>,
     /// Wall-clock of the last accrual or admission charge. The eviction sweep ages cells by
     /// `window_start`, but a key's own bucket and a synthesized SSO principal's bucket both live in
     /// the all-time window (`window_start == 0`), which never ages — so those cells were retained
@@ -248,35 +248,74 @@ pub(crate) struct BudgetCell {
     /// `dirty` alone cannot substitute: the flusher clears it every 100ms, so a busy cell is
     /// legitimately clean and would be swept mid-use.
     pub(crate) last_touch: u64,
-    /// FEE-DEBT r1: this cell's identity within its GovState, assigned only when an observed
-    /// original charge first reaches it (0: none). Rollover keeps it; a recreated cell gets another.
-    pub(crate) fee_incarnation: u64,
-    /// Checked monotonic sequence of observed original fee mutations on this cell.
-    pub(crate) fee_sequence: u64,
-    /// The sequence frozen by this cell's latest flush capture.
-    pub(crate) fee_captured: u64,
-    /// Live native fee observer targets on this cell; eviction keeps the cell while nonzero.
-    pub(crate) fee_obligations: usize,
-    /// Per window, the capture whose deferred residual is parked in `rolled` here: the next
-    /// original capture that unparks that window consumes its witness ([`fee_debt::FeeCapture`]).
-    pub(crate) fee_deferred: std::collections::BTreeMap<u64, std::sync::Weak<fee_debt::FeeCapture>>,
 }
 
-#[derive(Clone)]
-pub(crate) struct CorrectionBranch {
-    pub(crate) op_id: busbar_contract::records::OpId,
-    pub(crate) window: u64,
-    pub(crate) accepted: BudgetCell,
+/// THE SWITCH: a cell's live admissions and the generation the last one ended in.
+#[derive(Debug, Default)]
+pub(crate) struct LiveAdmissions {
+    count: std::sync::atomic::AtomicU32,
+    /// The money generation the last admission ended in; 0 before any ended.
+    ended: std::sync::atomic::AtomicU64,
+}
+
+impl LiveAdmissions {
+    /// One more admission charged on the cell.
+    pub(crate) fn enter(&self) {
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The admission ended (its grant dropped): stamped BEFORE the count falls, so a reader that
+    /// sees zero also sees the end.
+    pub(crate) fn leave(&self) {
+        self.ended
+            .fetch_max(batch::seam::generation(), Ordering::AcqRel);
+        self.count.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Whether the cell may be removed: no live admission, and the last admission's end (its
+    /// unit's tail) is below the node's money commit watermark.
+    pub(crate) fn idle(&self) -> bool {
+        if self.count.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        let ended = self.ended.load(Ordering::Acquire);
+        ended == 0 || ended < batch::seam::committed_before()
+    }
 }
 
 impl BudgetCell {
-    fn mutate(&mut self, mut operation: impl FnMut(&mut Self)) {
-        let mut branch = self.correction.take();
-        operation(self);
-        if let Some(branch) = branch.as_mut() {
-            operation(&mut branch.accepted);
+    /// Mark the cell changed since its counts last committed, stamped with the money generation
+    /// (THE SWITCH, RT F3: one relaxed load, no clock read).
+    #[inline]
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirtied = batch::seam::generation();
+    }
+
+    /// THE SWITCH (C3/C4): every count this cell holds is committed in the node's rows (it left in
+    /// a money tail the money writer committed): its baselines catch up, its rolled windows are let
+    /// go and it is clean. Nothing is written: no writer of the shared cells remains.
+    /// The release pass may acknowledge a cell while an admission charged on it is live (no live
+    /// check, by ruling): the watermark then covers a charge still in flight, in no tail. Nothing is
+    /// lost (the grant carries the charge by value to its one tail, and every remover checks
+    /// `LiveAdmissions::idle`); readers of `requests - flushed` (exact_debt.rs:170,
+    /// ledger_correction_recovery.rs:216) are old-path and go with it (freeze bar 8).
+    pub(crate) fn acknowledge_tailed(&mut self) {
+        self.flushed_requests = self.requests;
+        self.flushed_billable_requests = self.billable_requests;
+        self.flushed_fee_eras = self.fee_eras.clone();
+        for lane in &mut self.lanes {
+            lane.flushed = lane.cur.clone();
+            lane.flushed_era = lane.cur.clone();
         }
-        self.correction = branch;
+        self.rolled.clear();
+        self.rolled_eras.clear();
+        self.dirty = false;
+    }
+
+    /// One change to the cell (the change's own closure, run once).
+    fn mutate(&mut self, operation: impl FnOnce(&mut Self)) {
+        operation(self);
     }
 
     pub(crate) fn fresh(window_start: u64) -> Self {
@@ -298,24 +337,13 @@ impl BudgetCell {
             let owners = std::mem::take(&mut cell.group_owners);
             let flushing = cell.flushing;
             let flushing_windows = std::mem::take(&mut cell.flushing_windows);
-            let fee_deferred = std::mem::take(&mut cell.fee_deferred);
-            let fee = (
-                cell.fee_incarnation,
-                cell.fee_sequence,
-                cell.fee_captured,
-                cell.fee_obligations,
-            );
+            // THE SWITCH: a roll keeps the live admissions and the last change's stamp.
+            let (live, dirtied) = (std::sync::Arc::clone(&cell.live), cell.dirtied);
             *cell = Self::fresh(window);
+            (cell.live, cell.dirtied) = (live, dirtied);
             cell.group_owners = owners;
             cell.flushing = flushing;
-            (
-                cell.fee_incarnation,
-                cell.fee_sequence,
-                cell.fee_captured,
-                cell.fee_obligations,
-            ) = fee;
             cell.flushing_windows = flushing_windows;
-            cell.fee_deferred = fee_deferred;
             cell.rolled = rolled;
             cell.rolled_eras = rolled_eras;
             park_window(&mut cell.rolled, old, unacked);
@@ -324,27 +352,13 @@ impl BudgetCell {
         });
     }
 
-    // `mutate` runs its closure on the cell and, when a correction branch exists, once more on
-    // the branch's copy, so the debt cannot move into the closure: the branch's run gets a copy
-    // made only when a branch exists. The debt arrives exact, as its caller built it.
+    // The debt arrives exact, as its caller built it.
     fn park(&mut self, window: u64, exact: ExactUsageDelta) {
-        let mut branch_copy = self.correction.is_some().then(|| exact.clone());
-        let mut first = Some(exact);
-        self.mutate(|cell| {
-            if let Some(exact) = first.take().or_else(|| branch_copy.take()) {
-                park_window(&mut cell.rolled, window, exact);
-            }
-        });
+        park_window(&mut self.rolled, window, exact);
     }
 
     fn park_eras(&mut self, window: u64, exact: ExactUsageDelta) {
-        let mut branch_copy = self.correction.is_some().then(|| exact.clone());
-        let mut first = Some(exact);
-        self.mutate(|cell| {
-            if let Some(exact) = first.take().or_else(|| branch_copy.take()) {
-                park_window(&mut cell.rolled_eras, window, exact);
-            }
-        });
+        park_window(&mut self.rolled_eras, window, exact);
     }
 
     #[cfg(test)]
@@ -387,9 +401,6 @@ impl BudgetCell {
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
         self.check_accrual(lane, units)?;
-        if let Some(branch) = self.correction.as_deref() {
-            branch.accepted.check_accrual(lane, units)?;
-        }
         self.mutate(|cell| cell.add_checked_cohort(lane, era, units));
         Ok(())
     }
@@ -513,7 +524,7 @@ impl BudgetCell {
                             flushed,
                             flushed_era,
                         ));
-                        cell.dirty = true;
+                        cell.mark_dirty();
                     }
                     None => {}
                 }
@@ -640,11 +651,6 @@ pub(crate) fn parse_cohort_tag(tag: &str) -> RecordStoreResult<Option<BudgetEra>
         raw,
         day: Some(day),
     }))
-}
-
-#[cfg(test)]
-fn dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
-    crate::off_path::governance::state::mod_dated_delta(delta, era)
 }
 
 fn park_window(parked: &mut Vec<(u64, ExactUsageDelta)>, window: u64, delta: ExactUsageDelta) {
@@ -784,8 +790,6 @@ pub enum LimitBlocked {
     MissingGroup(Text),
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
-    /// The terminal backlog (finished units awaiting settlement) reached its cap.
-    CustodyFull { backlog: u64, cap: u64 },
 }
 
 /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's
@@ -856,10 +860,11 @@ pub struct AdmitGrant {
     /// admission's last fee participant in the step that publishes its counts, else by
     /// `GovState::settle_unit_hold` once that participant ended), resized by a retry
     /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
-    /// a cancel, a drain, a panic). A selected unit's hold leaves the grant at its terminal
-    /// transfer ([`Self::take_units`]): from then on its pending checkpoint entry owns it, because
-    /// its counts may post after the grant's last participant ended.
+    /// a cancel, a drain, a panic).
     unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
+    /// THE SWITCH: the live-admission counts of the cells this admission charged, left when the
+    /// grant drops (the admission's end).
+    live_cells: Vec<std::sync::Arc<LiveAdmissions>>,
 }
 
 impl AdmitGrant {
@@ -867,12 +872,13 @@ impl AdmitGrant {
         &self.charge
     }
 
-    /// M10 net at end: report the admission's charge NOW, into the tail open on this thread (the
-    /// end of the admission's LAST unit), once; the drop then reports nothing. A grant whose end
-    /// never calls this (a rollback, an abandoned admission) reports at its drop.
+    /// M10 net at end (designer ruling M10-RT-FINDINGS B): report the admission's charge NOW, into
+    /// the tail open on this thread (the end of the admission's LAST unit), once; the drop then
+    /// reports nothing. Admission reports nothing (`GovState::admit_checked`: the charge is
+    /// in memory only), so this call, or the drop of a grant no end reported (a rollback, an
+    /// abandoned admission), is the ONE place the charge enters a tail.
     pub fn end_charge_in_tail(&self) {
-        if batch::seam::building() && !self.charge_reported.swap(true, Ordering::AcqRel) {
-            let _tail = batch::seam::grouped();
+        if !self.charge_reported.swap(true, Ordering::AcqRel) {
             batch::seam::add(|tail| batch::build::admitted(tail, &self.charge));
         }
     }
@@ -883,24 +889,6 @@ impl AdmitGrant {
         self.unit_hold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// SETTLED (design d): the unit of work's hold on capped windows is given back. Called only
-    /// where the admission's last counts were just posted, inside the budget shard guards that
-    /// posted them (the hold table's lock rule), so no admission reads a window with the hold
-    /// gone and the counts not yet there. A grant holding nothing gives nothing back.
-    pub(crate) fn give_back_units(&self) {
-        let hold = self.unit_hold().take();
-        if let Some(hold) = hold {
-            hold.release();
-        }
-    }
-
-    /// The unit of work's hold, taken out of the grant (nothing is released): a selected unit's
-    /// terminal transfer hands it to the checkpoint entry that will post its counts. `None`: the
-    /// grant holds nothing (or already handed its hold on).
-    pub(crate) fn take_units(&self) -> Option<unit_window::UnitHold> {
-        self.unit_hold().take()
     }
 
     /// Whether the grant holds part of a capped window.
@@ -932,13 +920,15 @@ impl AdmitGrant {
 
 impl Drop for AdmitGrant {
     fn drop(&mut self) {
-        // M10 dark seam (designer ruling M10-RT-FINDINGS B): the admission ends with its last
-        // holder, the admission's last unit, inside that unit's end: its charge joins that ONE
-        // tail, netted with the refunds and releases applied there; with no end open, one
-        // tail-only item of its own, at the admission's end (off until SW).
-        // Once only: skipped when the last unit's end already reported it.
+        // M10 net at end: the admission ends with its last holder. Its charge rides the end tail
+        // open here (the admission's last unit's), or, with none open, one tail of its own; once
+        // only: skipped when the last unit's end already reported it. Reported before the live
+        // counts are left, so no cell is let go while its charge is in no tail.
         self.end_charge_in_tail();
         self.settled();
+        for live in self.live_cells.drain(..) {
+            live.leave();
+        }
     }
 }
 
@@ -989,32 +979,16 @@ pub struct GovState {
     /// This node's credit on the fleet's hard caps (BUDGET-FLEET-CAP); off unless enabled.
     pub(crate) fleet: fleet_cap::FleetCaps,
 
-    selected_rates: Arc<selected_resource::SelectedRates>,
-
     /// The process's live holds on capped unit windows (design d), kept across configuration
     /// reloads as the governor is: a reload never forgets a unit in flight.
     pub(crate) unit_windows: Arc<unit_window::UnitWindows>,
-
-    pub(crate) recovery_book: recovery::RecoveryBook,
-
-    pub(crate) unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
 
     /// The one governed admission gate (SHUTDOWN-HANG F4a).
     admissions: Arc<drain::AdmissionGate>,
 
     pub(crate) correction_claims: claims::AsyncClaimSet<String>,
 
-    pub(crate) corrections:
-        std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
     ticket_operations: tickets::TicketOperations,
-
-    pub(crate) budget_flushes:
-        std::sync::Mutex<std::collections::BTreeMap<(Text, u64), Arc<BudgetFlushFlight>>>,
-
-    pub(crate) budget_flush_runner: BudgetFlushRunner,
-
-    /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
-    fee_debt: fee_debt::FeeDebtProducer,
 
     /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
     /// would keep a record past the process answers its refusal naming `store:`.
@@ -1191,6 +1165,7 @@ pub mod mint_policy;
 
 pub mod group_provision;
 
+mod session_returned;
 pub(crate) mod state;
 pub use state::admitted_view::{
     AdmissionViewUnavailable, AdmittedView, SessionRemaining, UnitRemaining,
@@ -1739,35 +1714,6 @@ impl MeterCounts {
         }
         Ok(())
     }
-    /// Add a HELD SESSION'S SIGNED REMAINDER (M10 B2b; designer M10-SESSION-END-BELOW-PUBLISHED
-    /// option 1). The doctor's ruling allows a negative class HERE ONLY, never for an ordinary
-    /// unit, which still goes through [`Self::try_merge_units`] and its refusal of a negative
-    /// count. Every sum checked before any count changes; a class that nets to zero leaves the
-    /// row. A priced row is refused as [`Self::try_merge_units`] refuses it. The caller nets only
-    /// what the row holds (`GovState::meter_session_returned`): no class goes below zero.
-    pub(crate) fn try_merge_session_units(
-        &mut self,
-        units: &std::collections::BTreeMap<String, Count>,
-    ) -> Result<(), CountError> {
-        if self.pricing.is_some() {
-            return Err(CountError::Malformed);
-        }
-        for (class, n) in units {
-            let held = self.usage_units.get(class).copied().unwrap_or_default();
-            held.checked_add(*n)?;
-        }
-        let checked = "unit sum checked before the counts changed";
-        for (class, n) in units {
-            let held = self.usage_units.get(class).copied().unwrap_or_default();
-            let sum = held.checked_add(*n).expect(checked);
-            if sum.is_zero() {
-                self.usage_units.remove(class);
-            } else {
-                self.usage_units.insert(class.clone(), sum);
-            }
-        }
-        Ok(())
-    }
     pub fn merge(&mut self, other: impl std::borrow::Borrow<MeterCounts>) {
         self.try_merge(other.borrow())
             .expect("metering count accumulation exceeds Count range");
@@ -1936,9 +1882,9 @@ fn accrue_pending_checked(
 }
 
 /// The overflow coalesces not yet reported. The accrual only counts (no clock, no lock of its
-/// own); the metering flusher reports the count from its pass, judged at its own reading, at most
-/// once per [`COALESCE_WARN_WINDOW`] (see [`PendingMetering::report_coalesced`]). If no flusher
-/// runs, nothing is logged; `METERING_PENDING_COALESCED_TOTAL` still counts every coalesce.
+/// own). THE SWITCH (C3): the metering flusher that reported the count from its pass is gone, so
+/// nothing logs it in production; `METERING_PENDING_COALESCED_TOTAL` still counts every coalesce.
+/// The report (`PendingMetering::report_coalesced`) is kept for its tests only.
 #[derive(Default)]
 pub(crate) struct Coalesced {
     /// Coalesces since the last report.
@@ -1955,17 +1901,16 @@ impl Coalesced {
     }
 }
 
+#[cfg(test)]
 pub(crate) const COALESCE_WARN_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct PendingMetering {
     pub(crate) shards: Box<[std::sync::Mutex<HashMap<MeterIdentity, MeterCounts>>; GOV_SHARDS]>,
     coalesced: Coalesced,
-    /// The flusher's monotonic reading (nanoseconds) at its last coalesce report. Only the flush
-    /// pass takes this lock; the accrual never does.
+    /// The reading (nanoseconds) at the last coalesce report (tests only: nothing reports in
+    /// production since the metering flusher went). The accrual never takes this lock.
+    #[cfg(test)]
     coalesce_reported: std::sync::Mutex<Option<u64>>,
-
-    pub(crate) flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
-    pub(crate) flush_runner: BudgetFlushRunner,
 }
 
 impl Default for PendingMetering {
@@ -1975,53 +1920,14 @@ impl Default for PendingMetering {
 }
 
 impl PendingMetering {
-    /// All rows of one selected unit, staged before any mutation. Selected attribution never
-    /// enters the overflow sentinel; the caller retains the whole terminal on refusal.
-    fn try_accrue_selected(
-        &self,
-        principal: &str,
-        additions: impl IntoIterator<Item = (MeterIdentity, MeterCounts)>,
-    ) -> Result<std::sync::MutexGuard<'_, HashMap<MeterIdentity, MeterCounts>>, CountError> {
-        let mut map = self
-            .shard_for(principal)
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let mut staged = std::collections::BTreeMap::<MeterIdentity, MeterCounts>::new();
-        for (key, add) in additions {
-            if key.0 != principal
-                || key.role != add.pricing.as_ref().map(|pricing| pricing.identity())
-            {
-                return Err(CountError::Malformed);
-            }
-            let value = staged.entry(key).or_insert_with_key(|key| {
-                map.get(key).cloned().unwrap_or_else(|| MeterCounts {
-                    pricing: add.pricing.as_ref().map(|pricing| pricing.zeroed()),
-                    ..Default::default()
-                })
-            });
-            value.try_merge(&add)?;
-        }
-        let added = staged.keys().filter(|key| !map.contains_key(*key)).count();
-        if map
-            .len()
-            .checked_add(added)
-            .is_none_or(|count| count > MAX_PENDING_METERING_PER_SHARD)
-        {
-            return Err(CountError::OutOfRange);
-        }
-        map.extend(staged);
-        Ok(map)
-    }
-
     pub fn new() -> Self {
         Self {
             shards: Box::new(std::array::from_fn(|_| {
                 std::sync::Mutex::new(HashMap::new())
             })),
             coalesced: Coalesced::default(),
+            #[cfg(test)]
             coalesce_reported: std::sync::Mutex::new(None),
-            flight: std::sync::Mutex::new(std::collections::VecDeque::new()),
-            flush_runner: BudgetFlushRunner::default(),
         }
     }
 
@@ -2036,9 +1942,8 @@ impl PendingMetering {
     }
 
     fn try_accrue(&self, key: MeterKey, add: MeterCounts) -> Result<(), CountError> {
-        // M10 dark seam: the row as accrued (off until SW).
-        let report =
-            batch::seam::building().then(|| (MeterIdentity::from(key.clone()), add.clone()));
+        // M10 seam: the row as accrued.
+        let report = (MeterIdentity::from(key.clone()), add.clone());
         let mut map = self
             .shard_for(&key.0)
             .lock()
@@ -2050,7 +1955,8 @@ impl PendingMetering {
             MAX_PENDING_METERING_PER_SHARD,
             &self.coalesced,
         );
-        if let (Ok(()), Some((identity, add))) = (&accrued, report) {
+        if accrued.is_ok() {
+            let (identity, add) = report;
             batch::seam::add(|tail| batch::build::metered(tail, identity, &add));
         }
         accrued
@@ -2063,8 +1969,8 @@ impl PendingMetering {
         key: MeterKeyRef<'_>,
         add: MeterCounts,
     ) -> Result<(), CountError> {
-        // M10 dark seam: the row as accrued (off until SW).
-        let report = batch::seam::building().then(|| add.clone());
+        // M10 seam: the row as accrued.
+        let report = add.clone();
         let accrued = self.with_probe(key, |map, probe| {
             accrue_pending_checked(
                 map,
@@ -2074,9 +1980,9 @@ impl PendingMetering {
                 &self.coalesced,
             )
         });
-        if let (Ok(()), Some(add)) = (&accrued, report) {
+        if accrued.is_ok() {
             batch::seam::add(|tail| {
-                batch::build::metered(tail, batch::build::meter_identity(key), &add)
+                batch::build::metered(tail, batch::build::meter_identity(key), &report)
             });
         }
         accrued
@@ -2090,18 +1996,15 @@ impl PendingMetering {
         key: MeterKeyRef<'_>,
         units: impl Iterator<Item = (&'u String, Count)> + Clone,
     ) -> Result<(), CountError> {
-        // M10 dark seam: the units as accrued (off until SW).
-        let report = batch::seam::building().then(|| {
-            let mut counts = MeterCounts::default();
-            for (class, n) in units.clone() {
-                counts.usage_units.insert(class.clone(), n);
-            }
-            counts
-        });
+        // M10 seam: the units as accrued.
+        let mut report = MeterCounts::default();
+        for (class, n) in units.clone() {
+            report.usage_units.insert(class.clone(), n);
+        }
         let accrued = self.try_accrue_units_probe(key, units);
-        if let (Ok(()), Some(counts)) = (&accrued, report) {
+        if accrued.is_ok() {
             batch::seam::add(|tail| {
-                batch::build::metered(tail, batch::build::meter_identity(key), &counts)
+                batch::build::metered(tail, batch::build::meter_identity(key), &report)
             });
         }
         accrued
@@ -2172,18 +2075,11 @@ impl PendingMetering {
         })
     }
 
-    /// Whether any overflow coalesce awaits a report (the flusher reads its clock only then).
-    fn coalesced_unreported(&self) -> bool {
-        self.coalesced
-            .count
-            .load(std::sync::atomic::Ordering::Relaxed)
-            != 0
-    }
-
     /// The flusher's report of the coalesces counted since its last one, judged at `now_ns` (the
     /// pass's monotonic reading): one warning carrying the count, at most once per
     /// [`COALESCE_WARN_WINDOW`]; the final (shutdown) pass reports whatever is left. Returns the
     /// count reported. Never on the request path.
+    #[cfg(test)]
     pub(crate) fn report_coalesced(&self, now_ns: u64, last_pass: bool) -> Option<u64> {
         use std::sync::atomic::Ordering::Relaxed;
         let mut reported = self
@@ -2225,11 +2121,6 @@ impl PendingMetering {
             for counts in map.values() {
                 sum.merge(counts.clone());
             }
-        }
-        let flight = self.flight.lock().unwrap_or_else(|p| p.into_inner());
-        len += flight.len();
-        for write in flight.iter() {
-            sum.merge(write.counts());
         }
         (len, sum)
     }
@@ -2279,69 +2170,6 @@ where
         (Some(_), None) => a.next(),
         (None, _) => b.next(),
     })
-}
-
-/// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is fed to the digest in fixed
-/// stack chunks ([`DigestChunks`]), never held whole in a per-call buffer. The bytes hashed
-/// are exactly those the incremental writer produces (the same serializer and formatter, only the
-/// sink differs): a byte array is written element by element, and feeding each element to the
-/// digest as an update of its own cost more than the hashing itself (SPEED-USAGECUST).
-pub(crate) fn json_digest<T: serde::Serialize + ?Sized>(
-    tag: &[u8],
-    value: &T,
-) -> Result<[u8; 32], busbar_contract::json::Error> {
-    let mut sink = DigestChunks {
-        digest: crate::hashing::Sha256::new(),
-        chunk: [0; DIGEST_CHUNK],
-        held: 0,
-    };
-    sink.digest.update(tag);
-    busbar_contract::json::to_writer(&mut sink, value)?;
-    Ok(sink.finish())
-}
-
-/// The bytes [`DigestChunks`] gathers before one digest update.
-const DIGEST_CHUNK: usize = 512;
-
-/// A JSON sink that feeds the digest in fixed chunks held on the stack: the serializer's many
-/// small writes become one update per chunk, and no per-call heap buffer holds the whole text.
-struct DigestChunks {
-    digest: crate::hashing::Sha256,
-    chunk: [u8; DIGEST_CHUNK],
-    held: usize,
-}
-
-impl DigestChunks {
-    fn finish(mut self) -> [u8; 32] {
-        self.digest.update(&self.chunk[..self.held]);
-        self.digest.finalize()
-    }
-}
-
-impl std::io::Write for DigestChunks {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            if self.held == 0 && rest.len() >= DIGEST_CHUNK {
-                // A write at least a chunk long goes straight in: nothing is held ahead of it.
-                self.digest.update(rest);
-                break;
-            }
-            let (taken, after) = rest.split_at(rest.len().min(DIGEST_CHUNK - self.held));
-            self.chunk[self.held..self.held + taken.len()].copy_from_slice(taken);
-            self.held += taken.len();
-            rest = after;
-            if self.held == DIGEST_CHUNK {
-                self.digest.update(self.chunk);
-                self.held = 0;
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// [`rendered_error`] into the store's error type: `.map_err(store_error)`.
@@ -2395,28 +2223,24 @@ pub async fn run_budget_flusher(
                 if futures::FutureExt::now_or_never(purge_due.tick()).is_some() {
                     purge_usage_windows(&gov).await;
                 }
-                resume_current_correction_verdicts(&gov, app.as_ref()).await;
-                if let Err(e) = gov.flush_unit_checkpoints().await {
-                    tracing::warn!(error = ?e,
-                        "flush_unit_checkpoints failed; retrying next tick");
-                }
-                gov.flush_budgets().await;
-                // FC-r6: credit a restarted lease or a refused answer owes goes back on this trip.
-                return_current_fleet_credit(&gov, app.as_ref()).await;
-                gov.flush_metering().await;
+                // THE SWITCH (D2, one-way): money rides the node's money writer. This tick settles
+                // ticket operations, lets go of what the writer committed, renews fleet grants
+                // (their own candidate) and sweeps. No correction custody, no unit sink, no
+                // writer of the shared cells. FC-r6: the renewal returns owed fleet credit first
+                // (`GovState::renew_fleet_grants`); it is the tick's ONE caller of that return
+                // (single flight: a second caller racing it would return the same credit twice).
+                let _settled = gov.settle_ticket_operations().await;
+                gov.release_tailed_budgets();
+                gov.release_tailed_metering();
+                renew_current_fleet_grants(&gov, app.as_ref()).await;
                 sweep_current_budgets(&gov, app.as_ref());
             }
             _ = shutdown.recv() => {
                 if let Some(clock) = &clock {
-                    drain_money(&gov, app.as_ref(), clock, interval).await;                    break;
+                    drain_money(&gov, app.as_ref(), clock, interval).await;
+                    break;
                 }
-                resume_current_correction_verdicts(&gov, app.as_ref()).await;
-                if let Err(e) = gov.flush_unit_checkpoints().await {
-                    tracing::warn!(error = ?e,
-                        "shutdown: flush_unit_checkpoints failed; checkpoint data may be stale on next start");
-                }
-                gov.flush_budgets_final().await;
-                gov.flush_metering_final().await;
+                // THE SWITCH: the node's final money batch (root shutdown) carries the money.
                 release_current_fleet_caps(&gov, app.as_ref()).await;
                 break;
             }
@@ -2433,19 +2257,16 @@ async fn drain_money(
     clock: &Arc<drain::DrainClock>,
     interval: std::time::Duration,
 ) {
+    // THE SWITCH (D2/D3, one-way): the drain writes no money (the node's final money batch does).
+    // Until money_stop it keeps ticket operations settled; then it hands fleet leases back.
     let halt = || clock.money_stopped() || clock.expired();
     let mut money_stop = clock.money_stop_rx();
     let mut expired = clock.expired_rx();
     loop {
-        resume_current_correction_verdicts(gov, app).await;
-        if let Err(e) = gov.flush_unit_checkpoints_until(&halt).await {
-            tracing::warn!(error = ?e, "drain: unit checkpoints remain unresolved; retrying next pass");
-        }
         if halt() {
             break;
         }
-        gov.flush_budgets().await;
-        gov.flush_metering().await;
+        let _settled = gov.settle_ticket_operations().await;
         clock.note_pass();
         tokio::select! {
             _ = tokio::time::sleep(interval.min(DRAIN_PASS_IDLE)) => {}
@@ -2454,19 +2275,15 @@ async fn drain_money(
         }
     }
     if !clock.expired() {
-        resume_current_correction_verdicts(gov, app).await;
-        gov.flush_budgets_final().await;
-        gov.flush_metering_final().await;
         release_current_fleet_caps(gov, app).await;
     }
 }
 
-/// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
-/// and never spent, against the cost scheme of the generation this ledger serves.
-/// FC-r6 (designer 1A-reds 19:07): the housekeeping tick returns what this node's leases owe back (a
-/// restarted lease's unspent grant, an answer refused by generation), floored, through the one
-/// return function the shutdown release uses. Only the current generation's governance returns.
-async fn return_current_fleet_credit(
+/// THE SWITCH (D2, B5 part B): the tick's fleet grant renewal, its own candidate (never riding a
+/// money or audit commit), against the cost scheme of the generation this ledger serves. `fee`
+/// is one request's flat fee unit (1): renewal asks for one more admission plus what was used.
+/// A renewal in doubt is kept and re-driven identically by the next tick (B5D ruling 4).
+async fn renew_current_fleet_grants(
     gov: &Arc<GovState>,
     app: Option<&Arc<crate::state::AppHandle>>,
 ) {
@@ -2479,11 +2296,17 @@ async fn return_current_fleet_credit(
         .as_ref()
         .is_some_and(|current| Arc::ptr_eq(current, gov))
     {
-        gov.return_fleet_credit(&snapshot.cost, crate::store::now())
-            .await;
+        if let Err(error) = gov
+            .renew_fleet_grants(&snapshot.cost, 1, crate::store::now_ms() / 1_000)
+            .await
+        {
+            tracing::warn!(?error, "fleet grant renewal failed; retried next tick");
+        }
     }
 }
 
+/// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
+/// and never spent, against the cost scheme of the generation this ledger serves.
 async fn release_current_fleet_caps(
     gov: &Arc<GovState>,
     app: Option<&Arc<crate::state::AppHandle>>,
@@ -2518,26 +2341,6 @@ fn sweep_current_budgets(gov: &Arc<GovState>, app: Option<&Arc<crate::state::App
     }
 }
 
-async fn resume_current_correction_verdicts(
-    gov: &Arc<GovState>,
-    app: Option<&Arc<crate::state::AppHandle>>,
-) {
-    let cost = app.and_then(|app| {
-        let snapshot = app.load();
-        snapshot
-            .governance
-            .as_ref()
-            .filter(|current| Arc::ptr_eq(current, gov))
-            .map(|_| snapshot.cost.clone())
-    });
-    if let Some(cost) = cost {
-        if let Err(error) = gov.resume_correction_verdicts(&cost).await {
-            diag_warn!(crate::diagnostics::BUDGET_FLUSH_PARTIAL_FAILURE,
-                error = %error, "audited correction verdict remains retained for a later flush");
-        }
-    }
-}
-
 pub(crate) const USAGE_WINDOW_HORIZON_SECS: u64 = 31 * SECS_PER_DAY;
 
 pub(crate) const USAGE_PURGE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -2567,12 +2370,12 @@ pub(crate) async fn purge_usage_windows(gov: &GovState) {
 mod tests;
 
 #[cfg(test)]
-#[path = "tests/metering_flush_custody.rs"]
-mod metering_flush_custody_tests;
-
-#[cfg(test)]
 #[path = "tests/native_ledger_fixture.rs"]
 mod native_ledger_fixture;
+
+#[cfg(test)]
+#[path = "tests/cold_commit.rs"]
+pub(crate) mod cold_commit;
 
 #[cfg(test)]
 #[path = "tests/limits_tests.rs"]
@@ -2595,20 +2398,12 @@ mod unit_reserve_tests;
 mod unit_total_tests;
 
 #[cfg(test)]
-#[path = "tests/unit_checkpoint_race_tests.rs"]
-mod unit_checkpoint_race_tests;
-
-#[cfg(test)]
-#[path = "tests/budget_shard_flush_tests.rs"]
-mod budget_shard_flush_tests;
-
-#[cfg(test)]
 #[path = "tests/model_cell_constructor_rule.rs"]
 mod model_cell_constructor_rule;
 
 #[cfg(test)]
-#[path = "tests/metering_recovery_live_append_tests.rs"]
-mod metering_recovery_live_append_tests;
+#[path = "tests/batch_retry_safety.rs"]
+mod batch_retry_safety;
 
 #[cfg(test)]
 #[path = "../tests/key_expires_at_tests.rs"]

@@ -432,7 +432,9 @@ async fn root_recovery_can_run_before_hydration_without_changing_standalone_buil
             "only the explicit recovery boot postpones its initial Store snapshot"
         );
         if recover_first {
-            gov.hydrate_budgets_async(&app.cost, now).await.unwrap();
+            gov.hydrate_node_budgets(&app.cost, 9_001, now)
+                .await
+                .unwrap();
             records
                 .ledger()
                 .put_usage(
