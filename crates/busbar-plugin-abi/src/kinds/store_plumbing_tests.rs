@@ -498,6 +498,9 @@ fn row_allocation_failure_clears_dirty_input_and_emits_nothing() {
 
 struct FailingRowWriter(bool);
 impl Writer for FailingRowWriter {
+    fn put_records(&mut self, _: &crate::records::Reply) -> Result<(), crate::records::Full> {
+        unreachable!()
+    }
     fn put_parts(&mut self, _: u16, _: &[&[u8]]) -> Result<(), crate::records::Full> {
         unreachable!()
     }
