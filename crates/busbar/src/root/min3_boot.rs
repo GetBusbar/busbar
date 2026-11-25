@@ -463,8 +463,10 @@ pub(crate) fn set_recovery_ready(booted: &Booted, ready: bool) {
 /// governance, attached to the node's money tail book so its money tick expires, rides, ends and
 /// settles runs (`TailBook::commit`). Decided once at config PUBLICATION (SW-ATTACH): the boot
 /// generation when it is published (`min3_candidate::Workers::start`) and every later publication
-/// (`Workers::activate`, the publication callback), so a reload's new StoreWork replaces the old
-/// one as it is published; never on the recovery scheduler's cadence. No governance: nothing.
+/// (`Workers::activate`, the publication callback), so a reload's new StoreWork becomes the
+/// published one as it is published, while the draining generation's StoreWork stays on the tick
+/// until it is gone (`TailBook::attach_runs`); never on the recovery scheduler's cadence. No
+/// governance: nothing.
 pub(crate) fn attach_run_work(booted: &Booted, app: &busbar_kernel::state::App) {
     if let Some(gov) = app.governance.as_ref() {
         super::plane_node::node()

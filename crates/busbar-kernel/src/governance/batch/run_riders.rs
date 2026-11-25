@@ -138,6 +138,17 @@ pub fn expire(book: &mut RunBook, work: &StoreWork, node: u64) -> usize {
 /// committed before it was queued, and only a committed receipt settles a run.
 /// It awaits nothing (async only so the tick's step keeps one shape).
 pub async fn after_commit(book: &mut RunBook, lane: &RunWorkLane) {
+    after_commit_on_each(book, &[lane]);
+}
+
+/// [`after_commit`] for EVERY live generation's lane (designer 1A-switch 17:17 on the run-once
+/// wiring, CHANGE 3): a reload's draining generation keeps its own StoreWork, whose waiting run
+/// rows only it can write, so the node queues the same decisions on each lane until that
+/// generation is gone. The book's ends are drained ONCE; each lane writes only its own waiting
+/// rows (the bound snapshot is a filter), a refused close is handed back to every lane's expiry
+/// (a no-op where it is not held), and each receipted run is settled by each lane (idempotent:
+/// a settled row answers Ok). No store call here.
+pub fn after_commit_on_each(book: &mut RunBook, lanes: &[&RunWorkLane]) {
     let bound = book.bound_runs();
     let mut receipted = BTreeSet::new();
     let mut unclosed = Vec::new();
@@ -151,9 +162,13 @@ pub async fn after_commit(book: &mut RunBook, lane: &RunWorkLane) {
     for run in unclosed {
         let instance: Arc<str> = Arc::from(run.instance());
         // No-op unless StoreWork holds the run's expiry: then the next scan hands it out again.
-        lane.work.expiry_failed(&instance, *run.reference());
+        for lane in lanes {
+            lane.work.expiry_failed(&instance, *run.reference());
+        }
     }
-    lane.queue(bound, receipted);
+    for lane in lanes {
+        lane.queue(bound.clone(), receipted.clone());
+    }
 }
 
 /// THE RUN WORK LANE (IX-J REVIEW 15:53 CHANGE 5): the run work rows' store calls, off the money
