@@ -4464,6 +4464,106 @@ async fn a_preparation_dropped_waiting_for_its_work_gives_its_place_back_once() 
     println!("{TERMINAL_WITNESS}");
 }
 
+/// PLACE, THE FIFTH LEAK (designer 1A-reds 19:06, B2): `install_native` made the unit's book
+/// entry, holding its request's lease (its place), and only then entered the unit's owner in the
+/// node's in-flight table. An enter the table refuses left the entry behind with an owner that
+/// never entered, so no terminal could ever be elected on it (`freeze` asks for an entered owner),
+/// the pulse never retired it, and the place was held for ever. Install is all or nothing: a
+/// refused enter takes the just-made entry out again under the same book lock and hands no handle,
+/// so the lease drops with it, the place goes back and nothing bills (nothing was admitted).
+///
+/// Driven through the in-flight table itself: the unit's own key is already held there, so the
+/// table refuses its enter (`InFlight::insert`'s held-key refusal, the one arm of the table's
+/// refusal a test can reach: the node's table has no cap, `Node::new`).
+#[tokio::test]
+async fn an_install_refused_at_enter_gives_its_place_back_and_leaves_no_entry() {
+    use busbar_contract::caps::{OriginKind, PrincipalId};
+    use busbar_kernel::inflight::{arrival_hold, Enter};
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-refused-at-enter").await;
+    let places = rig.budget.places_in_use();
+    let mut unit = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    assert!(
+        rig.budget.places_in_use() > places,
+        "the request holds its place"
+    );
+    // The unit's key, already in the node's in-flight table: its owner's enter is refused.
+    let key = busbar_contract::UnitKey::new(unit.allocation.context().unit());
+    let node = &installer.node;
+    let occupant = node
+        .inflight
+        .insert(Enter {
+            key,
+            origin: OriginKind::Client,
+            session: None,
+            admin_listener: false,
+            zero_hold_tick: false,
+            now: 0,
+            arrival: arrival_hold(
+                &node.kernel,
+                &crate::root::kernel::AdmissionDoor,
+                PrincipalId::new("occupant"),
+                node.kernel.next_call(),
+            ),
+        })
+        .expect("the in-flight table takes the occupant of the unit's key");
+    let request_before = rig.budget.used();
+    let handle = match unit.install(&installer) {
+        Ok(_) => panic!("a unit whose key the in-flight table holds is entered"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Invalid),
+                "refused at its enter: {error:?}"
+            );
+            handle
+        }
+    };
+    // The occupant leaves: what the table holds after is only what the install left.
+    drop(occupant);
+    drop(node.inflight.remove(key));
+    assert_eq!(
+        (handle.is_none(), installer.held()),
+        (true, (0, 0, 0, 0, (0, 0))),
+        "an install refused at its enter hands no handle and leaves no entry, owner, \
+         record-to-be or node byte"
+    );
+    assert_eq!(
+        rig.budget.used(),
+        request_before,
+        "the refused install returns every byte it reserved from its request"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "nothing was admitted, so nothing bills"
+    );
+    drop(unit);
+    assert_eq!(
+        (rig.budget.places_in_use(), installer.node.native_pending()),
+        (places, 0),
+        "the request's place is back: places_in_use and native_pending at their start"
+    );
+    let mut cursor = None;
+    assert_eq!(
+        installer.node.drive_native_sweep(&mut cursor).await,
+        0,
+        "a later pulse finds nothing to retire"
+    );
+    println!("{TERMINAL_WITNESS}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
 //
