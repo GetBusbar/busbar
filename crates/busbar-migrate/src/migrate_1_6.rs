@@ -563,36 +563,68 @@ fn retire_metadata_carve_outs(root: &mut Pairs, report: &mut Vec<String>) {
     ));
 }
 
-/// MIG-155-SHAPES (owner, 20 Nov: "old settings are migrated, never refused"): 1.5.5 ran a config
-/// with no `auth:` block, or a null one, as an open relay, and 1.6.0 refuses to boot one by omission
-/// (BUSBAR-8014). The upgrade writes the explicit spelling of what 1.5.5 served,
-/// `auth: { chain: [anonymous] }`, and [`bind_ungoverned_principals`] then writes the binding that
-/// keeps the 1.5.5 reach (`role_bindings.anonymous."*": { <group grant>: ["*"] }`). One loud
-/// BUSBAR-8014 line says the node still serves callers that present no credential and how to close
-/// it. Decided on the resolved document, as 1.5.5 decided it.
+/// MIG-155-SHAPES (owner, 20 Nov: "old settings are migrated, never refused") and designer 2A's
+/// ruling YAML-3.0-MOVE r3 (MATCH, 24 Nov): 1.5.5 read its data chain with `#[serde(default)]` and
+/// ran an EMPTY one as the open front door (1.5.5 `config/mod.rs:680-683`, `main.rs:3057-3066`),
+/// however the document spelled it ([`open_chain_spelling`]); 1.6.0 refuses each spelling (BUSBAR-8014
+/// by omission, `EMPTY_CHAIN_REFUSED` for an empty list). The upgrade writes the ONE explicit
+/// spelling of what 1.5.5 served, `chain: [anonymous]` (the rest of an `auth:` block kept as
+/// written), and [`bind_ungoverned_principals`] then writes the binding that keeps the 1.5.5 reach
+/// (`role_bindings.anonymous."*": { <group grant>: ["*"] }`). One loud BUSBAR-8014 line names the
+/// spelling found, says the node still serves callers that present no credential, and how to close
+/// it. Decided once, on the resolved document, as 1.5.5 decided it.
 fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
     const CODE: busbar_contract::diagnostic::Banner =
         busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH.banner();
-    if resolved.get("auth").is_some_and(|auth| !auth.is_null()) {
+    let Some(found) = open_chain_spelling(resolved) else {
         return;
-    }
-    let mut auth = Pairs::new();
-    auth.insert_key("chain", Value::Array(vec![Value::from("anonymous")]));
-    // At the position the 1.6.0 schema declares (patch writer, MIGRATE-ON-BOOT §A7), as every other
-    // top-level key a pass adds: appended last, it moved the block the store step adds after it.
-    // A null `auth:` the operator wrote is filled where it stands; inserting beside it would leave
-    // the document with two `auth` keys.
+    };
+    let anonymous = Value::Array(vec![Value::from("anonymous")]);
+    // An `auth:` block keeps its place and every key it states; only its chain is written. Else, at
+    // the position the 1.6.0 schema declares (patch writer, MIGRATE-ON-BOOT §A7), as every other
+    // top-level key a pass adds: appended last, it moved the block the store step adds after it. A
+    // null `auth:` the operator wrote is filled where it stands; inserting beside it would leave the
+    // document with two `auth` keys.
     match root.get_key_mut("auth") {
-        Some(slot) => *slot = Value::Map(auth),
-        None => crate::patch::schema_insert(root, "auth", Value::Map(auth)),
+        Some(Value::Map(auth)) => {
+            auth.insert_key("chain", anonymous);
+        }
+        Some(slot) => *slot = Value::Map(vec![(Value::from("chain"), anonymous)]),
+        None => crate::patch::schema_insert(
+            root,
+            "auth",
+            Value::Map(vec![(Value::from("chain"), anonymous)]),
+        ),
     }
     report.push(format!(
-        "{CODE}: no `auth:` block: 1.5.5 ran this config as an open relay, so the upgrade wrote \
+        "{CODE}: {found}: 1.5.5 ran this config as an open relay, so the upgrade wrote \
          `auth: {{ chain: [anonymous] }}` and a `role_bindings.anonymous` binding granting every \
          item, which keeps serving callers that present no credential exactly as 1.5.5 did. \
          Anyone who can reach the listener can spend the configured provider credentials: {}",
         busbar_kernel::config_validate::OPEN_RELAY_REMEDY
     ));
+}
+
+/// The one predicate of [`write_absent_auth`]: the data chain 1.5.5 resolved is empty. `Some` names
+/// the 1.5.5 spelling of it: no `auth:` block (or a null one), an `auth:` block with no `chain:`
+/// (1.5.5 serde-defaulted it to empty), a bare `auth.chain:`, or `auth.chain: []`. `None`: the chain
+/// names a member, or `auth` / `auth.chain` is not a shape 1.5.5 read, which the 1.6 reader refuses
+/// as written.
+fn open_chain_spelling(resolved: &Value) -> Option<&'static str> {
+    let Some(auth) = resolved.get("auth").filter(|auth| !auth.is_null()) else {
+        return Some("no `auth:` block");
+    };
+    if !auth.is_mapping() {
+        return None;
+    }
+    match auth.get("chain") {
+        None => Some("an `auth:` block with no `chain:`"),
+        Some(chain) if chain.is_null() => Some("`auth.chain:` written with no value"),
+        Some(chain) => chain
+            .as_sequence()
+            .filter(|members| members.is_empty())
+            .map(|_| "`auth.chain: []`"),
+    }
 }
 
 /// Operator text for a log line: control characters shown as escapes.
