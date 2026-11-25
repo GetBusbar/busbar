@@ -1135,6 +1135,7 @@ impl RuntimeJournal {
     /// native custody and admission in one read while the driver is held. The
     /// head was built by the opening replay and extended only by this owner's
     /// Applied appends, so no history is replayed here.
+    #[cfg(test)]
     pub(crate) async fn live_proof(&self) -> std::result::Result<Arc<VerifiedHead>, RuntimeError> {
         let driver = self.lane().await;
         self.drive_locked(&driver, self.staged_target()?).await?;
@@ -1149,19 +1150,9 @@ impl RuntimeJournal {
 
     /// This owner's verified head right now, without the publication driver: a snapshot for
     /// locating its own originals, never a CAS predicate by itself.
+    #[cfg(test)]
     pub(crate) fn verified(&self) -> std::result::Result<Arc<VerifiedHead>, RuntimeError> {
         self.live_head()
-    }
-
-    /// The H and O predicates of `proof` of this node, refused unless it names this owner.
-    pub(crate) fn owned_predicates(
-        &self,
-        proof: &VerifiedHead,
-    ) -> std::result::Result<Vec<Predicate>, RuntimeError> {
-        StoreJournal::new(&self.store, self.node)
-            .map_err(RuntimeError::from)?
-            .owned_predicates(proof)
-            .map_err(RuntimeError::from)
     }
 
     /// Custody and admission of this owner plus `guards`, in one read, without the publication
@@ -1360,6 +1351,7 @@ impl RuntimeJournal {
         Ok(state.verified.clone())
     }
 
+    #[cfg(test)]
     fn staged_target(&self) -> std::result::Result<u64, RuntimeError> {
         Ok(self
             .state

@@ -20,7 +20,6 @@ pub(crate) const MAX_REVISIONS: usize = 4096;
 const MAX_OPERATIONS: usize = 256;
 const MAX_TEXT: usize = 1024;
 const MAX_CLASS_TEXT: usize = 256;
-pub(crate) const MAX_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Written internally tagged by `kind`. Read through [`OriginWire`], never through serde's
 /// internally tagged reader: that one buffers the object and replays every number through

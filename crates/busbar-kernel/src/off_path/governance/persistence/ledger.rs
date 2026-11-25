@@ -574,6 +574,8 @@ enum Change<'a> {
     Put(&'a str, u64, &'a UsageLedger),
     Usage(&'a [(&'a str, u64, UsageDelta)]),
     Meter(&'a [MeteringDelta]),
+    // Only `apply_usage_correction` (test-only since the switch) builds one.
+    #[cfg(test)]
     Correction(&'a correction::Request),
 }
 impl Change<'_> {
@@ -582,6 +584,7 @@ impl Change<'_> {
             Self::Put(..) => 1,
             Self::Usage(cells) => cells.len(),
             Self::Meter(deltas) => deltas.len(),
+            #[cfg(test)]
             Self::Correction(request) => request.usage.len().checked_add(1).ok_or_else(corrupt)?,
         };
         let mut addresses = Vec::new();
@@ -605,6 +608,7 @@ impl Change<'_> {
                     addresses.push(index_address(METERING, delta.bucket)?);
                 }
             }
+            #[cfg(test)]
             Self::Correction(request) => {
                 addresses.push(super::identity::key_address(&request.key_id)?);
                 for change in &request.usage {
@@ -789,6 +793,7 @@ impl Ledger<'_> {
                 }
                 0
             }
+            #[cfg(test)]
             Change::Correction(request) => {
                 let request = busbar_contract::records::correction::normalized(request)?;
                 let key_at = super::identity::key_address(&request.key_id)?;

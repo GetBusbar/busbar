@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use crate::host_services::InvocationContext;
 
-use super::image_identity::PlaneImageIdentity;
 use super::port::PortSeat;
 use super::port_routes::{Mounted, PortRoutes};
 
@@ -16,9 +15,7 @@ use super::port_routes::{Mounted, PortRoutes};
 #[derive(Clone)]
 pub struct OriginalPlaneRoute {
     context: InvocationContext,
-    image: Arc<PlaneImageIdentity>,
     mounted: Mounted,
-    audience: Option<Box<str>>,
 }
 
 impl OriginalPlaneRoute {
@@ -28,17 +25,6 @@ impl OriginalPlaneRoute {
 
     pub fn accepts(&self, context: &InvocationContext, route: u32) -> bool {
         self.context.is_live() && self.context.same_unit(context) && self.mounted.route == route
-    }
-
-    /// Called only with a seat from the actual current App under its publication gate.
-    /// A fresh port instance is compatible when its admitted image and complete effective
-    /// descriptor are unchanged; caller-name equality alone never establishes compatibility.
-    pub(crate) fn matches_current(&self, current: &PortSeat) -> bool {
-        self.context.is_live()
-            && self.context.instance() == current.instance
-            && self.image.compatible_with(&current.image)
-            && self.audience.as_deref() == current.audience.as_deref()
-            && mounted(current.driver.routes(), self.mounted.route) == Some(&self.mounted)
     }
 }
 
@@ -64,9 +50,7 @@ impl PortSeat {
         }
         Some(OriginalPlaneRoute {
             context: context.clone(),
-            image: Arc::clone(&self.image),
             mounted: mounted(self.driver.routes(), route)?.clone(),
-            audience: self.audience.as_deref().map(Box::from),
         })
     }
 }
