@@ -3589,3 +3589,39 @@ fn shutdown_deregister_delay_is_a_bounded_document_duration() {
         "the new field is document-editable, not a settings patch"
     );
 }
+
+/// node.id (designer 2A-sec 25 Nov 11:18 (a)): the operator names the node under `node:`; the
+/// document reader refuses an id outside the grammar, or with a generated prefix, coded
+/// BUSBAR-1058, so `--validate`, boot and the admin document edit refuse it alike.
+#[test]
+fn node_id_is_read_under_node_and_refused_outside_its_grammar() {
+    let grammar = crate::config::Grammar::empty();
+    let read = |text: &str| crate::config::deploy_from_yaml_str(text, &grammar);
+    let deploy = read("providers: {}\nnode:\n  id: edge-1\n").expect("a node.id is admitted");
+    assert_eq!(deploy.node.id.as_deref(), Some("edge-1"));
+    assert_eq!(
+        read("providers: {}\n").unwrap().node.id,
+        None,
+        "absent: the node's persisted identity"
+    );
+    assert_eq!(read("providers: {}\nnode: {}\n").unwrap().node.id, None);
+    for refused in [
+        "Edge-1",
+        "-edge",
+        "edge-",
+        "edge_1",
+        "node_edge",
+        "nid_edge",
+        "\"\"",
+    ] {
+        let why = match read(&format!("providers: {{}}\nnode:\n  id: {refused}\n")) {
+            Ok(deploy) => panic!("node.id {refused} admitted as {:?}", deploy.node.id),
+            Err(why) => why.to_string(),
+        };
+        assert!(why.contains("BUSBAR-1058"), "{refused}: {why}");
+    }
+    assert!(
+        read("providers: {}\nnode:\n  name: edge-1\n").is_err(),
+        "`node:` holds `id` alone"
+    );
+}

@@ -1021,6 +1021,9 @@ pub struct DeployCfg {
     /// The `shutdown:` block: the operator deregistration allowance. Restart to apply.
     #[serde(default)]
     pub shutdown: ShutdownCfg,
+    /// The `node:` block: the operator's name for this node (`node.id`). Restart to apply.
+    #[serde(default)]
+    pub node: NodeCfg,
     /// The `client_address:` block: who may state a client's address. Restart to apply.
     #[serde(default)]
     pub client_address: ClientAddressCfg,
@@ -3127,6 +3130,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("secrets", &self.secrets)
             .field("advanced", &self.advanced)
             .field("shutdown", &self.shutdown)
+            .field("node", &self.node)
             .field("client_address", &self.client_address)
             .field("outbound", &self.outbound)
             .field("carried", &self.carried)
@@ -3163,3 +3167,5 @@ impl std::fmt::Debug for FetchTarget {
 
 mod shutdown;
 pub use shutdown::ShutdownCfg;
+mod node;
+pub use node::NodeCfg;
