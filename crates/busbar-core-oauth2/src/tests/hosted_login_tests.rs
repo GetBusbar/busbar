@@ -2350,3 +2350,345 @@ fn the_location_check_takes_the_one_loopback_rule() {
         assert!(allowed_location(&secure).is_some(), "{secure} is allowed");
     }
 }
+
+// ---- FINISH-g4 round 6 (2B-features 16:16): credential begins and submissions take node ceilings
+
+/// A fake generation for a credential login over a REAL login guard at a fixed clock: it counts
+/// every begin step, every single-use claim (a core store call) and every attempt (the limiter's
+/// store calls, then the plugin), and keeps the audit rows the gate admitted.
+struct FakeFormDoor {
+    guard: LoginGuard,
+    begins: std::sync::atomic::AtomicUsize,
+    claims: std::sync::atomic::AtomicUsize,
+    attempts: std::sync::atomic::AtomicUsize,
+    rows: std::sync::Mutex<Vec<LoginAudit>>,
+}
+
+impl FakeFormDoor {
+    fn over(guard: LoginGuard) -> Self {
+        Self {
+            guard,
+            begins: std::sync::atomic::AtomicUsize::new(0),
+            claims: std::sync::atomic::AtomicUsize::new(0),
+            attempts: std::sync::atomic::AtomicUsize::new(0),
+            rows: std::sync::Mutex::default(),
+        }
+    }
+    fn begins(&self) -> usize {
+        self.begins.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn claims(&self) -> usize {
+        self.claims.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn attempts(&self) -> usize {
+        self.attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The one sender of every credential flood here.
+fn form_source() -> ClientSource {
+    ClientSource::Known("203.0.113.77".parse().unwrap())
+}
+
+/// The form a credential method declares.
+fn username_password() -> LoginForm {
+    use busbar_contract::auth::{FieldKind, LoginField};
+    LoginForm {
+        fields: vec![
+            LoginField {
+                name: "username".into(),
+                label: "Username".into(),
+                kind: FieldKind::Text,
+                required: true,
+            },
+            LoginField {
+                name: "password".into(),
+                label: "Password".into(),
+                kind: FieldKind::Password,
+                required: true,
+            },
+        ],
+    }
+}
+
+impl FormDoor for FakeFormDoor {
+    fn guard(&self) -> &LoginGuard {
+        &self.guard
+    }
+    fn source(&self) -> Option<ClientSource> {
+        Some(form_source())
+    }
+    fn now(&self) -> u64 {
+        NOW
+    }
+    fn begin<'a>(&'a self, _: &'a str, _: BeginLogin) -> DoorFuture<'a, LoginOutcome> {
+        self.begins
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let form = username_password();
+        Box::pin(async move { LoginOutcome::Prompt(form) })
+    }
+    fn remember(&self, _: &str, _: &LoginForm) {}
+    fn kind_of(&self, _: &str) -> Option<(LoginKind, Arc<str>)> {
+        Some((LoginKind::Credential, Arc::from(PUBLIC_URL)))
+    }
+    fn claim<'a>(&'a self, _: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        self.claims
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { StateClaim::Fresh })
+    }
+    fn attempt(&self, _: CredentialAttempt) -> DoorFuture<'_, CredentialVerdict> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { CredentialVerdict::Declined })
+    }
+    fn record(&self, row: &LoginAudit) {
+        self.rows.lock().unwrap().push(row.clone());
+    }
+}
+
+/// The per-source limiter OFF, its budget 2 a minute: every node ceiling is 20 x 2 = 40.
+fn per_source_off() -> busbar_kernel::auth::login_limits::LoginLimitsPolicy {
+    let mut policy = busbar_kernel::auth::login_limits::LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    policy.source.enabled = false;
+    assert_eq!(policy.begin_ceiling_per_minute(), 40);
+    policy
+}
+
+/// A credential login's cookie, as its begin set it (no plugin STATE).
+fn credential_cookie() -> String {
+    let mut cookie = door_cookie();
+    cookie.nonce = String::new();
+    cookie.plugin_state = String::new();
+    cookie.encode(&seal())
+}
+
+/// The credential form as the browser posts it: the cookie's state and a wrong password.
+fn credential_form() -> Vec<(String, String)> {
+    [
+        ("__state", "st"),
+        ("username", "alice"),
+        ("password", "wrong"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
+}
+
+/// A credential login's BEGIN as core hands it to the begin step.
+fn credential_begin() -> BeginLogin {
+    BeginLogin {
+        redirect_uri: REDIRECT_URI.into(),
+        state: "st".into(),
+        code_challenge: String::new(),
+        nonce: None,
+        scopes: Vec::new(),
+    }
+}
+
+/// The `auth.login_throttled` rows about `method` of `rows`, each its principal.
+fn throttle_principals(rows: &[(String, String, String)], method: &str) -> Vec<String> {
+    rows.iter()
+        .filter(|(action, resource, _)| action == "auth.login_throttled" && resource == method)
+        .map(|(_, _, principal)| principal.clone())
+        .collect()
+}
+
+static CREDENTIAL_SUBMIT_AUDITED: std::sync::Mutex<Vec<(String, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn capture_credential_submit(action: &str, resource: &str, _: &'static str, principal: &str) {
+    CREDENTIAL_SUBMIT_AUDITED.lock().unwrap().push((
+        action.into(),
+        resource.into(),
+        principal.into(),
+    ));
+}
+
+/// THE CREDENTIAL SUBMISSION NODE CEILING (2B-features 16:16): with the per-source limiter OFF, a
+/// flood of credential form submissions (one valid cookie, posted again and again) reaches the
+/// single-use claim (a core store call) and the limiter-and-plugin attempt at most the node's
+/// ceiling a minute; every later one is answered 429 with the method's Retry-After and the
+/// clearing cookie, before the claim, and the refusal is audited `auth.login_throttled` once,
+/// under `source:node`, as the begin and callback ceilings' refusals are.
+#[tokio::test]
+async fn a_credential_submission_flood_past_the_node_ceiling_makes_no_claim_and_no_plugin_call() {
+    const FLOOD: usize = 100;
+    let policy = per_source_off();
+    let ceiling = policy.begin_ceiling_per_minute() as usize;
+    let retry = policy.retry_after_secs("idp").to_string();
+    CREDENTIAL_SUBMIT_AUDITED.lock().unwrap().clear();
+    let guard = LoginGuard::with_sink(capture_credential_submit);
+    guard.configure(policy);
+    let door = FakeFormDoor::over(guard);
+    let cookie = credential_cookie();
+    let mut throttled = 0;
+    for _ in 0..FLOOD {
+        let refused =
+            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source())
+                .await
+                .err()
+                .expect("a declined credential never signs in");
+        if refused.status() == StatusCode::TOO_MANY_REQUESTS {
+            throttled += 1;
+            assert_eq!(refused.headers()[header::RETRY_AFTER], retry.as_str());
+            assert_eq!(set_cookies(&refused), [clear_cookie()]);
+        }
+    }
+    assert_eq!(
+        door.claims(),
+        ceiling,
+        "the claim store is reached at most the node's submission ceiling a minute"
+    );
+    assert_eq!(
+        door.attempts(),
+        ceiling,
+        "the limiter's store calls and the plugin at most the ceiling a minute too"
+    );
+    assert_eq!(
+        throttled,
+        FLOOD - ceiling,
+        "the rest is refused before the claim"
+    );
+    let rows = CREDENTIAL_SUBMIT_AUDITED.lock().unwrap().clone();
+    assert_eq!(
+        throttle_principals(&rows, "idp"),
+        ["source:node"],
+        "the refusal is audited once, under source node: {rows:?}"
+    );
+}
+
+static CREDENTIAL_BEGIN_AUDITED: std::sync::Mutex<Vec<(String, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn capture_credential_begin(action: &str, resource: &str, _: &'static str, principal: &str) {
+    CREDENTIAL_BEGIN_AUDITED.lock().unwrap().push((
+        action.into(),
+        resource.into(),
+        principal.into(),
+    ));
+}
+
+/// THE CREDENTIAL BEGIN NODE CEILING (2B-features 16:16): with the per-source limiter OFF, a flood
+/// of credential sign-in begins reaches the begin step at most the node's ceiling a minute; every
+/// later one is answered 429 with the method's Retry-After and no login cookie, and the refusal is
+/// audited `auth.login_throttled` once, under `source:node`.
+#[tokio::test]
+async fn a_credential_begin_flood_past_the_node_ceiling_makes_no_begin_step() {
+    const FLOOD: usize = 100;
+    let policy = per_source_off();
+    let ceiling = policy.begin_ceiling_per_minute() as usize;
+    let retry = policy.retry_after_secs("idp").to_string();
+    CREDENTIAL_BEGIN_AUDITED.lock().unwrap().clear();
+    let guard = LoginGuard::with_sink(capture_credential_begin);
+    guard.configure(policy);
+    let door = FakeFormDoor::over(guard);
+    let mut throttled = 0;
+    for _ in 0..FLOOD {
+        let begun = credential_begun(&door, "idp", credential_begin()).await;
+        let response = begin_outcome(
+            &seal(),
+            "idp",
+            None,
+            PUBLIC_URL,
+            "st".into(),
+            String::new(),
+            false,
+            begun,
+        );
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            throttled += 1;
+            assert_eq!(response.headers()[header::RETRY_AFTER], retry.as_str());
+            assert!(
+                !login_cookie_set(&response),
+                "a refused begin sets no cookie"
+            );
+        }
+    }
+    assert_eq!(
+        door.begins(),
+        ceiling,
+        "the begin step is reached at most the node's credential begin ceiling a minute"
+    );
+    assert_eq!(throttled, FLOOD - ceiling, "the rest is refused before it");
+    let rows = CREDENTIAL_BEGIN_AUDITED.lock().unwrap().clone();
+    assert_eq!(
+        throttle_principals(&rows, "idp"),
+        ["source:node"],
+        "the refusal is audited once, under source node: {rows:?}"
+    );
+}
+
+/// THE CEILINGS ARE EACH THEIR OWN COUNT: a redirect begin flood and a callback flood that spent
+/// their node ceilings spend none of the credential ones (the credential begins and then the
+/// credential submissions each still reach exactly their own ceiling), and credential floods that
+/// spent theirs refuse no redirect begin or callback. The per-source limiter is OFF.
+#[tokio::test]
+async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
+    let policy = per_source_off();
+    let ceiling = policy.begin_ceiling_per_minute();
+    let sso_retry = Some(policy.retry_after_secs("corp-sso"));
+    let other = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0d00_0000 + i).into()));
+
+    // Redirect floods first.
+    let guard = LoginGuard::with_sink(drop_gate_rows);
+    guard.configure(policy.clone());
+    for i in 0..ceiling {
+        assert_eq!(guard.begin_throttled("corp-sso", other(i), NOW), None);
+        assert_eq!(guard.callback_throttled("corp-sso", other(i), NOW), None);
+    }
+    assert_eq!(
+        guard.begin_throttled("corp-sso", other(ceiling), NOW),
+        sso_retry
+    );
+    assert_eq!(
+        guard.callback_throttled("corp-sso", other(ceiling), NOW),
+        sso_retry
+    );
+    let door = FakeFormDoor::over(guard);
+    let cookie = credential_cookie();
+    let mut prompts = 0;
+    for _ in 0..ceiling + 5 {
+        if matches!(
+            credential_begun(&door, "idp", credential_begin()).await,
+            Begun::Prompt(_)
+        ) {
+            prompts += 1;
+        }
+    }
+    assert_eq!(
+        (prompts, door.begins()),
+        (ceiling, ceiling as usize),
+        "the redirect floods spent none of the credential begin ceiling, which holds at its own"
+    );
+    for _ in 0..ceiling + 5 {
+        let _ =
+            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
+    }
+    assert_eq!(
+        door.claims(),
+        ceiling as usize,
+        "nor did the credential begins spend the submission ceiling, which holds at its own"
+    );
+
+    // Credential floods first.
+    let door = FakeFormDoor::over(LoginGuard::with_sink(drop_gate_rows));
+    door.guard.configure(policy);
+    for _ in 0..ceiling + 5 {
+        let _ = credential_begun(&door, "idp", credential_begin()).await;
+        let _ =
+            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
+    }
+    for i in 0..ceiling {
+        assert_eq!(
+            door.guard.begin_throttled("corp-sso", other(i), NOW),
+            None,
+            "begin {i}: a credential flood refuses no redirect begin"
+        );
+        assert_eq!(
+            door.guard.callback_throttled("corp-sso", other(i), NOW),
+            None,
+            "callback {i}: a credential flood refuses no redirect callback"
+        );
+    }
+}
