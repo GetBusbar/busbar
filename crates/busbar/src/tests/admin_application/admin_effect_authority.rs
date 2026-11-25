@@ -127,10 +127,13 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     // then the deployment served in the production boot order: its published generation carries
     // the native admin authority the operator's position is judged by.
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    // Two admin positions: the operator credential (bound at process start, never revocable by an
+    // apply) and the built-in `keys` provider, which an apply may remove at runtime: the queued
+    // effect below is admitted through `keys`, and its provider is revoked by a published apply.
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": { "chain": [], "admin_auth": [operator, "keys"], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -421,18 +424,54 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     .await;
 
     // FIFO queue is deterministic: hold the real gate, poll the revocation first, then poll
-    // the already-authorized write. Retiring the operator credential the request verified with
-    // (the document's operator token rotated, published as a fresh generation as an apply
-    // publishes it) models credential retirement on a native generation.
+    // the already-authorized write. The write is admitted through the built-in `keys` provider (an
+    // admin key with the full admin grant, verified natively on the serving generation); the
+    // revocation is the operator's apply of the served document with that provider removed from
+    // `auth.admin_auth`, published as a fresh generation as an apply publishes it. The operator
+    // credential itself is bound at process start (an apply that changes it is refused, nothing
+    // published), so the provider revoked at runtime is the one 1.6.0 lets an apply revoke.
     {
-        let retired = directory.join("rotated-operator-token");
-        std::fs::write(&retired, "rotatedtok").unwrap();
-        let rotated = crate::root::test_plugins::operator_sha256_of(&retired);
+        let gov = handle
+            .load()
+            .governance
+            .clone()
+            .expect("the deployment governs keys");
+        let now = busbar_kernel::store::now();
+        let (_key, secret) = gov
+            .mint_signed_async(
+                busbar_kernel::governance::NewKeySpec {
+                    name: "queued-effect-admin".into(),
+                    admin: Some(busbar_contract::records::AdminGrant {
+                        scope: "full".into(),
+                        verbs: Vec::new(),
+                    }),
+                    ..Default::default()
+                },
+                now + 3600,
+                now,
+            )
+            .await
+            .expect("an admin key mints");
+        let bearer = format!(
+            "Bearer {}",
+            secret.expose(&busbar_kernel::seal::lend()).as_str()
+        );
+        let key_headers = axum::http::HeaderMap::from_iter([(
+            axum::http::header::AUTHORIZATION,
+            bearer.parse().unwrap(),
+        )]);
+        let (key_door, key_execution) = native_door(&handle, "PUT", target, &key_headers).await;
+        assert!(busbar_kernel::auth::admin_door_admits(
+            &key_door, "PUT", target
+        ));
+        let mut key_context = effect::Context::new("PUT", target, key_headers, &key_door);
+        key_context
+            .attach_execution(key_execution)
+            .expect("the key's native execution binds to this method, target and principal");
         let gate = effect_lock().await;
         let revoke = book.try_publish_document_persisting(
             move |document| {
-                document["identity-providers"][operator]["settings"]["sha256"] =
-                    busbar_contract::json::json!(rotated);
+                document["auth"]["admin_auth"] = busbar_contract::json::json!([operator]);
             },
             |_| {},
             persist(store.clone(), "revoked"),
@@ -440,7 +479,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         tokio::pin!(revoke);
         assert!(futures::poll!(&mut revoke).is_pending());
         let queued = effect::scope(
-            Some(context.clone()),
+            Some(key_context.clone()),
             book.try_publish_document_persisting(|_| {}, |_| {}, persist(store.clone(), "queued")),
         );
         tokio::pin!(queued);
@@ -459,7 +498,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
             Some(b"committed".to_vec())
         );
         assert!(
-            context.revalidate(&handle.load()).await.is_err(),
+            key_context.revalidate(&handle.load()).await.is_err(),
             "new admission is denied too"
         );
     }
