@@ -219,7 +219,8 @@ fn leaves(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
 /// The committed `openapi.json` is what the generator produces where this image's planes are seated
 /// ([`generated_document`]), member for member (moved here from busbar-core-admin, whose test process
 /// seats no plane: O2 / C5). On a mismatch the generated document is written to
-/// `target/openapi.generated.json`, the exact file to commit, and the failure lists what differs.
+/// `target/openapi.generated.json` (in a CI job also `ci-reports/junit/openapi.generated.json`, which
+/// the CI keeps), the exact file to commit, and the failure lists what differs.
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn served_openapi_equals_committed_file() {
@@ -240,6 +241,19 @@ fn served_openapi_equals_committed_file() {
             .and_then(|()| std::fs::write(&artifact, &generated))
             .map(|()| artifact.display().to_string())
             .unwrap_or_else(|e| format!("(could not write {}: {e})", artifact.display()));
+        // The CI keeps `ci-reports/junit/` of every test partition (when: always) and not `target/`:
+        // the same document is also written there, so the loop that finds the drift yields the file to
+        // commit. Outside a CI job (no `CI_PROJECT_DIR`) nothing more is written.
+        let kept = std::env::var_os("CI_PROJECT_DIR")
+            .map(|root| {
+                let dir = std::path::Path::new(&root).join("ci-reports").join("junit");
+                let file = dir.join("openapi.generated.json");
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(&file, &generated))
+                    .map(|()| format!(" and kept as the CI artifact {}", file.display()))
+                    .unwrap_or_else(|e| format!(" (could not keep {}: {e})", file.display()))
+            })
+            .unwrap_or_default();
         let missing: Vec<&String> = want.keys().filter(|k| !have.contains_key(*k)).collect();
         let extra: Vec<&String> = have.keys().filter(|k| !want.contains_key(*k)).collect();
         let changed: Vec<&String> = want
@@ -259,7 +273,7 @@ fn served_openapi_equals_committed_file() {
         };
         panic!(
             "dist/default/openapi.json differs from the generator with this image's planes seated \
-             (compared as parsed JSON, keys sorted).\n{}{}{}generated document written to {written}; \
+             (compared as parsed JSON, keys sorted).\n{}{}{}generated document written to {written}{kept}; \
              copy it over dist/default/openapi.json to fix (then edit the unreleased row's digest \
              as busbar-core-admin's api_revision test prints; ADMIN_API_REVISION does not move).",
             show("in the generated document but not the committed file", &missing),

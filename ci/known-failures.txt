@@ -9,4 +9,3 @@ busbar-default::e2e_live_dialects::twilio_budget_cut_closes_the_leg_and_settles_
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_503_is_retried_at_most_three_attempts_in_all
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_refused_delivery_is_not_retried
 busbar-default::e2e_push_delivery::e2e_push_delivery_an_agents_push_is_one_post_to_the_callers_webhook
-busbar-default::e2e_xdialect::e2e_xdialect_mcp
