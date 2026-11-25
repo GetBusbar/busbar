@@ -1747,6 +1747,11 @@ fn walk<'o>(
     for rec in recs {
         let rec = rec.map_err(fault)?;
         top_level(rec.tag)?;
+        // An ADDED plane tag the answering image's revision does not know (its `Admitted::additions`, on the
+        // declaration) is one it cannot state: FAULT UnknownTag, as a tag the kind never declared (row 24 C).
+        if p::tag::ADDED_LIST.contains(&rec.tag) && !declaration.additions().knows(rec.tag) {
+            return Err(FaultReason::UnknownTag(rec.tag));
+        }
         if rec.tag == g::METRIC && call != Call::Channel {
             let observation = busbar_plugin_abi::host_side::answer::decode_metric(rec.body)
                 .map_err(FaultReason::BadRecords)?;
@@ -2947,6 +2952,9 @@ pub struct PlaneAdapter<N: Needs> {
     over_cap_refusals: core::sync::atomic::AtomicU64,
     /// This instance's coded refusals (BUSBAR-7115 / 7116): the count their WARN is rate-limited by (J3).
     retired_refusals: RetiredRefusals,
+    /// The ADDED plane items its image may state (`Admitted::additions`, row 24 C): every answer is judged
+    /// under them. Default: this engine's own plane revision ([`Self::with_additions`] sets the image's).
+    additions: busbar_plugin_abi::versions::Additions,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
@@ -2966,7 +2974,19 @@ impl<N: Needs> PlaneAdapter<N> {
             latch: AtomicBool::new(false),
             over_cap_refusals: core::sync::atomic::AtomicU64::new(0),
             retired_refusals: RetiredRefusals::new(),
+            additions: busbar_plugin_abi::versions::additions_of(
+                busbar_plugin_abi::types::KindCode::Plane,
+                busbar_plugin_abi::versions::revision_of(busbar_plugin_abi::types::KindCode::Plane),
+            ),
         }
+    }
+
+    /// The same adapter for an image whose ADDED plane items are `additions` (`Admitted::additions`, assembled
+    /// once at admission from its stamp's revision): an ADDED tag outside them is FAULT UnknownTag.
+    #[must_use]
+    pub fn with_additions(mut self, additions: busbar_plugin_abi::versions::Additions) -> Self {
+        self.additions = additions;
+        self
     }
 
     pub(crate) fn recording(
@@ -3066,6 +3086,7 @@ impl<N: Needs> PlaneAdapter<N> {
                 .with_output(self.describe.output_content_type.as_deref())
                 .with_wants(&self.describe.want_keys)
                 .with_who(&self.proxy.instance().name, &self.over_cap_refusals)
+                .with_additions(self.additions)
         })
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
