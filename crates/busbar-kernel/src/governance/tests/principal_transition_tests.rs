@@ -2676,3 +2676,49 @@ async fn cold_principal_transition_refuses_a_destination_occupied_only_by_node_r
         .expect("a destination holding node rows is occupied; merging is forbidden");
     assert!(error.contains("occupied"), "{error}");
 }
+
+/// THE SWITCH (designer 1A-switch, SW-PT CHANGE 1): the transition is exact only with the fleet
+/// stopped (spend unsaved in a node's memory is in no row). After the switch that is CHECKED, not
+/// attested: apply refuses while another node's lease is live in the boot identity's node
+/// registry, by the one function the record-format step's refusal uses, and writes nothing.
+#[tokio::test]
+async fn cold_principal_transition_apply_refuses_while_another_node_s_lease_is_live() {
+    let f = Fixture::new().await;
+    let window = crate::governance::budget_window("total", NOW);
+    let plan = f.plan().await;
+    let registry = Arc::new(
+        crate::persistence::boot_identity::BootIdentity::new(f.store.clone())
+            .expect("the node registry"),
+    );
+    let _running = registry
+        .take_node("a-running-node")
+        .await
+        .expect("a running node holds a live lease");
+    let error = apply(
+        &plan,
+        &f.attest(&plan, 1),
+        f.store.clone(),
+        &f.overlay,
+        NOW,
+        &sha(),
+    )
+    .await
+    .err()
+    .expect("apply refuses while another node's lease is live");
+    assert!(
+        error.contains("stop every node"),
+        "the refusal names its way out: {error}"
+    );
+    assert!(
+        read_head(&TestRows(f.store.clone()))
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was written: no pending fence"
+    );
+    assert_eq!(
+        f.store.ledger().get_usage(NEW, window).await.unwrap(),
+        UsageLedger::default(),
+        "nothing was carried"
+    );
+}

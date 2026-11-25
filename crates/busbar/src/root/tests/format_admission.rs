@@ -332,3 +332,199 @@ fn a_clean_format_two_store_still_advances_to_format_three() {
         .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
     assert_eq!(old.commit(late).unwrap(), Committed::Fenced);
 }
+
+/// The store as the boot hands it to admission, watched: every commit attempted through it is
+/// counted (a refusal that writes nothing attempts none), the first read can answer under a
+/// foreign clock authority, and every scan of one namespace can fail.
+struct Watched {
+    actual: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    commits: std::sync::atomic::AtomicUsize,
+    foreign_first_read: std::sync::atomic::AtomicBool,
+    failing_scans: Option<NamespaceId>,
+}
+impl Watched {
+    fn over(actual: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>) -> Self {
+        Self {
+            actual,
+            commits: std::sync::atomic::AtomicUsize::new(0),
+            foreign_first_read: std::sync::atomic::AtomicBool::new(false),
+            failing_scans: None,
+        }
+    }
+    fn commits(&self) -> usize {
+        self.commits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl busbar_contract::persistence::PersistenceBackend for Watched {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            let answer = self.actual.read(request).await?;
+            if !self
+                .foreign_first_read
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(answer);
+            }
+            Ok(match answer {
+                busbar_contract::persistence::ReadResult::Values {
+                    observed_at,
+                    values,
+                } => busbar_contract::persistence::ReadResult::Values {
+                    observed_at: busbar_contract::persistence::ClockObservation {
+                        authority: [0xEE; 16],
+                        unix_seconds: observed_at.unix_seconds,
+                    },
+                    values,
+                },
+                other => other,
+            })
+        })
+    }
+    fn scan(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        if self.failing_scans == Some(request.namespace) {
+            return Box::pin(async { Err(busbar_contract::persistence::Failure::Unavailable) });
+        }
+        self.actual.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.commits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.actual.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.actual.max_commit_bytes()
+    }
+}
+
+/// `rows` committed raw by the old (format-2) process, beside what it already holds.
+fn plant(old: &Store, rows: Vec<(NamespaceId, Vec<u8>, Vec<u8>)>) {
+    let mut c = Candidate::default();
+    for (ns, key, value) in rows {
+        c.put.push((ns, key, SecureVec::from(value)));
+    }
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+}
+
+/// A lease row of the boot identity's node registry (`persistence/boot_identity.rs`: instance
+/// `busbar.boot`, schema `busbar.node.v1`, `LeaseRow` = holder (16) ‖ expires_ms (8, BE)) at its
+/// raw address, as a node of the older build writes it.
+fn lease_row(key: &[u8], expires_ms: u64) -> (NamespaceId, Vec<u8>, Vec<u8>) {
+    let address = busbar_kernel::persistence::scoped::migration_address(
+        true,
+        busbar_kernel::persistence::boot_identity::INSTANCE,
+        busbar_kernel::persistence::boot_identity::NODE_SCHEMA,
+        key,
+    )
+    .expect("a node registry address");
+    let mut value = vec![7u8; 16];
+    value.extend_from_slice(&expires_ms.to_be_bytes());
+    (NamespaceId(address.namespace), address.key, value)
+}
+
+/// The writer lease key of an older node (`writer:` ‖ epoch (8, BE) ‖ writer (16)).
+fn writer_lease_key(epoch: u64, writer: u8) -> Vec<u8> {
+    [b"writer:".as_slice(), &epoch.to_be_bytes(), &[writer; 16]].concat()
+}
+
+/// The store's clock in ms, as every lease is stamped and judged.
+fn store_now_ms(
+    rt: &tokio::runtime::Runtime,
+    backend: &std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+) -> u64 {
+    rt.block_on(backend.clock(backend.info().dataset))
+        .expect("the store's clock")
+        .unix_seconds
+        * 1_000
+}
+
+/// THE SWITCH, freeze bar 1 (designer 1A-switch, SW-BRICK CHANGE): a node of the build that wrote
+/// the store, still RUNNING (its lease live in the boot identity's node registry), could commit
+/// custody after the custody scan and before the opening, which then fences it and strands its
+/// custody at format 3. The one-way step is refused while another node's lease is live, coded,
+/// saying to stop every node of the older build first, and NOTHING is written: no commit is even
+/// attempted, the manifest still reads format 2, no step cursor exists, the old epoch still commits.
+#[test]
+fn a_live_older_node_refuses_the_format_step_and_the_store_still_reads_format_two() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let live_until = store_now_ms(&rt, &backend) + 60_000;
+    plant(
+        &old,
+        vec![lease_row(&writer_lease_key(1, 0x42), live_until)],
+    );
+    let watched = std::sync::Arc::new(Watched::over(backend));
+    let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        watched.clone();
+
+    let refused = match rt.block_on(crate::root::boot::admit_format(admitting, false)) {
+        Ok(_) => panic!("the format step ran while a node of the older build was live"),
+        Err(refused) => refused,
+    };
+    for part in [
+        "stop every node of the older build first",
+        "nothing was written",
+    ] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(watched.commits(), 0, "the refusal attempted no commit");
+    assert_eq!(
+        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
+        Some(format_two),
+        "the manifest still reads format 2, no step under way"
+    );
+    assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
+    let mut late = Candidate::default();
+    late.put
+        .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+    assert_eq!(old.commit(late).unwrap(), Committed::Applied);
+}
+
+/// The same rule refuses only a LIVE lease: a node of the older build that stopped (its host lease
+/// released to 0, its writer lease lapsed) does not hold the step back.
+#[test]
+fn a_stopped_older_node_does_not_hold_the_format_step_back() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, _) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let lapsed = store_now_ms(&rt, &backend).saturating_sub(60_000);
+    plant(
+        &old,
+        vec![
+            lease_row(&writer_lease_key(1, 0x42), lapsed),
+            lease_row(b"lease:older-host", 0),
+        ],
+    );
+
+    let startup = rt
+        .block_on(crate::root::boot::admit_format(backend, false))
+        .expect("a store whose older nodes all stopped is converted and admitted");
+    let now = Store::new(
+        startup
+            .store()
+            .expect("ordinary admission after the publication"),
+        rt.handle().clone(),
+    );
+    let published = now.read(ns, &key).unwrap().unwrap().to_vec();
+    assert_eq!(published[8..12], 3u32.to_le_bytes());
+}
