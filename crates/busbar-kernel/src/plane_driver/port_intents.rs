@@ -3044,7 +3044,7 @@ mod tests;
 /// RUN-ONCE (IX-B): the USAGE rows of an answer that states RUN_USAGE are the run's, never the stating unit's.
 #[cfg(test)]
 mod run_usage_tests {
-    use busbar_plugin_abi::plane::{SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+    use busbar_plugin_abi::plane::SRC_REPORTED;
 
     use super::super::port_session::{Answer, UsageItem, Violation};
     use super::super::usage::UsageInvalid;
@@ -3123,7 +3123,8 @@ mod run_usage_tests {
 
     #[test]
     fn a_run_final_states_reported_usage_only() {
-        for source in [SRC_ESTIMATED, SRC_FLOOR] {
+        // The retired sources 2 (estimated) and 3 (floor): row 20 removed their names (`plane::RETIRED_VALUES`).
+        for source in [2, 3] {
             let mut answer = stating(
                 vec![
                     usage("widgets", 18, SRC_REPORTED),
