@@ -415,6 +415,7 @@ pub fn resolve(rt: &tokio::runtime::Runtime, host: &KernelIntents<StoreRecords>)
         &mut Default::default(),
         &mut Default::default(),
     ))
+    .0
     .into_iter()
     .map(|p| Piece {
         flags: p.flags,
