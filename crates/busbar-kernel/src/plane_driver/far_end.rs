@@ -389,6 +389,11 @@ pub struct Egress {
     /// and the set's own refusal latch. `None`: the seat has no Caller-source member, and no walk on it captures
     /// anything (rule 9).
     pub caller_fields: Option<Arc<CallerRoutes>>,
+
+    /// What the operator wrote of each member set's members for the ordering hooks (their tags and
+    /// tier), by set, then by member name: what a walk of the set shows its hooks and its tag
+    /// restrict narrows on. A set none of whose members wrote either is absent.
+    pub described: foldhash::HashMap<Text, Arc<foldhash::HashMap<String, MemberFacts>>>,
 }
 
 /// One route's caller-credential refusals (CALLER-KEY rule 8): the minute its last audit row was written and the
@@ -1263,9 +1268,18 @@ impl EgressFarEnd<'_> {
         self
     }
 
+    /// What the operator wrote of `member`: the facts this far end was described with, else the
+    /// egress's for the set the unit routes over ([`Egress::described`]). Read only where a hook
+    /// reads them (its candidates, its restrict), so a walk no hook reaches looks nothing up.
     fn facts_of(&self, member: &Member) -> Option<&MemberFacts> {
         self.described
-            .as_ref()
+            .as_deref()
+            .or_else(|| {
+                self.egress
+                    .described
+                    .get(self.route.member_set.as_str())
+                    .map(|d| &**d)
+            })
             .and_then(|d| d.get(member.name.as_str()))
     }
 

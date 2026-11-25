@@ -121,6 +121,7 @@ impl SeatMemberSet {
             member_sets: sets,
             routes,
             members,
+            described: Default::default(),
         })
     }
 

@@ -1577,6 +1577,9 @@ pub struct SeatMemberSet {
     pub member_sets: foldhash::HashMap<Text, busbar_kernel_egress::MemberSet>,
     pub routes: foldhash::HashMap<DestinationId, super::far_end::MemberRoute>,
     pub members: Vec<SeatMember>,
+    /// What the operator wrote of each set's members for the ordering hooks ([`Egress::described`]).
+    pub described:
+        foldhash::HashMap<Text, Arc<foldhash::HashMap<String, super::far_end::MemberFacts>>>,
 }
 
 pub use crate::off_path::plane_port_egress::upstream_targets;
