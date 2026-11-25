@@ -1157,3 +1157,25 @@ async fn a_deferred_forward_naming_another_walk_than_the_admitted_accept_is_refu
         "the restated walk is walked: {ran:?}"
     );
 }
+
+/// MC2: the deferred FORWARD of an answer-first unit restates the SAME walk its accept was admitted on, every want
+/// equal. One naming the admitted member `m` but stating a want the accept did not (here W_STREAM 1) is another
+/// walk: refused and logged, never walked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deferred_forward_stating_a_want_the_accept_did_not_is_refused() {
+    let rig = rig("vk_row25_forward_stream", 1_000_000).await;
+    let (ran, request, logged) = answer_first(&rig, 854, b"forward m stream").await;
+    assert!(
+        admitted(&request),
+        "the unit was admitted on the accept's walk"
+    );
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        rig.plane.upstreams().is_empty(),
+        "the other walk was never walked"
+    );
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+}
