@@ -1986,7 +1986,7 @@ async fn the_rider_naming_its_own_money_row_is_refused_alone_and_the_tails_commi
     assert_eq!(
         rider_ends(&outcomes),
         vec![RiderEnd::Refused {
-            id: RiderId(41),
+            id: RiderId(RUN_RIDER_IDS | 41),
             refusal: Refusal::Invalid(format!("{:?}", InvalidCandidate::Overlap)),
         }]
     );
@@ -2099,7 +2099,10 @@ async fn after_a_riders_alone_apply_the_tail_cap_is_none_again() {
     let tagged = ids(&held);
     let outcome = money.tick(tagged.clone()).await;
     assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
-    assert_eq!(outcome.riders, vec![RiderEnd::Committed(RiderId(71))]);
+    assert_eq!(
+        outcome.riders,
+        vec![RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 71))]
+    );
     assert_eq!(
         outcome.committed,
         tagged.iter().map(|(id, _)| *id).collect::<Vec<_>>()
@@ -2145,7 +2148,7 @@ async fn a_rider_check_alone_not_stamped_is_retried_and_one_denied_authority_is_
     );
     assert_eq!(
         rider_ends(&outcomes),
-        vec![RiderEnd::Committed(RiderId(81))]
+        vec![RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 81))]
     );
     assert_eq!(committed(&outcomes), vec![tagged[0].0]);
     assert_eq!(money.stats().refused_riders, 0);
