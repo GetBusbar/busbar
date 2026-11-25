@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{SendBudget, SESSION_UNPROVEN_PER_SECOND, UNPROVEN_MAX_DATAGRAM, UNPROVEN_PER_SECOND};
+use super::{SESSION_UNPROVEN_PER_SECOND, UNPROVEN_MAX_DATAGRAM, UNPROVEN_PER_SECOND};
 
 /// How many sends the window holds: one slot per allowed send in the rolling second.
 const SLOTS: usize = UNPROVEN_PER_SECOND as usize;
@@ -50,8 +50,11 @@ impl Default for UnprovenBudget {
     }
 }
 
-impl SendBudget for UnprovenBudget {
-    fn allow(&mut self, len: usize, now: Instant) -> bool {
+impl UnprovenBudget {
+    /// May a datagram of `len` bytes go to this unverified path now? Counts it when it answers true. A verified
+    /// path is not budgeted (its sends are the transport's congestion control's); a secured datagram is never
+    /// sent to a path that is not the bound one, whatever the budget says.
+    pub fn allow(&mut self, len: usize, now: Instant) -> bool {
         if len > UNPROVEN_MAX_DATAGRAM {
             return false;
         }
@@ -119,24 +122,17 @@ impl Default for SessionWindow {
     }
 }
 
-/// A fresh budget for a path made at `now` (the session's `Deps::new_budget`). The budget starts full; `now`
-/// is the path's birth and needs no slot (the window is measured from each send).
-#[must_use]
-pub fn new_budget(_now: Instant) -> Box<dyn SendBudget> {
-    Box::new(UnprovenBudget::new())
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::new_budget;
+    use super::UnprovenBudget;
     use crate::datagram::{UNPROVEN_MAX_DATAGRAM, UNPROVEN_PER_SECOND};
 
     #[test]
     fn an_oversize_datagram_is_refused_and_not_counted() {
         let t0 = Instant::now();
-        let mut b = new_budget(t0);
+        let mut b = UnprovenBudget::new();
         assert!(!b.allow(UNPROVEN_MAX_DATAGRAM + 1, t0));
         assert!(!b.allow(usize::MAX, t0));
         // The refusals took nothing: the full per-second budget is still there, at exactly the cap size.
@@ -148,7 +144,7 @@ mod tests {
     #[test]
     fn the_datagram_past_the_per_second_cap_within_one_second_is_refused() {
         let t0 = Instant::now();
-        let mut b = new_budget(t0);
+        let mut b = UnprovenBudget::new();
         let step = Duration::from_millis(10);
         let mut at = t0;
         for _ in 0..UNPROVEN_PER_SECOND {
@@ -163,7 +159,7 @@ mod tests {
     #[test]
     fn after_the_window_passes_sends_are_allowed_again() {
         let t0 = Instant::now();
-        let mut b = new_budget(t0);
+        let mut b = UnprovenBudget::new();
         for _ in 0..UNPROVEN_PER_SECOND {
             assert!(b.allow(1, t0));
         }
@@ -179,7 +175,7 @@ mod tests {
     #[test]
     fn a_refused_send_does_not_consume_budget() {
         let t0 = Instant::now();
-        let mut b = new_budget(t0);
+        let mut b = UnprovenBudget::new();
         for _ in 0..UNPROVEN_PER_SECOND - 1 {
             assert!(b.allow(1, t0));
         }
