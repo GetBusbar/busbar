@@ -5,18 +5,22 @@
 //! its own port and hears only what reaches that port; closing or dropping the leg ends the task and frees
 //! the port; unread pieces are bounded; the description answered is the session's; the sessions one carrier
 //! holds are bounded, refused past it before any port, and a session's slot comes back when its task ends;
-//! the outbox drops the newest past its bound, counted.
+//! the outbox drops the newest past its bound, counted. Every session is the real datagram session over a
+//! scripted transport (its sessions real ones of a linked framer it never calls).
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::conn::codes::EGRESS_DEFAULT;
 use busbar_kernel::audit::auditlog::AuditRowInput;
-use busbar_kernel::media::{DatagramCarrier, DatagramLeg, LegPiece, Lines};
+use busbar_kernel::media::{DatagramCarrier, DatagramLeg};
 use busbar_kernel::plugin_records::RecordsDenied;
+use busbar_plugin_abi::plane;
+use busbar_plugin_abi::records::{tag, Records, Reply, Writer as _};
+use busbar_plugin_abi::transport as wire;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };
@@ -24,15 +28,19 @@ use busbar_ports::PortError;
 
 use crate::guard::Guard;
 
-use super::super::port::{Engine, Sessions, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
-use super::super::session::{Effect, Side};
+use super::super::port::{Sessions, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
+use super::super::secure::DtlsHostCert;
+use super::super::session::{DatagramSession, Deps, Effect, Side};
 use super::super::target::EgressTargets;
-use super::super::{DatagramAudit, HostCertificate, PathSecurity, PeerDigest, SecureRole};
+use super::super::DatagramAudit;
 use super::{ConnectorDatagramCarrier, Leg, MediaListeners, Open, RENDEZVOUS_TIMEOUT};
 
 const ROUTE: u32 = 7;
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const BOUND: Duration = Duration::from_secs(5);
+
+/// The one line a [`Fake`] session opens: an audio stream.
+const LINE: u64 = 1;
 
 /// A transport that counts `begin` and begins nothing.
 #[derive(Default)]
@@ -138,20 +146,9 @@ fn egress(audit: &Arc<DatagramAudit>) -> Arc<EgressTargets> {
     ))
 }
 
-struct NoCert;
-
-impl HostCertificate for NoCert {
-    fn fingerprint_text(&self) -> &str {
-        "sha-256 00"
-    }
-    fn secure(
-        &self,
-        _: SecureRole,
-        _: PeerDigest,
-        _: Instant,
-    ) -> Result<Box<dyn PathSecurity>, &'static str> {
-        Err("no security in this test")
-    }
+/// The process's real host certificate (minted on the facade's DTLS): the carriers here never secure a path.
+fn host_cert() -> Arc<DtlsHostCert> {
+    DtlsHostCert::mint().expect("the facade states DTLS in this test graph")
 }
 
 /// The audit rows written, in order: each `datagram_session_ended` row's message.
@@ -184,7 +181,7 @@ fn ended_row(reason: &str) -> String {
     format!("route={ROUTE} reason={reason}")
 }
 
-/// What the fake sessions saw, across every session one carrier began.
+/// What the scripted transports saw, across every session one carrier began.
 #[derive(Default)]
 struct Seen {
     begun: AtomicUsize,
@@ -192,74 +189,147 @@ struct Seen {
     heads: Mutex<Vec<Vec<u8>>>,
 }
 
-/// A session that answers every offer with `answer:<offer>`, states `local-offer` when it dials, settles one
-/// audio line when its dial is answered, and hands every datagram to the plane as one piece.
+/// The scripted transport of one session (a test impl of the port): it answers every offer with
+/// `answer:<offer>`, states `local-offer` when it dials, opens its audio line ([`LINE`]) when its dial is
+/// answered, and hands every datagram to the plane as one binary message on that line (opening it first).
+/// `silent`: it never states a description. Its session is a real one of the linked fixture framer
+/// ([`crate::datagram::framer_tests`]), which it never calls.
 struct Fake {
     seen: Arc<Seen>,
-    /// This session's own count of datagrams.
-    datagrams: Arc<AtomicUsize>,
     dial: bool,
     silent: bool,
-    closed: bool,
+    /// The audio line's head was stated.
+    opened: AtomicBool,
 }
 
-impl Engine for Fake {
-    fn rendezvous(
-        &mut self,
-        description: &str,
-        _: Instant,
-        _: u64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<(), RecordsDenied> {
-        if self.silent {
-            return Ok(());
+impl Fake {
+    fn new(seen: &Arc<Seen>, dial: bool, silent: bool) -> Fake {
+        Fake {
+            seen: Arc::clone(seen),
+            dial,
+            silent,
+            opened: AtomicBool::new(false),
         }
-        if self.dial {
-            fx.push(Effect::Settled(Lines {
-                media: vec![Box::from("audio")],
-                channels: Vec::new(),
-            }));
-        } else {
-            fx.push(Effect::Rendezvous(
-                format!("answer:{description}").into_boxed_str(),
-            ));
+    }
+
+    /// The audio line's head, once.
+    fn open_line(&self, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        if self.opened.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut head = Reply::new();
+        head.put_pair(tag::PAIR, "kind", b"audio").unwrap();
+        sink(TransportOut::StreamHead {
+            stream: LINE,
+            end_stream: false,
+            head: Records::new(head.as_bytes()),
+        });
+    }
+}
+
+impl TransportPort for Fake {
+    fn alpn(&self, _: u32) -> &[Box<str>] {
+        &[]
+    }
+    fn defaults(&self, _: u32) -> &[(Box<str>, Box<str>)] {
+        &[]
+    }
+    fn protocols(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn listener_slots(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn begin(
+        &self,
+        conn: &ConnIn<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<TransportSession, PortError> {
+        self.seen.begun.fetch_add(1, Ordering::SeqCst);
+        self.seen.heads.lock().unwrap().push(conn.head.to_vec());
+        if self.dial && !self.silent {
+            sink(TransportOut::Rendezvous("local-offer"));
+        }
+        Ok(crate::datagram::framer_tests::session())
+    }
+    fn ingest(
+        &self,
+        _: &mut TransportSession,
+        _: &[u8],
+        _: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        panic!("a datagram session ingests no connection bytes")
+    }
+    fn emit(
+        &self,
+        _: &mut TransportSession,
+        _: u64,
+        pieces: u32,
+        _: u32,
+        _: u64,
+        _: EmitParts<'_>,
+        _: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        if pieces & wire::E_CLOSE != 0 {
+            self.seen.closes.fetch_add(1, Ordering::SeqCst);
         }
         Ok(())
     }
-    fn datagram(&mut self, _: SocketAddr, bytes: &[u8], _: Instant, _: u64, fx: &mut Vec<Effect>) {
-        self.datagrams.fetch_add(1, Ordering::SeqCst);
-        fx.push(Effect::Piece(LegPiece {
-            flags: 0,
-            bytes: bytes.to_vec(),
-        }));
+    fn timer(
+        &self,
+        _: &mut TransportSession,
+        _: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        Ok(())
     }
-    fn timer(&mut self, _: Instant, _: u64, _: &mut Vec<Effect>) {}
-    fn deadline(&self) -> Option<Instant> {
-        None
-    }
-    fn send(
-        &mut self,
-        _: u64,
+    fn datagram(
+        &self,
+        _: &mut TransportSession,
         _: u32,
-        _: &[u8],
-        _: Instant,
-        _: u64,
-        _: &mut Vec<Effect>,
-    ) -> Result<bool, RecordsDenied> {
-        Ok(true)
+        _: bool,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        self.open_line(sink);
+        sink(TransportOut::StreamBody {
+            stream: LINE,
+            flags: wire::MSG_BINARY,
+            bytes,
+        });
+        Ok(())
     }
-    fn stream_kind(&self, _: u64) -> Option<u32> {
-        None
-    }
-    fn close(&mut self, _: Instant, _: u64, fx: &mut Vec<Effect>) {
-        if !self.closed {
-            self.closed = true;
-            self.seen.closes.fetch_add(1, Ordering::SeqCst);
-            fx.push(Effect::Closed("fake_closed"));
+    fn event(
+        &self,
+        _: &mut TransportSession,
+        ev: TransportEvent<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        match ev {
+            TransportEvent::Rendezvous(_) if self.silent => {}
+            TransportEvent::Rendezvous(_) if self.dial => self.open_line(sink),
+            TransportEvent::Rendezvous(description) => {
+                let answer = format!("answer:{description}");
+                sink(TransportOut::Rendezvous(&answer));
+            }
+            TransportEvent::Path { .. } | TransportEvent::Keying { .. } => {}
         }
+        Ok(())
     }
-    fn is_closed(&self) -> bool {
-        self.closed
+}
+
+/// One real datagram session over a [`Fake`] transport, as the carrier's own `open` begins it (the real egress
+/// judge, host certificate and PATH_PROVEN judge), auditing on `audit`.
+fn deps(fake: Fake, audit: &Arc<DatagramAudit>) -> Deps {
+    Deps {
+        transport: Arc::new(fake),
+        route: ROUTE,
+        targets: egress(audit),
+        cert: host_cert(),
+        audit: Arc::clone(audit),
+        accept_proven: crate::datagram::proof::accept_proven,
     }
 }
 
@@ -275,32 +345,31 @@ fn fake_over(
 ) -> (ConnectorDatagramCarrier, Arc<Seen>, Arc<Audit>) {
     let seen = Arc::new(Seen::default());
     let audit = Arc::new(Audit::default());
+    let writer = Audit::writer(&audit);
+    let session_audit = Arc::clone(&writer);
     let opened = Arc::clone(&seen);
     let open: Box<Open> = Box::new(
         move |_: u32,
               side: Side,
-              _: SocketAddr,
+              local: SocketAddr,
               head: &[u8],
-              _: Instant,
-              _: u64,
+              now: Instant,
+              mono_ns: u64,
               fx: &mut Vec<Effect>|
-              -> Result<Box<dyn Engine>, RecordsDenied> {
-            opened.begun.fetch_add(1, Ordering::SeqCst);
-            opened.heads.lock().unwrap().push(head.to_vec());
-            let dial = matches!(side, Side::Dial);
-            if dial && !silent {
-                fx.push(Effect::Rendezvous(Box::from("local-offer")));
-            }
-            Ok(Box::new(Fake {
-                seen: Arc::clone(&opened),
-                datagrams: Arc::new(AtomicUsize::new(0)),
-                dial,
-                silent,
-                closed: false,
-            }))
+              -> Result<DatagramSession, RecordsDenied> {
+            let fake = Fake::new(&opened, matches!(side, Side::Dial), silent);
+            DatagramSession::begin(
+                deps(fake, &session_audit),
+                side,
+                local,
+                head,
+                now,
+                mono_ns,
+                fx,
+            )
         },
     );
-    let carrier = ConnectorDatagramCarrier::over(open, listeners, Audit::writer(&audit));
+    let carrier = ConnectorDatagramCarrier::over(open, listeners, writer);
     (carrier, seen, audit)
 }
 
@@ -310,6 +379,24 @@ async fn accepted(carrier: &ConnectorDatagramCarrier) -> Leg {
         .await
         .unwrap_or_else(|_| panic!("the session was not accepted"));
     leg
+}
+
+/// The bytes of the leg's next message on its audio line (the line's head, stated before its first message, is
+/// passed over).
+async fn message(leg: &Leg) -> Vec<u8> {
+    loop {
+        let piece = tokio::time::timeout(BOUND, leg.next())
+            .await
+            .expect("the leg heard its datagram")
+            .expect("a piece");
+        if piece.flags & plane::P_HEAD != 0 {
+            continue;
+        }
+        assert_eq!(piece.flags, plane::P_BINARY, "one binary message");
+        let (stream, bytes) = piece.bytes.split_at(8);
+        assert_eq!(stream, &LINE.to_le_bytes()[..], "on the audio line");
+        return bytes.to_vec();
+    }
 }
 
 /// Wait until the leg's task has ended.
@@ -327,7 +414,7 @@ async fn a_route_with_no_listen_address_is_unavailable_and_binds_nothing() {
         Arc::clone(&transport) as Arc<dyn TransportPort>,
         listening(None),
         egress(&audit),
-        Arc::new(NoCert),
+        host_cert(),
         audit,
     );
     assert!(matches!(
@@ -370,11 +457,7 @@ async fn a_datagram_to_one_sessions_port_never_reaches_the_other() {
     let b = accepted(&carrier).await;
     let far = UdpSocket::bind((LOOPBACK, 0)).unwrap();
     far.send_to(b"for-a", a.local).unwrap();
-    let piece = tokio::time::timeout(BOUND, a.next())
-        .await
-        .expect("a heard its datagram")
-        .expect("a piece");
-    assert_eq!(piece.bytes, b"for-a");
+    assert_eq!(message(&a).await, b"for-a");
     assert!(
         tokio::time::timeout(Duration::from_millis(300), b.next())
             .await
@@ -520,11 +603,11 @@ async fn a_session_past_the_bound_is_refused_as_capacity_and_binds_no_port() {
     let far = UdpSocket::bind((LOOPBACK, 0)).unwrap();
     for (leg, bytes) in [(&a, &b"still-a"[..]), (&b, &b"still-b"[..])] {
         far.send_to(bytes, leg.local).unwrap();
-        let piece = tokio::time::timeout(BOUND, leg.next())
-            .await
-            .expect("the held session still hears its port")
-            .expect("a piece");
-        assert_eq!(piece.bytes, bytes);
+        assert_eq!(
+            message(leg).await,
+            bytes,
+            "the held session still hears its port"
+        );
         assert!(leg.shared.lock().ended.is_none());
     }
     assert_eq!(seen.closes.load(Ordering::SeqCst), 0);
@@ -584,23 +667,25 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
             bytes: vec![u8::try_from(n % 251).unwrap()],
         })
         .collect();
-    let engine = Box::new(Fake {
-        seen: Arc::new(Seen::default()),
-        datagrams: Arc::new(AtomicUsize::new(0)),
-        dial: false,
-        silent: false,
-        closed: false,
-    });
+    let audit = Audit::writer(&Arc::default());
     let mono_ns = crate::clock::now_ns();
     let now = crate::clock::instant_of(mono_ns);
-    let shared = super::super::port::Shared::new(
-        ROUTE,
-        engine,
-        fx,
-        Audit::writer(&Arc::default()),
+    let mut begun = Vec::new();
+    let session = DatagramSession::begin(
+        deps(Fake::new(&Arc::default(), false, false), &audit),
+        Side::Accept,
+        SocketAddr::new(LOOPBACK, 50_000),
+        &[],
         now,
         mono_ns,
+        &mut begun,
+    )
+    .unwrap_or_else(|_| panic!("the session began"));
+    assert!(
+        begun.is_empty(),
+        "an accepted session states nothing at begin"
     );
+    let shared = super::super::port::Shared::new(ROUTE, session, fx, audit, now, mono_ns);
     let state = shared.lock();
     assert_eq!(state.queued(), OUTBOX_MAX);
     assert_eq!(state.outbox_dropped, 5);
