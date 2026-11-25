@@ -3532,3 +3532,8 @@ async fn two_sessions_on_one_key_on_two_nodes_both_stop() {
         "node B's session stops: the fleet has nothing more to give node B"
     );
 }
+
+/// M10 B2b's live-cut tests, ported onto the switch's cold path (designer 1A-switch RULING 20:29;
+/// was declared from `money.rs` under the dark seam).
+#[path = "session_publish_cut_tests.rs"]
+mod session_publish_cut_tests;
