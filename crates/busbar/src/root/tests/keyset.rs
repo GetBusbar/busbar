@@ -421,3 +421,56 @@ async fn a_stored_keyset_with_no_bootstrap_is_adopted_and_a_legacy_cache_is_unto
     );
     assert_eq!(std::fs::read(&file).unwrap(), legacy.as_bytes());
 }
+
+async fn kept_seed_row(core: &Arc<CoreStore>) -> Vec<u8> {
+    use busbar_kernel::persistence::{
+        boot_identity::{INSTANCE, KEYSET_SCHEMA},
+        scoped::ScopedStore,
+    };
+    ScopedStore::host_private(core.clone(), INSTANCE, [KEYSET_SCHEMA])
+        .unwrap()
+        .get(KEYSET_SCHEMA, b"deployment".as_slice())
+        .await
+        .unwrap()
+        .expect("the deployment keyset row is kept")
+        .expose(&busbar_kernel::seal::lend())
+        .clone()
+}
+
+/// SECRETS-AUDIT SA-1, on boot: a store whose deployment keyset an earlier build kept as plain hex
+/// boots with an `auth.signing_key` (its at-rest key) under the same deployment key, and the row is
+/// re-written sealed: it no longer holds the seed, and a node with no signing key cannot adopt it.
+#[tokio::test]
+async fn a_plain_deployment_keyset_is_sealed_by_the_first_keyed_boot() {
+    use busbar_kernel::governance::at_rest::AtRestKeys;
+    let core = crate::root::real_store::core().await;
+    let seed = "9d".repeat(32);
+    put_seed(&core, seed.as_bytes()).await;
+    let expected = AuditSigningKey::from_hex_seed(&seed).unwrap();
+    let identity = BootIdentity::new(core.clone())
+        .unwrap()
+        .sealing_keyset_under(Some(Arc::new(AtRestKeys::from_signing_secret(&[4; 32]))));
+    let mut first = node(core.clone(), None).await;
+    let (source, bound) = bind_split(&mut first, &identity, &token(), StepName::Meter, NOW)
+        .await
+        .expect("the keyed boot adopts the kept deployment key");
+    assert_eq!(source, KeysetSource::Stored);
+    assert_eq!(
+        busbar_kernel_audit::BootstrapSigner::new(bound.bootstrap).key_id(),
+        expected.key_id(),
+        "the deployment key is the one the plain row held"
+    );
+    let row = kept_seed_row(&core).await;
+    assert!(
+        !row.windows(seed.len()).any(|w| w == seed.as_bytes()),
+        "the plain seed is still in the store"
+    );
+    assert!(
+        BootIdentity::new(core.clone())
+            .unwrap()
+            .stored_keyset()
+            .await
+            .is_err(),
+        "an unkeyed node must not read the seed in plain"
+    );
+}

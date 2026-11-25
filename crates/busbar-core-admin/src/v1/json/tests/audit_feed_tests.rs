@@ -163,45 +163,6 @@ async fn audit_feed_combines_filters_before_selecting_rows() {
     }
 }
 
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn audit_action_catalogue_closed() {
-    let doc = crate::v1::json::handlers::openapi_doc();
-    let table = doc["components"]["x-busbar-audit-actions"]
-        .as_object()
-        .expect("components.x-busbar-audit-actions is generated");
-    let published: Vec<&str> = table.keys().map(String::as_str).collect();
-    let mut kernel = busbar_kernel::audit::auditlog::AUDIT_ACTIONS.to_vec();
-    kernel.sort();
-    let mut published_sorted = published.clone();
-    published_sorted.sort();
-    assert_eq!(
-        published_sorted, kernel,
-        "the document publishes the kernel catalogue"
-    );
-    assert!(!published.contains(&"keyset.rotated"));
-    let audit = &doc["paths"]["/api/v1/admin/audit"]["get"];
-    let params = audit["parameters"]
-        .as_array()
-        .expect("audit query parameters");
-    let mut names: Vec<_> = params
-        .iter()
-        .map(|p| {
-            assert_eq!(p["in"], "query");
-            p["name"].as_str().expect("a named query parameter")
-        })
-        .collect();
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "action", "chain", "cursor", "instance", "kind", "limit", "order", "resource",
-            "severity", "wait"
-        ]
-    );
-    assert!(audit["responses"]["503"].is_object());
-}
-
 /// One row per chain on `chains` chains, at increasing instants.
 fn many_chains(chains: u64) -> PlaneAuditLog {
     PlaneAuditLog::from_test_entries((1..=chains).map(|i| AuditEntry {

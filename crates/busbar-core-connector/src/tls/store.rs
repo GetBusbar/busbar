@@ -161,6 +161,14 @@ pub(crate) enum Dialled<'a> {
     Ip(IpAddr),
 }
 
+/// A client identity as the trust store holds it: the chain (leaf first) and the private key in
+/// WIPING storage. `PrivateKeyDer` offers `Zeroize` but does not wipe itself on drop, so the one
+/// held copy lives in a [`Secret`](busbar_contract::Secret), wiped when the last handle drops.
+pub(crate) type HeldIdentity = (
+    Vec<CertificateDer<'static>>,
+    Arc<busbar_contract::Secret<PrivateKeyDer<'static>>>,
+);
+
 /// One `outbound.tls.destinations` entry, validated.
 #[derive(Debug)]
 pub(crate) struct Entry {
@@ -172,7 +180,7 @@ pub(crate) struct Entry {
     /// `verify: pin`: the far end is trusted by its pinned key alone (no chain, name or validity
     /// check); parse guarantees `pins` is not empty.
     pub(crate) pin_only: bool,
-    pub(crate) identity: Option<(Vec<CertificateDer<'static>>, Arc<PrivateKeyDer<'static>>)>,
+    pub(crate) identity: Option<HeldIdentity>,
     pub(crate) plaintext: bool,
 }
 
