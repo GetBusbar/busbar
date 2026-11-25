@@ -90,7 +90,7 @@ pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSp
     if unposted > 0 {
         tracing::warn!(
             unposted,
-            "committed run cells this node's admission view did not take; the cold read brings them in from the store"
+            "committed run cells this node's admission view did not take: a bucket with no cell here (the cold read installs its whole committed total, own rows included, when it first holds it), a cell already on a later window (that window caps nothing now), or a count that does not fit; the cold read never merges own rows into a held cell"
         );
     }
     unposted
@@ -292,10 +292,14 @@ impl RunWorkLane {
 /// through the seam, and on exactly the cells the run tail wrote (CHANGE 2: the binding's chain,
 /// the statement's window and era; nothing re-derived from the key at commit time).
 pub trait RunSpend {
-    /// `tail` committed: raise the view by its cells. Returns the cells the view did not take (no
-    /// cell held here yet, a cell on another window, an unresolved correction, a segment a run
-    /// never writes): counted by [`ended`]; the cold read installs a bucket's whole committed
-    /// total (own rows included) when it first holds the bucket.
+    /// `tail` committed: raise the view by its cells. A cell still on an EARLIER window is rolled
+    /// to the tail's window first (the roll the cold-read merge takes) and then raised; a cell
+    /// under an unresolved correction is raised in both copies (IX-J REVIEW 17:17 BLOCKER).
+    /// Returns the cells the view did not take, counted by [`ended`]: no cell held here yet (the
+    /// cold read installs a bucket's whole committed total, own rows included, when it first
+    /// holds the bucket), a cell already on a LATER window (that window's spend caps nothing
+    /// now), a segment a run never writes, or a count that does not fit. The cold read never
+    /// merges own rows into a cell it holds, so a cell this view skips is not caught up later.
     fn spent(&self, tail: &MoneyTail) -> usize;
 }
 
@@ -316,9 +320,15 @@ impl RunSpend for GovSpend<'_> {
 
 /// Raise one in-memory budget cell by a committed run tail's `delta` on `key`: its count AND its
 /// flushed watermark together, so the cell's own debt (`cur - flushed`) is unchanged and no tail
-/// is ever built from it (the cold-read merge's rule). `false`: not taken (see [`RunSpend`]).
+/// is ever built from it (the cold-read merge's rule). A cell still on an EARLIER window is first
+/// rolled to `key.window` by the one roll the cold-read merge (`hydrate::merge_others`) and
+/// admission take (`BudgetCell::roll`); a cell under an unresolved correction is raised in BOTH
+/// copies (the roll already moves both). No seam, no metering, no outbox (IX-J REVIEW 15:53).
+/// All or nothing: the cell is changed on a copy (as the merge does) and put back only when every
+/// step took. `false`: not taken (see [`RunSpend`]); the only window skipped is a cell already
+/// on a LATER window.
 fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool {
-    use crate::governance::{parse_cohort_tag, BudgetEra, LaneCell};
+    use crate::governance::{parse_cohort_tag, BudgetEra};
     let Segment::Unit { lane, unit, era } = &key.segment else {
         return false;
     };
@@ -333,22 +343,50 @@ fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool 
         },
     };
     let mut cells = gov.budget.write(&key.bucket);
-    let Some(cell) = cells.get_mut(key.bucket.as_str()) else {
+    let Some(live) = cells.get_mut(key.bucket.as_str()) else {
         return false;
     };
-    if cell.correction.is_some() || cell.window_start != key.window {
+    if live.window_start > key.window {
         return false;
     }
+    let mut cell = live.clone();
+    if cell.window_start < key.window {
+        cell.roll(key.window);
+    }
+    if !raise_copy(&mut cell, lane, unit, cohort, delta) {
+        return false;
+    }
+    if let Some(branch) = cell.correction.as_deref_mut() {
+        if branch.accepted.window_start != key.window
+            || !raise_copy(&mut branch.accepted, lane, unit, cohort, delta)
+        {
+            return false;
+        }
+    }
+    *live = cell;
+    true
+}
+
+/// One copy of a cell (the cell itself, or its correction branch's accepted copy), already on the
+/// tail's window: its `(lane, cohort)` row's `unit` raised by `delta` in `cur`, `flushed` and
+/// `flushed_era` together. `false`: a count would overflow, or the row cannot be built.
+fn raise_copy(
+    cell: &mut crate::governance::BudgetCell,
+    lane: &str,
+    unit: &str,
+    cohort: crate::governance::BudgetEra,
+    delta: i128,
+) -> bool {
     let at = cell
         .lanes
         .iter()
-        .position(|row| *row.lane == **lane && row.cohort() == cohort);
+        .position(|row| *row.lane == *lane && row.cohort() == cohort);
     match at {
         Some(at) => {
             let row = &mut cell.lanes[at];
             let next = |counts: &BTreeMap<String, Count>| {
                 counts
-                    .get(unit.as_str())
+                    .get(unit)
                     .map_or(0, |count| count.micros())
                     .checked_add(delta)
             };
@@ -357,16 +395,16 @@ fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool 
             else {
                 return false;
             };
-            row.cur.insert(unit.clone(), Count::from_micros(cur));
+            row.cur.insert(unit.to_owned(), Count::from_micros(cur));
             row.flushed
-                .insert(unit.clone(), Count::from_micros(flushed));
+                .insert(unit.to_owned(), Count::from_micros(flushed));
             row.flushed_era
-                .insert(unit.clone(), Count::from_micros(flushed_era));
+                .insert(unit.to_owned(), Count::from_micros(flushed_era));
         }
         None => {
-            let counts = BTreeMap::from([(unit.clone(), Count::from_micros(delta))]);
-            let Some(row) = LaneCell::in_cohort(
-                Arc::from(lane.as_str()),
+            let counts = BTreeMap::from([(unit.to_owned(), Count::from_micros(delta))]);
+            let Some(row) = crate::governance::LaneCell::in_cohort(
+                Arc::from(lane),
                 cohort,
                 counts.clone(),
                 counts.clone(),
