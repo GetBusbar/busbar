@@ -1378,6 +1378,8 @@ fn a_projection_takes_the_answer_document_by_move() {
     assert_eq!(
         projected.conversation.as_deref().map(|bytes| &**bytes),
         Some(&b"restated"[..])
+    );
+}
 
 /// A hook whose instance is OPEN: its port answers `Quarantined` before the plugin runs.
 struct OpenHook;
