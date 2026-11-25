@@ -86,7 +86,7 @@ fn admit_held(node: &GovState, cm: &CostBasis, key: &VirtualKey) -> bool {
 
 /// The tick's grant renewal on `node`.
 async fn tick(node: &GovState, cm: &CostBasis) {
-    let _ = node.renew_fleet_grants(cm, 0, NOW).await;
+    let _ = node.renew_fleet_grants(cm, NOW).await;
 }
 
 /// The requests credit this node's lease holds.
