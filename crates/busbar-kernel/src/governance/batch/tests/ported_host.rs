@@ -20,14 +20,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::ported_support::*;
 use crate::governance::batch::seam::{self, Built};
-use crate::governance::batch::{unit_counts, MoneyTail};
+use crate::governance::batch::{unit_counts, MeterDelta, MoneyTail};
 use crate::governance::unit_checkpoint::UnitTarget;
+use crate::governance::{metering_bucket, MeterIdentity};
 use crate::host_measurement::{MeasurementBinding, MeasurementContext, MeasurementRuntime};
 use crate::off_path::governance::persistence::node_cells::{Counter, MeterCell};
 use busbar_contract::count::Count;
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
-use busbar_kernel_ledger::cost::RawRateEra;
+use busbar_kernel_ledger::cost::{measurement_lane, EntryId, RawRateEra};
 
 fn binding(seal: &busbar_contract::caps::KernelSeal) -> MeasurementBinding {
     MeasurementBinding {
@@ -227,6 +228,135 @@ async fn a_system_measurement_never_lands_on_a_user_budget() {
             "system work has no user budget row: {bucket}"
         );
     }
+}
+
+/// SW-HOST (SW2I-1, the user side): a user measurement's terminal tail carries its METERING delta
+/// as an ordinary unit's tail does, in the SAME one tail as its budget cells. The row is the old
+/// path's (`unit_terminal_events`): the user's key, the arrival's metering day, the dedicated
+/// measurement lane with no provider, the admission's group, the era's start and its pricing
+/// version kept, no request count, every non-zero class of the last accepted snapshot. Committed
+/// by THE REAL WRITER once, and once across a restart.
+#[tokio::test]
+async fn a_user_measurement_meters_its_last_snapshot_to_its_user_once() {
+    let r = rig().await;
+    let seal = crate::seal::acquire();
+    let capture = seam::capture();
+    let targets = user_targets(&r, 9);
+    let _ = capture.take();
+    let era = RawRateEra {
+        effective_from: 1_699_000_000_000,
+        entry_id: Some(EntryId([1; 12])),
+    };
+    let runtime = MeasurementRuntime::new(&seal, r.g.clone(), 4).expect("a runtime");
+    let context = MeasurementContext::request(
+        &seal,
+        9,
+        KEY.into(),
+        GROUP.into(),
+        targets.clone(),
+        NOW,
+        era,
+    )
+    .expect("a request origin");
+    let op = runtime
+        .reserve(&seal, binding(&seal), &context, 1)
+        .expect("the cold path meters without unit custody (SW-B3)");
+    op.capture(1, [(0, Count::from(5u64))]).expect("revision 1");
+    op.capture(2, [(0, Count::from(8u64)), (1, Count::ONE)])
+        .expect("revision 2");
+    op.released(true);
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "one tail for the terminal: {built:?}");
+    let money = merged(built);
+    op.released(true);
+    assert!(
+        capture.take().is_empty(),
+        "a second release bills nothing more"
+    );
+    assert!(
+        money.cells().next().is_some(),
+        "the budget cells ride the same tail"
+    );
+
+    let caller = binding(&seal).caller;
+    let lane = measurement_lane(caller.kind().word(), caller.namespace());
+    let version = EntryId([1; 12]).metering_version();
+    let identity = MeterIdentity {
+        common: (
+            KEY.into(),
+            metering_bucket(NOW),
+            lane.clone(),
+            String::new(),
+            era.effective_from,
+            GROUP.into(),
+            version.clone(),
+        ),
+        role: None,
+    };
+    let meters: Vec<_> = money.meters().collect();
+    assert_eq!(
+        meters,
+        vec![(
+            &identity,
+            &MeterDelta {
+                pricing: None,
+                requests: 0,
+                usage_units: BTreeMap::from([
+                    ("gadgets".to_string(), Count::ONE),
+                    ("widgets".to_string(), Count::from(8u64)),
+                ]),
+            }
+        )],
+        "the user's one metering row: the last accepted snapshot, once"
+    );
+
+    let read = |rows: BTreeMap<MeterCell, i128>| -> BTreeMap<Counter, i128> {
+        let mut held = BTreeMap::new();
+        for (cell, n) in rows {
+            assert_eq!(
+                (
+                    cell.key_id.as_str(),
+                    cell.lane.as_str(),
+                    cell.provider.as_str(),
+                    cell.priced_from_ms,
+                    cell.key_group_at_use.as_str(),
+                    cell.pricing_version.as_str(),
+                ),
+                (
+                    KEY,
+                    lane.as_str(),
+                    "",
+                    era.effective_from,
+                    GROUP,
+                    version.as_str()
+                ),
+                "the measurement's own row"
+            );
+            *held.entry(cell.counter).or_default() += n;
+        }
+        held
+    };
+    let want = BTreeMap::from([
+        (Counter::Unit("widgets".into()), whole(8)),
+        (Counter::Unit("gadgets".into()), whole(1)),
+    ]);
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 56).await;
+    assert_eq!(
+        node.flush(std::slice::from_ref(&money)).await.unwrap(),
+        Flushed::Applied
+    );
+    assert_eq!(
+        read(stored_meters(&store).await),
+        want,
+        "before the restart"
+    );
+    drop(node);
+    drop(store);
+    let store = restart(&faults).await;
+    let mut restarted = Node::fresh(&store, 57).await;
+    assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(read(stored_meters(&store).await), want, "after the restart");
 }
 
 #[tokio::test]
