@@ -164,7 +164,7 @@ pub struct NativeChain {
     key_carriers: crate::issued::KeyCarriers,
     /// What this chain's gate consumes, by the ONE derivation (`auth::native_data::gate_consumed` over
     /// [`Self::gate_readers`]), stored when the chain is assembled (and again when its `keys` carriers are set): the
-    /// gate's reading ([`Self::consumes`]) asks it by name, never a second list (BYOK-MODEL B5 as ruled).
+    /// gate's reading ([`Self::consumes`]) asks it by name, never a second list (CALLER-KEY B5 as ruled).
     consumed: HeaderNames,
 }
 
@@ -609,7 +609,7 @@ impl NativeChain {
     }
 
     /// Whether the gate of this chain consumes head field `name` (any case): the stored answer of the ONE derivation
-    /// (`auth::native_data::gate_consumed` over [`Self::gate_readers`]; BYOK-MODEL B5 as ruled). `authorization` only
+    /// (`auth::native_data::gate_consumed` over [`Self::gate_readers`]; CALLER-KEY B5 as ruled). `authorization` only
     /// where a reader of the chain reads it: on the open relay a caller's own `Authorization` is no credential the
     /// gate judged, so it neither makes the caller unverified nor is it withheld as the gate's.
     pub(crate) fn consumes(&self, name: &str) -> bool {

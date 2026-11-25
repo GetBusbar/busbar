@@ -573,7 +573,7 @@ impl PhysicalConnection {
         false
     }
 
-    /// MEDIA-OWNED (r3, REALTIME-CALLS-CORE): core ends a media-owned call for `reason` (a plane
+    /// MEDIA-OWNED (r3): core ends a media-owned call for `reason` (a plane
     /// END_* word: END_REVOKED, END_DRAINING) by its request's ending, which its held session reads
     /// before any bare cut: its media sessions close with that reason, its plane is told why and
     /// its last answer is driven. Nothing is cancelled here: the caller bounds what follows.
@@ -648,7 +648,7 @@ struct StreamState {
     /// ([`StreamOwner::answer_ended`]): its connection's end no longer cuts this request
     /// ([`PhysicalConnection::connection_ended`]).
     answer_ended: std::sync::atomic::AtomicBool,
-    /// MEDIA-OWNED (REALTIME-CALLS-CORE): the request answered its caller first and its session
+    /// MEDIA-OWNED: the request answered its caller first and its session
     /// holds an accepted media session ([`RequestBinding::media_owns`]): from its answer on, the
     /// call's life is that media session's. Neither its connection's end nor its deadline cuts it;
     /// a cancel (revocation, drain, reset, its owner's retirement) still does.
@@ -991,7 +991,7 @@ impl RequestBinding {
         }
         Ok(())
     }
-    /// MEDIA-OWNED (REALTIME-CALLS-CORE): this request answered its caller first and its session
+    /// MEDIA-OWNED: this request answered its caller first and its session
     /// holds an accepted media session, so from here the call's life is that media session's:
     /// its connection's end and its deadline no longer cut it (the deadline bounds the request,
     /// and the request is over). What still cuts it is a cancel: a revocation, a drain, a reset,
