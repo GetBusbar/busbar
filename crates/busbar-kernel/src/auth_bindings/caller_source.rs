@@ -174,10 +174,10 @@ pub fn consumed_fields(carriers: &[DeclaredCarrier]) -> Vec<&str> {
 
 /// THE ONE closed list of head fields no plane may declare as a caller carrier (B4, designer 2A-sec-B TC2/AC1): a
 /// field that frames or routes the upstream request (lending it is request smuggling by declaration), a hop-by-hop
-/// field, the forwarding field, and the fields that carry a credential to Busbar itself or to a proxy (a session
-/// cookie, the 1.5 admin carrier). Every `proxy-*` and `x-forwarded-*` field and the issuer owner's proof field
-/// are refused beside these ([`withheld_from_callers`]).
-const NEVER_A_CALLER_CARRIER: [&str; 11] = [
+/// field, the forwarding field, and the session cookie field. Every `proxy-*` and `x-forwarded-*` field, the issuer
+/// owner's proof field and every credential field an auth image or the build states ([`WithheldFromCallers`]) are
+/// refused beside these ([`withheld_from_callers`]). Core names no plugin's credential field here.
+const NEVER_A_CALLER_CARRIER: [&str; 10] = [
     "host",
     "content-length",
     "transfer-encoding",
@@ -188,17 +188,75 @@ const NEVER_A_CALLER_CARRIER: [&str; 11] = [
     "keep-alive",
     "forwarded",
     COOKIE_FIELD,
-    "x-admin-token",
 ];
 
 /// The name prefixes of the proxy and forwarding fields no plane may declare as a caller carrier.
 const NEVER_A_CALLER_CARRIER_PREFIX: [&str; 2] = ["proxy-", "x-forwarded-"];
 
+/// XADMIN-TOKEN (2A-sec ruling 25 Nov 07:05): the credential fields an auth image or the build states, withheld from
+/// callers beside [`NEVER_A_CALLER_CARRIER`]: every admitted auth image's D_CARRIER head fields (which core strips
+/// upstream) and the header the build states the operator credential was retired from
+/// (`[package.metadata.busbar.operator-auth] retired_header`, read once by the root). Decided once at config apply,
+/// where the root reads every image's describe (`min3_provider_plan::descriptors`, every door), in this one form,
+/// lowercase, once each; nothing reads it on the request path.
+///
+/// `authorization` (and the other fields of `plane_driver::port::CLIENT_CREDENTIAL_FIELDS`) is core's own field, not
+/// an image's: a provider key travels in it too, so whether a seat may lend it to a caller is judged per seat against
+/// what that seat's gate consumes (B5, [`choose_carrier`], BUSBAR-3414), never refused for every plane here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithheldFromCallers(BTreeSet<Box<str>>);
+
+impl WithheldFromCallers {
+    /// The union of `auth_images`' stated carriers (each admitted auth image's D_CARRIER items) and the header
+    /// `build` states the operator credential was retired from.
+    ///
+    /// # Errors
+    /// Fail closed, the build does not start: it states no retired operator header, or a stated field is not a
+    /// lowercase header field name.
+    pub fn stated<'a>(
+        auth_images: impl IntoIterator<Item = &'a [DeclaredCarrier]>,
+        build: Option<&'a str>,
+    ) -> Result<Self, String> {
+        let Some(retired) = build else {
+            return Err(
+                "this build states no `[package.metadata.busbar.operator-auth] retired_header`: the \
+                 credential fields withheld from callers are the ones an auth image or the build states, \
+                 never decided without the build's"
+                    .to_owned(),
+            );
+        };
+        let mut fields = BTreeSet::new();
+        for field in auth_images
+            .into_iter()
+            .flat_map(consumed_fields)
+            .chain([retired])
+        {
+            if crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(field))
+            {
+                continue;
+            }
+            if http::HeaderName::from_bytes(field.as_bytes())
+                .ok()
+                .is_none_or(|name| name.as_str() != field)
+            {
+                return Err(format!(
+                    "the stated credential field `{field}` is not a lowercase header field name"
+                ));
+            }
+            fields.insert(Box::from(field));
+        }
+        Ok(Self(fields))
+    }
+}
+
 /// B4, TC2: whether `field` is one no plane may declare as a caller carrier: one of [`NEVER_A_CALLER_CARRIER`], a
-/// `proxy-*` or `x-forwarded-*` field, or the field the issuer owner carries a proof of possession in, when the
-/// build links one. Provider key fields (`authorization`, `x-api-key`, ...) stay declarable.
+/// `proxy-*` or `x-forwarded-*` field, the field the issuer owner carries a proof of possession in, when the build
+/// links one, or a credential field an auth image or the build states (`stated`). Provider key fields
+/// (`authorization`, `x-api-key`, ...) stay declarable unless an image or the build states them.
 #[must_use]
-pub fn withheld_from_callers(field: &str) -> bool {
+pub fn withheld_from_callers(field: &str, stated: &WithheldFromCallers) -> bool {
     NEVER_A_CALLER_CARRIER
         .iter()
         .any(|never| never.eq_ignore_ascii_case(field))
@@ -208,20 +266,25 @@ pub fn withheld_from_callers(field: &str) -> bool {
                 .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         })
         || crate::issuer::seam::proof_field().is_some_and(|proof| proof.eq_ignore_ascii_case(field))
+        || stated
+            .0
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(field))
 }
 
 /// B4, at load: the refusal of plane `instance`'s describe when one of its caller carriers
-/// (D_PROTOCOL_CALLER_CARRIER) names a field core withholds from callers ([`withheld_from_callers`]): a fault of
-/// the image, read where the root reads every plane's describe (`min3_provider_plan::descriptors`, every door),
-/// never a choice left to assembly. Field and protocol words only.
+/// (D_PROTOCOL_CALLER_CARRIER) names a field core withholds from callers ([`withheld_from_callers`], over the
+/// `stated` fields decided at this apply): a fault of the image, read where the root reads every plane's describe
+/// (`min3_provider_plan::descriptors`, every door), never a choice left to assembly. Field and protocol words only.
 #[must_use]
 pub fn describe_refusal(
     instance: &str,
     carriers: &[busbar_ports::plane::ProtocolCallerCarrier],
+    stated: &WithheldFromCallers,
 ) -> Option<String> {
     let reserved = carriers
         .iter()
-        .find(|one| withheld_from_callers(&one.carrier.field))?;
+        .find(|one| withheld_from_callers(&one.carrier.field, stated))?;
     Some(String::from(PLANE_DECLARES_RESERVED_CREDENTIAL_WORD.coded(format_args!(
         "plane `{instance}` declares `{}` as a field a caller may present its own upstream key on for protocol \
          `{}`, but core withholds that field from every plane: it carries a credential to Busbar or to a proxy, \

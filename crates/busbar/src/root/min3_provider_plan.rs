@@ -55,6 +55,7 @@ impl Plan {
 
 /// Same admitted image identity and signed alias used by native plane instance construction.
 pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, String> {
+    let withheld = withheld_from_callers(files)?;
     let mut out = Vec::new();
     let mut names = BTreeSet::new();
     for (identity, alias) in &files.aliases {
@@ -112,7 +113,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
             .map(|describe| describe.caller_carriers)
             .unwrap_or_default();
         if let Some(refusal) =
-            auth_bindings::caller_source::describe_refusal(instance, &caller_carriers)
+            auth_bindings::caller_source::describe_refusal(instance, &caller_carriers, &withheld)
         {
             return Err(refusal);
         }
@@ -146,6 +147,37 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         });
     }
     Ok(out)
+}
+
+/// XADMIN-TOKEN (2A-sec ruling 25 Nov 07:05): the credential fields withheld from callers at this apply, decided once
+/// here, where every door reads every image's describe: each admitted auth image's D_CARRIER items, as its adapter
+/// decodes them (`Described::auth_stated`), and the header this build states the operator credential was retired from
+/// (`units_admin::retired_header`). Core names neither.
+///
+/// # Errors
+/// Fail closed, the build does not start: the build states no retired operator header, or an admitted auth image's
+/// carriers cannot be read.
+fn withheld_from_callers(
+    files: &FileImages,
+) -> Result<auth_bindings::caller_source::WithheldFromCallers, String> {
+    let mut stated = Vec::new();
+    for (identity, _) in &files.aliases {
+        let Some(described) = files
+            .images
+            .described(identity)
+            .filter(|described| described.kind == KindCode::Auth)
+        else {
+            continue;
+        };
+        let carriers = described.auth_stated().ok_or_else(|| {
+            format!("auth image `{identity}` states credential carriers core cannot read")
+        })?;
+        stated.push(carriers.carriers);
+    }
+    auth_bindings::caller_source::WithheldFromCallers::stated(
+        stated.iter().map(|carriers| &**carriers),
+        super::units_admin::retired_header(),
+    )
 }
 
 /// Every admitted plane image's `D_PROTOCOL_AUTH` items, by identity: per protocol word the outbound binding
