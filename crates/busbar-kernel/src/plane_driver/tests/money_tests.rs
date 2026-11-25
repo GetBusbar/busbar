@@ -285,6 +285,20 @@ async fn a_delivered_end_keeps_the_flat_fee() {
     assert_eq!(usage(&r).await.1, 5);
 }
 
+/// An upgraded session is answered by its 101: it is delivered, as a 2xx answer is, so its flat
+/// fee is kept (the same fact that meters it as one request).
+#[tokio::test]
+async fn an_upgrade_answered_101_keeps_the_flat_fee() {
+    let r = rig(None, 5).await;
+    admit(&r);
+    r.money.settle_end(UnitKey::new(1), 101);
+    assert_eq!(
+        usage(&r).await.1,
+        5,
+        "a 101 is a delivered answer: the request fee stays"
+    );
+}
+
 const FEE_UNIT: u32 = 2;
 
 fn plane_fees() -> FeeRefund {
