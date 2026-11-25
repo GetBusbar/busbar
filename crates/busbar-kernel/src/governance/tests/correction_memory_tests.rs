@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use busbar_contract::count::Count;
 use busbar_contract::records::MeteringDelta;
@@ -16,8 +17,12 @@ use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
-use crate::governance::state::ledger_adjust::Adjustment;
+use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
+use crate::governance::batch::{seam, MoneyTail};
+use crate::governance::state::ledger_adjust::{AdjustRefused, Adjustment, KERNEL_TEST_NODE};
 use crate::governance::{metering_bucket, GovState, VirtualKey};
+use crate::off_path::governance::correction_candidate::correction_targets;
+use crate::off_path::governance::correction_rows::{read_ledger_cell, repair_below_zero};
 use crate::persistence::facade::CoreStore;
 
 const LANE: &str = "widget-lane";
@@ -281,4 +286,185 @@ async fn a_correction_of_counts_in_memory_frees_this_nodes_cell_at_once() {
         r.g.try_admit(&r.cost, &r.key, "", now).is_err(),
         "40 + 60 is the cap again: exactly 60 were freed"
     );
+}
+
+/// Another node of the fleet, running its cold tick's below-zero repair.
+const OTHER_NODE: u64 = 7;
+
+/// The whole widgets the Store's rows hold on [`LANE`] of one bucket-window (the one reader).
+async fn widgets_stored(store: &CoreStore, bucket: &str, window: u64) -> i128 {
+    let reading = read_ledger_cell(store, bucket, window)
+        .await
+        .expect("the bucket-window reads")
+        .reading()
+        .expect("a reading");
+    reading
+        .plain
+        .lanes
+        .iter()
+        .filter(|lane| lane.lane == LANE)
+        .map(|lane| {
+            Count::from_stored(
+                lane.usage_units.get("widgets").copied().unwrap_or(0),
+                lane.scale,
+            )
+            .expect("a stored count")
+            .micros()
+                / 1_000_000
+        })
+        .sum()
+}
+
+/// Whether any node's correction row of the bucket-window is stored.
+async fn corrections_stored(store: &CoreStore, bucket: &str, window: u64) -> bool {
+    !read_ledger_cell(store, bucket, window)
+        .await
+        .expect("the bucket-window reads")
+        .corrections
+        .is_empty()
+}
+
+/// The money tails the seam built on this thread since the capture began, as the writer takes them.
+fn tails(capture: &seam::Capture) -> Vec<(TailId, MoneyTail)> {
+    capture
+        .take()
+        .into_iter()
+        .enumerate()
+        .map(|(at, built)| {
+            (
+                TailId(u64::try_from(at).expect("a few tails")),
+                built.tail.expect("the tail was built"),
+            )
+        })
+        .collect()
+}
+
+/// Round 2 (2) and (3): 100 widgets in memory, their tails built (THE SWITCH: building on) and not
+/// yet committed, a -60 correction: the committed rows alone cannot hold it, so it is not sent;
+/// it waits for this node's money writer (the real MoneyWriter, node KERNEL_TEST_NODE) to commit
+/// the tails, then applies once: 40 stored on every target. With `repair`, another node's
+/// below-zero repair runs while it waits and after it applied, and never erases it.
+async fn the_correction_waits_for_the_money_commit(repair: bool) {
+    let r = rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    let capture = seam::capture();
+    let now = crate::store::now();
+    let era = era_now();
+    r.g.try_admit(&r.cost, &r.key, "", now).expect("admitted");
+    accrue(&r, 100, now, era);
+    meter(&r, 100, now, era).await;
+    let built = tails(&capture);
+    assert!(!built.is_empty(), "the counts left in money tails");
+    let mut writer = MoneyWriter::open(
+        Arc::clone(&r.store),
+        KERNEL_TEST_NODE,
+        MoneyLatch::new(
+            Duration::from_millis(100),
+            1_000_000,
+            tokio::time::Instant::now(),
+        ),
+    )
+    .await
+    .expect("a fresh node opens");
+    let targets = correction_targets(&r.cost, &r.key, "", now);
+    assert!(!targets.is_empty(), "the key's chain");
+    let delta = widgets_by(-60);
+    let correction = adjustment(&delta, now, era);
+    let correct = r.g.adjust_usage_exact_async(&r.cost, &correction);
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        for (bucket, window) in &targets {
+            assert!(
+                !corrections_stored(&r.store, bucket, *window).await,
+                "while the counts are uncommitted nothing of the correction is written"
+            );
+            if repair {
+                let repaired = repair_below_zero(&r.store, OTHER_NODE, bucket, *window)
+                    .await
+                    .expect("the repair reads");
+                assert!(repaired.is_empty(), "nothing below zero: nothing repaired");
+            }
+        }
+        writer.tick(built).await;
+    };
+    let (outcome, ()) = tokio::join!(correct, commit);
+    assert_eq!(
+        outcome.expect("the correction reads"),
+        Ok(()),
+        "applied once the counts it corrects committed"
+    );
+    for (bucket, window) in &targets {
+        if repair {
+            let repaired = repair_below_zero(&r.store, OTHER_NODE, bucket, *window)
+                .await
+                .expect("the repair reads");
+            assert!(
+                repaired.is_empty(),
+                "40 stored: nothing below zero to repair"
+            );
+        }
+        assert!(corrections_stored(&r.store, bucket, *window).await);
+        assert_eq!(
+            widgets_stored(&r.store, bucket, *window).await,
+            40,
+            "{bucket}: 100 committed, -60 corrected, never undone"
+        );
+    }
+    drop(capture);
+}
+
+/// Round 2 (2): a debit the committed rows cannot hold waits for the money commit, then applies.
+#[tokio::test]
+async fn a_debit_the_committed_rows_cannot_hold_waits_for_the_money_commit_then_applies() {
+    the_correction_waits_for_the_money_commit(false).await;
+}
+
+/// Round 2 (3): the over-bill window is closed: a below-zero repair tick (another node's) during
+/// the wait, and after the correction applied, never erases it.
+#[tokio::test]
+async fn a_repair_tick_during_the_wait_never_erases_the_correction() {
+    the_correction_waits_for_the_money_commit(true).await;
+}
+
+/// Round 2 (2): with no money commit, the correction that leans on counts in memory is refused
+/// once the money stall limit (max(2 s, 3 x the flush interval)) passes, and nothing is applied.
+#[tokio::test]
+async fn a_debit_leaning_on_uncommitted_counts_is_refused_past_the_stall_limit_and_applies_nothing()
+{
+    let r = rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    let capture = seam::capture();
+    let now = crate::store::now();
+    let era = era_now();
+    r.g.try_admit(&r.cost, &r.key, "", now).expect("admitted");
+    accrue(&r, 100, now, era);
+    meter(&r, 100, now, era).await;
+    let targets = correction_targets(&r.cost, &r.key, "", now);
+    let delta = widgets_by(-60);
+    let started = tokio::time::Instant::now();
+    let outcome =
+        r.g.adjust_usage_exact_async(&r.cost, &adjustment(&delta, now, era))
+            .await
+            .expect("the correction reads");
+    match &outcome {
+        Err(AdjustRefused::Preparation { reason }) => {
+            assert!(
+                reason.contains("stall limit"),
+                "the stall refusal: {reason}"
+            );
+        }
+        other => panic!("refused for the stall, got {other:?}"),
+    }
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "it waited the stall limit before refusing"
+    );
+    for (bucket, window) in &targets {
+        assert!(
+            !corrections_stored(&r.store, bucket, *window).await,
+            "{bucket}: nothing of the refused correction is written"
+        );
+        assert_eq!(widgets_stored(&r.store, bucket, *window).await, 0);
+    }
+    drop(capture);
 }
