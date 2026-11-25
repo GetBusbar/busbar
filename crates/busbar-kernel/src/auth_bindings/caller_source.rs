@@ -65,6 +65,21 @@ pub enum UpstreamCredentialSource {
     Connection,
 }
 
+impl UpstreamCredentialSource {
+    /// Whose credential a member of this source presents: the breaker table's owner column (BYOK-MODEL rule 6,
+    /// RC4). The caller's for a Caller source (its own key) and for a Connection source (its own stored grant);
+    /// the operator's for an Operator source.
+    #[must_use]
+    pub fn owner(&self) -> busbar_kernel_breaker::classify::CredentialOwner {
+        match self {
+            Self::Operator => busbar_kernel_breaker::classify::CredentialOwner::Operator,
+            Self::Caller(_) | Self::Connection => {
+                busbar_kernel_breaker::classify::CredentialOwner::Caller
+            }
+        }
+    }
+}
+
 /// Why no carrier could be chosen for a Caller source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CarrierRefusal {
