@@ -179,6 +179,8 @@ pub(crate) struct Source {
     /// The data-plane worker count (`advanced.worker_threads`): the workers are started once at
     /// boot.
     worker_threads: Option<std::num::NonZeroUsize>,
+    /// The operator's `node.id`: the node's stable identity is decided once at boot.
+    node_id: Option<String>,
 }
 
 impl Source {
@@ -215,6 +217,7 @@ impl Source {
                 "/advanced/worker_threads",
                 self.worker_threads != boot.worker_threads,
             ),
+            ("/node/id", self.node_id != boot.node_id),
         ];
         for (path, changed) in markers {
             update_marker(paths, path, changed);
@@ -233,6 +236,7 @@ impl Source {
             proxy_resolution: cfg.outbound.proxy_resolution,
             tls: cfg.outbound.tls.clone(),
             worker_threads: cfg.advanced.worker_threads,
+            node_id: cfg.node.id.clone(),
         }
     }
 
@@ -241,6 +245,15 @@ impl Source {
         let mut paths = Vec::new();
         self.update_pending(boot, &mut paths);
         paths
+    }
+}
+
+impl crate::state::App {
+    /// The operator's `node.id` as this process booted with it (the boot document's), `None`
+    /// when it states none: the boot decides the node's stable identity from it once.
+    #[must_use]
+    pub fn boot_node_id(&self) -> Option<&str> {
+        self.boot_restart_source.as_ref()?.node_id.as_deref()
     }
 }
 
