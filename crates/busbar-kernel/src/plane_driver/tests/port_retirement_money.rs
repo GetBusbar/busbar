@@ -255,7 +255,7 @@ fn open(r: &Rig) -> (PortMoney, UnitCtx) {
         .billing
         .open(Admit {
             lane: PortSeat::instance_lane("tools"),
-            fee_units: super::declared_fee_units(&classes()),
+            fee_units: busbar_kernel_ledger::cost::FeeUnits::NONE,
             classes: classes(),
             key: key(),
             cost: Arc::clone(&r.cost),

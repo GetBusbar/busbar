@@ -470,6 +470,9 @@ pub struct PortDriver {
     pub(crate) usage: Arc<[String]>,
     /// The indices in `usage` of core's fee units ([`PortDriver::fee_units`]), found as it binds.
     pub(crate) fee_units: Arc<[u32]>,
+    /// The same fee units as a set ([`PortDriver::declared_fee_units`]), found in the same scan
+    /// as it binds: the only fee units a request of an instance stating no charges is charged.
+    pub(crate) declared_fee_units: crate::auth::route_record::FeeUnits,
     /// The same classes as the port declares them, shared with each hooked request's invocation.
     pub(crate) classes: Arc<[busbar_ports::plane::UsageClass]>,
     pub(crate) hooks: Option<Arc<super::native_hook_bindings::Bindings>>,
@@ -550,6 +553,15 @@ impl PortDriver {
     #[must_use]
     pub fn fee_units(&self) -> Arc<[u32]> {
         Arc::clone(&self.fee_units)
+    }
+
+    /// The fee units the instance declares ([`Self::fee_units`] as a set), decided once as it
+    /// binds: what a seat's request (`port_billing::Admit::fee_units`) and a line of its line
+    /// session are charged, never a zero-priced leg of one it does not declare (reviewer 1,
+    /// RULED 06:27 (3)).
+    #[must_use]
+    pub fn declared_fee_units(&self) -> crate::auth::route_record::FeeUnits {
+        self.declared_fee_units
     }
 
     /// [`Self::fee_units`] a unit of a route whose record states `charges` may report: those its
