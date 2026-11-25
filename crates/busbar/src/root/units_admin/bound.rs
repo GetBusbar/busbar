@@ -1314,6 +1314,20 @@ fn kept_answer(kept: &[u8]) -> Option<ReplayValue> {
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
+/// THE BYTES A PATH-ADDRESSED VERB'S `Idempotency-Key` BINDS, for [`replayable`]: the request
+/// target, which names the resource the verb acts on (the member of `/{term}/{name}/approve`, the
+/// instance of `/plugins/{kind}/{name}/reopen`), a NUL no target carries, then the body. The same
+/// key and body sent for another resource is a different request (`idempotency_mismatch`), never
+/// the first resource's answer.
+pub(crate) fn path_bound(unit: &super::AdminRequest, body: &[u8]) -> Vec<u8> {
+    let target = unit.path().as_bytes();
+    let mut bound = Vec::with_capacity(target.len() + 1 + body.len());
+    bound.extend_from_slice(target);
+    bound.push(0);
+    bound.extend_from_slice(body);
+    bound
+}
+
 pub(crate) struct ReplayScope<'a> {
     pub verb: busbar_core_admin::verb::KernelVerb,
     pub actor: &'a str,
