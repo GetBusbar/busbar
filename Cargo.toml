@@ -2,7 +2,7 @@
 resolver = "2"
 # dist/default is its own workspace; the root crate depends on no plugin. busbar-crypto-backend is its own
 # lock root so a private build can [patch] a backend of the same name in.
-exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures", "third_party/dimpl"]
+exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures", "third_party/dimpl", "third_party/tikv-jemalloc-ctl"]
 members = [
     "crates/busbar",
     "crates/busbar-core-connector",
@@ -155,8 +155,8 @@ time = { version = "0.3.49", default-features = false }
 # No `xattr`: the loader unpacks in memory.
 tar = { version = "0.4", default-features = false }
 # Test-only (dev-dependencies of busbar-kernel and busbar): the per-thread allocation counters through the
-# upstream safe wrapper (UNSAFE-MIN QJ). `stats` makes jemalloc keep them. Its `paste` dependency is a
-# recorded cargo-deny exception (RUSTSEC-2024-0436), dev graph only.
+# upstream safe wrapper (UNSAFE-MIN QJ). `stats` makes jemalloc keep them. Resolved from third_party/tikv-jemalloc-ctl
+# ([patch.crates-io] below): 0.6.1 on pastey, not the unmaintained paste (busbar#474).
 tikv-jemalloc-ctl = { version = "=0.6.1", default-features = false, features = ["stats"] }
 tikv-jemallocator = "0.6"
 # Test-only allocation counters (UNSAFE-MIN §4.4): `StatsAlloc<Jemalloc>` counts allocations, deallocations
@@ -246,6 +246,11 @@ sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef
 # SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
 # a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
 dimpl = { path = "third_party/dimpl" }
+# tikv-jemalloc-ctl 0.6.1 as published plus one change: its `paste` dependency is the maintained drop-in pastey 0.2.3
+# (paste is unmaintained, RUSTSEC-2024-0436). Upstream removed paste in tikv/jemallocator#189 (merged 25 Sep 2026,
+# unreleased; 0.7.0 still takes paste). Drop this row when a tikv-jemalloc-ctl release without paste is adopted (busbar#474).
+# upstream PR: https://github.com/tikv/jemallocator/pull/189
+tikv-jemalloc-ctl = { path = "third_party/tikv-jemalloc-ctl" }
 
 [profile.release]
 opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot
