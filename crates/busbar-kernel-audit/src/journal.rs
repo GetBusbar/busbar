@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Linked records use `audit.v8`, or `audit.v9` for complete selected billing evidence.
+//! Linked records use `audit.link_line.v1`, or `audit.billing_line.v1` for complete selected
+//! billing evidence. FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES): both tags are names
+//! no build wrote before; development builds journalled the same lines as `audit.v8` and
+//! `audit.v9`, and their stores are refused at boot.
 //! Legacy records keep their original recipes and bytes.
 
 use busbar_contract::caps::UnitKey;
@@ -23,13 +26,12 @@ pub(crate) const JOURNAL_TAG_V6: &str = "audit.v6";
 /// Journal encoding for recipe `v7`: the `v6` body plus the unit facts after it.
 pub(crate) const JOURNAL_TAG_V7: &str = "audit.v7";
 
-/// Journal encoding for the link-only line ([`crate::recipe::Recipe::V8`], SEALING-FIX §3.1; the
-/// design's "v7 line", renamed because `audit.v7` is the record recipe's): the `v7` content behind a
-/// fixed header of raw fingerprints and `linked_ms`, with no signature.
-pub(crate) const JOURNAL_TAG_V8: &str = "audit.v8";
+/// Journal encoding for the link-only line ([`crate::recipe::Recipe::V8`], SEALING-FIX §3.1): the
+/// `v7` content behind a fixed header of raw fingerprints and `linked_ms`, with no signature.
+pub(crate) const JOURNAL_TAG_V8: &str = "audit.link_line.v1";
 
-/// Complete selected billing linked content.
-pub(crate) const JOURNAL_TAG_V9: &str = "audit.v9";
+/// Complete selected billing linked content ([`crate::recipe::Recipe::V9`]).
+pub(crate) const JOURNAL_TAG_V9: &str = "audit.billing_line.v1";
 
 /// The original journal format retained for legacy digest recipes.
 pub(crate) const JOURNAL_TAG_V4: &str = "audit.v4";

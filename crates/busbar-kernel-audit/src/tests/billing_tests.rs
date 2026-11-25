@@ -133,7 +133,7 @@ fn full_attempt_history_and_records_tail_roundtrip_without_a_class_registry() {
                 line.unit.billing.as_ref().unwrap().facts().partitions.len(),
                 6
             );
-            assert_eq!(line.recipe.name(), "busbar.audit.link.v2");
+            assert_eq!(line.recipe.name(), "busbar.audit.billing_link.v1");
             let json = expose::range_body(&[line], 1, 1);
             assert!(json.contains("\"billing_partitions_count\":\"6\""));
             assert!(json.contains("\"labels_count\""));

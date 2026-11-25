@@ -18,8 +18,10 @@ pub const DIGEST_RECIPE_V7: &str = "busbar.audit.digest.v7";
 /// signature; a page stamp vouches for it ([`crate::stamp`]).
 pub const LINK_RECIPE: &str = busbar_contract::crypto::link::RECIPE;
 
-/// Complete selected billing content, linked and authenticated by page stamps.
-pub const LINK_RECIPE_V2: &str = "busbar.audit.link.v2";
+/// Complete selected billing content, linked and authenticated by page stamps
+/// (`docs/audit-billing-link-v1.md`). FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES):
+/// a name no build wrote before; a development build wrote `busbar.audit.link.v2`.
+pub const LINK_RECIPE_V2: &str = "busbar.audit.billing_link.v1";
 
 /// The unchanged legacy recipe with a chain-local rate-card ordinal.
 pub const DIGEST_RECIPE_V4: &str = "busbar.audit.digest.v4";
@@ -57,7 +59,7 @@ pub enum Recipe {
     /// The recipe this build seals under: every quantity as exact decimal text, plus
     /// [`crate::record::UnitFacts`] after the `v6` fields.
     V7,
-    /// The link-only line ([`LINK_RECIPE`], journal tag `audit.v8`): `v7`'s content, hashed first,
+    /// The link-only line ([`LINK_RECIPE`], journal tag `audit.link_line.v1`): `v7`'s content, hashed first,
     /// then [`crate::record::AuditRecord::chained_ms`], `seq` and the predecessor's 32 raw bytes.
     /// Signed by no line; covered by a page stamp.
     V8,

@@ -13,12 +13,12 @@ use crate::link::Fingerprint;
 use crate::off_path::journal::Reader;
 
 /// The journal discriminator of a linked certificate, distinct from unit records.
-pub const NOTARY_KEY_JOURNAL_TAG: &str = "audit.notary_key.v2";
-const NOTARY_KEY_JOURNAL_PREFIX: &str = "audit.notary_key.";
+pub const NOTARY_KEY_JOURNAL_TAG: &str = "audit.notary_delegation.v1";
+const NOTARY_KEY_JOURNAL_PREFIX: &str = "audit.notary_delegation.";
 /// The signature domain approved for node-and-position-bound certificates.
-pub const NOTARY_KEY_DOMAIN: &str = "busbar.audit.notary_key.v2";
+pub const NOTARY_KEY_DOMAIN: &str = "busbar.audit.notary_delegation.v1";
 /// The domain of the containing linked record's fingerprint.
-pub const NOTARY_KEY_RECORD_DOMAIN: &str = "busbar.audit.notary_key.record.v2";
+pub const NOTARY_KEY_RECORD_DOMAIN: &str = "busbar.audit.notary_delegation.record.v1";
 
 /// Public delegation, signed only by the node's bound Bootstrap key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,9 +311,9 @@ pub fn notary_key_from_journal_body(bytes: &[u8]) -> Result<Option<NotaryKeyReco
         }
         _ => return Ok(None),
     }
-    let bad = || "a notary_key.v2 record does not decode".to_string();
+    let bad = || "a notary delegation record does not decode".to_string();
     if r.text().as_deref() != Some(crate::recipe::LINK_RECIPE) {
-        return Err("a notary_key.v2 record names an unsupported recipe".into());
+        return Err("a notary delegation record names an unsupported recipe".into());
     }
     let seq = r.num().ok_or_else(bad)?;
     let prev_link = r.fingerprint().ok_or_else(bad)?;
