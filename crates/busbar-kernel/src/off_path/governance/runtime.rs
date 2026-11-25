@@ -3,8 +3,6 @@
 
 //! `governance::runtime` off-path code (see `crate::off_path::governance`).
 
-use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
-
 use crate::governance::exact_debt::{ExactLaneDelta, ExactUsageDelta};
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
