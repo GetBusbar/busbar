@@ -43,16 +43,16 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
             "fingerprint":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"SHA256 of exact request bytes"},
             "reason_hash":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"SHA256 of the reason bytes; no public reason text"},
             "effect":{"enum":["applied","not_applied","unknown"]},"applied":{"type":"boolean"},
-            "retry":{"const":"same_action_only"},"recovery":{"enum":["receipt","reconcile_ledger_recovery"]},"count_scale":{"const":6},
+            "retry":{"const":"same_action_only"},"recovery":{"enum":["receipt","read_usage"]},"count_scale":{"const":6},
             "receipt_durable":{"type":"boolean","description":"false when the effect is known in this process but final receipt persistence was not confirmed. After restart the retained pre-effect receipt may remain unknown; reconcile before any new action."}
         },"required":["operation_id","operation","actor","target","fingerprint","reason_hash","effect","applied","retry","recovery","count_scale","receipt_durable"],
-        "description":"Durable caller-action receipt. A known rejection can have a non-2xx status with this body; unknown is HTTP 409. Effect and recovery are authoritative, not the HTTP status alone. applied is true exactly when effect=applied. Unknown effects require ledger recovery and never authorize a second delta. This projection intentionally does not echo raw counts or reason."
+        "description":"Durable caller-action receipt. A known rejection can have a non-2xx status with this body; unknown is HTTP 409. Effect and recovery are authoritative, not the HTTP status alone. applied is true exactly when effect=applied. An unknown effect is reconciled by reading the target's usage (GET /usage, which includes adjustments) before any new action; it never authorizes a second delta. This projection intentionally does not echo raw counts or reason."
     }));
     schemas.insert("AdjustmentActionInFlightError".into(), json!({
         "type":"object", "properties":{
             "error":{"type":"object","properties":{"code":{"const":"action_in_flight"},"message":{"type":"string"}},"required":["code","message"]},
             "operation_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-            "effect":{"const":"unknown"},"recovery":{"const":"reconcile_ledger_recovery"}
+            "effect":{"const":"unknown"},"recovery":{"const":"read_usage"}
         },"required":["error","operation_id","effect","recovery"]
     }));
     if let Some(legacy) = schemas.get("AdjustReq").cloned() {

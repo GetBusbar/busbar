@@ -21,7 +21,7 @@ const RELEASED: &[(u32, &str)] = &[];
 /// in the same commit, so an unrecorded shape change is still red.
 const UNRELEASED: (u32, &str) = (
     1,
-    "f98438e91b3098c67f8b529d6d667d765e04fd850135464435b851551a0616d9",
+    "6afe870819cd609fa7e34d3aad1ea0afdeedbf04553c6371ba4df6f173a96428",
 );
 
 /// The committed document, published by the default distribution, which embeds and installs it
