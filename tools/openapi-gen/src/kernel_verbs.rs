@@ -1112,8 +1112,9 @@ fn doc_for(
                           durably before the answer; every attempt is audited once, as \
                           `trust_approve` naming the key when the trust book decided, else as \
                           `member_approve`. `Idempotency-Key` makes the request replayable \
-                          exactly as on `POST /trust/approve`, and `x-busbar-trust-effect` \
-                          classifies every answer: `applied`, `not_applied` or `unknown`."
+                          as on `POST /trust/approve`, the key binding the member the path \
+                          names with the body: the same key and body for another member is 409 \
+                          `idempotency_mismatch`. `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<MemberApproveView>()),
