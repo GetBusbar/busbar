@@ -11674,13 +11674,6 @@
         },
         "noun": "plane-usage-unread"
       },
-      "plane_audit_suppressed": {
-        "data_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "noun": "plane_audit_suppressed"
-      },
       "plane_judge_rate_limited": {
         "data_schema": {
           "additionalProperties": true,
