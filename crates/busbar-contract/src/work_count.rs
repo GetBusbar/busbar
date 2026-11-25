@@ -92,6 +92,10 @@ pub fn count_allocations_through(read: fn() -> u64) {
 }
 
 /// Count one unit of `work`. A no-op unless built with `test-support`.
+///
+/// Work done while [`upkeep`] is polled (on this thread, or on a lane its [`Attribution`] was
+/// carried to) is the process's own upkeep, not a request's: it is counted apart
+/// ([`upkeep_work`]) and never in a [`Tally`].
 #[inline]
 pub fn tally(work: Work) {
     #[cfg(feature = "test-support")]
@@ -104,25 +108,109 @@ pub fn tally(work: Work) {
                 breach(section, work);
             }
         }
-        let counter = match work {
-            Work::Crossing => &CROSSINGS,
-            Work::CrossingOf(code) => {
-                let slot = crate::kinds::codes::KindCode::from_raw(code).map_or(0, |k| k as usize);
-                &CROSSINGS_OF[slot]
+        let counter = if UPKEEP.with(std::cell::Cell::get) {
+            &UPKEEP_WORK
+        } else {
+            match work {
+                Work::Crossing => &CROSSINGS,
+                Work::CrossingOf(code) => {
+                    let slot =
+                        crate::kinds::codes::KindCode::from_raw(code).map_or(0, |k| k as usize);
+                    &CROSSINGS_OF[slot]
+                }
+                Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
+                Work::StoreCommit => &STORE_COMMITS,
+                Work::ClockRead => &CLOCK_READS,
+                Work::SharedLock => &SHARED_LOCKS,
+                Work::PlaneAnswer => &PLANE_ANSWERS,
+                Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
+                Work::UpstreamConnect => &UPSTREAM_CONNECTS,
+                Work::TaskSpawn => &TASK_SPAWNS,
             }
-            Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
-            Work::StoreCommit => &STORE_COMMITS,
-            Work::ClockRead => &CLOCK_READS,
-            Work::SharedLock => &SHARED_LOCKS,
-            Work::PlaneAnswer => &PLANE_ANSWERS,
-            Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
-            Work::UpstreamConnect => &UPSTREAM_CONNECTS,
-            Work::TaskSpawn => &TASK_SPAWNS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
     #[cfg(not(feature = "test-support"))]
     let _ = work;
+}
+
+#[cfg(feature = "test-support")]
+static UPKEEP_WORK: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "test-support")]
+std::thread_local! {
+    /// Set while this thread polls [`upkeep`] work (or runs a lane job carrying its [`Attribution`]).
+    static UPKEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Every unit of work tallied as upkeep so far, process-wide, of any kind ([`upkeep`]).
+#[cfg(feature = "test-support")]
+pub fn upkeep_work() -> u64 {
+    UPKEEP_WORK.load(Ordering::Relaxed)
+}
+
+/// Run `work` as the process's own upkeep (a pulse's settle pass, a retention sweep, a periodic
+/// re-sync): the work it tallies is attributed to upkeep, not to whichever request it happens to
+/// run beside on the shared runtime. Without `test-support` it is `work` itself.
+pub fn upkeep<F: core::future::Future>(work: F) -> impl core::future::Future<Output = F::Output> {
+    #[cfg(feature = "test-support")]
+    {
+        async move {
+            let mut work = core::pin::pin!(work);
+            core::future::poll_fn(move |cx| {
+                let _upkeep = Attribution { upkeep: true }.enter();
+                core::future::Future::poll(work.as_mut(), cx)
+            })
+            .await
+        }
+    }
+    #[cfg(not(feature = "test-support"))]
+    {
+        work
+    }
+}
+
+/// Whose work this thread is doing now, carried by a submitter to the lane thread that finishes
+/// its call ([`Attribution::current`] on the submitting thread, [`Attribution::enter`] on the lane).
+#[derive(Debug, Clone, Copy)]
+pub struct Attribution {
+    #[cfg(feature = "test-support")]
+    upkeep: bool,
+}
+
+/// This thread does the work of the [`Attribution`] entered until it drops.
+#[must_use = "the attribution holds only while the guard is held"]
+#[derive(Debug)]
+pub struct Attributed {
+    #[cfg(feature = "test-support")]
+    previous: bool,
+}
+
+impl Attribution {
+    /// The attribution of the work this thread is doing now.
+    #[inline]
+    pub fn current() -> Self {
+        Self {
+            #[cfg(feature = "test-support")]
+            upkeep: UPKEEP.with(std::cell::Cell::get),
+        }
+    }
+
+    /// Do this attribution's work on this thread until the guard drops.
+    #[inline]
+    pub fn enter(self) -> Attributed {
+        Attributed {
+            #[cfg(feature = "test-support")]
+            previous: UPKEEP.with(|on| on.replace(self.upkeep)),
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for Attributed {
+    fn drop(&mut self) {
+        UPKEEP.with(|on| on.set(self.previous));
+    }
 }
 
 /// Every counter's value at one moment, process-wide.
@@ -244,7 +332,8 @@ pub fn note_store_trip(what: &'static str, detail: &dyn core::fmt::Debug) {
         let mut seen = STORE_TRIPS_SEEN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(seen) = seen.as_mut() {
+        // Upkeep's trips are not counted as a request's, so they are not named as one's either.
+        if let Some(seen) = seen.as_mut().filter(|_| !UPKEEP.with(std::cell::Cell::get)) {
             let trace = std::backtrace::Backtrace::force_capture().to_string();
             let frames: Vec<&str> = trace
                 .lines()
@@ -378,7 +467,7 @@ pub fn quiet_breaches() -> Vec<String> {
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
-    use super::{store_commits, tally, Tally, Work};
+    use super::{store_commits, tally, upkeep, upkeep_work, Attribution, Tally, Work};
 
     /// One test, not two: the counters are process-wide and tests in one binary run in parallel.
     #[test]
@@ -399,5 +488,35 @@ mod tests {
             2,
             "the commit kind does not add to the round-trip total; the adapter bumps both"
         );
+
+        // FLAKE-WORKBUDGET: upkeep's work is counted apart, never in a request's tally, also on
+        // a lane thread its attribution was carried to; outside it, work counts as before.
+        let (before, upkept) = (Tally::now(), upkeep_work());
+        let carried = futures::executor::block_on(upkeep(async {
+            tally(Work::StoreRoundTrip);
+            tally(Work::StoreCommit);
+            tally(Work::Crossing);
+            Attribution::current()
+        }));
+        std::thread::spawn(move || {
+            let _carried = carried.enter();
+            tally(Work::StoreRoundTrip);
+        })
+        .join()
+        .expect("the lane thread joins");
+        assert_eq!(upkeep_work().wrapping_sub(upkept), 4);
+        let counted = Tally::now().since(before);
+        assert_eq!(
+            (counted.store_round_trips, counted.crossings),
+            (0, 0),
+            "upkeep's work is not in the tally"
+        );
+        assert_eq!(
+            store_commits(),
+            commits + 1,
+            "upkeep's commit is not counted"
+        );
+        tally(Work::StoreRoundTrip);
+        assert_eq!(Tally::now().since(before).store_round_trips, 1);
     }
 }
