@@ -105,6 +105,15 @@ fn resource_uri(server: &str) -> String {
     format!("xd://{server}/note")
 }
 
+/// Now, in milliseconds since the epoch (the scale of a record's `arrived_at_ms`).
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 /// The schema definitions a message is held to: its method's request, and its result.
 fn request_def(method: &str) -> Option<&'static str> {
     Some(match method {
@@ -1699,11 +1708,21 @@ impl Matrix {
         }
     }
 
-    /// The key's sealed records, waited for up to `wait`.
-    fn records(&self, key: &Key, wait: Duration) -> Vec<Value> {
+    /// The key's sealed records of the units that arrived after `since_ms` (oldest first), waited
+    /// for up to `wait`.
+    fn records(&self, key: &Key, since_ms: u64, wait: Duration) -> Vec<Value> {
         let deadline = Instant::now() + wait;
         loop {
-            let records = self.node.records_of(key);
+            let records: Vec<Value> = self
+                .node
+                .records_of(key)
+                .into_iter()
+                .filter(|record| {
+                    record["arrived_at_ms"]
+                        .as_u64()
+                        .is_some_and(|arrived| arrived > since_ms)
+                })
+                .collect();
             if !records.is_empty() || Instant::now() >= deadline {
                 return records;
             }
@@ -1969,6 +1988,14 @@ impl Matrix {
             ),
             other => return vec![format!("check 1 (bad case): no operation `{other}`")],
         };
+        // The operation's own unit is the one checks 4 and 5 read: a session caller's
+        // `initialize` and `notifications/initialized` (and a 2024-11-05 caller's held stream) are
+        // units of the same key, sealed before it and listed first (oldest first), so the key's
+        // first record was `initialize`'s, billed nothing, for every caller but the stateless one.
+        // Every one of them arrived by `opened_ms`; the operation is sent a pause later, so its
+        // arrival is after it even on a node clock that lags by a coarse tick.
+        let opened_ms = epoch_ms();
+        std::thread::sleep(Duration::from_millis(20));
         let id = caller.next;
         let heard = match caller.send(method, params, name.as_deref()) {
             Ok(heard) => heard,
@@ -2078,6 +2105,7 @@ impl Matrix {
         let served_call = method == "tools/call" && answer.get("error").is_none();
         let records = self.records(
             &key,
+            opened_ms,
             if served_call {
                 WAIT
             } else {
