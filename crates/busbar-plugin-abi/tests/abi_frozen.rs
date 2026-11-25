@@ -133,3 +133,25 @@ fn every_kind_is_at_revision_one_with_its_additions_hash_pinned() {
         );
     }
 }
+
+/// Z2 (designer 2A-move 15:52): a kind's `USES_*` const hashes the PATH of a vocabulary's fingerprint, not its
+/// value, so editing a vocabulary moved no kind fingerprint. Each vocabulary's own fingerprint is pinned on a
+/// `vocab.<name> 0x<FP>` line.
+#[test]
+fn every_vocabulary_fingerprint_is_pinned() {
+    use abi::vocab;
+    let pin = read("abi.pin");
+    for (name, fp) in [
+        ("head1", vocab::head1::FP),
+        ("identity1", vocab::identity1::FP),
+        ("conversation1", vocab::conversation1::FP),
+        ("net1", vocab::net1::FP),
+        ("route1", vocab::route1::FP),
+    ] {
+        let line = format!("vocab.{name} 0x{fp:016x}");
+        assert!(
+            pin.lines().any(|have| have == line),
+            "ci/abi.pin has no `{line}` line"
+        );
+    }
+}
