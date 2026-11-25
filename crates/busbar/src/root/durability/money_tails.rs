@@ -275,6 +275,43 @@ struct Lookup {
 /// One binding read's answer: by run, `None` = no binding row.
 type Answer = BTreeMap<RunId, Option<Vec<u8>>>;
 
+/// The binding read's hold on [`Lookup::reading`] (designer w1): the read's task owns it, and
+/// whichever way that task ends (its future dropped by a panic, an abort or a runtime shutdown)
+/// the flag is cleared, so a later tick can send the next read. Its answer, if any, is kept by
+/// [`ReadGuard::finish`] under the same lock that clears the flag (once: `finish` consumes it).
+struct ReadGuard {
+    /// `None` once `finish` has cleared the flag.
+    lookup: Option<Arc<Mutex<Lookup>>>,
+}
+
+impl ReadGuard {
+    /// The read's normal end: the flag is cleared and its answer (if it answered) kept for the
+    /// next tick, in one critical section.
+    fn finish(mut self, answered: Option<Answer>) {
+        if let Some(lookup) = self.lookup.take() {
+            let mut lookup = lookup.lock().unwrap_or_else(PoisonError::into_inner);
+            lookup.reading = false;
+            if let Some(answered) = answered {
+                lookup
+                    .answered
+                    .get_or_insert_with(BTreeMap::new)
+                    .extend(answered);
+            }
+        }
+    }
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        if let Some(lookup) = self.lookup.take() {
+            lookup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reading = false;
+        }
+    }
+}
+
 impl Default for TailBook {
     fn default() -> Self {
         Self::new()
@@ -671,7 +708,12 @@ impl TailBook {
             }
             lookup.reading = true;
         }
-        let lookup = Arc::clone(&self.lookup);
+        // THE FLAG'S GUARD (designer w1): owned by the read's future from here, so every exit
+        // clears `reading` (an answer, a failure, a timeout, a panic, an abort, a runtime shutdown
+        // dropping the task, or the spawn itself failing); only the normal end keeps an answer.
+        let guard = ReadGuard {
+            lookup: Some(Arc::clone(&self.lookup)),
+        };
         Some(tokio::spawn(async move {
             let answered = match tokio::time::timeout(wait, read).await {
                 Ok(Ok(answered)) => Some(answered),
@@ -684,14 +726,7 @@ impl TailBook {
                     None
                 }
             };
-            let mut lookup = lookup.lock().unwrap_or_else(PoisonError::into_inner);
-            lookup.reading = false;
-            if let Some(answered) = answered {
-                lookup
-                    .answered
-                    .get_or_insert_with(BTreeMap::new)
-                    .extend(answered);
-            }
+            guard.finish(answered);
         }))
     }
 
