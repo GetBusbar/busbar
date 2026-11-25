@@ -1187,3 +1187,120 @@ fn e2e_xdialect_selftest_a_failing_run_does_not_bench_a_later_cell() {
         }
     }
 }
+
+/// A whole row whose far end answers a transient status (loop 40576 part_06: a scripted 429/503
+/// benches the member, retry-after about 30 s, and 62 later cells read "the far end was never
+/// dialled") is one failure of its member, as a stream row's failing run is: its run is made on a
+/// round of its own for its far end, sharing the count with the failing runs, so no run to that far
+/// end on that node follows it, and every row still runs exactly once.
+#[test]
+fn e2e_xdialect_selftest_a_transient_far_status_does_not_bench_a_later_cell() {
+    let stream = |caller: &str, upstream: &str| Cell {
+        upstream: upstream.to_owned(),
+        mode: Mode::Stream,
+        ..selftest_cell(caller)
+    };
+    let whole = |caller: &str, case: &str| Cell {
+        case: case.to_owned(),
+        ..selftest_cell(caller)
+    };
+    let cells = vec![
+        whole("alpha", "far_429"),
+        whole("gamma", "planted"),
+        stream("alpha", "beta"),
+        whole("delta", "far_503"),
+        whole("alpha", "planted"),
+        whole("gamma", "far_429"),
+    ];
+    let benches = |cell: &Cell| cell.case.starts_with("far_");
+    let plan = xdialect::schedule_with(&cells, benches);
+    for (at, cell) in cells.iter().enumerate() {
+        let made: Vec<Run> = plan
+            .iter()
+            .filter(|pass| pass.cell == at)
+            .flat_map(|pass| pass.runs.iter().copied())
+            .collect();
+        let wanted = match cell.mode {
+            Mode::Whole => vec![Run::Whole],
+            Mode::Stream => Cut::ALL
+                .iter()
+                .map(|cut| Run::Stream(*cut))
+                .chain([Run::Failing])
+                .collect(),
+        };
+        assert_eq!(made, wanted, "cell {at} ({}) runs, once", cell.label());
+        if benches(cell) {
+            assert!(
+                plan.iter()
+                    .filter(|pass| pass.cell == at)
+                    .all(|pass| pass.round > 0),
+                "cell {at} ({}): a transient far status is not answered on the table's own node",
+                cell.label()
+            );
+        }
+    }
+    // (round, far end) -> the cell whose run benched that far end's member on that node.
+    let mut benched: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    for pass in &plan {
+        let cell = &cells[pass.cell];
+        for run in &pass.runs {
+            if let Some(earlier) = benched.get(&(pass.round, cell.upstream.clone())) {
+                panic!(
+                    "cell {} ({}) run {run:?} on round {}'s node follows cell {earlier}'s benching \
+                     run to the same far end there",
+                    pass.cell,
+                    cell.label(),
+                    pass.round
+                );
+            }
+            if *run == Run::Failing || (*run == Run::Whole && benches(cell)) {
+                benched.insert((pass.round, cell.upstream.clone()), pass.cell);
+            }
+        }
+    }
+    // With nothing benching, the plan is the stream-only schedule's.
+    assert_eq!(
+        xdialect::schedule_with(&cells, |_| false),
+        xdialect::schedule(&cells)
+    );
+
+    // The connector's transient reading, and the 503 of an exhausted walk states Retry-After.
+    for status in [300, 302, 399, 408, 429, 500, 503, 599] {
+        assert!(xdialect::transient_status(status), "{status} is transient");
+    }
+    for status in [200, 201, 400, 401, 404, 409, 422, 600] {
+        assert!(
+            !xdialect::transient_status(status),
+            "{status} is not transient"
+        );
+    }
+    let exhausted = |retry_after: Option<&str>| Answered {
+        status: 503,
+        headers: retry_after
+            .map(|wait| vec![("retry-after".to_owned(), wait.to_owned())])
+            .unwrap_or_default(),
+        complete: true,
+        ..Answered::default()
+    };
+    let cell = whole("alpha", "far_429");
+    assert!(xdialect::retry_after_holds(429, &exhausted(Some("30"))).is_empty());
+    reported(
+        &cell,
+        &xdialect::retry_after_holds(429, &exhausted(None)),
+        3,
+        &["Retry-After is None"],
+    );
+    reported(
+        &cell,
+        &xdialect::retry_after_holds(503, &exhausted(Some("soon"))),
+        3,
+        &["not delta-seconds"],
+    );
+    // Not a transient far status, or not a 503: nothing is asked of Retry-After.
+    assert!(xdialect::retry_after_holds(400, &exhausted(None)).is_empty());
+    let relayed = Answered {
+        status: 429,
+        ..exhausted(None)
+    };
+    assert!(xdialect::retry_after_holds(429, &relayed).is_empty());
+}
