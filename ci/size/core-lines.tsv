@@ -14,6 +14,7 @@
 # pt1/batch-07 (designer 1B STANDING TERM 19:42): total 421542 -> 421582, the exact count at the batch tip, no headroom; +40 = designer-approved PT1 fix: migrate-pools-comment 6cebb0e272 (restacked as 11b527eb78) +40 busbar-migrate steps.rs (2A-sec APPROVED 19:45, migrator half MAY LAND); XD-LLM-CELLS is test-only (+0). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # pt1/batch-08 (designer 1 RULING CORE-LINES batch-08 +2227 pfp-chain 1a1e4f7511, 20:28: OUTSIDE the standing term, APPROVED BY NAME; charter rule 8, a breaker on the plugin boundary lives only in core): total 421582 -> 423809, the exact count at the batch tip, no headroom; +2227 = zero/pfp-chain 1a1e4f7511 (plugin fault policy v3; 2A-sec REVIEW: APPROVED 20:23). OPENAPI-OUT-3, BND-NOW and t-pools-test add no product line. Repaid by row CORE-LINES-REPAY sub-row PFP-OLD-PATHS (every quarantine and fault path v3 replaces deleted, with its count) and under 421041 (PT2).
 # pt1/batch-09 (designer 1B STANDING TERM 19:42): total 423809 -> 424137, the exact count at the batch tip, no headroom; +328 = designer-approved PT1 fixes: money/FC6 50e1816a40 +288 (FC-r6, governance/fleet_cap.rs, governance/mod.rs, persistence/fleet_caps.rs; designer 1 APPROVED 20:27), pt1/SETTLE-SEAL d716eef193 +24 (designer 1 APPROVED 20:28, 2A-sec APPROVED 20:29), and dev's compile fix abebdac422 +16 (fix 40558 for zero/pfp-chain 1a1e4f7511 under designer 1 RULING CORE-LINES batch-08 20:28: boot::abi_kind_of, plugin-loader boot.rs +13, root min3_boot.rs +3; it landed without its recount). versions-155-plus-one 99e475db71 is net 0; STDIO-DIAG-REVERT, ADMITTED-RIG-C1, the KF drop, ki-draft-truth, config-sample-truth and image-datadir add no product line. Repaid under 421041 by row CORE-LINES-REPAY (PT2).
+# pt1/batch-10 (designer 1B STANDING TERM 19:42): total 424137 -> 424184, the exact count at the batch tip, no headroom; +47 = designer-approved PT1 fixes: zero/public-url-echo f3390c4248 +48 (plugin-loader instance.rs +74 CORE_WRITTEN and restore_core_values, chains.rs -2, operator_hosts.rs -24; 2A-sec REVIEW: APPROVED 20:26), pt1/DATAGRAM-TRAITS-2 585cccdd94 -1 (core-connector datagram; REVIEW: APPROVED 20:04). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # 40545 fix-forward: g5 7c46042db2 reverted with its rev bump (its a2a pin d588a550 does not compile: E0599 as_array x3), -236; +1 for PLAN_ATTEMPTS moved out of the test-only module: total 421777 -> 421542, the exact count.
 # crate	lines
 busbar	54494
@@ -41,4 +42,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	424137
+total	424184
