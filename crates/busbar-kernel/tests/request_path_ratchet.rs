@@ -101,32 +101,42 @@ fn count(path: &Path) -> (usize, usize, usize) {
         let Ok(text) = fs::read_to_string(&file) else {
             continue;
         };
-        for line in text.lines() {
-            let t = line.trim_start();
-            if t.starts_with("#[cfg(test)]") {
-                break;
-            }
-            if t.starts_with("//") {
-                continue;
-            }
-            if ["spawn(", "spawn_blocking(", "spawn_local("]
-                .iter()
-                .any(|p| line.contains(p))
-            {
-                spawn += 1;
-            }
-            if ["Mutex<", "RwLock<", "Mutex::new(", "RwLock::new("]
-                .iter()
-                .any(|p| line.contains(p))
-            {
-                lock += 1;
-            }
-            if ["from_slice(", "from_str(", "from_value(", "to_value("]
-                .iter()
-                .any(|p| line.contains(p))
-            {
-                parse += 1;
-            }
+        let (s, l, p) = count_text(&text);
+        spawn += s;
+        lock += l;
+        parse += p;
+    }
+    (spawn, lock, parse)
+}
+
+/// The counting rule over one file's text: (spawn, lock, parse) lines.
+fn count_text(text: &str) -> (usize, usize, usize) {
+    let (mut spawn, mut lock, mut parse) = (0, 0, 0);
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with("#[cfg(test)]") {
+            break;
+        }
+        if t.starts_with("//") {
+            continue;
+        }
+        if ["spawn(", "spawn_blocking(", "spawn_local("]
+            .iter()
+            .any(|p| line.contains(p))
+        {
+            spawn += 1;
+        }
+        if ["Mutex<", "RwLock<", "Mutex::new(", "RwLock::new("]
+            .iter()
+            .any(|p| line.contains(p))
+        {
+            lock += 1;
+        }
+        if ["from_slice(", "from_str(", "from_value(", "to_value("]
+            .iter()
+            .any(|p| line.contains(p))
+        {
+            parse += 1;
         }
     }
     (spawn, lock, parse)
@@ -165,5 +175,79 @@ fn request_path_hops_locks_and_parses_never_rise() {
         over.is_empty(),
         "request-path ratchet rose:\n{}",
         over.join("\n")
+    );
+}
+
+// Self-tests of the counting rule: the gauge must count what it says it counts.
+
+#[test]
+fn a_byte_append_or_copy_is_not_a_parse() {
+    let text = "fn f(buf: &mut Vec<u8>, dst: &mut [u8], src: &[u8]) {\n\
+                    buf.extend_from_slice(src);\n\
+                    dst.copy_from_slice(src);\n\
+                    dst.clone_from_slice(src);\n\
+                }\n";
+    assert_eq!(
+        count_text(text).2,
+        0,
+        "extend_from_slice / copy_from_slice / clone_from_slice append or copy bytes and parse nothing"
+    );
+}
+
+#[test]
+fn a_json_parse_is_one_parse() {
+    let text = "let v: Value = serde_json::from_slice(&body)?;\n\
+                let w = json::from_str(s)?;\n\
+                let d = to_value(&x)?;\n\
+                buf.extend_from_slice(head); let x = json::from_slice(&buf)?;\n";
+    assert_eq!(
+        count_text(text).2,
+        4,
+        "each line holding a whole-word parse call is one parse, a byte append beside it does not hide it"
+    );
+}
+
+#[test]
+fn a_cfg_naming_test_on_a_module_stops_the_scan() {
+    let unix = "fn run() { tokio::spawn(work()); }\n\
+                #[cfg(all(test, unix))]\n\
+                mod tests {\n\
+                    fn t() { let mut c = command.spawn().expect(\"spawn\"); }\n\
+                }\n";
+    assert_eq!(
+        count_text(unix).0,
+        1,
+        "a spawn inside #[cfg(all(test, unix))] mod tests is test code"
+    );
+    let any = "fn run() { tokio::spawn(work()); }\n\
+               #[cfg(any(test, feature = \"test-support\"))]\n\
+               #[allow(dead_code)]\n\
+               pub(crate) mod support {\n\
+                   fn t() { tokio::spawn(other()); }\n\
+               }\n";
+    assert_eq!(
+        count_text(any).0,
+        1,
+        "a spawn inside #[cfg(any(test, ..))] mod is test code"
+    );
+}
+
+#[test]
+fn a_cfg_naming_test_on_one_item_does_not_stop_the_scan() {
+    // These shapes are on dev (busbar-kernel-egress/src/select.rs:16, state/admission_gate.rs:72,
+    // governance/batch/seam.rs:83): production code follows each, so the scan must go on.
+    let text = "#[cfg(any(test, feature = \"test-support\"))]\n\
+                mod test_support;\n\
+                #[cfg(all(test, feature = \"loom\"))]\n\
+                const SPINS: u32 = 1;\n\
+                #[cfg(not(test))]\n\
+                mod real {\n\
+                    fn f() { tokio::spawn(work()); }\n\
+                }\n\
+                struct Gate { turn: Mutex<()> }\n";
+    assert_eq!(
+        count_text(text),
+        (1, 1, 0),
+        "an out-of-line mod, a gated item and a not(test) block hide no production line"
     );
 }
