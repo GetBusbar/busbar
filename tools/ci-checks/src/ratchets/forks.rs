@@ -102,8 +102,74 @@ pub(crate) fn fork_findings(
     files: &[LockFile],
     ancestry: &mut dyn Ancestry,
 ) -> Result<Vec<String>, String> {
-    let _ = (files, ancestry);
-    Ok(Vec::new())
+    let mut findings = Vec::new();
+    let mut ancestry = Memo::new(ancestry);
+    // crate -> pin -> the manifests that pin it.
+    let mut pinned_by: BTreeMap<String, BTreeMap<Pin, Vec<String>>> = BTreeMap::new();
+    let sonic_prefix = format!("git+{SONIC_FORK}?rev=");
+    for file in files {
+        let manifest_path = file.manifest_path();
+        let pins = match &file.manifest {
+            Some(text) => patch_pins(text, &manifest_path)?,
+            None => BTreeMap::new(),
+        };
+        let packages = lock_sources(&file.lock, &file.path)?;
+        for (name, pin) in &pins {
+            pinned_by
+                .entry(name.clone())
+                .or_default()
+                .entry(pin.clone())
+                .or_default()
+                .push(manifest_path.clone());
+            let want = format!("git+{}?rev={}#", pin.git, pin.rev);
+            for (_, source) in packages.iter().filter(|(package, _)| package == name) {
+                let at_pin = source
+                    .strip_prefix(&want)
+                    .is_some_and(|commit| commit.starts_with(&pin.rev));
+                if !at_pin {
+                    findings.push(format!(
+                        "{}: {name} resolves `{source}`, but {manifest_path} pins {} at {} (fork drift: `cargo update -p {name}` in that workspace)",
+                        file.path, pin.git, pin.rev
+                    ));
+                }
+            }
+        }
+        for (_, source) in packages.iter().filter(|(package, _)| package == "sonic-rs") {
+            let commit = source
+                .strip_prefix(&sonic_prefix)
+                .and_then(|rest| rest.split_once('#'))
+                .map(|(_, commit)| commit)
+                .filter(|commit| !commit.is_empty());
+            let Some(commit) = commit else {
+                findings.push(format!(
+                    "{}: sonic-rs from `{source}`, not the fork {SONIC_FORK} pinned by rev (#451: crates.io 0.5.11 recurses on untrusted input)",
+                    file.path
+                ));
+                continue;
+            };
+            if !ancestry.contains(SONIC_FIX, commit)? {
+                findings.push(format!(
+                    "{}: the sonic-rs fork at {commit} lacks {SONIC_FIX} (#451, the iterative skip)",
+                    file.path
+                ));
+            }
+        }
+    }
+    for (name, by_pin) in &pinned_by {
+        if by_pin.len() > 1 {
+            let pins: Vec<String> = by_pin
+                .iter()
+                .map(|(pin, manifests)| {
+                    format!("{} pins {} at {}", manifests.join(", "), pin.git, pin.rev)
+                })
+                .collect();
+            findings.push(format!(
+                "{name}: the engine's workspaces pin different forks: {}",
+                pins.join("; ")
+            ));
+        }
+    }
+    Ok(findings)
 }
 
 /// A tracked path under a `tests/fixtures/` tree (test data, not a workspace of the engine's).
