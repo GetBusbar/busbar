@@ -13,10 +13,6 @@ use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::services::{merge_list, Caller, Later, NestAsk, Ran, RecordsList, Stored};
 
-#[path = "host_observations.rs"]
-mod observations_runtime;
-pub(crate) use observations_runtime::UnitObservations;
-
 #[path = "host_recovery.rs"]
 mod recovery_runtime;
 pub(crate) use recovery_runtime::recovery_binding_of;
@@ -902,7 +898,6 @@ impl Drop for WorkOpening {
 }
 
 pub struct KernelServices {
-    observations: observations_runtime::ObservationRuntime,
     pub(crate) wall_ms: WallMs,
 
     instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
@@ -1123,7 +1118,6 @@ impl std::fmt::Debug for KernelServices {
 impl KernelServices {
     pub fn from_inputs(inputs: CoreServicesInputs) -> Self {
         Self {
-            observations: observations_runtime::ObservationRuntime::default(),
             wall_ms: Arc::new(crate::store::now_ms),
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
@@ -1162,7 +1156,6 @@ impl KernelServices {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            observations: observations_runtime::ObservationRuntime::default(),
             wall_ms: Arc::new(crate::store::now_ms),
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
@@ -2729,38 +2722,6 @@ pub fn demotion_key(instance: &str, counterparty: &str) -> String {
 /// THE HOST SERVICES, as the kernel serves them: one inherent method per service, called by the
 /// loader's dispatcher for every instance it opened.
 impl KernelServices {
-    /// Host-only input for a plane's observation extension. No grant is the default.
-    pub fn usage_observation_input(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::services::codes::Ticket,
-        unit: Option<u64>,
-    ) -> Option<Vec<u8>> {
-        self.observation_input(caller, ticket, unit)
-    }
-    /// Submit a plane observation under its invocation authority.
-    pub fn usage_observation_submit(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::services::codes::Ticket,
-        unit: Option<u64>,
-        observation: busbar_contract::observation::Observation<'static>,
-        done: busbar_contract::services::ObservationDone,
-    ) -> Result<(), &'static str> {
-        self.observation_submit(caller, ticket, unit, observation, done)
-    }
-    /// Bind or create a durable observation scope under this invocation.
-    pub fn usage_observation_scope(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::services::codes::Ticket,
-        unit: Option<u64>,
-        request: busbar_contract::observation::ScopeRequest,
-        done: busbar_contract::services::ObservationDone,
-    ) -> Result<(), &'static str> {
-        self.observation_scope_request(caller, ticket, unit, request, done)
-    }
-
     /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.
     pub fn inspect(
         &self,
