@@ -69,14 +69,29 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         if !names.insert(instance) {
             return Err("candidate plane aliases collide".into());
         }
-        // BYOK-MODEL B6: the caller-credential grant kind is core's. A plane image stating it among its scope kinds
-        // (a route's walk kind or a checked kind) is refused here, where every door reads every plane's describe,
-        // whether or not the plane serves providers.
+        // BYOK-MODEL B6 (AB1): the caller-credential grant kind is core's. A plane image stating it among the words its
+        // describe can make a scope kind of (a walk kind, a route's resource kind, a checked kind: the ONE reading the
+        // kind declaration takes, `port_routes::described_kinds`) is refused here, where every door reads every
+        // plane's describe, whether or not the plane serves providers.
         if let Some(describe) = described.plane_describe() {
-            let kinds: Vec<&str> = (describe.route_admissions.iter())
-                .map(|admission| &*admission.walk_kind)
-                .chain(describe.checked_kinds.iter().map(|kind| &**kind))
+            use busbar_kernel::auth::route_record::wire::AdmissionItem;
+            let admissions: Vec<AdmissionItem<'_>> = describe
+                .route_admissions
+                .iter()
+                .map(|admission| AdmissionItem {
+                    route: admission.route,
+                    scope: admission.scope,
+                    money: admission.money,
+                    callers: admission.callers,
+                    walk_kind: &admission.walk_kind,
+                })
                 .collect();
+            let stated = busbar_kernel::plane_driver::port_routes::described_kinds(
+                &describe.routes,
+                &admissions,
+                &describe.checked_kinds,
+            );
+            let kinds: Vec<&str> = stated.iter().map(|kind| &**kind).collect();
             if let Some(refusal) =
                 auth_bindings::caller_source::reserved_kind_refusal(identity, &kinds)
             {
