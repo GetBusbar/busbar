@@ -309,7 +309,8 @@ impl GovState {
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
         use crate::off_path::governance::correction_candidate::{
-            apply_correction_candidate, correction_op_id, correction_targets, CorrectionOutcome,
+            apply_correction_candidate, correction_op_id, correction_targets_owned,
+            CorrectionOutcome,
         };
         use crate::off_path::governance::correction_cells::NodeCorrectionCells;
         // The correction writes THIS node's correction rows (C2): the node boot took and
@@ -337,7 +338,7 @@ impl GovState {
             }
         };
         let epoch = adj.rate_card_epoch_ms / 1_000;
-        let targets = correction_targets(cost, &key, adj.set, epoch);
+        let (targets, owners) = correction_targets_owned(cost, &key, adj.set, epoch);
         let history = crate::rate_apply::dated_history();
         // THE SWITCH (SW-CORR): judged on the committed rows plus this node's counts still in
         // memory (its budget cells), never on the Store alone.
@@ -361,10 +362,38 @@ impl GovState {
                 if let Err(error) = cells.apply_to_memory(&deltas) {
                     tracing::warn!(node, %error, "usage correction applied; this node's in-memory cells were not moved");
                 }
+                self.own_corrected_cells(&owners);
                 Ok(Ok(()))
             }
             Ok(CorrectionOutcome::AlreadyApplied) => Ok(Ok(())),
             Err(refused) => Ok(Err(refused)),
+        }
+    }
+
+    /// SW-CORR: every group whose limits read a bucket an applied correction landed on owns the
+    /// bucket's cell in this node's memory, as the group an admission charges through does
+    /// (`state_owner_first`): a group delete of ANOTHER owner of a shared bucket must not
+    /// reclaim the cell this group's limit reads (a cell made again holds none of the window's
+    /// counts until the next cold read). Only a cell this node already holds is marked; a cell
+    /// made later is registered by the admission or the cold read that makes it. Admin path only,
+    /// one shard write lock at a time; nothing is written.
+    fn own_corrected_cells(
+        &self,
+        owners: &crate::off_path::governance::correction_candidate::CorrectionOwners,
+    ) {
+        for (bucket, groups) in owners {
+            let mut cells = self.budget.write(bucket);
+            let Some(cell) = cells.get_mut(bucket.as_str()) else {
+                continue;
+            };
+            for group in groups {
+                if !cell.group_owners.contains(group) {
+                    crate::cold::governance::state::state_owner_first(
+                        &mut cell.group_owners,
+                        group,
+                    );
+                }
+            }
         }
     }
 
