@@ -339,7 +339,7 @@ impl<'a, N: Needs> Driver<'a, N> {
     pub fn with_row(self, row: NeedRow) -> Self {
         Driver { row, ..self }
     }
-    /// HOT-3 B: lend this chain's first answer block at the pool class that holds the `hint` bytes (the length
+    /// HOT-3 B: lend this chain's first answer block at the buffer-store class that holds the `hint` bytes (the length
     /// the caller's last answer of the same method had), and record this chain's terminal answer length in it
     /// when its class differs ([`note_size`]). The block a NEED step adds is class 0 as ever (never presized).
     /// A large answer that comes again then lands in a block that already holds it: no `grow`, so no
@@ -734,7 +734,7 @@ pub(crate) fn step<R>(
 
 /// HOT-3 B: a pooled block of the class that holds `bytes` (within `max_out`; class 0 for anything that fits
 /// 4 KiB), for a request or answer whose size the caller knows from its last one. The block is taken from the
-/// pool like any growth (`HostOut`'s room: the class-0 block taken first goes straight back, all zero, nothing
+/// buffer store like any growth (`HostOut`'s room: the class-0 block taken first goes straight back, all zero, nothing
 /// written, nothing to wipe), so a size seen before costs no allocation, no copy and no grow.
 pub fn block_for(max_out: usize, bytes: usize) -> HostOut {
     let mut out = BufQueues::global().acquire(max_out);
@@ -746,7 +746,7 @@ pub fn block_for(max_out: usize, bytes: usize) -> HostOut {
     out
 }
 
-/// HOT-3 B: records `now` (a request or answer length) in `last` only when it falls in another pool class than
+/// HOT-3 B: records `now` (a request or answer length) in `last` only when it falls in another buffer-store class than
 /// `seen`, the length `last` held when this call read it: a steady size is one load per call and no store, so
 /// the hint line stays read-mostly.
 pub fn note_size(last: &AtomicUsize, seen: usize, now: usize) {
@@ -755,7 +755,7 @@ pub fn note_size(last: &AtomicUsize, seen: usize, now: usize) {
     }
 }
 
-/// The pool class that holds `bytes` (None: past the largest).
+/// The buffer-store class that holds `bytes` (None: past the largest).
 fn class_index(bytes: usize) -> Option<usize> {
     busbar_ffi::host::CLASSES
         .iter()
