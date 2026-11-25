@@ -1102,7 +1102,7 @@ fn client_cut(effects: &dyn Effects) -> Option<tokio_util::sync::CancellationTok
 
 /// Resolves once `cut` fires; never where there is none. Every wait of a walk on a far end races it,
 /// so a far end that holds its reply (or its reply's head) is let go at the cut, as for a client gone.
-async fn cut_fired(cut: Option<&tokio_util::sync::CancellationToken>) {
+pub(super) async fn cut_fired(cut: Option<&tokio_util::sync::CancellationToken>) {
     match cut {
         Some(cut) => cut.cancelled().await,
         None => std::future::pending().await,
