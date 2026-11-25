@@ -7,6 +7,7 @@
 use super::*;
 use crate::datagram::SILENCE_LIMIT;
 use busbar_contract::secure::SecureVec;
+use busbar_kernel::audit::auditlog::AuditRowInput;
 use std::sync::Mutex;
 
 const ROUTE: u32 = 7;
@@ -283,39 +284,31 @@ impl TargetJudge for Judge {
     }
 }
 
+/// The audit rows the session wrote, each as `<row> <route> <values>`: the action without its `datagram_` or
+/// `dtls_` prefix, then the values of the message's `name=value` words (`target_denied 7 192.0.2.9:40000`).
 #[derive(Default)]
 struct Audit(Mutex<Vec<String>>);
 
-impl DatagramAudit for Audit {
-    fn target_denied(&self, route: u32, addr: SocketAddr) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("target_denied {route} {addr}"));
-    }
-    fn fingerprint_mismatch(&self, route: u32) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("fingerprint_mismatch {route}"));
-    }
-    fn session_ended(&self, route: u32, reason: &'static str) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("session_ended {route} {reason}"));
-    }
-    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("denied_then_heard {route} {addr}"));
-    }
-    fn targets_refused_unjudged(&self, route: u32, count: u64) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("targets_refused_unjudged {route} {count}"));
+impl Audit {
+    /// The session's audit, its rows kept in `rows`.
+    fn writer(rows: &Arc<Audit>) -> Arc<DatagramAudit> {
+        let rows = Arc::clone(rows);
+        Arc::new(DatagramAudit::with_sink(
+            Arc::from("calls"),
+            Arc::new(move |row: AuditRowInput| {
+                let action = row.action.as_str();
+                let action = action
+                    .strip_prefix("datagram_")
+                    .or_else(|| action.strip_prefix("dtls_"))
+                    .unwrap_or(action);
+                let mut line = String::from(action);
+                for word in row.message.split(' ') {
+                    line.push(' ');
+                    line.push_str(word.split_once('=').map_or(word, |(_, value)| value));
+                }
+                rows.0.lock().unwrap().push(line);
+            }),
+        ))
     }
 }
 
@@ -369,59 +362,6 @@ impl PathSecurity for Sec {
     }
 }
 
-/// A budget of two datagrams per path.
-struct Two(u32);
-
-impl SendBudget for Two {
-    fn allow(&mut self, _len: usize, _now: Instant) -> bool {
-        if self.0 < 2 {
-            self.0 += 1;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-fn two(_now: Instant) -> Box<dyn SendBudget> {
-    Box::new(Two(0))
-}
-
-/// A budget that never refuses (the reflection guard alone is under test).
-struct Open;
-
-impl SendBudget for Open {
-    fn allow(&mut self, _len: usize, _now: Instant) -> bool {
-        true
-    }
-}
-
-fn open(_now: Instant) -> Box<dyn SendBudget> {
-    Box::new(Open)
-}
-
-/// The silence clock of the rule: started at new, restarted at rebind and by every datagram heard.
-struct Quiet(Instant);
-
-impl Silence for Quiet {
-    fn heard(&mut self, now: Instant) {
-        self.0 = now;
-    }
-    fn rebound(&mut self, now: Instant) {
-        self.0 = now;
-    }
-    fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.0) >= SILENCE_LIMIT
-    }
-    fn deadline(&self) -> Option<Instant> {
-        Some(self.0 + SILENCE_LIMIT)
-    }
-}
-
-fn quiet(now: Instant) -> Box<dyn Silence> {
-    Box::new(Quiet(now))
-}
-
 /// The PATH_PROVEN rule: core heard from the path since it was made.
 fn proven(path: &Path, now: Instant) -> Result<(), PathRefusal> {
     match path.last_heard {
@@ -438,8 +378,6 @@ struct Setup {
     refuse: Vec<SocketAddr>,
     flush: bool,
     paced: bool,
-    /// The unproven budget (default: two per path).
-    budget: Option<fn(Instant) -> Box<dyn SendBudget>>,
     /// The PATH_PROVEN judge (default: the made-since rule [`proven`]).
     proof: Option<fn(&Path, Instant) -> Result<(), PathRefusal>>,
 }
@@ -472,9 +410,7 @@ fn rig(setup: Setup) -> Rig {
         route: ROUTE,
         targets: Arc::clone(&judge) as Arc<dyn TargetJudge>,
         cert: Arc::clone(&cert) as Arc<dyn HostCertificate>,
-        audit: Arc::clone(&audit) as Arc<dyn DatagramAudit>,
-        new_budget: setup.budget.unwrap_or(two),
-        new_silence: quiet,
+        audit: Audit::writer(&audit),
         accept_proven: setup.proof.unwrap_or(proven),
     };
     let side = if setup.dial { Side::Dial } else { Side::Accept };
@@ -868,32 +804,36 @@ fn a_far_certificate_that_does_not_match_is_rejected_and_audited() {
 
 #[test]
 fn an_unverified_paths_sends_stop_when_the_budget_refuses() {
-    let three = || {
+    use crate::datagram::UNPROVEN_PER_SECOND;
+    let cap = UNPROVEN_PER_SECOND as usize;
+    // One datagram past the path's per-second budget, all in the same second.
+    let past_the_cap = || {
         vec![
             Out::Send {
                 path: 1,
                 secured: false,
                 bytes: b"x",
             };
-            3
+            cap + 1
         ]
     };
     let mut r = rig(Setup {
         replies: vec![
-            (When::Datagram, three()),
+            (When::Datagram, past_the_cap()),
             (When::Datagram, vec![Out::Proven(1)]),
-            (When::Datagram, three()),
+            (When::Datagram, past_the_cap()),
         ],
         ..Setup::default()
     });
-    r.hear(far(1), b"a", 0);
-    assert_eq!(r.sends().len(), 2, "the budget allows two");
+    // Heard 10 bytes: the reflection guard allows 30 back, so it is the budget that refuses.
+    r.hear(far(1), n_bytes(10), 0);
+    assert_eq!(r.sends().len(), cap, "the budget allows its per-second cap");
     assert_eq!(r.s.dropped(), 1);
 
     // A verified path is not budgeted.
     r.hear(far(1), b"b", 0);
     r.hear(far(1), b"c", 0);
-    assert_eq!(r.sends().len(), 5);
+    assert_eq!(r.sends().len(), 2 * cap + 1);
     assert_eq!(r.s.dropped(), 1);
 }
 
@@ -1305,7 +1245,10 @@ fn heard_after_deny_becomes_a_budgeted_unverified_path() {
         refuse: vec![far(9)],
         replies: vec![
             (When::Rendezvous, vec![Out::Target("192.0.2.9:40000")]),
-            (When::Datagram, vec![reply(), reply(), reply()]),
+            (
+                When::Datagram,
+                vec![reply(); crate::datagram::UNPROVEN_PER_SECOND as usize + 1],
+            ),
         ],
         ..Setup::default()
     });
@@ -1318,8 +1261,11 @@ fn heard_after_deny_becomes_a_budgeted_unverified_path() {
         secured: false,
         bytes: Vec::from(n_bytes(60)),
     }));
-    // Unverified: the budget (two) holds it, well under the reflection guard's 180 bytes.
-    assert_eq!(r.sends(), vec![(far(9), Vec::from(&b"r"[..])); 2]);
+    // Unverified: the budget (its per-second cap) holds it, well under the reflection guard's 180 bytes.
+    assert_eq!(
+        r.sends(),
+        vec![(far(9), Vec::from(&b"r"[..])); crate::datagram::UNPROVEN_PER_SECOND as usize]
+    );
     assert!(r.told(wire::PATH_VERIFIED).is_empty());
 }
 
@@ -1331,7 +1277,6 @@ fn the_reflection_ratio_caps_sends_to_an_inbound_unproven_path() {
         bytes: n_bytes(10),
     };
     let mut r = rig(Setup {
-        budget: Some(open),
         replies: vec![
             (When::Datagram, vec![ten(), ten(), ten(), ten()]),
             (When::Datagram, vec![ten(), ten()]),
@@ -1358,7 +1303,6 @@ fn the_reflection_ratio_caps_sends_to_an_inbound_unproven_path() {
 #[test]
 fn a_targeted_path_never_heard_takes_its_first_check() {
     let mut r = rig(Setup {
-        budget: Some(open),
         replies: vec![
             (When::Rendezvous, vec![Out::Target("192.0.2.5:40000")]),
             (
@@ -1515,16 +1459,9 @@ impl PathSecurity for Stall {
     }
 }
 
-/// The rig with the production silence clock (`liveness::new_silence`) in place of the test one.
-fn live_rig(setup: Setup) -> Rig {
-    let mut r = rig(setup);
-    r.s.silence = crate::datagram::liveness::new_silence(r.t0);
-    r
-}
-
 #[test]
 fn s5_a_session_that_never_binds_a_path_ends_at_the_silence_limit_from_its_creation() {
-    let mut r = live_rig(Setup {
+    let mut r = rig(Setup {
         // Path 1 is heard and verified but never bound.
         replies: vec![(When::Datagram, vec![Out::Proven(1)])],
         ..Setup::default()
@@ -1548,7 +1485,7 @@ fn s5_a_session_that_never_binds_a_path_ends_at_the_silence_limit_from_its_creat
 
 #[test]
 fn s5_a_session_whose_bound_path_is_gone_and_never_rebinds_ends_30_s_later() {
-    let mut r = live_rig(Setup {
+    let mut r = rig(Setup {
         replies: vec![(When::Datagram, vec![Out::Proven(1), Out::Bind(1, None)])],
         ..Setup::default()
     });
@@ -1577,7 +1514,7 @@ fn s5_a_session_whose_bound_path_is_gone_and_never_rebinds_ends_30_s_later() {
 
 #[test]
 fn s5_secure_that_never_completes_ends_at_its_own_deadline_and_the_session_by_liveness() {
-    let mut r = live_rig(Setup {
+    let mut r = rig(Setup {
         replies: vec![(
             When::Datagram,
             vec![
@@ -1758,7 +1695,6 @@ fn a_never_answering_target_receives_at_most_its_grant_then_nothing() {
         replies.push((When::Datagram, per_second()));
     }
     let mut r = rig(Setup {
-        budget: Some(crate::datagram::budget::new_budget),
         replies,
         ..Setup::default()
     });
@@ -1791,7 +1727,6 @@ fn a_heard_path_that_sent_n_bytes_receives_at_most_3n() {
         bytes: n_bytes(10),
     };
     let mut r = rig(Setup {
-        budget: Some(crate::datagram::budget::new_budget),
         replies: vec![
             (When::Datagram, vec![ten(); 20]),
             (When::Datagram, vec![ten(); 20]),
@@ -1811,30 +1746,39 @@ fn a_heard_path_that_sent_n_bytes_receives_at_most_3n() {
 
 #[test]
 fn the_sessions_unverified_sends_are_capped_per_second_across_its_paths() {
-    use crate::datagram::SESSION_UNPROVEN_PER_SECOND;
+    use crate::datagram::{SESSION_UNPROVEN_PER_SECOND, UNPROVEN_PER_SECOND};
+    let cap = SESSION_UNPROVEN_PER_SECOND as usize;
+    let per_path = UNPROVEN_PER_SECOND as usize;
+    // Each path's own budget holds it to `per_path` a second: five paths' budgets fill the session's cap.
+    assert_eq!(cap, 5 * per_path);
     let to = |path: u32| Out::Send {
         path,
         secured: false,
         bytes: b"x",
     };
     let mut first = vec![
-        Out::Target("192.0.2.5:40000"),
-        Out::Target("192.0.2.6:40000"),
+        Out::Target("192.0.2.10:40000"),
+        Out::Target("192.0.2.11:40000"),
+        Out::Target("192.0.2.12:40000"),
+        Out::Target("192.0.2.13:40000"),
+        Out::Target("192.0.2.14:40000"),
+        Out::Target("192.0.2.15:40000"),
     ];
-    first.extend(vec![to(1); 60]);
-    first.extend(vec![to(2); 60]);
-    let mut second = vec![to(1); 50];
-    second.extend(vec![to(2); 50]);
-    second.push(to(1));
+    for path in 1..=6 {
+        first.extend(vec![to(path); per_path]);
+    }
+    // A second later: 101 datagrams, none past its own path's budget.
+    let mut second = Vec::new();
+    for path in 1..=5 {
+        second.extend(vec![to(path); 17]);
+    }
+    second.extend(vec![to(6); 16]);
     let mut r = rig(Setup {
-        // No per-path budget: the session's own cap alone is under test.
-        budget: Some(open),
         replies: vec![(When::Rendezvous, first), (When::Datagram, second)],
         ..Setup::default()
     });
     r.offer();
-    let cap = SESSION_UNPROVEN_PER_SECOND as usize;
-    assert_eq!(r.sends().len(), cap, "two paths, one session cap");
+    assert_eq!(r.sends().len(), cap, "six paths, one session cap");
     assert_eq!(r.s.dropped(), 20);
     // One second later the window rolled: another full second's worth, and still not one more.
     r.hear(far(7), b"a", 1);
@@ -1845,7 +1789,6 @@ fn the_sessions_unverified_sends_are_capped_per_second_across_its_paths() {
 #[test]
 fn red_a_path_heard_but_never_sent_to_cannot_be_proven() {
     let mut r = rig(Setup {
-        budget: Some(open),
         proof: Some(crate::datagram::proof::accept_proven),
         replies: vec![
             (When::Datagram, vec![Out::Proven(1)]),

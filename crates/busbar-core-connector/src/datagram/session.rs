@@ -47,11 +47,11 @@ use busbar_ports::transport::{
 use busbar_ports::PortError;
 use foldhash::HashMap;
 
-use super::budget::SessionWindow;
+use super::budget::{SessionWindow, UnprovenBudget};
+use super::liveness::Liveness;
 use super::{
     DatagramAudit, HostCertificate, Keying, Path, PathId, PathRefusal, PathSecurity, Paths,
-    PeerDigest, SecureRole, SecureStep, SendBudget, Silence, TargetJudge, MAX_PATHS,
-    MAX_TARGETED_PATHS,
+    PeerDigest, SecureRole, SecureStep, TargetJudge, MAX_PATHS, MAX_TARGETED_PATHS,
 };
 
 /// The most media lines, and the most channels, one session records.
@@ -91,11 +91,7 @@ pub struct Deps {
     /// The host certificate datagram security presents.
     pub cert: Arc<dyn HostCertificate>,
     /// The audit rows the session writes.
-    pub audit: Arc<dyn DatagramAudit>,
-    /// A fresh send budget for one unverified path (`budget::new_budget`).
-    pub new_budget: fn(Instant) -> Box<dyn SendBudget>,
-    /// The bound path's silence clock (`liveness::new_silence`).
-    pub new_silence: fn(Instant) -> Box<dyn Silence>,
+    pub audit: Arc<DatagramAudit>,
     /// The PATH_PROVEN judge (`proof::accept_proven`).
     pub accept_proven: fn(&Path, Instant) -> Result<(), PathRefusal>,
 }
@@ -239,9 +235,7 @@ pub(crate) struct Rules {
     pub(crate) route: u32,
     pub(crate) targets: Arc<dyn TargetJudge>,
     pub(crate) cert: Arc<dyn HostCertificate>,
-    pub(crate) audit: Arc<dyn DatagramAudit>,
-    pub(crate) new_budget: fn(Instant) -> Box<dyn SendBudget>,
-    pub(crate) new_silence: fn(Instant) -> Box<dyn Silence>,
+    pub(crate) audit: Arc<DatagramAudit>,
     pub(crate) accept_proven: fn(&Path, Instant) -> Result<(), PathRefusal>,
 }
 
@@ -330,12 +324,12 @@ pub struct DatagramSession {
     /// Addresses already audited `denied_then_heard` (one row per address per session).
     heard_audited: Vec<SocketAddr>,
     /// The send budget of each unverified path that has been sent to.
-    budgets: Vec<(PathId, Box<dyn SendBudget>)>,
+    budgets: Vec<(PathId, UnprovenBudget)>,
     /// The session's own window over every datagram to any of its unverified paths.
     window: SessionWindow,
     /// The datagram security of each path SECURE ran on.
     security: Vec<(PathId, Box<dyn PathSecurity>)>,
-    silence: Box<dyn Silence>,
+    silence: Liveness,
     events: VecDeque<Ev>,
     /// The answers of the call under way (emptied per call, kept for the next).
     acts: Vec<Act>,
@@ -484,8 +478,6 @@ impl DatagramSession {
             targets,
             cert,
             audit,
-            new_budget,
-            new_silence,
             accept_proven,
         } = deps;
         let rules = Rules {
@@ -494,8 +486,6 @@ impl DatagramSession {
             targets,
             cert,
             audit,
-            new_budget,
-            new_silence,
             accept_proven,
         };
         Self::begin_on(rules, side, local, head, now, mono_ns, fx)
@@ -536,7 +526,7 @@ impl DatagramSession {
                 .begin(&conn, &mut |out| capture(out, &mut acts))
                 .map_err(|e| refused(&e))?
         };
-        let silence = (rules.new_silence)(now);
+        let silence = Liveness::new(now);
         let (flush, paced) = (rules.opener.flush_notice(), rules.opener.paced_notice());
         let mut session = DatagramSession {
             live: Some(live),
@@ -1213,11 +1203,10 @@ impl DatagramSession {
                 self.dropped += 1;
                 return;
             }
-            let make = self.rules.new_budget;
             let at = match self.budgets.iter().position(|(id, _)| *id == path) {
                 Some(at) => at,
                 None => {
-                    self.budgets.push((path, make(now)));
+                    self.budgets.push((path, UnprovenBudget::new()));
                     self.budgets.len() - 1
                 }
             };
