@@ -12,6 +12,21 @@ pub enum TripMode {
     Consecutive,
 }
 
+/// The upstream defaults (designer 2A-sec-B K6: one home; the kernel's config defaults and the plugin cell's
+/// defaults read these).
+/// Width of the `ErrorRate` sliding window, in seconds.
+pub const DEFAULT_WINDOW_SECS: u64 = 30;
+/// Error fraction that trips an `ErrorRate` cell.
+pub const DEFAULT_THRESHOLD: f64 = 0.5;
+/// Outcomes an `ErrorRate` cell needs before it may trip.
+pub const DEFAULT_MIN_REQUESTS: usize = 5;
+/// Failures in a row that trip a `Consecutive` cell.
+pub const DEFAULT_CONSECUTIVE_N: u32 = 3;
+/// The cooldown a fresh trip arms, before jitter.
+pub const DEFAULT_BASE_COOLDOWN_SECS: u64 = 15;
+/// The ceiling every escalated cooldown is clamped to.
+pub const DEFAULT_MAX_COOLDOWN_SECS: u64 = 120;
+
 /// Trip thresholds for one breaker cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TripConfig {
@@ -31,10 +46,10 @@ impl Default for TripConfig {
     fn default() -> Self {
         Self {
             mode: TripMode::ErrorRate,
-            window_s: 30,
-            threshold: 0.5,
-            min_requests: 5,
-            consecutive_n: 3,
+            window_s: DEFAULT_WINDOW_SECS,
+            threshold: DEFAULT_THRESHOLD,
+            min_requests: DEFAULT_MIN_REQUESTS,
+            consecutive_n: DEFAULT_CONSECUTIVE_N,
         }
     }
 }
@@ -64,8 +79,8 @@ pub struct BreakerCfg {
 impl Default for BreakerCfg {
     fn default() -> Self {
         Self {
-            base_cooldown_secs: 15,
-            max_cooldown_secs: 120,
+            base_cooldown_secs: DEFAULT_BASE_COOLDOWN_SECS,
+            max_cooldown_secs: DEFAULT_MAX_COOLDOWN_SECS,
             honor_retry_after: true,
             trip: TripConfig::default(),
             bench_below_trip_threshold: true,
@@ -76,17 +91,17 @@ impl Default for BreakerCfg {
 /// Faults in a row that open a plugin instance's cell: the upstream default. A plugin's healthy
 /// call records nothing (its hot path reads one atomic state word), so a plugin cell trips on a
 /// streak, never on an error rate.
-pub const PLUGIN_CONSECUTIVE_N: u32 = 3;
+pub const PLUGIN_CONSECUTIVE_N: u32 = DEFAULT_CONSECUTIVE_N;
 
 /// The base cooldown of an auth or store instance: while one is open nothing is admitted or
 /// billed, so it retries sooner.
 pub const PLUGIN_FAST_BASE_COOLDOWN_SECS: u64 = 2;
 
 /// The base cooldown of every other kind: the upstream default.
-pub const PLUGIN_BASE_COOLDOWN_SECS: u64 = 15;
+pub const PLUGIN_BASE_COOLDOWN_SECS: u64 = DEFAULT_BASE_COOLDOWN_SECS;
 
 /// The cooldown ceiling of every kind: the upstream default.
-pub const PLUGIN_MAX_COOLDOWN_SECS: u64 = 120;
+pub const PLUGIN_MAX_COOLDOWN_SECS: u64 = DEFAULT_MAX_COOLDOWN_SECS;
 
 /// The most an operator may raise a plugin cell's cooldown ceiling to (`plugins.breakers.<instance>.max_cooldown_secs`):
 /// one hour. A plugin breaker closes by itself; a ceiling of days would be a quarantine by configuration.
