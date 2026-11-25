@@ -868,7 +868,8 @@ fn doc_for(
         KernelVerb::ChainBreak => VerbDoc {
             summary: "Deliberately break the journal chain (disaster recovery)",
             description: "Admitted through the same gates as every other new verb, then handed to \
-                          the store. The request body is not read."
+                          the store. The request body is not read. With `Idempotency-Key`, a retry \
+                          is answered the first answer and breaks the chain no second time."
                 .to_string(),
             success: Success::NoContent("Applied: the chain is broken. No body"),
             request: None,
@@ -1577,7 +1578,8 @@ fn doc_for(
                 cause `operator`) is written beside this verb's own `plugin.reopen` row, which \
                 names the admin principal. A STOPPED instance (integrity evidence) is never \
                 reopened in place: 409, and only a restart or a reload that opens it again from a \
-                verified image clears it. The request body is not read."
+                verified image clears it. The request body is not read. With `Idempotency-Key`, a \
+                retry is answered the first answer and reopens nothing again."
                 .to_string(),
             success: Success::NoContent("Reopened: the instance serves the next call. No body"),
             request: None,
@@ -1783,12 +1785,38 @@ pub(crate) fn operations(
                 "content": {"application/json": {"schema": schema}}
             });
         }
-        if matches!(
+        let trust_decision = matches!(
             verb,
             KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::MemberApprove
-        ) {
-            // The decision handler reads `Idempotency-Key` (the root's `replayable`, checked by
+        );
+        if trust_decision
+            || matches!(
+                verb,
+                KernelVerb::ChainBreak | KernelVerb::PostPluginsKindNameReopen
+            )
+        {
+            // The handler reads `Idempotency-Key` (the root's `replayable`, checked by
             // `valid_idempotency_key`), so a generated client must be able to send it.
+            let description = if trust_decision {
+                "Optional. 1..128 of `A-Z a-z 0-9 . _ : -`; any other value is \
+                 400 `invalid_request`. Scoped to the authenticated principal and \
+                 kept durably with the decision (echoed as its `operation`): the \
+                 same key and request bytes answer the original outcome with \
+                 `idempotent-replayed: true` and never decide again; other bytes \
+                 are 409 `idempotency_mismatch`, a request still running 409 \
+                 `idempotency_in_flight`. After a 503 whose outcome is unknown, \
+                 replay the same key and bytes to resolve it; never retry under a \
+                 new key."
+            } else {
+                "Optional. 1..128 of `A-Z a-z 0-9 . _ : -`; any other value is \
+                 400 `invalid_request`. Scoped to the authenticated principal and \
+                 kept with the answer for the replay window: the same key, path \
+                 and request bytes answer the first answer with \
+                 `idempotent-replayed: true` and never act again; another path or \
+                 other bytes are 409 `idempotency_mismatch`, a request still \
+                 running 409 `idempotency_in_flight`. A refusal is not kept: \
+                 nothing was done, and the same key may be sent again."
+            };
             let idempotency = json!({
                 "name": "Idempotency-Key",
                 "in": "header",
@@ -1799,20 +1827,14 @@ pub(crate) fn operations(
                     "maxLength": 128,
                     "pattern": "^[A-Za-z0-9._:-]+$"
                 },
-                "description": "Optional. 1..128 of `A-Z a-z 0-9 . _ : -`; any other value is \
-                                400 `invalid_request`. Scoped to the authenticated principal and \
-                                kept durably with the decision (echoed as its `operation`): the \
-                                same key and request bytes answer the original outcome with \
-                                `idempotent-replayed: true` and never decide again; other bytes \
-                                are 409 `idempotency_mismatch`, a request still running 409 \
-                                `idempotency_in_flight`. After a 503 whose outcome is unknown, \
-                                replay the same key and bytes to resolve it; never retry under a \
-                                new key."
+                "description": description
             });
             match op.get_mut("parameters").and_then(Value::as_array_mut) {
                 Some(parameters) => parameters.push(idempotency),
                 None => op["parameters"] = json!([idempotency]),
             }
+        }
+        if trust_decision {
             // TRUST-ADMIN-PRODUCER-DESIGN r3 §4.5: every answer carries the host's classification.
             // Refusals before the decision (authentication, scope, budget) do not carry it.
             if let Some(responses) = op[RESPONSES_KEY].as_object_mut() {
