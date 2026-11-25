@@ -183,18 +183,35 @@ pub(crate) fn correction_op_id(action_id: Option<&str>) -> OpId {
     OpId(id)
 }
 
-/// The buckets a correction lands on, as today's path selects them: the key's chain filtered by
-/// the qualified set's plane and name (`applies_to`), each at the window holding the epoch; a key
-/// whose chain does not resolve lands on its own bucket's all-time window.
+/// The groups whose limits read each bucket a correction lands on (bucket -> group names), as
+/// [`correction_targets_owned`] answers them beside the targets.
+pub(crate) type CorrectionOwners = BTreeMap<String, std::collections::BTreeSet<String>>;
+
+/// The targets of [`correction_targets_owned`] alone (test-only: every build corrects through it,
+/// owners included).
+#[cfg(test)]
 pub(crate) fn correction_targets(
     cost: &crate::cost::CostBasis,
     key: &VirtualKey,
     set: &str,
     epoch_secs: u64,
 ) -> Vec<(String, u64)> {
+    correction_targets_owned(cost, key, set, epoch_secs).0
+}
+
+/// The buckets a correction lands on (the key's chain filtered by the qualified set's plane and
+/// name, each at the window holding the epoch; a key whose chain does not resolve lands on its own
+/// bucket's all-time window) and, from the same walk, the groups owning each target bucket (a
+/// group bucket's group; a key's own bucket has none).
+pub(crate) fn correction_targets_owned(
+    cost: &crate::cost::CostBasis,
+    key: &VirtualKey,
+    set: &str,
+    epoch_secs: u64,
+) -> (Vec<(String, u64)>, CorrectionOwners) {
     let mut owners = BTreeMap::new();
     let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(set);
-    match cost.chain_for(key) {
+    let targets = match cost.chain_for(key) {
         Ok(chain) => ledger_off_path::ledger_correction_targets(
             chain
                 .iter()
@@ -216,7 +233,8 @@ pub(crate) fn correction_targets(
             )),
             &mut owners,
         ),
-    }
+    };
+    (targets, owners)
 }
 
 /// Apply one operator correction as one deduped candidate (see the module doc). `Ok(Ok(_))` is
