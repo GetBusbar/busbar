@@ -1611,6 +1611,7 @@ impl FarEnd for ShownFar {
     fn candidates(
         &self,
         _: &Pass<Route>,
+        _: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(crate::plane_driver::CandidateFacts, &busbar_contract::kept::Text),
     ) -> bool {
         let name = busbar_contract::kept::Text::from("m");

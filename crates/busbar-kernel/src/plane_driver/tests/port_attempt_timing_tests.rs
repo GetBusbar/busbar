@@ -63,6 +63,7 @@ impl FarEnd for Scripted {
     fn candidates(
         &self,
         _: &Pass<Route>,
+        _: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(
             crate::plane_driver::hooks::CandidateFacts,
             &busbar_contract::kept::Text,
