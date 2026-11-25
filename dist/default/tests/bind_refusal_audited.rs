@@ -24,7 +24,7 @@ const ADMIN_TOKEN: &str = "bind-refusal-audited-admin-token";
 /// The private (RFC 1918) host the sink names, spelled as the connector tests spell it.
 const PRIVATE_HOST: &str = "\x310.0.0.7";
 
-const REFUSED_URL: &str = concat!("http://", "\x310.0.0.7", ":9/sidecar");
+const REFUSED_URL: &str = concat!("https://", "\x310.0.0.7", ":9/sidecar");
 
 /// The variable `scripts/test-libs.sh` names the request-log-webhook export image by. 1.6.0 ships
 /// the former built-in sinks as installed plugins, so the sink under test is staged, not linked.
