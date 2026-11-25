@@ -80,38 +80,68 @@ pub fn operator_file_difference<'a>(
         .find(|name| backed(name) != reference.get(name))
 }
 
-/// THE RELOAD CHECK: the operator credential is bound at process start, and a candidate that
-/// changes it is refused as a whole. `candidate`'s operator-backed definitions are compared with
-/// `running`'s (the generation the candidate would replace, whose definitions are the ones start
-/// bound, since every build that would change them is refused here) by name and by the whole
-/// definition, as [`operator_file_policy`] compares them: changed, removed (deleted or re-pointed
-/// away) and added (including a name re-pointed to the operator module) all refuse. Judged before
-/// anything of the candidate opens, so the running generation and its credential keep serving.
-/// The refusal and its `auth.operator.refused` row name the definition, never its settings.
-pub fn operator_credential_unchanged(
+/// THE RELOAD CHANGES (owner's rule Q4-RELOAD-CRED, 25 Nov 2026; one row per definition by PM
+/// DECIDED-UNATTENDED Q4-ROW-PER-DEFINITION): a rebuild that changes the operator credential is
+/// applied, and each operator definition it changes gets one `auth.operator.accepted` row, as boot
+/// writes one per definition. `candidate`'s operator-backed definitions are compared with
+/// `running`'s (the generation the candidate would replace) by name and by the whole definition,
+/// as [`operator_file_policy`] compares them. Every one that differs is returned, by name in name
+/// order, with what the candidate does to it: `changed`, `removed` (deleted or re-pointed away) or
+/// `added` (including a name re-pointed to the operator module). Only a disk read can get here
+/// with a difference: every other config source is held to config.yaml's definitions by the file
+/// policy first. Neither name nor word carries a definition's settings.
+pub fn operator_credential_changes(
     candidate: &IdentityProviders,
     running: &IdentityProviders,
-) -> Result<(), String> {
+) -> Vec<(String, &'static str)> {
     let reference = OperatorFileDefs::of(running);
-    let Some(name) = operator_file_difference(candidate, &reference) else {
+    let backed = |providers: &IdentityProviders, name: &str| {
+        providers.get(name).is_some_and(|def| operator_backed(def))
+    };
+    let names: std::collections::BTreeSet<&str> = reference
+        .names()
+        .chain(
+            candidate
+                .iter()
+                .filter(|(_, def)| operator_backed(def))
+                .map(|(name, _)| name.as_str()),
+        )
+        .collect();
+    names
+        .into_iter()
+        .filter(|name| {
+            candidate.get(*name).filter(|def| operator_backed(def)) != reference.get(name)
+        })
+        .map(|name| {
+            let what = match (backed(running, name), backed(candidate, name)) {
+                (true, true) => "changed",
+                (true, false) => "removed",
+                _ => "added",
+            };
+            (name.to_owned(), what)
+        })
+        .collect()
+}
+
+/// THE REMOVAL REFUSAL (Q4-RELOAD-CRED j1, 2A-sec): of the `changes` a rebuild would make
+/// ([`operator_credential_changes`]), one that removes an operator definition (deleted, or
+/// re-pointed away from the operator module) refuses the candidate as a whole, before any of it
+/// opens: the running generation and its credential keep serving and a restart removes it. The
+/// refusal and its one `auth.operator.refused` row name the first removed definition, never its
+/// settings. Adding and changing the credential apply.
+pub fn operator_credential_not_removed(changes: &[(String, &'static str)]) -> Result<(), String> {
+    let Some((name, _)) = changes.iter().find(|(_, what)| *what == "removed") else {
         return Ok(());
     };
-    let backed = |providers: &IdentityProviders| providers.get(name).is_some_and(operator_backed);
-    let what = match (backed(running), backed(candidate)) {
-        (true, true) => "changes it",
-        (true, false) => "removes it",
-        _ => "adds it",
-    };
     crate::audit::auditlog::record_operator(
-        crate::audit::auditlog::OperatorAudit::RefusedChanged,
+        crate::audit::auditlog::OperatorAudit::RefusedRemoved,
         name,
         "reload",
     );
     Err(format!(
-        "identity-providers.{name} is the operator credential, which is bound at process start: \
-         this configuration {what}, so the change was refused and nothing was changed; the running \
-         configuration keeps serving with the operator credential it started with. Restart the \
-         process to change the operator credential."
+        "identity-providers.{name} is the operator credential: this configuration removes it, so \
+         the change was refused and nothing was changed; the running configuration keeps serving \
+         with its operator credential. Restart the process to remove the operator credential."
     ))
 }
 

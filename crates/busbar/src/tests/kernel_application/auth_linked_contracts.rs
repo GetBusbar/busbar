@@ -175,13 +175,19 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         .verify_token(old_token.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
     std::fs::write(&signing_path, hex::encode([9u8; 32])).unwrap();
+    // A reload that changes the operator credential is applied (owner's rule Q4-RELOAD-CRED;
+    // proven in `root::min3_admin_auth`), but not one the bare signing-key replacement below
+    // refuses: that build fails closed on the key, and a refused build writes no operator row.
     let operator_change = match build(Some(&prior), &sha("tok-v2"), false).await {
         Err(refusal) => refusal,
-        Ok(_) => panic!("a reload that changes the operator credential must be refused"),
+        Ok(_) => panic!("a bare signing-key replacement over sealed state must be refused"),
     };
+    assert!(operator_change.contains("BUSBAR-8040"), "{operator_change}");
     assert!(
-        operator_change.contains("bound at process start"),
-        "{operator_change}"
+        !busbar_kernel::audit::auditlog::held_operator_rows()
+            .iter()
+            .any(|row| row.contains("operator:reloaded/")),
+        "a refused reload writes no operator row"
     );
     // Replacing the key the store's sealed state rests on without naming the old key as previous
     // fails closed (BUSBAR-8040): nothing is installed and the running signer still verifies.

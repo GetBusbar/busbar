@@ -379,9 +379,9 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     // `POST /config/apply` applies a FULL configuration (docs/admin-api.md). The operator credential
-    // is bound at process start (owner's ruling, 18 Nov 2026), so every body restates the boot's
-    // `auth` and `identity-providers`: one that left them out would remove the operator credential,
-    // which is refused as a whole.
+    // is config.yaml's alone (the file policy), so every body restates the boot's `auth` and
+    // `identity-providers`: one that left them out would remove the operator credential, which is
+    // refused as a whole.
     let auth = document["auth"].clone();
     let identity_providers = document["identity-providers"].clone();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(

@@ -172,12 +172,12 @@ async fn booted_with(
 
 /// A reload candidate built over the running generation `running`, as every rebuild (`POST
 /// /config/reload`, `PUT /config/settings`, the plugin reload and rollback) builds it: over the
-/// running generation's admitted Store and its carried secret plan.
+/// running generation's admitted Store and its carried secret plan. `Err` is the build's refusal.
 async fn reloaded(
     cfg: busbar_kernel::config::RootCfg,
     running: &App,
     rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
-) -> Result<(), String> {
+) -> Result<App, String> {
     crate::root::real_store::build_app(
         cfg,
         Default::default(),
@@ -189,7 +189,7 @@ async fn reloaded(
         rules,
     )
     .await
-    .map(drop)
+    .map(|(app, _rotate, _limits)| app)
 }
 
 /// A booted generation serving admin requests, and the owners of its opened auth instances (held
@@ -235,14 +235,13 @@ async fn serving_with(
     }
 }
 
-/// THE OPERATOR CREDENTIAL IS BOUND AT START (owner's ruling, 18 Nov 2026), the fixture of its two
-/// tests: a reload whose operator credential differs from the running one's (its settings digest
-/// changed, the definition removed, or one added where start had none) is refused as a whole,
-/// naming the definition and that a restart is required, and revealing nothing of either
-/// credential; the running generation keeps its credential. Before the ruling the candidate was
-/// applied and its admin chain rebuilt from the new settings at once: the new digest took over the
-/// admin plane, and a removed one left the position unset so every admin request was refused. A
-/// reload that leaves the binding byte-identical is applied as before.
+/// THE OPERATOR CREDENTIAL FOLLOWS A RELOAD (owner's rule Q4-RELOAD-CRED, 25 Nov 2026, replacing
+/// the 18 Nov ruling that bound it at process start), the fixture of its tests: a reload whose
+/// operator credential differs from the running one's (its settings digest changed, or one added
+/// where start had none) is applied, its admin chain installed over the new definitions, and once
+/// it goes live one `auth.operator.accepted` row per changed definition names it and the change,
+/// revealing nothing of either credential. A reload that removes it is refused (j1). A reload that
+/// leaves the binding byte-identical is applied as before and writes no such row.
 struct OperatorReload {
     operator: &'static str,
     rules: Arc<dyn busbar_kernel::appbuild::RootRules>,
@@ -278,25 +277,6 @@ impl OperatorReload {
     fn deployment(&self, token: Option<&str>) -> busbar_kernel::config::RootCfg {
         operator_deployment(self.operator, token)
     }
-
-    /// `refusal` refuses the candidate as a whole for `what` it does to the operator credential,
-    /// says a restart is required, and reveals neither credential.
-    fn refused_as_a_whole(&self, refusal: &str, what: &str) {
-        let operator = self.operator;
-        assert!(
-            refusal.starts_with(&format!(
-                "identity-providers.{operator} is the operator credential, which is bound at \
-                 process start: this configuration {what}, so the change was refused and nothing \
-                 was changed"
-            )),
-            "{refusal}"
-        );
-        assert!(
-            refusal.contains("Restart the process to change the operator credential"),
-            "{refusal}"
-        );
-        no_credential_in(refusal);
-    }
 }
 
 fn no_credential_in(text: &str) {
@@ -316,65 +296,319 @@ fn held_refusals() -> Vec<String> {
         .collect()
 }
 
+/// The generation a reload under `deployment` publishes over `running`, serving admin requests:
+/// the candidate built as every rebuild builds it ([`reloaded`]), then, as a reload's native
+/// candidate is prepared (`prepare_native_candidate`), its configured `identity-providers`
+/// instances opened fresh and the native admin chain installed over them (`install`). `Err` is the
+/// build's refusal.
+async fn reload_serving(
+    deployment: impl Fn() -> busbar_kernel::config::RootCfg,
+    running: &App,
+    rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
+) -> Result<Serving, String> {
+    let mut app = reloaded(deployment(), running, rules).await?;
+    let cfg = deployment();
+    let (_admitted, serving) = crate::root::min3_boot::fixture::open(
+        &cfg,
+        &busbar_kernel::config::PluginsCfg::default(),
+        Arc::clone(rules),
+    )
+    .await
+    .expect("the deployment's images admit")
+    .admit_serving()
+    .await;
+    let auth = serving
+        .auth(&cfg, &app)
+        .await
+        .expect("every configured identity provider opens as a reload's candidate opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    install(&mut app, Arc::clone(&auth.set), epoch).expect("the native admin chain installs");
+    Ok(Serving {
+        app: Arc::new(app),
+        _auth: auth,
+        _serving: serving,
+    })
+}
+
+/// The held `auth.operator.accepted` rows a reload wrote (`operator:reloaded/<definition>#<what>`);
+/// the boot's own rows (`operator:accepted/...`) are not among them.
+fn reload_rows() -> Vec<String> {
+    busbar_kernel::audit::auditlog::held_operator_rows()
+        .into_iter()
+        .filter(|row| row.starts_with("auth.operator.accepted operator:reloaded/"))
+        .collect()
+}
+
+/// Whether one admin read under `bearer` on `app` is admitted as the operator's.
+async fn admits(app: &Arc<App>, bearer: &str) -> bool {
+    operator_admitted(&admin_door(Arc::clone(app), Some(bearer)).await)
+}
+
+/// Q4-RELOAD-CRED (owner's rule, 25 Nov 2026; SECURITY-OWED cut row 3, D6 option (b)): a reload
+/// that changes the operator admin credential is APPLIED: on the reloaded generation the admin
+/// listener refuses the old credential's token and admits the new one, and exactly one
+/// `auth.operator.accepted` row names the definition and the change, never either credential. A
+/// reload that leaves it byte-identical applies as before and writes no such row.
 #[tokio::test]
-async fn a_reload_that_changes_or_removes_the_operator_credential_is_refused_and_it_stays() {
+async fn a_reload_that_changes_the_operator_credential_applies_it_and_writes_one_operator_row() {
     let test = OperatorReload::new();
     let operator = test.operator;
     let rules = &test.rules;
-    let booted = booted_with(test.deployment(Some(TOKEN_A)), rules).await;
-    let bound = booted.identity_providers.get(operator).cloned();
-    assert!(bound.is_some(), "the boot binds credential A");
-
-    assert_eq!(
-        reloaded(test.deployment(Some(TOKEN_A)), &booted, rules).await,
-        Ok(()),
-        "a byte-identical operator credential reloads as before"
+    let before = serving_with(|| test.deployment(Some(TOKEN_A)), rules).await;
+    assert!(
+        admits(&before.app, TOKEN_A).await,
+        "A is the operator at boot"
     );
-    assert!(held_refusals().is_empty(), "nothing refused yet");
+    assert!(!admits(&before.app, TOKEN_B).await, "B is nobody at boot");
+    assert!(reload_rows().is_empty(), "the boot writes no reload row");
 
-    let changed = reloaded(test.deployment(Some(TOKEN_B)), &booted, rules)
+    let same = reload_serving(|| test.deployment(Some(TOKEN_A)), &before.app, rules)
         .await
-        .expect_err("a reload that changes the operator credential is refused");
-    test.refused_as_a_whole(&changed, "changes it");
-    let removed = reloaded(test.deployment(None), &booted, rules)
-        .await
-        .expect_err("a reload that removes the operator credential is refused");
-    test.refused_as_a_whole(&removed, "removes it");
-    assert_eq!(
-        booted.identity_providers.get(operator).cloned(),
-        bound,
-        "the running generation keeps credential A"
+        .unwrap_or_else(|refusal| panic!("an unchanged operator credential reloads: {refusal}"));
+    assert!(
+        admits(&same.app, TOKEN_A).await,
+        "an unchanged reload keeps A"
     );
-    let rows = held_refusals();
+    go_live(&before.app, &same.app).await;
+    assert!(
+        reload_rows().is_empty(),
+        "a reload that does not change the operator credential writes no operator row: {:?}",
+        reload_rows()
+    );
+
+    let after = reload_serving(|| test.deployment(Some(TOKEN_B)), &before.app, rules)
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!("a reload that changes the operator credential is applied: {refusal}")
+        });
+    let refused = admin_door(Arc::clone(&after.app), Some(TOKEN_A)).await;
+    assert!(
+        !busbar_kernel::auth::admin_door_admits(&refused, "GET", INFO),
+        "the old credential is refused once the reload applied: {refused:?}"
+    );
+    assert!(
+        admits(&after.app, TOKEN_B).await,
+        "the reloaded credential admits its own token"
+    );
+    go_live(&before.app, &after.app).await;
+    let rows = reload_rows();
     assert_eq!(
-        rows.len(),
-        2,
-        "one refusal row per refused reload: {rows:?}"
+        rows,
+        vec![format!(
+            "auth.operator.accepted operator:reloaded/{operator}#changed"
+        )],
+        "exactly one operator row names the changed definition"
     );
     for row in &rows {
-        assert!(
-            row.contains(operator),
-            "the row names the definition: {row}"
-        );
+        no_credential_in(row);
+    }
+    assert!(
+        held_refusals().is_empty(),
+        "an applied reload writes no refusal row: {:?}",
+        held_refusals()
+    );
+}
+
+/// Publish `next` over `running` as a reload publishes it: a handle serving `running` swapped to
+/// `next` (`AppHandle::swap`, the publication every rebuild's transaction ends in).
+async fn go_live(running: &Arc<App>, next: &Arc<App>) {
+    let handle = busbar_kernel::state::AppHandle::new(Arc::clone(running));
+    handle.swap(Arc::clone(next)).await;
+}
+
+/// Q4-RELOAD-CRED c2 (2A-sec): the operator row of a reload that changes the credential is written
+/// when the new configuration GOES LIVE, not when its candidate is built. A built candidate that is
+/// never published writes nothing; publishing it writes its one row.
+#[tokio::test]
+async fn the_operator_reload_row_is_written_when_the_reload_goes_live_and_only_then() {
+    let test = OperatorReload::new();
+    let operator = test.operator;
+    let rules = &test.rules;
+    let before = serving_with(|| test.deployment(Some(TOKEN_A)), rules).await;
+    let after = reload_serving(|| test.deployment(Some(TOKEN_B)), &before.app, rules)
+        .await
+        .unwrap_or_else(|refusal| panic!("the changed reload builds: {refusal}"));
+    assert!(
+        reload_rows().is_empty(),
+        "a built, unpublished candidate writes no operator row: {:?}",
+        reload_rows()
+    );
+    go_live(&before.app, &after.app).await;
+    assert_eq!(
+        reload_rows(),
+        vec![format!(
+            "auth.operator.accepted operator:reloaded/{operator}#changed"
+        )],
+        "publishing the reload writes its one operator row"
+    );
+}
+
+/// A deployment with several operator credentials: each `(name, token)` is an `identity-providers`
+/// definition backed by the operator module `module` (the same module may back several named
+/// providers), with the digest of `token`, and all of them are the admin chain.
+fn operators_deployment(module: &str, defs: &[(&str, &str)]) -> busbar_kernel::config::RootCfg {
+    crate::root::linked::register_stores();
+    let chain = defs
+        .iter()
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut document = format!(
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  admin_auth: \
+         [{chain}]\nidentity-providers:\n"
+    );
+    for (name, token) in defs {
+        let digest = crate::root::test_plugins::sha256(token.as_bytes());
+        document.push_str(&format!(
+            "  \"{name}\":\n    module: \"{module}\"\n    settings:\n      sha256: \"{digest}\"\n"
+        ));
+    }
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+        &document,
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the several-operator deployment parses");
+    crate::root::test_plugins::plaintext_listeners(
+        busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the several-operator deployment resolves"),
+    )
+}
+
+/// Q4-RELOAD-CRED (a) (PM DECIDED-UNATTENDED Q4-ROW-PER-DEFINITION): as boot writes one
+/// `auth.operator.accepted` row per operator definition, a reload that changes two of three
+/// operator definitions writes exactly two rows once it goes live, each naming its own definition;
+/// the unchanged one gets none.
+#[tokio::test]
+async fn a_reload_that_changes_two_operator_definitions_writes_one_row_per_changed_definition() {
+    let test = OperatorReload::new();
+    let module = test.operator;
+    let rules = &test.rules;
+    let booted = Arc::new(
+        booted_with(
+            operators_deployment(
+                module,
+                &[
+                    ("op-one", TOKEN_A),
+                    ("op-two", TOKEN_A),
+                    ("op-three", TOKEN_A),
+                ],
+            ),
+            rules,
+        )
+        .await,
+    );
+    let next = Arc::new(
+        reloaded(
+            operators_deployment(
+                module,
+                &[
+                    ("op-one", TOKEN_B),
+                    ("op-two", TOKEN_B),
+                    ("op-three", TOKEN_A),
+                ],
+            ),
+            &booted,
+            rules,
+        )
+        .await
+        .unwrap_or_else(|refusal| panic!("the reload applies: {refusal}")),
+    );
+    go_live(&booted, &next).await;
+    let mut rows = reload_rows();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            "auth.operator.accepted operator:reloaded/op-one#changed".to_owned(),
+            "auth.operator.accepted operator:reloaded/op-two#changed".to_owned(),
+        ],
+        "one row per changed operator definition, none for the unchanged one"
+    );
+    for row in &rows {
         no_credential_in(row);
     }
 }
 
+/// Q4-RELOAD-CRED j1 (2A-sec): a reload that REMOVES the operator credential (the definition
+/// deleted, or re-pointed away from the operator module) is refused as a whole, as a restart
+/// finding: the refusal names the definition and that a restart is required, one
+/// `auth.operator.refused` row names it, neither reveals the credential, the running generation
+/// keeps admitting its credential, and no reload row is written. Adding and changing still apply.
 #[tokio::test]
-async fn a_reload_that_adds_an_operator_credential_where_start_had_none_is_refused() {
+async fn a_reload_that_removes_the_operator_credential_is_refused_and_the_running_one_stays() {
+    let test = OperatorReload::new();
+    let operator = test.operator;
+    let rules = &test.rules;
+    let before = serving_with(|| test.deployment(Some(TOKEN_A)), rules).await;
+    let refusal = match reloaded(test.deployment(None), &before.app, rules).await {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a reload that removes the operator credential must be refused"),
+    };
+    assert!(
+        refusal.starts_with(&format!(
+            "identity-providers.{operator} is the operator credential: this configuration removes \
+             it, so the change was refused and nothing was changed"
+        )),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("Restart the process to remove the operator credential"),
+        "{refusal}"
+    );
+    no_credential_in(&refusal);
+    assert_eq!(
+        held_refusals(),
+        vec![format!(
+            "auth.operator.refused operator:removed/{operator}#reload"
+        )],
+        "one refusal row names the removed definition"
+    );
+    assert!(
+        admits(&before.app, TOKEN_A).await,
+        "the running generation keeps admitting credential A"
+    );
+    assert!(
+        reload_rows().is_empty(),
+        "a refused reload writes no reload row: {:?}",
+        reload_rows()
+    );
+}
+
+/// Q4-RELOAD-CRED, the other change a reload may make to the operator credential: adding one where
+/// the process started with none. It is applied (the admin listener judges by the reloaded
+/// definition) and writes exactly one operator row naming the definition and `added`, never the
+/// credential. (Removing it is refused: j1,
+/// `a_reload_that_removes_the_operator_credential_is_refused_and_the_running_one_stays`.)
+#[tokio::test]
+async fn a_reload_that_adds_the_operator_credential_applies_it_and_writes_one_row() {
     let test = OperatorReload::new();
     let rules = &test.rules;
-    let unset = booted_with(test.deployment(None), rules).await;
-    assert_eq!(
-        reloaded(test.deployment(None), &unset, rules).await,
-        Ok(()),
-        "no credential at start and none in the reload: applied as before"
+    let unset = serving_with(|| test.deployment(None), rules).await;
+    assert!(
+        !admits(&unset.app, TOKEN_B).await,
+        "no operator credential at boot"
     );
-    let added = reloaded(test.deployment(Some(TOKEN_B)), &unset, rules)
+    let added = reload_serving(|| test.deployment(Some(TOKEN_B)), &unset.app, rules)
         .await
-        .expect_err("a reload that adds an operator credential where start had none is refused");
-    test.refused_as_a_whole(&added, "adds it");
-    assert_eq!(held_refusals().len(), 1, "the refused reload is audited");
+        .unwrap_or_else(|refusal| panic!("a reload that adds the credential applies: {refusal}"));
+    assert!(
+        admits(&added.app, TOKEN_B).await,
+        "the added credential admits"
+    );
+    go_live(&unset.app, &added.app).await;
+    let rows = reload_rows();
+    assert_eq!(rows.len(), 1, "one row for the added credential: {rows:?}");
+    assert!(rows[0].ends_with("#added"), "{rows:?}");
+    for row in &rows {
+        no_credential_in(row);
+    }
+    assert!(
+        held_refusals().is_empty(),
+        "an applied reload writes no refusal row: {:?}",
+        held_refusals()
+    );
 }
 
 /// SECURITY-OWED `a_role_shadowing_the_operator_principal_is_refused` (ci/owed/cut-root): a role
@@ -510,11 +744,11 @@ fn operator_admitted(door: &busbar_kernel::auth::AdminDoor) -> bool {
 }
 
 /// PROOF-093-D:139 (cut-root/TESTS.tsv:36, SECURITY; LEDGER S-C2, P094 flip): an admin token is
-/// admitted only under the operator credential in force when the process started. The reload half
-/// (a reload that changes it is refused and the old credential stays) is
-/// `a_reload_that_changes_or_removes_the_operator_credential_is_refused_and_it_stays`; this is the
-/// restart half: a token minted under credential A, admitted before the restart, is refused by the
-/// generation a restart under credential B builds, which admits B's token.
+/// admitted only under the operator credential in force. The reload half (a reload that changes
+/// it applies it: the old credential is refused, the new admitted, one operator row) is
+/// `a_reload_that_changes_the_operator_credential_applies_it_and_writes_one_operator_row`; this is
+/// the restart half: a token minted under credential A, admitted before the restart, is refused by
+/// the generation a restart under credential B builds, which admits B's token.
 #[tokio::test]
 async fn admin_token_secret_ref_re_resolves_on_apply() {
     let test = OperatorReload::new();

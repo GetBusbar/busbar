@@ -401,12 +401,23 @@ digest of a token the operator generates, and refuses to open on a malformed dig
 an empty token. The host only sees the digest, so it cannot measure the token's length: generate the
 token from at least 32 random bytes and keep it in an operator secret store.
 
-**The operator credential is bound at process start.** A configuration reload or apply whose
-operator credential differs from the running one, removes it, or adds one where the process started
-with none, is refused as a whole: the running configuration keeps serving, the refusal says a
-restart is required, and an `auth.operator.refused` audit row records it (without the credential).
-To change the operator credential, edit `config.yaml` and restart; boot audits the credential it
-accepts (`auth.operator.accepted`).
+**The operator credential follows `config.yaml`.** Edit its `identity-providers` definition in
+`config.yaml` and reload (`POST /api/v1/admin/config/reload`). EVERY rebuild that re-reads the
+file from disk adopts the file's operator credential the same way: a reload, a plugin reload or
+rollback, a config rollback, and a hook or group edit (create, replace, patch or delete). So a hook
+or group edit made after `config.yaml` was changed but not yet reloaded also applies the file's
+credential and writes its rows, or is refused if the file removes it. Whichever rebuild it is, one
+that changes the digest, or adds a definition where the process started with none, is applied: the
+next admin request is judged by the new definition (the old token is refused `401`, the new one
+admitted). When it goes live it writes one `auth.operator.accepted` audit row per changed
+definition, whose resource is `operator:reloaded/<definition>#changed` (or `#added`), never the
+credential or its digest. A rebuild that leaves the definitions unchanged writes no such row. A
+rebuild that removes an operator definition (deletes it or points it at another module) is refused
+as a whole: the running configuration and its credential keep serving, the refusal names the
+definition and says a restart is required, and one `auth.operator.refused` row
+(`operator:removed/<definition>#reload`) records it. An apply, a validate, `PUT /config/settings`
+or a `document_patch` cannot change the credential: it is held to `config.yaml` and such a body is
+refused (`auth.operator.refused`). Boot audits the credential it accepts (`auth.operator.accepted`).
 
 Where the rest lives:
 
