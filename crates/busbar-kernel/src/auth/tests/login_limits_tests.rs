@@ -1521,3 +1521,205 @@ async fn a_suppressed_record_starts_no_timer() {
     guard.write_owed(minute + 61, 0);
     assert_eq!(summaries_in(&UNTIMED), ["1"], "the tick's call writes it");
 }
+
+// ---- FIX ROUND 6 A (features doctor): a node ceiling's row and an account lockout's row are never
+// hidden by the shared rejection budget, and a refusal's warn follows its latch, not the budget ----
+
+/// Rows of the round-6 tests; each test reads only the rows of its own method, so none clears it.
+static UNHIDDEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+fn capture_unhidden(action: &str, resource: &str, _: &'static str, principal: &str) {
+    lock(&UNHIDDEN).push((action.into(), resource.into(), principal.into()));
+}
+
+/// The `auth.login_throttled` rows written about `method`.
+fn throttle_rows_of(method: &str) -> Vec<(String, String, String)> {
+    lock(&UNHIDDEN)
+        .iter()
+        .filter(|(action, resource, _)| action == "auth.login_throttled" && resource == method)
+        .cloned()
+        .collect()
+}
+
+/// The `diag` codes of `warns`, in order.
+fn codes_of(warns: &[std::collections::BTreeMap<String, String>]) -> Vec<String> {
+    warns
+        .iter()
+        .filter_map(|w| w.get("diag").cloned())
+        .collect()
+}
+
+/// Spend the node's shared 60-a-minute budget of rejection rows in `minute`: sixty failed sign-ins
+/// from sixty sources.
+fn spend_the_shared_budget(guard: &LoginGuard, minute: u64, tag: &str) {
+    for i in 0..60 {
+        assert!(
+            guard.admit_audit(
+                "auth.login_failed",
+                &format!("login:idp:declined:{tag}-{i}"),
+                minute
+            ),
+            "failed sign-in {i} fits the shared budget"
+        );
+    }
+    assert!(
+        !guard.admit_audit(
+            "auth.login_failed",
+            &format!("login:idp:declined:{tag}-over"),
+            minute
+        ),
+        "the shared budget is spent"
+    );
+}
+
+/// THE NODE-WIDE REFUSAL IS THE ONE ROW THE OPERATOR MUST GET: sixty failed sign-ins from sixty
+/// sources spend the shared budget in a minute, and the node's begin ceiling (4070) and callback
+/// ceiling (4071) refusals of that minute are each still audited `auth.login_throttled` under
+/// `source:node` and warned, once each.
+#[test]
+fn a_node_ceiling_refusal_is_audited_and_warned_though_the_shared_budget_is_spent() {
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.enabled = false;
+    policy.source.submissions_per_minute = 2;
+    let ceiling = policy.begin_ceiling_per_minute();
+    let minute = T0 - T0 % 60;
+    let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0d00_0000 + i).into()));
+    let guard = LoginGuard::with_sink(capture_unhidden);
+    guard.configure(policy);
+    spend_the_shared_budget(&guard, minute, "r6-ceiling");
+    for i in 0..ceiling {
+        assert_eq!(
+            guard.begin_throttled("r6-ceiling-begin", source(i), minute),
+            None
+        );
+        assert_eq!(
+            guard.callback_throttled("r6-ceiling-callback", source(i), minute),
+            None
+        );
+    }
+    let warns = warns_of(|| {
+        for t in 1..3 {
+            let past = source(ceiling + t);
+            assert!(guard
+                .begin_throttled("r6-ceiling-begin", past, minute + u64::from(t))
+                .is_some());
+            assert!(guard
+                .callback_throttled("r6-ceiling-callback", past, minute + u64::from(t))
+                .is_some());
+        }
+    });
+    for method in ["r6-ceiling-begin", "r6-ceiling-callback"] {
+        let rows = throttle_rows_of(method);
+        assert_eq!(
+            rows.len(),
+            1,
+            "{method}: the ceiling's first refusal of the minute is audited though sixty \
+             anonymous rows spent the shared budget: {rows:?}"
+        );
+        assert_eq!(rows[0].2, "source:node", "{method}: under source `node`");
+    }
+    assert_eq!(
+        codes_of(&warns),
+        ["BUSBAR-4070", "BUSBAR-4071"],
+        "each ceiling warns once, on its first refusal of the minute: {warns:?}"
+    );
+}
+
+/// THE WARN FOLLOWS THE LATCH: with the shared budget spent, a source's first refusal of the
+/// window still warns (its row is counted in the suppressed summary instead of written), and the
+/// refusals after it in the window log at debug.
+#[test]
+fn a_source_refusal_warns_on_its_first_of_the_window_though_its_row_is_over_budget() {
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    let minute = T0 - T0 % 60;
+    let guard = LoginGuard::with_sink(capture_unhidden);
+    guard.configure(policy);
+    spend_the_shared_budget(&guard, minute, "r6-source");
+    let one = ClientSource::Known("192.0.2.77".parse().unwrap());
+    for _ in 0..2 {
+        assert_eq!(
+            guard.begin_throttled("r6-over-budget-source", one, minute),
+            None
+        );
+    }
+    let warns = warns_of(|| {
+        for t in 1..4 {
+            assert!(guard
+                .begin_throttled("r6-over-budget-source", one, minute + t)
+                .is_some());
+        }
+    });
+    assert_eq!(
+        codes_of(&warns),
+        ["BUSBAR-4033"],
+        "the source's first refusal of the window warns, once, whatever the budget: {warns:?}"
+    );
+    assert!(
+        throttle_rows_of("r6-over-budget-source").is_empty(),
+        "its row did not fit the spent shared budget: it is counted, not written"
+    );
+}
+
+/// THE LDAP BINDING (same mechanism): sixty anonymous rows a minute never hide an account
+/// lockout's row or its warn: the per-account throttle row has a budget of its own.
+#[test]
+fn an_account_lockout_row_and_warn_survive_sixty_anonymous_rows() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    let store = runtime.block_on(store());
+    let guard = LoginGuard::with_sink(capture_unhidden);
+    let door = Fake::answering(reject());
+    let minute = T0 - T0 % 60;
+    let on = |source: &str| {
+        let mut a = attempt("round6-lockout", source);
+        a.method = "r6-lockout-ad".into();
+        a
+    };
+    spend_the_shared_budget(&guard, minute, "r6-account");
+    runtime.block_on(async {
+        for i in 0..3 {
+            assert_eq!(
+                run(
+                    &guard,
+                    Some(&store),
+                    &door,
+                    on(&format!("203.0.113.{}", 60 + i)),
+                    minute
+                )
+                .await,
+                CredentialVerdict::Declined
+            );
+        }
+    });
+    let warns = warns_of(|| {
+        let verdict = runtime.block_on(run(
+            &guard,
+            Some(&store),
+            &door,
+            on("198.51.100.60"),
+            minute + 1,
+        ));
+        assert!(
+            matches!(verdict, CredentialVerdict::Throttled { .. }),
+            "the fourth failure for the account is throttled: {verdict:?}"
+        );
+    });
+    let rows = throttle_rows_of("r6-lockout-ad");
+    assert_eq!(
+        rows.len(),
+        1,
+        "the account lockout's row is written though sixty anonymous rows spent the shared \
+         budget: {rows:?}"
+    );
+    assert!(
+        rows[0].2.starts_with("fp:"),
+        "keyed by fingerprint: {rows:?}"
+    );
+    assert!(
+        codes_of(&warns).iter().any(|c| c == "BUSBAR-4045"),
+        "and its warn is logged: {warns:?}"
+    );
+}
