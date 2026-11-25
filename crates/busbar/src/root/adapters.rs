@@ -50,8 +50,8 @@ use busbar_kernel_breaker::{
     ReportedHardDown,
 };
 use busbar_kernel_egress::ports::{
-    Admit, AttemptOutcome, Breaker, Classified, HeadTime, MemberSlots, Outcome, Unavailable,
-    UpstreamStatus,
+    Admit, AttemptOutcome, Breaker, Classified, HeadTime, MemberReading, MemberSlots, Outcome,
+    Unavailable, UpstreamStatus,
 };
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -922,6 +922,40 @@ impl Breaker for BreakerAdapter {
 
     fn head_time_ms(&self, destination: DestinationId) -> Option<f64> {
         self.retained.as_ref()?.get(&destination)?.head.average_ms()
+    }
+
+    fn head_time_p95_ms(&self, destination: DestinationId) -> Option<u64> {
+        self.retained.as_ref()?.get(&destination)?.head.p95_ms()
+    }
+
+    /// The cell the walk records the member's outcomes in for `group`, read once by the unit.
+    fn member_reading(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        now: u64,
+        state: bool,
+        error_rate: bool,
+    ) -> MemberReading {
+        let Some(at) = self.at(destination) else {
+            return MemberReading::default();
+        };
+        let (cell, outcomes) = self.unit.reading(group, at, now, state, error_rate);
+        MemberReading {
+            state: cell.map(state_word),
+            error_rate: outcomes
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, errors)| errors as f64 / count as f64),
+        }
+    }
+}
+
+/// A breaker cell's state in the words the ordering hooks read (`candidate_breaker_state`).
+fn state_word(state: CellState) -> &'static str {
+    match state {
+        CellState::Closed => "closed",
+        CellState::Open { .. } => "open",
+        CellState::HalfOpen => "half_open",
     }
 }
 
