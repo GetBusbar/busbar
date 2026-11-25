@@ -266,3 +266,51 @@ async fn a_completed_pass_drops_only_keys_it_opens() {
     );
     assert_eq!(marker.marked().await.unwrap(), [new]);
 }
+
+/// Designer 2A-sec 22:02 P1: the marker names the new key, and the previous one, BEFORE the keys
+/// are installed for sealing; the re-seal pass and the completed keep follow as before.
+#[tokio::test]
+async fn the_new_key_and_its_previous_are_named_before_they_seal() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    marker
+        .name_before_sealing(&config_kids(Some(&keys(OLD, None))))
+        .await
+        .unwrap();
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [old.clone()],
+        "a first key is named before anything is sealed under it"
+    );
+    marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, Some(OLD)))))
+        .await
+        .unwrap();
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [old.clone(), new.clone()],
+        "a rotation names the new key beside the previous one before it seals"
+    );
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the completed pass that follows drops the previous key and says so"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
+}
+
+/// Designer 2A-sec 22:02 P1: a marker write that fails is an error to the apply or boot that
+/// asked for it (its refusal), and nothing is named.
+#[tokio::test]
+async fn a_marker_write_that_fails_before_sealing_is_an_error() {
+    let marker = marker().await;
+    fault::REFUSE_WRITES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answer = marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, None))))
+        .await;
+    fault::REFUSE_WRITES.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        answer.is_err(),
+        "a marker write that fails refuses what asked for it"
+    );
+    assert!(marker.marked().await.unwrap().is_empty());
+}
