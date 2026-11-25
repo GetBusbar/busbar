@@ -21,8 +21,8 @@ All notable changes to Busbar are documented here. The format is based on
   not made: the plane is answered `DEST_UNRESOLVABLE`, the refusal is counted
   (`busbar_plane_judge_rate_limited_total`), and busbar logs it once per process as BUSBAR-7114. The
   refusal is audited as `plane_judge_rate_limited` at most once a minute per plane instance; the row
-  names the instance and states the refusals held since the last row, never the destination (admin API
-  revision 24). A judgement the name alone decides costs none of the allowance.
+  names the instance and states the refusals held since the last row, never the destination. A
+  judgement the name alone decides costs none of the allowance.
 
 - **A plane JUDGE in the operator-infrastructure egress class is refused.**
   1.6.0 Changed: a plane's JUDGE intent stating class 2 (operator-infrastructure) cuts the session as
@@ -53,11 +53,16 @@ All notable changes to Busbar are documented here. The format is based on
 - **busbar-crypto-backend API 4 also lets a backend own one root config section (CONFIG_SECTION, accept_section).**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `CONFIG_SECTION` (`None`, or the one top-level key it owns) and `accept_section`, which judges that block before any listener binds, on `--validate` and on reload; a refusal is `Error::SelfTest(code)`, shown verbatim. The software backend owns no section, so the default build's config schema is unchanged and an unknown top-level key is refused as before. The unreleased `backend 4` line of `ci/crypto-api.pin` is re-pinned.
 
-- **A credential without the grant is told `insufficient_scope`, in the spec's words (admin API revision 13).**
+- **`GET /info` states the admin API revision, `api_revision`: 1.6.0 serves revision 1.**
+  1.6.0 Added: 1.5.5 states none (a client reads that as revision 0). The revision is one number per
+  release and does not move between builds of a release; a client gates a member or operation added at
+  revision N on `api_revision >= N`.
+
+- **A credential without the grant is told `insufficient_scope`, in the spec's words.**
   1.6.0 Changed: an admin call whose credential authenticated but lacks the scope is `403 forbidden` with reason `insufficient_scope` (was `scope_insufficient`), `details.required_scope` and `details.required_verb` (were `needed_scope` and `needed_verb`), and `WWW-Authenticate: Bearer error="insufficient_scope", scope="<required_scope>"` (RFC 6750 §3.1). A data-plane key without the grant for what it names (and a verified identity whose roles earn no key) is `403` with `error="insufficient_scope"` in the Bearer challenge (the route's declared parameters, such as MCP's `resource_metadata`, kept) and `insufficient_scope` as core's body code (was `permission_denied`). A guarded config write without the `If-Match` that `auth.require_if_match: true` requires is `428 precondition_required` (RFC 6585 §3; was `invalid_request`). Refusals are unchanged: only their codes, header and body shape.
 
 - **An admin hook write reopens the hook before it answers.**
-  1.6.0 Changed: `POST /hooks`, `PUT` and `DELETE /hooks/{name}` and `PATCH /hooks/{name}/settings` build a new configuration generation as a reload does, opening every hook it leaves with its settings, persisting the overlay, then publishing; the next call runs on the reopened hook and a deleted hook is closed. The edited hook's own refused open answers `400` `hook_no_ack`; any other refusal of the candidate answers the new reason `config_candidate_refused` (`details: {cause, detail}`, admin API revision 12). Nothing commits on a refusal and the running generation keeps serving; a refused write leaves the hooks' metric series as they were.
+  1.6.0 Changed: `POST /hooks`, `PUT` and `DELETE /hooks/{name}` and `PATCH /hooks/{name}/settings` build a new configuration generation as a reload does, opening every hook it leaves with its settings, persisting the overlay, then publishing; the next call runs on the reopened hook and a deleted hook is closed. The edited hook's own refused open answers `400` `hook_no_ack`; any other refusal of the candidate answers the new reason `config_candidate_refused` (`details: {cause, detail}`). Nothing commits on a refusal and the running generation keeps serving; a refused write leaves the hooks' metric series as they were.
 
 - **Every node writes the durable admin audit log, each to its own chain (HA).**
   1.6.0 Changed: 1.5.5 took one durable audit writer and a second node detached its durable sink. Now each node appends to its own hash chain in the shared store (`chain` = its node id; `seq` and `prev_hash` count within it), every chain is verified on its own at boot, and a 1.5.5 store's single chain stays readable as the closed chain `admin`. `GET /audit` reads the store: without `chain=` it merges every chain by time, with `chain=<id>` it is one chain in `seq` order, and each page lists every chain (`chains`). Disclosure change: the exported `events` stream gains `node_id` (the chain) in its default and pinned fields.
