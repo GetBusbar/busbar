@@ -953,6 +953,7 @@ fn request_of(
         headers: fields,
         body,
         open: open_body,
+        origin_path,
         ..
     } = exchange;
     if framed && !body.is_empty() {
@@ -976,6 +977,7 @@ fn request_of(
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
         open_body,
+        origin_path,
     })
 }
 

@@ -12,7 +12,7 @@ secret.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
 auth.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
 hook.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
 export.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
-plane.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
+plane.added revision=2 floor=1 minor=0 0xa63d898dd49a5c15
 transport.added revision=1 floor=1 minor=0 0xaf64724c8602eb6e
 vocab.head1 0x652781409cd85482
 vocab.identity1 0xad134fa6322b3d8f
