@@ -510,6 +510,28 @@ mod tests {
         assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
     }
 
+    /// Aikido 1074606968: a REWRITE verdict states a rewrite, so one without its REWRITE body is a
+    /// malformed answer (a FAULT, so the hook's fallbacks and then its `on_error` decide), never an
+    /// answer the stage reads as "nothing to rewrite" and goes on with the original content.
+    #[test]
+    fn a_rewrite_verdict_without_its_body_is_a_record_error() {
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_REWRITE, 0);
+        assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_REWRITE, 0);
+        r.put_text(tag::MESSAGE, "rewritten").unwrap();
+        assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_REWRITE, 0);
+        r.put(tag::REWRITE, b"{\"messages\":[]}").unwrap();
+        let a = decode_answer(Records::new(r.as_bytes()), &Scrub::new()).unwrap();
+        assert_eq!(
+            (a.verb, a.rewrite.as_deref()),
+            (VERB_REWRITE, Some(&b"{\"messages\":[]}"[..]))
+        );
+    }
+
     #[test]
     fn a_message_is_scrubbed_before_it_is_cut() {
         let secret = b"s3cr3t-value-xyz";
