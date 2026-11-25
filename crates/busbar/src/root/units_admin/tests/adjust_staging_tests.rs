@@ -158,6 +158,20 @@ impl Fixture {
         // THE COLD COMMIT (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by
         // FX-B8): the served count's tail is committed by a fresh node's real money writer.
         let mut node = crate::cold_commit::ColdNode::open(&store, 1).await;
+        // THE NODE A CORRECTION IS WRITTEN AS (SW-CORR: this node's correction rows): boot takes it
+        // and publishes it (`publish_live`, root boot); this case boots none, so it publishes the
+        // node its money writer commits as, once per process. Unpublished, every correction is
+        // refused "this process has no node yet" (ledger_adjust `correct_usage_cold`).
+        if busbar_kernel::persistence::boot_identity::live().is_none() {
+            let identity =
+                busbar_kernel::persistence::boot_identity::BootIdentity::new(store.clone())
+                    .expect("a boot identity over the case's store");
+            busbar_kernel::persistence::boot_identity::publish_live(
+                Arc::new(identity),
+                1,
+                "adjust-staging".to_string(),
+            );
+        }
         gov.record_usage_served_in_era(
             &cost,
             &key,
