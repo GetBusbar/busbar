@@ -21,9 +21,10 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::transport::TransportPort;
 
 use super::port::{self, Engine, Sessions, Shared, CLOSED};
+use super::secure::DtlsHostCert;
 use super::session::{DatagramSession, Deps, Effect, Side};
 use super::target::EgressTargets;
-use super::{DatagramAudit, HostCertificate};
+use super::DatagramAudit;
 
 /// How long `accept` and `dial` wait for the session's description (the transport's answer to the offer, or
 /// its local offer) before the session is closed and the call answers `Unavailable`.
@@ -100,7 +101,7 @@ impl ConnectorDatagramCarrier {
         transport: Arc<dyn TransportPort>,
         listeners: MediaListeners,
         targets: Arc<EgressTargets>,
-        cert: Arc<dyn HostCertificate>,
+        cert: Arc<DtlsHostCert>,
         audit: Arc<DatagramAudit>,
     ) -> Self {
         let session_audit = Arc::clone(&audit);

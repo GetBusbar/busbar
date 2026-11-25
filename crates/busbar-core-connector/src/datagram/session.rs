@@ -49,16 +49,17 @@ use foldhash::HashMap;
 
 use super::budget::{SessionWindow, UnprovenBudget};
 use super::liveness::Liveness;
+use super::secure::{DtlsAssociation, DtlsHostCert};
 use super::target::EgressTargets;
 use super::{
-    DatagramAudit, HostCertificate, Keying, Path, PathId, PathRefusal, PathSecurity, Paths,
-    PeerDigest, SecureRole, SecureStep, MAX_PATHS, MAX_TARGETED_PATHS,
+    DatagramAudit, Keying, Path, PathId, PathRefusal, Paths, PeerDigest, SecureRole, SecureStep,
+    MAX_PATHS, MAX_TARGETED_PATHS,
 };
 
 /// The most media lines, and the most channels, one session records.
 const MAX_LINES: usize = 64;
 
-/// The text a [`PathSecurity`] fails with when the far certificate does not match the digest the session
+/// The text a [`DtlsAssociation`] fails with when the far certificate does not match the digest the session
 /// stated (`SecureStep::Failed(FINGERPRINT_MISMATCH)`): the session audits `dtls_fingerprint_mismatch` for it.
 pub const FINGERPRINT_MISMATCH: &str = super::secure::FINGERPRINT_MISMATCH;
 
@@ -90,7 +91,7 @@ pub struct Deps {
     /// The egress judge of every PATH_TARGET.
     pub targets: Arc<EgressTargets>,
     /// The host certificate datagram security presents.
-    pub cert: Arc<dyn HostCertificate>,
+    pub cert: Arc<DtlsHostCert>,
     /// The audit rows the session writes.
     pub audit: Arc<DatagramAudit>,
     /// The PATH_PROVEN judge (`proof::accept_proven`).
@@ -235,7 +236,7 @@ pub(crate) struct Rules {
     pub(crate) opener: Arc<dyn Opener>,
     pub(crate) route: u32,
     pub(crate) targets: Arc<EgressTargets>,
-    pub(crate) cert: Arc<dyn HostCertificate>,
+    pub(crate) cert: Arc<DtlsHostCert>,
     pub(crate) audit: Arc<DatagramAudit>,
     pub(crate) accept_proven: fn(&Path, Instant) -> Result<(), PathRefusal>,
 }
@@ -329,7 +330,7 @@ pub struct DatagramSession {
     /// The session's own window over every datagram to any of its unverified paths.
     window: SessionWindow,
     /// The datagram security of each path SECURE ran on.
-    security: Vec<(PathId, Box<dyn PathSecurity>)>,
+    security: Vec<(PathId, DtlsAssociation)>,
     silence: Liveness,
     events: VecDeque<Ev>,
     /// The answers of the call under way (emptied per call, kept for the next).
@@ -831,7 +832,7 @@ impl DatagramSession {
         self.unadmitted
     }
 
-    fn security_of(&mut self, path: PathId) -> Option<&mut Box<dyn PathSecurity>> {
+    fn security_of(&mut self, path: PathId) -> Option<&mut DtlsAssociation> {
         self.security
             .iter_mut()
             .find(|(id, _)| *id == path)

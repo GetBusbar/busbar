@@ -9,12 +9,10 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 use busbar_core_connector::datagram::carrier::MediaListeners;
-use busbar_core_connector::datagram::{
-    DatagramAudit, HostCertificate, PathSecurity, PeerDigest, SecureRole,
-};
+use busbar_core_connector::datagram::secure::DtlsHostCert;
+use busbar_core_connector::datagram::DatagramAudit;
 use busbar_core_connector::guard::Guard;
 use busbar_kernel::audit::auditlog::{AuditRowInput, AUDIT_ACTIONS};
 use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM};
@@ -22,29 +20,12 @@ use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM};
 use super::MediaBoot;
 use crate::root::min3_boot::transports::tests::with_facts;
 
-/// A host certificate that never secures a path: what the boot decision needs of one.
-struct Cert;
-
-impl HostCertificate for Cert {
-    fn fingerprint_text(&self) -> &str {
-        "sha-256 00"
-    }
-
-    fn secure(
-        &self,
-        _: SecureRole,
-        _: PeerDigest,
-        _: Instant,
-    ) -> Result<Box<dyn PathSecurity>, &'static str> {
-        Err("not in this test")
-    }
+/// The process's real host certificate, minted on the linked crypto's DTLS (what the boot decision asks of one).
+fn minted() -> Result<Arc<DtlsHostCert>, &'static str> {
+    DtlsHostCert::mint()
 }
 
-fn minted() -> Result<Arc<dyn HostCertificate>, &'static str> {
-    Ok(Arc::new(Cert))
-}
-
-fn no_dtls() -> Result<Arc<dyn HostCertificate>, &'static str> {
+fn no_dtls() -> Result<Arc<DtlsHostCert>, &'static str> {
     Err("the linked crypto states no datagram TLS")
 }
 
