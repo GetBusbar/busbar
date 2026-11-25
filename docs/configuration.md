@@ -2200,8 +2200,12 @@ hosted sign-in audit rows go through the login audit gate: a minute holds one fa
 method, reason and source (one success row per method and subject), and one node writes at most
 60 failure and throttle rows a minute. Success rows, the node ceilings' refusal rows (under
 `source:node`, one a minute each) and the global alarm row are never held back by that budget,
-and per-account throttle rows have a budget of their own (30 a minute), so a flood of anonymous
-failures hides neither a node-wide refusal nor an account lockout; a throttle's first refusal is
+and a per-account throttle row is written once per account and window, spending no count shared with
+other accounts (so no number of made-up usernames hides a real lockout); a flood of anonymous
+failures hides neither a node-wide refusal nor an account lockout. The gate's latch table is
+bounded (65,536 subjects): when it is full of live latches a new failing subject is counted under
+its action's one subject-less latch, a node row still latches and an account or success row is
+written unlatched; a throttle's first refusal is
 logged at warn whether or not its row fits. The rest are counted in one
 `auth.login_throttled.suppressed` row, written once the minute has passed, whether or not another
 sign-in follows (by the node's audit sweep, within a minute), and at
