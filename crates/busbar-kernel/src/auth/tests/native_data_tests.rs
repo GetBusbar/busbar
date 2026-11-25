@@ -2426,12 +2426,15 @@ async fn written_on_a_data_unit_under(
     drop(audit);
 }
 
-/// What a forwarded plane's piece answer opens beside exchange 0: a further exchange (UP_NEW), and
-/// the messages a DATA unit does not drive, on it or on exchange 0.
+/// What a forwarded plane's piece answer opens beside exchange 0: a further exchange (UP_NEW), a
+/// channel (CHANNEL), and the messages a DATA unit does not drive, on it or on exchange 0.
 #[derive(Clone, Copy, Debug)]
 enum Opening {
     /// UP_NEW 1: a plain GET on the session's target, ended.
     Exchange,
+    /// CHANNEL on exchange 1: the far end's held link (an MCP plane's stdio child, or the event
+    /// stream of a 2024-11-05 HTTP+SSE member), attached by core to the session's own upstream.
+    Channel,
     /// UP_NEW 1 carrying a message (UP_MSG on it).
     ExchangeMessage,
     /// EX_MSG to exchange 1.
@@ -2486,6 +2489,14 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
                 sink(PlaneOut::UpPath("/next"));
                 sink(PlaneOut::UpEnd);
             }
+            Opening::Channel => sink(PlaneOut::Channel {
+                exchange: 1,
+                carrier: busbar_plugin_abi::plane::CARRIER_STDIO,
+                flags: 0,
+                framing: busbar_plugin_abi::plane::CH_FRAME_NDJSON,
+                key: "link",
+                head: busbar_plugin_abi::records::Records::new(&[]),
+            }),
             Opening::ExchangeMessage => {
                 sink(new);
                 sink(PlaneOut::UpMethod("GET"));
@@ -2548,15 +2559,20 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
 
 /// D81: a DATA unit's plane may open a further exchange (UP_NEW, id other than 0): the walk sends it
 /// on the attempt's own member once the reply before it ended (`port_upstream::run_attempts`), so the
-/// answer that opens it is taken. Every message a DATA unit does not drive stays refused: one on the
-/// further exchange, one to it (EX_MSG), and one on exchange 0 outside a message session.
+/// answer that opens it is taken. A DATA unit with no resource selection drives a CHANNEL as it
+/// drives its selected command (`Task::command`): core attaches it to the session's own upstream
+/// under the unit's channel budget, so the answer that states it is taken too. Every message a DATA
+/// unit does not drive stays refused: one on the further exchange, one to it (EX_MSG), and one on
+/// exchange 0 outside a message session.
 #[tokio::test]
 async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() {
+    // Taken: (the further exchanges, the intent count) the answer carries; `None` = refused.
     for (opening, taken) in [
-        (Opening::Exchange, true),
-        (Opening::ExchangeMessage, false),
-        (Opening::MessageToExchange, false),
-        (Opening::MessageOnExchangeZero, false),
+        (Opening::Exchange, Some((vec![1u32], 0usize))),
+        (Opening::Channel, Some((vec![], 1))),
+        (Opening::ExchangeMessage, None),
+        (Opening::MessageToExchange, None),
+        (Opening::MessageOnExchangeZero, None),
     ] {
         // One fixture per request: a replayed request would be refused before the plane is asked.
         let f = fixture_with(true, false, Vec::new());
@@ -2612,18 +2628,20 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                     task.piece(busbar_plugin_abi::plane::FROM_CLIENT, 0, 0, b"", &effects)
                 })
                 .map(|next| {
-                    next.exchanges
+                    let exchanges = next
+                        .exchanges
                         .iter()
                         .map(|exchange| exchange.id)
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<u32>>();
+                    (exchanges, next.intents.len())
                 })
             })
             .unwrap();
-        if taken {
+        if let Some(expected) = taken {
             assert_eq!(
                 begun.as_ref().ok(),
-                Some(&vec![1]),
-                "{opening:?}: the further exchange is taken: {begun:?}"
+                Some(&expected),
+                "{opening:?}: what it opens is taken: {begun:?}"
             );
         } else {
             assert!(
