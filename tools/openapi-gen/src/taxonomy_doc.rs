@@ -25,9 +25,6 @@ pub(crate) fn phrase(cond: Cond) -> &'static str {
         Cond::StillParent => "another group still names it as parent",
         Cond::GovernanceOff => "governance is not enabled on this server",
         Cond::NoSigningKey => "no signing key is configured for signed-token minting",
-        Cond::RecoveryConflict => {
-            "the retained operation, recovery version, verdict or resolution authority conflicts with the request"
-        }
         Cond::IdempotencyInFlight => "an `Idempotency-Key` request is already in flight",
         Cond::AtKeyCap => "the group is at the `limits.max_keys_per_principal` cap",
         Cond::KeyRevoked => "the key is revoked, and a revoked key is never re-enabled",

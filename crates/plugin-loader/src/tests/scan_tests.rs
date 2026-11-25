@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The stamp scan (r10 §2.3.1 step 3, format 3) and the error-code identity grammar (round 34).
+//! The stamp scan (r10 §2.3.1 step 3, format 1) and the error-code identity grammar (round 34).
 
 use super::*;
 use busbar_plugin_abi::stamp::{emit, Spec};
@@ -89,17 +89,20 @@ fn a_stamp_cut_short_by_the_end_of_the_image_is_malformed() {
     ));
 }
 
-/// Round 28: the retired flag bits 2 and 4, format 1 and size 320 are StampMalformed.
+/// Round 28: the retired flag bits 2 and 4 and size 320 are StampMalformed; so are the dev formats 2 and 3
+/// (VERSIONS-ARE-155-PLUS-ONE: 1.6.0 ships format 1).
 #[test]
-fn retired_flags_format_1_and_size_320_are_malformed() {
+fn retired_flags_dev_formats_2_and_3_and_size_320_are_malformed() {
     for retired in [2u32, 4] {
         let mut s = good();
         put_u32(&mut s, 36, 1 | retired);
         assert_eq!(malformed_at(&s), 36, "flag {retired}");
     }
-    let mut s = good();
-    put_u32(&mut s, 16, 1);
-    assert_eq!(malformed_at(&s), 16);
+    for retired in [2u32, 3] {
+        let mut s = good();
+        put_u32(&mut s, 16, retired);
+        assert_eq!(malformed_at(&s), 16, "format {retired}");
+    }
     let mut s = good();
     put_u32(&mut s, 20, 320);
     assert_eq!(malformed_at(&s), 20);
@@ -174,7 +177,8 @@ fn the_identity_grammar_names_a_position_or_length_never_a_byte() {
 #[test]
 fn stamp_reserved_fields_are_judged_in_offset_order() {
     let mut bytes = good();
-    bytes[64] = 1;
+    // Row 24: byte 64 is kind_revision (judged at admission, not here); the reserve word starts at 68.
+    bytes[68] = 1;
     bytes[78] = 1;
-    assert_eq!(malformed_at(&bytes), 64);
+    assert_eq!(malformed_at(&bytes), 68);
 }

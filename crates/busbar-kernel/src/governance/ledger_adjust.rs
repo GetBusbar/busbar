@@ -7,8 +7,6 @@ pub use busbar_contract::records::correction::ADJUST_UP_BUCKET;
 
 pub use busbar_contract::records::correction::ADJUST_DOWN_BUCKET;
 
-pub(in crate::governance) use crate::off_path::governance::ledger_correction::PendingCorrection;
-
 use crate::off_path::governance::ledger as ledger_off_path;
 
 pub(crate) use crate::off_path::governance::ledger::adjustment_slot;
@@ -262,10 +260,9 @@ impl GovState {
         adj: &Adjustment<'_, Count>,
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
+        // THE SWITCH (D4, one-way): no correction custody to resume; the correction is one
+        // candidate of its own, below.
         let _claim = self.correction_claims.claim_async(adj.key_id.into()).await;
-        if self.resume_usage_correction(adj, action_id).await? {
-            return Ok(Ok(()));
-        }
         if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, crate::store::now_ms()) {
             return Ok(Err(refused));
         }
@@ -296,30 +293,90 @@ impl GovState {
             }));
         }
 
-        let epoch = at / 1_000;
+        self.correct_usage_cold(cost, adj, action_id).await
+    }
 
-        let day = crate::governance::metering_bucket(epoch);
-        self.correct_usage(cost, adj, day, action_id).await
+    /// THE SWITCH (D4): a correction is ONE candidate of its own (C1/C2X: its own signed
+    /// correction rows, exact predicates and its receipt in one commit), under the key's
+    /// correction claim the caller holds. Its operation id is the STABLE one derived from the
+    /// caller's action id (`correction_op_id`), so a retry of an outcome left unknown re-runs the
+    /// effect under the SAME id and the receipt answers AlreadyApplied (R1). Acknowledged only on
+    /// Applied or AlreadyApplied; nothing goes to custody.
+    async fn correct_usage_cold(
+        &self,
+        cost: &crate::cost::CostBasis,
+        adj: &Adjustment<'_, Count>,
+        action_id: Option<&str>,
+    ) -> RecordStoreResult<Result<(), AdjustRefused>> {
+        use crate::off_path::governance::correction_candidate::{
+            apply_correction_candidate, correction_op_id, correction_targets, CorrectionOutcome,
+        };
+        use crate::off_path::governance::correction_cells::NodeCorrectionCells;
+        // The correction writes THIS node's correction rows (C2): the node boot took and
+        // published. Before boot has published one, nothing can be written: refused, unapplied.
+        let live = crate::persistence::boot_identity::live().map(|live| live.node());
+        // The kernel's own tests boot no node (boot publishes it in the root crate): there a
+        // GovState corrects as journal node [`KERNEL_TEST_NODE`]. Every other build: boot's node.
+        #[cfg(test)]
+        let live = live.or(Some(KERNEL_TEST_NODE));
+        let Some(node) = live else {
+            return Ok(Err(AdjustRefused::Preparation {
+                reason: "usage correction refused: this process has no node yet (boot takes one)"
+                    .into(),
+            }));
+        };
+        // The caller checked the epoch, the delta, the key's existence and the rate-card entry;
+        // the key is read again for its chain (the correction's targets).
+        let key = match self.core_store()?.identity().get_key(adj.key_id).await {
+            Ok(Some(key)) => key,
+            Ok(None) => return Ok(Err(AdjustRefused::UnknownKey)),
+            Err(error) => {
+                return Ok(Err(AdjustRefused::Preparation {
+                    reason: crate::governance::rendered_error(std::convert::identity, error),
+                }));
+            }
+        };
+        let epoch = adj.rate_card_epoch_ms / 1_000;
+        let targets = correction_targets(cost, &key, adj.set, epoch);
+        let history = crate::rate_apply::dated_history();
+        // THE SWITCH (SW-CORR): judged on the committed rows plus this node's counts still in
+        // memory (its budget cells), never on the Store alone.
+        let cells = NodeCorrectionCells::with_memory(self.core_store_handle()?, node, self);
+        match apply_correction_candidate(
+            &cells,
+            correction_op_id(action_id),
+            adj,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await?
+        {
+            Ok(CorrectionOutcome::Applied(deltas)) => {
+                tracing::debug!(node, deltas = deltas.len(), "usage correction applied");
+                // SW-CORR round 2: this node's cells take the correction at once (admission is
+                // judged on the corrected count). It is committed whatever happens here; a cell
+                // holding another window, or none, takes it at the next cold read
+                // (hydrate::shift_own_corrections).
+                if let Err(error) = cells.apply_to_memory(&deltas) {
+                    tracing::warn!(node, %error, "usage correction applied; this node's in-memory cells were not moved");
+                }
+                Ok(Ok(()))
+            }
+            Ok(CorrectionOutcome::AlreadyApplied) => Ok(Ok(())),
+            Err(refused) => Ok(Err(refused)),
+        }
     }
 
     pub async fn usage_adjustments_exact_async(
         &self,
         day: u64,
     ) -> RecordStoreResult<Vec<UsageAdjustment<Count>>> {
-        let unresolved = ledger_off_path::ledger_corrections_any(
-            &*self.corrections.lock().unwrap_or_else(|p| p.into_inner()),
-            |pending| pending.unresolved_day() == Some(day),
-        );
-        if unresolved {
-            return Err(RecordStoreError(
-                "usage correction outcome unresolved".into(),
-            ));
-        }
-        let (up, down) = self
-            .core_store()?
-            .ledger()
-            .get_usage_pair(ADJUST_UP_BUCKET, ADJUST_DOWN_BUCKET, day)
-            .await?;
+        // THE SWITCH (SW-ADMIN NEEDS-1): the frozen shared audit rows plus every node's
+        // adjustment rows (a cold correction writes its audit rows as NODE_ADJUSTMENT).
+        let (up, down) =
+            crate::off_path::governance::correction_cells::adjustment_pair(self.core_store()?, day)
+                .await?;
         ledger_off_path::ledger_adjust_net_adjustments(up, down, parse_era_tag)
     }
 }
@@ -334,6 +391,10 @@ pub(crate) fn nonzero(
         .filter(|(_, count)| **count != Count::ZERO)
         .map(|(class, count)| (class.as_str(), *count))
 }
+
+/// The journal node a kernel test's GovState corrects as (no boot publishes one there; never 0).
+#[cfg(test)]
+pub(crate) const KERNEL_TEST_NODE: u64 = 1;
 
 pub(crate) fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
     if at > now {

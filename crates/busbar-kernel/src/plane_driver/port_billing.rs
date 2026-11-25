@@ -86,18 +86,6 @@ impl PortBilling {
         self.money.settle_admitted(request, end)
     }
 
-    pub fn admit_existing_selected(
-        &self,
-        request: CommittingRequest,
-        declaration: super::port_session::RequestDeclaration,
-        generation: Generation,
-        attempt_limit: std::num::NonZeroU32,
-        fee: FeeRefund,
-    ) -> Result<super::NativeRequestMoney, NativeAdmissionError> {
-        self.money
-            .admit_existing_selected(request, declaration, generation, attempt_limit, fee)
-    }
-
     #[must_use]
     pub fn new(
         money: Arc<PlaneMoney>,
@@ -191,20 +179,14 @@ impl PortBilling {
             .admit_existing_ordinary(request, slot, classes, fee)
     }
 
-    /// FEE-DEBT r1: resolve this slot's transferred fee obligations against their exact pinned
-    /// owners. Called by the existing native pulse outside every Node, money and budget lock.
-    pub async fn resolve_fee_transfers(&self, slot: &NativeOrdinaryTerminalSlot) {
-        if let Some(observer) = slot.fee_observer() {
-            self.gov.resolve_fee_transfers(&observer).await;
-        }
-    }
-
     /// Transfer the slot's elected original intent once; `Ok(false)` means no intent yet.
     pub fn drive_ordinary_terminal(
         &self,
         slot: &Arc<NativeOrdinaryTerminalSlot>,
     ) -> Result<bool, NativeAdmissionError> {
-        self.money.drive_ordinary_terminal(slot)
+        // THE SWITCH (A1, one-way): the cold terminal bills today's facts inline and hands ONE
+        // tail off (SWA); the custody terminal is never taken again (UNW-06 residue).
+        self.money.drive_ordinary_terminal_cold(slot)
     }
 
     /// Whether the original checkpoint's actual R acknowledgement confirmed this slot's receipt.

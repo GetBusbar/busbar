@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The operator's admin changes the Console makes against a live LLM deployment, through the real
-//! binary: a group created and deleted re-prepares the selected policy for the new cost model (the
-//! serving App is never published with a policy compiled for another cost model), and a reload of
+//! binary: a group created and deleted rebuilds the cost model with the groups, and a reload of
 //! the unchanged configuration (root `public_url` set) is accepted. Every refusal stays: these
 //! changes are valid, so the engine must apply them and keep serving priced calls.
 

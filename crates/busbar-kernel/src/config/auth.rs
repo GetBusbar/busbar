@@ -250,8 +250,15 @@ pub struct RoleBindingCfg {
     /// kind ([`crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND`]), judged by the ordinary reach check
     /// before any credential is read: no `allowed_<root term>` list reaches a Caller-source set by itself. Empty =
     /// none. A name that is no such set is refused at assembly (BUSBAR-3416).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow_caller_credential: Vec<String>,
+    ///
+    /// The operator's key is `allow_caller_credential`; the field holds member-set NAMES, never credential
+    /// material, so it is named for what it holds.
+    #[serde(
+        rename = "allow_caller_credential",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub caller_credential_sets: Vec<String>,
     /// DATA-PLANE grants (W9), every plane alike, each under its plane's grant name
     /// `allowed_<root term>` (the root term as the plane declares it, never pluralised by core; it
     /// grants every kind that plane declares, its member sets among them), three-state per field:
@@ -366,7 +373,7 @@ impl RoleBindingCfg {
     /// else exactly the scopes its fields name (`Some([])` = none). A field naming no loaded plane's
     /// grant names no scope here; validation refuses it (`config_validate`).
     pub fn scope_grant(&self) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-        (!self.plane_grants.is_empty() || !self.allow_caller_credential.is_empty()).then(|| {
+        (!self.plane_grants.is_empty() || !self.caller_credential_sets.is_empty()).then(|| {
             self.plane_grants
                 .iter()
                 .filter_map(|(field, names)| {
@@ -382,7 +389,7 @@ impl RoleBindingCfg {
                             })
                     })
                 })
-                .chain(self.allow_caller_credential.iter().map(|value| {
+                .chain(self.caller_credential_sets.iter().map(|value| {
                     busbar_contract::records::ScopeRef {
                         kind: crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND.into(),
                         value: value.clone(),

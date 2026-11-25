@@ -424,6 +424,10 @@ async fn counted(
 ) -> Counts {
     let body = shape.body().to_string();
     let sealed_before = sealed_count(fixture);
+    // Diagnosis of `store_round_trips_before_answer` (VERDICT 40744/40752: 1 where the budget is
+    // 0): every store round trip counted before the answer is named, with where it came from.
+    let _ = busbar_contract::work_count::watch_store_trips(true);
+    let sent = std::time::Instant::now();
     let before = Tally::now();
     let response = client
         .post(format!("http://{addr}/v1/chat/completions"))
@@ -436,6 +440,17 @@ async fn counted(
     let status = response.status().as_u16();
     let answer = response.bytes().await;
     let answered = Tally::now().since(before);
+    let answered_after = sent.elapsed();
+    let before_answer = busbar_contract::work_count::watch_store_trips(false);
+    if !before_answer.is_empty() || answered.store_round_trips != 0 {
+        println!(
+            "WORK-COUNT {shape:?} store trips before the answer: {} counted, answered after {answered_after:?}",
+            answered.store_round_trips
+        );
+        for trip in &before_answer {
+            println!("WORK-COUNT {shape:?} store trip before the answer: {trip}");
+        }
+    }
     let settled = tokio::time::timeout(SETTLE, async {
         while fixture.node.native_pending() != 0
             || fixture.node.terminal_pending() != 0
@@ -871,4 +886,153 @@ async fn plugin_records_operations_stay_within_their_clock_read_budget() {
         "[records]: a plugin-records operation reads the store clock more often; remove the read, \
          never raise perf/work-budget.toml: {over:?}"
     );
+}
+
+/// [run_create] (RUN-ONCE B, IX-J): a run's CREATE makes NO store call on its request, by the work
+/// counter. On the fixture's real application Store (the native store plugin, whose adapter counts
+/// `Work::StoreRoundTrip`), the WHOLE create path is counted (IX-J REVIEW 15:53 CHANGE 7): the run
+/// opened, its binding held for the money candidate, and the paid forward through
+/// `RunOpening::dispatch_after` once the node's money tick (MW's real writer on this Store, the run
+/// work lane beside it) recorded the run. The tick's store work is counted apart, to prove the
+/// counter sees this Store (the tick does store work; the request does none). LIMIT: the
+/// DurableDecider WORK_OPEN arm that composes these pieces is not wired at this tip (IX-B / J1);
+/// when it is, this entry measures that arm.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_create_makes_no_store_call_on_its_request() {
+    use crate::native_listener_fixture::{with_native_fixture, Deployment};
+    use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter};
+    use busbar_kernel::governance::batch::run_riders;
+    use busbar_kernel::governance::batch::run_tail::{RunBinding, RunBook, RunId};
+    use busbar_kernel::host_work::RecoveryBinding;
+    use busbar_kernel::plane_driver::port_work::StoreWork;
+    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use busbar_plugin_abi::records::{tag, Reply, Writer};
+    use std::sync::Arc;
+
+    const SECTION: &str = "run_create";
+    with_native_fixture(Deployment::bare(card()), |fixture| async move {
+        let store = fixture
+            .app
+            .load()
+            .governance
+            .as_ref()
+            .expect("the fixture's App governs")
+            .core_store_handle()
+            .expect("the application Store");
+        let work = Arc::new(StoreWork::new(
+            Arc::clone(&store),
+            Arc::new(
+                |subject: &str, _now_s: u64| -> Result<RecoveryBinding, &'static str> {
+                    Ok(RecoveryBinding {
+                        principal: subject.to_owned(),
+                        generation: "g1".into(),
+                        created_at: 7,
+                        expires_at: None,
+                    })
+                },
+            ),
+            Arc::new(|| 1_000_000),
+        ));
+        work.set_recovery_ready(true);
+        let who = Caller {
+            plugin: "plane-widgets",
+            kind: busbar_plugin_abi::types::KindCode::Plane,
+            name: "widgets",
+            instance: 7,
+            slot: 0,
+            chain: 1,
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+            stack: CallStack::default(),
+            out_of_process: false,
+            mono_ns: 0,
+            limits: InstanceLimits::default(),
+        };
+        let mut identity = Reply::new();
+        identity
+            .put_text(tag::ID_SUBJECT, "alice")
+            .expect("a subject identity");
+        let mut book = RunBook::new();
+        let binding = RunBinding::new(vec!["group:widgets@day".into()], "widgets/runs", "alice")
+            .expect("a binding");
+
+        // The node's money tick, as the switch runs it: MW's real writer on this same Store and the
+        // run work lane beside it (IX-J REVIEW 15:53 CHANGE 5).
+        let latch = MoneyLatch::new(1_000_000, tokio::time::Instant::now());
+        let mut money = MoneyWriter::open(Arc::clone(&store), 9_300, latch)
+            .await
+            .expect("a fresh node opens its money writer");
+        let lane = run_riders::RunWorkLane::new(Arc::clone(&work));
+
+        // THE CREATE, end to end as the WORK_OPEN arm composes it (IX-J REVIEW 15:53 CHANGE 7): the
+        // run opened, its binding held for the money candidate, then (once the tick recorded
+        // it) the paid FORWARD through `dispatch_after`. Every piece of the request is counted;
+        // the tick between them is counted apart.
+        let before = Tally::now();
+        let opening = work
+            .open_run(&who, identity.as_bytes(), "/runs/1", 60)
+            .expect("a run opens on the request");
+        let reference = opening.run();
+        book.bind(RunId::new("widgets", reference).expect("a run id"), binding);
+        let mut create = Tally::now().since(before);
+
+        let before = Tally::now();
+        run_riders::ride(&mut book, &mut money);
+        let outcome = money.tick(Vec::new()).await;
+        run_riders::ended(&mut book, &outcome, None);
+        run_riders::after_commit(&mut book, &lane).await;
+        let flush = lane.run().await;
+        let tick = Tally::now().since(before);
+        assert_eq!(
+            flush.written, 1,
+            "[{SECTION}]: the tick wrote the run's row after its binding committed: {outcome:?}"
+        );
+
+        let forwarded = std::sync::atomic::AtomicUsize::new(0);
+        let before = Tally::now();
+        let sent = opening
+            .dispatch_after(std::time::Instant::now() + Duration::from_secs(5), |text| {
+                let forwarded = &forwarded;
+                async move {
+                    forwarded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    text
+                }
+            })
+            .await
+            .expect("the run is recorded: the paid forward goes");
+        let dispatch = Tally::now().since(before);
+        create.store_round_trips += dispatch.store_round_trips;
+        assert_eq!(
+            forwarded.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "[{SECTION}]: the paid forward ran once"
+        );
+        assert_eq!(
+            busbar_kernel::host_work::parse_reference(sent.as_bytes()),
+            Some(reference),
+            "[{SECTION}]: the forward carries the run's reference"
+        );
+
+        println!(
+            "WORK-COUNT section={SECTION} store_round_trips={}",
+            create.store_round_trips
+        );
+        println!(
+            "WORK-COUNT section={SECTION} tick_store_round_trips={}",
+            tick.store_round_trips
+        );
+        let max = kind_budget(SECTION, "store_round_trips").unwrap_or_else(|| {
+            panic!("perf/work-budget.toml: [{SECTION}] has no `store_round_trips` line")
+        });
+        assert!(
+            create.store_round_trips <= max,
+            "[{SECTION}]: a run create made {} store calls on its request (budget {max}); the \
+             request never touches a store, the tick does",
+            create.store_round_trips
+        );
+        assert!(
+            tick.store_round_trips > 0,
+            "[{SECTION}]: the counter sees this Store (the tick's run row work counted none)"
+        );
+    })
+    .await;
 }

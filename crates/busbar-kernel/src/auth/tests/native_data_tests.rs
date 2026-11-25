@@ -327,7 +327,7 @@ fn fixture_charging(
                     "allowed_pools".into(),
                     vec![if allowed { "chat" } else { "other" }.into()],
                 )]),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]));
@@ -342,7 +342,7 @@ fn fixture_charging(
                 admin_scope: None,
                 verbs: None,
                 plane_grants: BTreeMap::new(),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     );
@@ -1516,7 +1516,6 @@ async fn native_data_reset_after_money_rolls_back_exact_open_without_starting() 
 
 fn limit(metric: crate::config::groups::LimitMetric) -> crate::config::groups::LimitCfg {
     crate::config::groups::LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount: 0,

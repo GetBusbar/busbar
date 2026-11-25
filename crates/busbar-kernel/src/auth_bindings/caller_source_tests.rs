@@ -565,6 +565,9 @@ fn a_cookie_consuming_chain_refuses_a_cookie_caller_carrier() {
 /// describe is read, never left to a choice at assembly. Provider key fields stay declarable.
 #[test]
 fn a_plane_declaring_a_withheld_field_as_caller_carrier_is_refused_at_load() {
+    // The 1.5 admin carrier is withheld by the distribution's statement (G04), made by the root at assembly in
+    // every build before any configuration is read: stated here as the root states it.
+    crate::plane_driver::port::distribution_credentials::stated();
     let declaring = |field: &str| {
         describe_refusal(
             "models",

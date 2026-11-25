@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-8008: Metering flush: some keys failed to persist this tick (retained for retry)"
+title: "BUSBAR-8008: Metering flush: some keys failed to persist this tick (retained for retry) — RETIRED"
 description: "What Busbar error BUSBAR-8008 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-8008
 ---
 
 **Area:** Governance & cost (8xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-A metering flush tick could not persist one or more keys' usage deltas to the store. busbar retains the failed deltas and retries them on the next tick, so no usage is lost. This is already collapsed to ONE aggregate warning per tick (per-key detail is at debug), so it fires at a human cadence, not per key.
+RETIRED. Nothing emits this code: metering rows are committed by the cold-path batch, in the same candidate as the audit lines that carry them; there is no separate metering flush that can partly fail.
 
 ## How to fix it
 
-Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.
+Nothing emits this code. See BUSBAR-2060.
 
 ---
 

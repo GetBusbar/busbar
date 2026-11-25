@@ -36,13 +36,11 @@ pub(crate) mod historical;
 mod transfer;
 #[cfg(test)]
 pub(crate) use transfer::Handover;
-mod foreign;
-pub(crate) use foreign::{ForeignJournal, OwnHistory};
 mod recovery_hooks;
-pub(crate) use recovery_hooks::{RowChange, Selection};
+#[cfg(test)]
+pub(crate) use recovery_hooks::Selection;
 mod base;
 pub(crate) use base::Base;
-pub(crate) use base::{count_walk_restart, WALK_RESTART_LIMIT};
 pub use base::{
     journal_walk_restarts, AuditTail, NodeRecords, Pin, CUT_BATCH, KEEP_MAX, RETAIN_TAIL,
 };
@@ -154,6 +152,7 @@ fn extend_records_seal(previous: [u8; 32], bytes: &[u8]) -> [u8; 32] {
     hash.finish()
 }
 impl VerifiedHead {
+    #[cfg(test)]
     pub(crate) fn owner_identity(&self) -> Option<(u64, [u8; 16])> {
         let owner = self.owner.as_ref()?;
         if !valid_owner(owner) {
@@ -165,20 +164,13 @@ impl VerifiedHead {
             bytes[16..32].try_into().ok()?,
         ))
     }
+    #[cfg(test)]
     pub(crate) fn sequence(&self) -> u64 {
         self.head.sequence
     }
     #[cfg(test)]
     pub(crate) fn hash(&self) -> [u8; 32] {
         self.head.hash
-    }
-    #[cfg(test)]
-    pub(crate) fn same_head(&self, other: &Self) -> bool {
-        self.head == other.head
-    }
-    #[cfg(test)]
-    pub(crate) fn records_seal(&self) -> [u8; 32] {
-        self.records_seal
     }
 }
 
@@ -344,19 +336,6 @@ impl<'a> StoreJournal<'a> {
             Ok(_) => Error::Corrupt,
             Err(error) => error,
         }
-    }
-
-    /// THE ONE WALKER (§3.9 "One walker", "Kept rows first"): `each` is fed the base's kept copies
-    /// first (`kept == true`, `node_seq` order; context only, never chain lines), then every
-    /// verified row after the base. When a cut moves the base past the walk's next row, the
-    /// partial state is dropped and the walk restarts from the new base, at most
-    /// `WALK_RESTART_LIMIT` times, then answers `Busy`. Returns the walk's state and its proof.
-    pub(crate) async fn walk<S>(
-        &self,
-        mut fresh: impl FnMut() -> S,
-        each: impl FnMut(&mut S, &Record, bool) -> Result<()>,
-    ) -> Result<(S, VerifiedHead)> {
-        self.walk_from_base(|_| fresh(), each).await
     }
 
     /// Like `walk`, with audit context from the same snapshot as the rows. A retry drops both
@@ -763,11 +742,6 @@ impl Ahead {
     }
 }
 impl Replay<'_, '_> {
-    /// Ordinal of the last original this cursor has verified: zero for a whole
-    /// replay, the continued proof's count for one that resumes after it.
-    pub(crate) fn position(&self) -> u64 {
-        self.observed.count
-    }
     pub(crate) async fn next(&mut self) -> Result<Option<Record>> {
         if self.failed {
             return Err(Error::IncompleteReplay);
@@ -846,6 +820,7 @@ impl Replay<'_, '_> {
         )))
     }
     /// Read every remaining original, then [`Self::finish`].
+    #[cfg(test)]
     pub(crate) async fn read_through(mut self) -> Result<VerifiedHead> {
         while self.next().await?.is_some() {}
         self.finish()

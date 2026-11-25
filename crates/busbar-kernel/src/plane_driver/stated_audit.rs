@@ -283,10 +283,6 @@ impl Books for Stated<'_> {
         self.books.refused(why, usage);
     }
 
-    fn undeclared(&self, usage: &SessionUsage) {
-        self.books.undeclared(usage);
-    }
-
     fn dialled(&self) {
         self.books.dialled();
     }

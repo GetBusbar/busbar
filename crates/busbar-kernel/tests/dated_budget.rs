@@ -16,6 +16,103 @@ use busbar_kernel_ledger::cost::{
 #[path = "../src/tests/real_store.rs"]
 mod real_store;
 
+/// THE COLD PATH (M10 switch; designer 1A-switch SW-DIFF2 MUST-CHECK, 17:23): `GovState::
+/// flush_budgets` is a no-op at the tip, so a case that persisted its spend through it now persists
+/// it as the node does: every applier hands its money tail to the process's ONE sink
+/// (`seam::install_sink`; boot installs the node's tail book), and the node's money writer commits
+/// the handed tails in its tick (`MoneyWriter::tick`, this node's rows). Every read after it goes
+/// through the one reader (frozen shared base + every node's rows), as a restart's does.
+mod cold {
+    use std::sync::{Arc, Mutex};
+
+    use busbar_kernel::governance::batch::final_flush::commit::{
+        MoneyLatch, MoneyWriter, TailId, TickEnd,
+    };
+    use busbar_kernel::governance::batch::seam::{self, Built};
+    use busbar_kernel::persistence::boot_identity::{live, publish_live, BootIdentity};
+    use busbar_kernel::persistence::facade::CoreStore;
+
+    /// This process's node: its money writer and its correction rows.
+    pub const NODE: u64 = 1;
+
+    /// A restarted process: a fresh journal node that hydrates (`GovState::hydrate_node_budgets`)
+    /// and never writes here (FX-B8: the shared-row `hydrate_budgets_async` is deleted).
+    pub const RESTARTED: u64 = 2;
+
+    /// Every tail handed in this process since the last take (the sink's book).
+    static TAILS: Mutex<Vec<Built>> = Mutex::new(Vec::new());
+
+    /// Install the process's one tail sink (once) and drop what an earlier case left in it: the
+    /// cases that spend hold the serial lock, so what is handed from here on is this case's.
+    pub fn sink() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            seam::install_sink(Arc::new(|built: Built| {
+                TAILS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(built);
+            }))
+            .expect("this test process's one tail sink");
+        });
+        TAILS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The node's money writer over one case's store.
+    pub struct Node {
+        writer: MoneyWriter,
+        next: u64,
+    }
+
+    impl Node {
+        /// Take [`NODE`] on `store` (fresh per case) and publish it as this process's live node
+        /// once (boot does; a correction is written as the live node).
+        pub async fn open(store: &Arc<CoreStore>) -> Self {
+            if live().is_none() {
+                let identity = BootIdentity::new(Arc::clone(store)).expect("a boot identity");
+                publish_live(Arc::new(identity), NODE, "dated-budget".to_string());
+            }
+            let latch = MoneyLatch::new(1 << 20, tokio::time::Instant::now());
+            let writer = MoneyWriter::open(Arc::clone(store), NODE, latch)
+                .await
+                .expect("a fresh node opens its money writer");
+            Self { writer, next: 0 }
+        }
+
+        /// THE COLD COMMIT: one tick of the money writer over every tail handed since the last;
+        /// all of it is committed (none refused, the tick applied).
+        pub async fn commit(&mut self) {
+            let built = std::mem::take(
+                &mut *TAILS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            assert!(!built.is_empty(), "the spend handed money tails");
+            let tails: Vec<(TailId, _)> = built
+                .into_iter()
+                .map(|one| {
+                    let id = TailId(self.next);
+                    self.next += 1;
+                    (id, one.tail.expect("every tail builds"))
+                })
+                .collect();
+            let handed = tails.len();
+            let outcome = self.writer.tick(tails).await;
+            assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+            assert!(outcome.refused.is_empty(), "no tail refused: {outcome:?}");
+            assert_eq!(
+                outcome.committed.len(),
+                handed,
+                "every tail committed: {outcome:?}"
+            );
+            assert_eq!(self.writer.pending(), 0, "nothing held uncommitted");
+        }
+    }
+}
+
 struct Holder(Mutex<Arc<History>>, std::sync::atomic::AtomicBool);
 
 impl RateEpoch for Holder {
@@ -51,6 +148,7 @@ mod raw_provenance;
 async fn holder_opening(card: RateCard) -> (&'static Holder, tokio::sync::MutexGuard<'static, ()>) {
     static HOLDER: std::sync::OnceLock<&'static Holder> = std::sync::OnceLock::new();
     let serial = SERIAL.lock().await;
+    cold::sink();
     declare_fallback_sum();
     let holder = *HOLDER.get_or_init(|| {
         let opening = Arc::new(History::opening(history_card(0.0), 0));
@@ -141,7 +239,6 @@ fn cost(input_nanos: u64, cap: u64) -> CostBasis {
         busbar_kernel::config::GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount: cap,
@@ -166,6 +263,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
     let (holder, _serial) = holder_opening(history_card(20.0)).await;
 
     let store = real_store::core().await;
+    let mut node = cold::Node::open(&store).await;
     let key = VirtualKey {
         id: "vk_dated".to_string(),
         generation_hash: "hash-dated".to_string(),
@@ -262,21 +360,30 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         other => panic!("the gate must refuse on the dated 1,500: {other:?}"),
     }
 
-    gov.flush_budgets().await;
+    // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): the node's money writer commits
+    // the window's spend; the store answers it through the one reader.
+    node.commit().await;
     let window = busbar_kernel::governance::budget_window(team.window, now);
-    let row = store
-        .ledger()
-        .get_usage(&team.bucket_id, window)
+    let totals = busbar_kernel::governance::batch::bucket_totals(&store, &team.bucket_id, window)
         .await
         .unwrap();
-    assert_eq!(row.lanes.len(), 1, "{row:?}");
-    assert_eq!(
-        row.lanes[0].scale,
-        busbar_contract::count::SCALE_MICRO_UNITS
+    assert!(
+        totals.deficits.is_empty(),
+        "nothing reads below zero: {:?}",
+        totals.deficits
     );
+    let row = totals.plain;
+    assert_eq!(row.lanes.len(), 1, "{row:?}");
+    assert_eq!(row.lanes[0].lane, "m", "{row:?}");
+    let stored = busbar_contract::count::Count::from_stored(
+        row.lanes[0].usage_units.get("input").copied().unwrap_or(0),
+        row.lanes[0].scale,
+    )
+    .expect("a stored count decodes");
     assert_eq!(
-        row.lanes[0].usage_units.get("input"),
-        Some(&busbar_contract::Count::from(1_200_000u64).micros())
+        stored.micros(),
+        busbar_contract::Count::from(1_200_000u64).micros(),
+        "300,000 + 900,000 input committed, exactly: {row:?}"
     );
 }
 
@@ -300,6 +407,7 @@ fn edit_card(holder: &Holder, card: RateCard) {
 async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() {
     let (holder, _serial) = holder_opening(history_card(20.0)).await;
     let store = real_store::core().await;
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), "vk_restart").await;
     let now = busbar_kernel::store::now();
     let reads = async |gov: &GovState, cost: &CostBasis| {
@@ -331,7 +439,8 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
     gov.record_usage(&after, &key, "", "m", &input(900_000), now);
     let seen = reads(&gov, &after).await;
     assert_eq!((seen.0, seen.1), (1_500, 1_500), "the dated figure");
-    gov.flush_budgets().await;
+    // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): the node commits the spend.
+    node.commit().await;
     drop(gov);
 
     let gov = GovState::new_with_core(store.clone(), None, None)
@@ -339,7 +448,7 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
         .unwrap();
     let cold = reads(&gov, &after).await;
     assert_eq!((cold.0, cold.1), (seen.0, seen.1), "read from the store");
-    gov.hydrate_budgets_async(&after, now)
+    gov.hydrate_node_budgets(&after, cold::RESTARTED, now)
         .await
         .expect("hydrate");
     assert_eq!(
@@ -368,6 +477,7 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
     let opening = RateCard::from_micro_rates([(LaneClass::new("other", "input"), 20.0)], 0);
     let (holder, _serial) = holder_opening(opening).await;
     let store = real_store::core().await;
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), "vk_added_lane").await;
     let now = busbar_kernel::store::now().saturating_sub(1);
     edit_card(holder, history_card(10.0));
@@ -379,13 +489,16 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
         .unwrap();
     gov.try_admit(&cost, &key, "", now).expect("admits");
     gov.record_usage(&cost, &key, "", "m", &input(300_000), now);
-    gov.flush_budgets().await;
+    // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip).
+    node.commit().await;
     drop(gov);
 
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
         .unwrap();
-    gov.hydrate_budgets_async(&cost, now).await.unwrap();
+    gov.hydrate_node_budgets(&cost, cold::RESTARTED, now)
+        .await
+        .unwrap();
     gov.try_admit(&cost, &key, "", now)
         .expect("the later card prices all recorded usage, below the cap");
     let usage = gov
@@ -395,23 +508,60 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
     assert_eq!(usage.spend_cents, 300);
     drop(gov);
 
-    let mut explicit_zero = row(300_000);
+    // THE COLD PATH: the window's 300,000 (card B's dated entry) are this node's committed rows,
+    // not the shared row, and the shared base row written below ADDS to them in the one reader.
+    // So each base is what the 1.5.5 aggregate held beyond the node's 300,000, and the reader
+    // reads exactly the aggregate the case names: 300,001 (a positive undated 1), or 300,000 with
+    // an explicitly stored zero-valued class (no undated count, one stored zero).
+    let mut explicit_zero = row(0);
     explicit_zero.lanes[0]
         .usage_units
         .insert("output".into(), 0);
-    for (aggregate, remainder) in [
-        (row(300_001), "a positive undated count"),
-        (explicit_zero, "an explicitly stored zero-valued class"),
+    for (aggregate, plain_input, remainder) in [
+        (row(1), 300_001u64, "a positive undated count"),
+        (
+            explicit_zero,
+            300_000u64,
+            "an explicitly stored zero-valued class",
+        ),
     ] {
         store
             .ledger()
             .put_usage(&team.bucket_id, budget_window(team.window, now), &aggregate)
             .await
             .unwrap();
+        let totals = busbar_kernel::governance::batch::bucket_totals(
+            &store,
+            &team.bucket_id,
+            budget_window(team.window, now),
+        )
+        .await
+        .unwrap();
+        let read = totals
+            .plain
+            .lanes
+            .iter()
+            .filter(|lane| lane.lane == "m")
+            .map(|lane| {
+                busbar_contract::count::Count::from_stored(
+                    lane.usage_units.get("input").copied().unwrap_or(0),
+                    lane.scale,
+                )
+                .expect("a stored count decodes")
+                .micros()
+            })
+            .sum::<i128>();
+        assert_eq!(
+            read,
+            busbar_contract::Count::from(plain_input).micros(),
+            "{remainder}: the one reader reads the aggregate the case names"
+        );
         let gov = GovState::new_with_core(store.clone(), None, None)
             .await
             .unwrap();
-        gov.hydrate_budgets_async(&cost, now).await.unwrap();
+        gov.hydrate_node_budgets(&cost, cold::RESTARTED, now)
+            .await
+            .unwrap();
         let result = gov
             .derived_bucket_usage_priced_async(&cost, &team.bucket_id, team.window, true, now)
             .await
@@ -486,7 +636,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     };
 
     let from_store = reads(&gov).await;
-    gov.hydrate_budgets_async(&current, now)
+    gov.hydrate_node_budgets(&current, cold::RESTARTED, now)
         .await
         .expect("hydrate");
     let from_cell = reads(&gov).await;
@@ -532,6 +682,7 @@ async fn a_fee_refund_returns_the_fee_of_the_era_its_request_was_charged_in() {
     let (holder, _serial) = holder_opening(fee_card(5)).await;
 
     let store = real_store::core().await;
+    let mut node = cold::Node::open(&store).await;
     let key = VirtualKey {
         id: "vk_era_refund".to_string(),
         generation_hash: "hash-era-refund".to_string(),
@@ -577,13 +728,17 @@ async fn a_fee_refund_returns_the_fee_of_the_era_its_request_was_charged_in() {
     gov.refund_charge(a.charge());
     assert_eq!(spend(&gov).await, 10, "A's fee came back; B's 10 is owed");
 
-    gov.flush_budgets().await;
+    // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): A's admission ends (its charge
+    // is reported at its grant's drop, net at end), and the node commits A's charge and refund
+    // and B's charge.
+    drop(a);
+    node.commit().await;
     drop(gov);
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
         .unwrap();
     assert_eq!(spend(&gov).await, 10, "read from the store after restart");
-    gov.hydrate_budgets_async(&after, now)
+    gov.hydrate_node_budgets(&after, cold::RESTARTED, now)
         .await
         .expect("hydrate");
     assert_eq!(spend(&gov).await, 10, "read from the hydrated cell");
@@ -708,6 +863,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     let (holder, _serial) = holder_opening(history_card(20.0)).await;
 
     let store = real_store::core().await;
+    let mut node = cold::Node::open(&store).await;
     let key = team_key(store.as_ref(), "vk_own_epoch").await;
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -718,7 +874,8 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     let card_a = cost(20_000, 1_000_000);
     gov.record_usage(&card_a, &key, "", "m", &input(300_000), yesterday);
     metered(store.as_ref(), &key.id, yesterday, 300_000, 0).await;
-    gov.flush_budgets().await;
+    // THE COLD COMMIT (was `flush_budgets`, a no-op at the tip): yesterday's spend is committed.
+    node.commit().await;
 
     let edit_ms = busbar_kernel::store::now_ms();
     {
@@ -753,7 +910,8 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         .await
         .expect("the store reads")
         .expect("the correction lands in its unit's own window and card entry");
-    gov.flush_budgets().await;
+    // THE COLD COMMIT (was `flush_budgets`): today's spend is committed too.
+    node.commit().await;
 
     let team = &card_b.group_named("team").expect("configured").buckets[0];
     let window = async |at: u64| {
@@ -873,7 +1031,6 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         "the refusal names the bucket and why: {why}"
     );
 
-    gov.flush_budgets().await;
     assert_eq!(
         reads(&gov).await,
         (

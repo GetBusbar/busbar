@@ -54,7 +54,8 @@ impl std::fmt::Debug for AuditServices {
     }
 }
 
-/// What [`AuditServices::spawn`] returns beside the services: the checkpoint adapter's handle.
+/// What [`AuditServices::spawn`] returns beside the services: the retired checkpoint adapter's
+/// handle, which signs nothing (boot drops it).
 pub(crate) type CheckpointHandle = SignerHandle<Checkpoint>;
 
 impl AuditServices {
@@ -91,7 +92,7 @@ impl AuditServices {
             (notary.public_key() != bootstrap.public_key()).then(|| notary.public_key().clone());
         let notary_key_id = notary.key_id().to_owned();
         let bootstrap_key_id = bootstrap.key_id().to_owned();
-        let signers = signer::spawn(notary, bootstrap, Arc::clone(&clock))?;
+        let signers = signer::spawn(notary, bootstrap)?;
         let services = AuditServices {
             node,
             journal,

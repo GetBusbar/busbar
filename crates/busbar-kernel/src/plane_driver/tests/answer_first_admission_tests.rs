@@ -90,7 +90,7 @@ fn admit(request: Vec<It>, issued: Option<&'static str>) -> Admitted {
 
 /// [`admit`] of `plane` (its request answer and the answers to core's pieces before admission), for a key granted
 /// `granted` of the seat's pool (`ALL_ITEMS`: every model).
-fn admit_on(plane: Plane, issued: Option<&'static str>, granted: &str) -> Admitted {
+fn admit_on<K: Calls>(plane: K, issued: Option<&'static str>, granted: &str) -> Admitted {
     let core = Arc::new(KernelServices::new());
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
@@ -295,17 +295,111 @@ fn faulted(admitted: &Admitted) -> bool {
         && admitted.dials == 0
 }
 
-/// One session whose route declares two accepts, its request answer `request` and its answers to core's pieces
-/// before admission `pieces`, for a key granted every model.
-fn admit_two_accepts(request: Vec<It>, pieces: Vec<Vec<It>>) -> Admitted {
+/// A plane whose request answer also states one ENTITLE beside its own: a request answer that reads twice (a
+/// LOOKUP and an ENTITLE) is handed two pieces before admission (P_LOOKUP, then P_ENTITLE), so two answers of the
+/// plane reach core there, one after the other. An accept never rides beside a read before admission: the
+/// admission screen holds a RENDEZVOUS as a write no read may pass (`port_intents` `HeldWrites`, refused
+/// `HookPrerequisite`), so two pieces of one read-only answer are how a later accept reaches the session.
+struct ReadsTwice(Plane);
+
+impl Calls for ReadsTwice {
+    type Session = Live;
+
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+        self.0.usage_metadata()
+    }
+
+    fn resource_scoped(&self, route: u32) -> bool {
+        self.0.resource_scoped(route)
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        self.0.fact_keys()
+    }
+
+    fn route_media(&self, route: u32) -> crate::plane_driver::port_session::MediaRule {
+        self.0.route_media(route)
+    }
+
+    fn request(
+        &self,
+        req: &PlaneIn<'_>,
+        body: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<Live, PortError> {
+        let live = self.0.request(req, body, sink)?;
+        sink(PlaneOut::Entitle {
+            check: 1,
+            grant: "m",
+        });
+        Ok(live)
+    }
+
+    fn piece(
+        &self,
+        s: &mut Live,
+        from: u32,
+        exchange: u32,
+        flags: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.piece(s, from, exchange, flags, bytes, sink)
+    }
+
+    fn rewrite(
+        &self,
+        s: &mut Live,
+        conversation: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.rewrite(s, conversation, sink)
+    }
+
+    fn end(&self, s: Live, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        self.0.end(s, sink)
+    }
+
+    fn render(
+        &self,
+        req: &PlaneIn<'_>,
+        what: u32,
+        arg: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.render(req, what, arg, sink)
+    }
+
+    fn probe(
+        &self,
+        t: &TargetIn<'_>,
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<Live, PortError> {
+        self.0.probe(t, sink)
+    }
+
+    fn upstream(
+        &self,
+        s: &mut Live,
+        t: &TargetIn<'_>,
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.upstream(s, t, sink)
+    }
+}
+
+/// One session whose route declares two accepts, whose request answer reads twice (a LOOKUP and an ENTITLE,
+/// [`ReadsTwice`]) and whose answers to those two pieces before admission are `pieces`, for a key granted every
+/// model.
+fn admit_two_accepts(pieces: Vec<Vec<It>>) -> Admitted {
     admit_on(
-        Plane {
-            request,
+        ReadsTwice(Plane {
+            request: vec![It::Lookup(b"k")],
             pieces: Mutex::new(VecDeque::from(pieces)),
             media: true,
             media_accepts: 2,
             ..Plane::default()
-        },
+        }),
         None,
         ALL_ITEMS,
     )
@@ -313,20 +407,18 @@ fn admit_two_accepts(request: Vec<It>, pieces: Vec<Vec<It>>) -> Admitted {
 
 /// M1: only the session's first accept states the walk. The wants of a later accept, after one that named no member
 /// or one that named another, are a second statement: the plane's fault, never the first or the last one winning.
+/// The two accepts answer the two pieces of one request answer (designer 2A-move 16:06, M1: "second accept across
+/// answers ... a charged AcceptWalk fault, nothing asked of the money, nothing dialled").
 #[test]
 fn the_wants_of_a_later_accept_are_a_plane_fault() {
     for first in [
-        vec![It::Rendezvous(RV_ACCEPT), It::Lookup(b"k")],
-        vec![
-            It::Rendezvous(RV_ACCEPT),
-            It::Want(W_MEMBER, "n"),
-            It::Lookup(b"k"),
-        ],
+        vec![It::Rendezvous(RV_ACCEPT)],
+        vec![It::Rendezvous(RV_ACCEPT), It::Want(W_MEMBER, "n")],
     ] {
-        let later = admit_two_accepts(
+        let later = admit_two_accepts(vec![
             first,
-            vec![vec![It::Rendezvous(RV_ACCEPT), It::Want(W_MEMBER, "m")]],
-        );
+            vec![It::Rendezvous(RV_ACCEPT), It::Want(W_MEMBER, "m")],
+        ]);
         assert!(faulted(&later), "{:?} asked {:?}", later.ran, later.asked);
     }
 }
