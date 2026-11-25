@@ -17,7 +17,8 @@ use busbar_plugin_abi::records::{tag, FactRec, Records, Reply, Writer};
 use busbar_ports::binder::{ConfigBinder, RefSource};
 
 use super::authorization::{
-    pinned_origin, remember, take_origin_notes, AuthorizationOrigins, OriginChange, OriginSource,
+    pinned_origin, remember, take_origin_notes, AuthorizationOrigins, OriginChange, OriginMemory,
+    OriginSource, StagedOrigins,
 };
 use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
 
@@ -173,8 +174,10 @@ fn an_issuer_only_open_that_states_its_endpoint_pins_that_origin_for_the_generat
     }
 }
 
+/// Designer 2B 16:08: a bad statement leaves only that login unserved: the instance opens (its verifier serves),
+/// pins no origin, and says why in core's words, never the URL.
 #[test]
-fn a_stated_http_or_user_info_endpoint_refuses_the_open() {
+fn a_stated_http_or_user_info_endpoint_leaves_only_that_login_unserved() {
     let long = format!("https://idp.example.com/{}", "a".repeat(2048));
     for bad in [
         "http://idp.example.com/authorize",
@@ -188,7 +191,10 @@ fn a_stated_http_or_user_info_endpoint_refuses_the_open() {
         long.as_str(),
     ] {
         let config = format!(r#"{{"state":["{bad}"]}}"#);
-        let text = refused(&config);
+        let pinned = opened(&config).unwrap_or_else(|e| panic!("{bad}: the instance opens: {e:?}"));
+        assert_eq!(pinned.stated, None, "{bad}");
+        assert!(pinned.redirect.is_empty(), "{bad}: no login origin");
+        let text = pinned.unserved.unwrap_or_else(|| panic!("{bad}: says why"));
         assert!(
             text.starts_with(
                 "auth.row26 (module row26-stating): the authorization endpoint the plugin stated"
@@ -443,5 +449,64 @@ fn a_statement_in_any_other_auth_answer_is_refused() {
         busbar_ports::auth::decode_verify_ok(Records::new(verify.as_bytes())).err(),
         unknown,
         "verify"
+    );
+}
+
+/// Designer 2B 16:08: the change row and its memory are written when a generation is installed, never by a
+/// candidate that may still be refused. A refused reload candidate writes no row and moves no memory; the
+/// installed one writes once.
+#[test]
+fn a_refused_candidate_writes_no_change_and_the_installed_one_writes_once() {
+    static MEMORY: OriginMemory = OriginMemory::new(Vec::new());
+    let rows = std::cell::RefCell::new(Vec::new());
+    let publish = |staged: &StagedOrigins| {
+        staged.publish(&mut |instance, module, change| {
+            rows.borrow_mut()
+                .push((instance.to_owned(), module.to_owned(), change.clone()));
+        });
+    };
+
+    let boot = StagedOrigins::over(&MEMORY);
+    boot.stage("oidc", "busbar-auth-oidc", Some("https://a.example"));
+    publish(&boot);
+    assert!(
+        rows.borrow().is_empty(),
+        "the first generation is no change"
+    );
+
+    // A reload candidate whose provider moved, refused after its opens: it never serves.
+    let refused = StagedOrigins::over(&MEMORY);
+    refused.stage("oidc", "busbar-auth-oidc", Some("https://b.example"));
+    drop(refused);
+    assert!(
+        rows.borrow().is_empty(),
+        "a refused candidate writes no row"
+    );
+    assert_eq!(
+        MEMORY.lock().unwrap().as_slice(),
+        &[(
+            Box::<str>::from("oidc"),
+            Some(Box::<str>::from("https://a.example"))
+        )],
+        "a refused candidate moves no memory"
+    );
+
+    // The next candidate is installed: one row, against what actually served.
+    let installed = StagedOrigins::over(&MEMORY);
+    installed.stage("oidc", "busbar-auth-oidc", Some("https://b.example"));
+    assert!(rows.borrow().is_empty(), "nothing before install");
+    publish(&installed);
+    publish(&installed);
+    assert_eq!(
+        rows.borrow().as_slice(),
+        &[(
+            "oidc".to_owned(),
+            "busbar-auth-oidc".to_owned(),
+            OriginChange {
+                before: Some("https://a.example".into()),
+                after: Some("https://b.example".into()),
+            }
+        )],
+        "the installed generation writes once"
     );
 }
