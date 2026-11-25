@@ -4,12 +4,18 @@
 //! `abi-frozen <from> <to>` (INTERFACE-MOVE freeze; designer 2A: on the dev pipeline AND on the green-tag
 //! move): after the one interface move the plugin interface is frozen at `ci/abi.frozen` (the crate test
 //! `busbar-plugin-abi/tests/abi_frozen.rs` keeps `ci/abi.pin` byte-equal to it). A commit in the pushed range
-//! `<from>..<to>` that changes `ci/abi.frozen` is a finding unless its message carries an
-//! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that interface change. "Changes" is judged
-//! against every parent: a commit whose `ci/abi.frozen` differs from each of its parents' (a plain commit that
-//! edits it, a root commit that adds it, a merge that resolves it to something neither side had); a merge that
-//! only carries a side's change in is not one, the side's own commit is judged. A `<from>` of all zeros (a
-//! new ref) judges every commit reachable from `<to>`.
+//! `<from>..<to>` that changes any [`GUARDED`] path is a finding unless its message carries an
+//! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. The guarded paths are the
+//! frozen file, the pin, the tests that compare them to the code, the fingerprint code, the C header asserts,
+//! this rule with its tests and wiring, and the released lines under `pins/` (designer 2A-move Z1: a rule that
+//! guarded only the frozen file let one push delete the test that compares it, and pass).
+//!
+//! "Changes" is judged against every parent: a commit whose blob at the path (its tree, for a directory)
+//! differs from each of its parents' (a plain commit that edits or deletes it, a root commit that adds it, a
+//! merge that resolves it to something neither side had); a merge that only carries a side's change in is not
+//! one, the side's own commit is judged. A commit is judged once the interface is frozen: `ci/abi.frozen`
+//! exists in it or in one of its parents (the commit that adds the frozen file is judged; the history before
+//! it is not). A `<from>` of all zeros (a new ref) judges every commit reachable from `<to>`.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -19,28 +25,74 @@ use crate::Outcome;
 
 /// The frozen interface pin.
 pub(crate) const FROZEN: &str = "ci/abi.frozen";
+/// Every path a commit may change only with the owner's ruling, the frozen file first. A directory entry
+/// (`pins`) is judged by its tree: any file added, edited or deleted under it.
+pub(crate) const GUARDED: [&str; 13] = [
+    FROZEN,
+    "ci/abi.pin",
+    "crates/busbar-plugin-abi/tests/abi_frozen.rs",
+    "crates/busbar-plugin-abi/tests/fingerprint.rs",
+    "crates/busbar-plugin-abi/tests/kind_fingerprints.rs",
+    "crates/busbar-plugin-abi/tests/kind_additions.rs",
+    "crates/busbar-plugin-abi/src/fp.rs",
+    "crates/busbar-plugin-abi/src/kind.rs",
+    "crates/busbar-plugin-abi/tests/c_header/asserts.rs",
+    "tools/ci-checks/src/abi_frozen.rs",
+    "tools/ci-checks/src/abi_frozen_tests.rs",
+    "tools/ci-checks/src/main.rs",
+    "pins",
+];
 /// The trailer that carries the owner's ruling.
 pub(crate) const TRAILER: &str = "Owner-Ruling";
 /// `git show` format: the commit's `Owner-Ruling` trailer values, separated by 0x1e.
 const TRAILER_FORMAT: &str = "--format=%(trailers:key=Owner-Ruling,valueonly,separator=%x1e)";
 
-/// One commit of the range: its id, its parents, and the `ci/abi.frozen` blob of it and of each parent
-/// (`None`: the file is absent there).
+/// The object of each [`GUARDED`] path in one revision, in that order (`None`: absent there).
+pub(crate) type Objects = Vec<Option<String>>;
+
+/// One commit of the range: its id, the guarded objects of it and of each parent.
 pub(crate) struct Commit {
     pub(crate) id: String,
-    pub(crate) frozen: Option<String>,
-    pub(crate) parents: Vec<Option<String>>,
+    pub(crate) guarded: Objects,
+    pub(crate) parents: Vec<Objects>,
 }
 
 impl Commit {
-    /// Whether this commit itself changes the frozen pin: it differs from every parent (a root commit that has
-    /// the file changes it).
-    pub(crate) fn changes_frozen(&self) -> bool {
+    /// Whether this commit itself changes the object at `GUARDED[at]`: it differs from every parent (a root
+    /// commit that has it changes it).
+    fn changes(&self, at: usize) -> bool {
+        let here = self.guarded.get(at).cloned().flatten();
         if self.parents.is_empty() {
-            return self.frozen.is_some();
+            return here.is_some();
         }
-        self.parents.iter().all(|parent| *parent != self.frozen)
+        self.parents
+            .iter()
+            .all(|parent| parent.get(at).cloned().flatten() != here)
     }
+
+    /// Whether the interface is frozen at this commit: `ci/abi.frozen` is in it or in a parent.
+    fn frozen(&self) -> bool {
+        let has = |objects: &Objects| objects.first().is_some_and(Option::is_some);
+        has(&self.guarded) || self.parents.iter().any(has)
+    }
+
+    /// The guarded paths this commit changes, in [`GUARDED`] order; none before the freeze.
+    pub(crate) fn changed(&self) -> Vec<&'static str> {
+        if !self.frozen() {
+            return Vec::new();
+        }
+        (0..GUARDED.len())
+            .filter(|&at| self.changes(at))
+            .map(|at| GUARDED[at])
+            .collect()
+    }
+}
+
+/// One commit that changes guarded paths: its id, the paths, and its `Owner-Ruling` trailer values.
+pub(crate) struct Changed {
+    pub(crate) id: String,
+    pub(crate) paths: Vec<&'static str>,
+    pub(crate) rulings: Vec<String>,
 }
 
 /// Whether `value` is an inbox id: one non-empty token of printable ASCII, no whitespace.
@@ -48,15 +100,17 @@ pub(crate) fn is_ruling(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// The findings for the commits that change the frozen pin, each with its `Owner-Ruling` trailer values.
-pub(crate) fn findings(changed: &[(String, Vec<String>)]) -> Vec<String> {
+/// The findings for the commits that change guarded paths without a ruling.
+pub(crate) fn findings(changed: &[Changed]) -> Vec<String> {
     changed
         .iter()
-        .filter(|(_, rulings)| !rulings.iter().any(|value| is_ruling(value.trim())))
-        .map(|(id, _)| {
+        .filter(|change| !change.rulings.iter().any(|value| is_ruling(value.trim())))
+        .map(|change| {
             format!(
-                "{id}: changes {FROZEN} (the frozen plugin interface) without an `{TRAILER}: <inbox id>` trailer; \
-                 an interface change needs the owner's ruling named in the commit"
+                "{}: changes {} (the frozen plugin interface or its guard) without an `{TRAILER}: <inbox id>` \
+                 trailer; an interface change needs the owner's ruling named in the commit",
+                change.id,
+                change.paths.join(", ")
             )
         })
         .collect()
@@ -81,40 +135,49 @@ pub(crate) fn abi_frozen(root: &Path, args: &[String]) -> Outcome {
     if commits.is_empty() {
         return Ok(Vec::new());
     }
-    // One `cat-file --batch-check` for every commit and parent: `<rev>:ci/abi.frozen` is its blob or missing.
+    // One `cat-file --batch-check` for every commit and parent and every guarded path: `<rev>:<path>` is its
+    // blob (a file), its tree (a directory), or missing.
     let mut asks = String::new();
     for (id, parents) in &commits {
         for rev in std::iter::once(id).chain(parents) {
-            asks.push_str(&format!("{rev}:{FROZEN}\n"));
+            for path in GUARDED {
+                asks.push_str(&format!("{rev}:{path}\n"));
+            }
         }
     }
     let answers = git(root, &["cat-file", "--batch-check"], Some(&asks))?;
-    let mut blobs = answers.lines().map(|line| {
+    let mut objects = answers.lines().map(|line| {
         let mut words = line.split(' ');
         match (words.next(), words.next()) {
-            (Some(sha), Some("blob")) => Some(sha.to_owned()),
+            (Some(sha), Some("blob" | "tree")) => Some(sha.to_owned()),
             _ => None,
         }
     });
-    let mut changed = Vec::new();
-    for (id, parents) in commits {
-        let frozen = blobs
-            .next()
-            .ok_or("git cat-file answered fewer lines than asked")?;
-        let mut parent_blobs = Vec::with_capacity(parents.len());
-        for _ in &parents {
-            parent_blobs.push(
-                blobs
+    let mut next = || -> Result<Objects, String> {
+        let mut one = Vec::with_capacity(GUARDED.len());
+        for _ in GUARDED {
+            one.push(
+                objects
                     .next()
                     .ok_or("git cat-file answered fewer lines than asked")?,
             );
         }
+        Ok(one)
+    };
+    let mut changed = Vec::new();
+    for (id, parents) in commits {
+        let guarded = next()?;
+        let mut parent_objects = Vec::with_capacity(parents.len());
+        for _ in &parents {
+            parent_objects.push(next()?);
+        }
         let commit = Commit {
             id,
-            frozen,
-            parents: parent_blobs,
+            guarded,
+            parents: parent_objects,
         };
-        if commit.changes_frozen() {
+        let paths = commit.changed();
+        if !paths.is_empty() {
             let rulings = git(root, &["show", "-s", TRAILER_FORMAT, &commit.id], None)?;
             let rulings = rulings
                 .trim_end_matches('\n')
@@ -122,7 +185,11 @@ pub(crate) fn abi_frozen(root: &Path, args: &[String]) -> Outcome {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
                 .collect();
-            changed.push((commit.id, rulings));
+            changed.push(Changed {
+                id: commit.id,
+                paths,
+                rulings,
+            });
         }
     }
     Ok(findings(&changed))
