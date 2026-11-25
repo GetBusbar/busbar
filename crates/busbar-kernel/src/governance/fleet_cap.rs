@@ -157,8 +157,8 @@ const MERGES_HELD: usize = 16;
 
 /// c12: what a re-base forfeited ([`GovState::rebase_blind_leases`]): the blind lease's bucket,
 /// window and capped metrics, and the part of its grant provably unspent (`unused`: the grant
-/// less the cell's figures as read at the re-base, masked to its caps), for
-/// [`GovState::return_unspent_forfeits`].
+/// less the cell's figures as read at the re-base, the others in it counted at least zero,
+/// masked to its caps), for [`GovState::return_unspent_forfeits`].
 struct Forfeit {
     bucket_id: String,
     window: u64,
@@ -166,6 +166,18 @@ struct Forfeit {
     unit: &'static str,
     extras: Extras,
     unused: Figures,
+}
+
+/// c12 (reviewer 1 change c2): the net change, per segment, of the OTHER nodes' counts the cold
+/// read merged into one bucket's cell in `window` ([`FleetCaps::others_merged`], lease or none),
+/// since this process first merged into it. Boot hydrate installs the others at or above zero
+/// with no merge, so this reads the others in the cell at most as high as they are. `unknown`: a
+/// merge's counts could not be read (nothing is then provably unspent).
+#[derive(Debug, Default)]
+struct OthersNet {
+    window: u64,
+    net: std::collections::BTreeMap<super::batch::Segment, i128>,
+    unknown: bool,
 }
 
 /// THE COLD READ AND THE LEASE (SW-FLEET). A lease's consumption is `figures(cell) - base`; the
@@ -230,6 +242,9 @@ pub(crate) struct FleetCaps {
     enabled: AtomicBool,
     /// Keyed by the bucket id; one lease per bucket, for the window it last served.
     leases: Mutex<HashMap<String, Lease>>,
+    /// c12: per bucket, the others' net change merged into its cell ([`OthersNet`]). Lock order:
+    /// the shard lock, then the leases, then this; never held while the leases are taken.
+    others: Mutex<HashMap<String, OthersNet>>,
     /// One preparation through admission at a time: credit seen by a preparation must still
     /// cover that request when its synchronous admission runs. The tick's renewal holds it
     /// too, from its first lease read through the adoption of its answers
@@ -609,6 +624,7 @@ impl FleetCaps {
         if !self.enabled() {
             return;
         }
+        self.record_others(bucket, window, before, after);
         let mut leases = self.leases();
         let Some(lease) = leases
             .get_mut(bucket)
@@ -640,6 +656,52 @@ impl FleetCaps {
         }
         let after = after.map_or_else(|| BudgetCell::fresh(window), figures_only);
         lease.merged.pending.push((before.map(figures_only), after));
+    }
+
+    /// c12: add the others' change `before` -> `after` of `window` on `bucket` to [`OthersNet`]
+    /// (a later window starts afresh; an earlier one is ignored). Under the cell's shard lock.
+    fn record_others(
+        &self,
+        bucket: &str,
+        window: u64,
+        before: Option<&BudgetCell>,
+        after: Option<&BudgetCell>,
+    ) {
+        let change = super::batch::hydrate::segment_change(before, after, window);
+        let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = others.entry(bucket.to_owned()).or_default();
+        if window < seen.window {
+            return;
+        }
+        if window > seen.window {
+            *seen = OthersNet {
+                window,
+                ..OthersNet::default()
+            };
+        }
+        let Some(change) = change else {
+            seen.unknown = true;
+            return;
+        };
+        for (segment, by) in change {
+            let slot = seen.net.entry(segment).or_default();
+            match slot.checked_add(by) {
+                Some(sum) => *slot = sum,
+                None => seen.unknown = true,
+            }
+        }
+    }
+
+    /// c12 (reviewer 1 change c2): a cell of `window` counting how far the others merged into
+    /// `bucket`'s cell read below zero, per segment ([`OthersNet`]; empty when none was merged).
+    /// `None`: not known. Under the bucket's shard lock, after the leases.
+    fn others_below(&self, bucket: &str, window: u64) -> Option<BudgetCell> {
+        let others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        match others.get(bucket).filter(|seen| seen.window == window) {
+            Some(seen) if seen.unknown => None,
+            Some(seen) => super::batch::hydrate::below_zero(window, &seen.net),
+            None => Some(BudgetCell::fresh(window)),
+        }
     }
 
     /// FX-FLEET2: whether this node's lease of `window` on `bucket` lost the cell it measures and
@@ -1361,14 +1423,14 @@ impl GovState {
     /// c12, A BLIND FORFEIT RETURNS WHAT IS PROVABLY UNSPENT, off the request path, under the
     /// tick's claim lock, on a fleet of any size (no roster read): of what the re-base forfeited
     /// ([`Lease::rebased`]) only `unused = granted - counted` goes back, `counted` the cell as read
-    /// at the re-base (this node's own spend under the blind lease and every merge in it), floored
-    /// at the store's figures for the window. This node's blind spend is at most `counted`, so the
-    /// record `R` it returns from (its own grant `G` and whatever the others hold) becomes
-    /// `max(R - (G - counted), stored)`, which is at least `counted` plus every other node's
-    /// grant, even when a node joins and claims, or a conflicting commit re-decides, between the
-    /// re-base and the return: the cap never admits more. Without it a fleet of one forfeits its
-    /// first share, the whole room, and a `total` bucket refuses for good. A return that fails or
-    /// is in doubt is never retried: the credit stays counted (admits less, never more).
+    /// at the re-base (this node's own spend and every merge in it, the others counted at least
+    /// zero: change c2), floored at the store's figures for the window. This node's blind spend is
+    /// at most `counted`, so the record `R` it returns from (its own grant `G` and whatever the
+    /// others hold) becomes `max(R - (G - counted), stored)`, which is at least `counted` plus
+    /// every other node's grant, even when a node joins and claims, or a conflicting commit
+    /// re-decides, between the re-base and the return: the cap never admits more. Without it a
+    /// fleet of one forfeits its first share, the whole room, and a `total` bucket refuses for
+    /// good. A return that fails or is in doubt is never retried: the credit stays counted (admits less, never more).
     async fn return_unspent_forfeits(&self, forfeits: Vec<Forfeit>, cost: &crate::cost::CostBasis) {
         let ledger = FleetCapStore::new(self.core.clone());
         for forfeit in forfeits {
@@ -1455,8 +1517,29 @@ impl GovState {
             ) else {
                 continue;
             };
-            let unused = mask(&lease.caps, &lease.extras, &lease.granted.less(&current));
-            if !unused.is_zero() {
+            // c12 (reviewer 1 change c2): what the cell counts is this node's own spend plus the
+            // others, which read below zero when other nodes' refund rows outweigh their spend;
+            // a refund also frees credit inside its node's grant, so the others count at least
+            // zero here: counted = current + how far they read below zero, clamped once per
+            // segment (at least the per-metric clamp: only ever conservative). Not known: nothing
+            // goes back.
+            let counted = self
+                .fleet
+                .others_below(&bucket_id, lease.window)
+                .and_then(|below| {
+                    figures_with(
+                        &lease.caps,
+                        lease.unit,
+                        &lease.extras,
+                        Some(&below),
+                        lease.window,
+                        cost,
+                    )
+                })
+                .map(|below| current.plus(&below));
+            let unused = counted
+                .map(|counted| mask(&lease.caps, &lease.extras, &lease.granted.less(&counted)));
+            if let Some(unused) = unused.filter(|unused| !unused.is_zero()) {
                 forfeits.push(Forfeit {
                     bucket_id: bucket_id.clone(),
                     window: lease.window,
