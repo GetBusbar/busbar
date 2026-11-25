@@ -522,7 +522,25 @@ mod run_book_commit {
             matches!(pass, Ok(FlushPass::Applied)),
             "a hung binding read must not hold the money tick past the stall limit ({limit:?})"
         );
-        assert!(!book.holds(), "the handed tail committed");
+        // FX-B2: the handed tail committed (nothing waits here, the writer holds nothing); the
+        // final kept for the next tick is money the book still HOLDS (`holds`, designer full read
+        // 23:15 area 1 CHANGE).
+        assert_eq!(book.waiting(), 0, "the handed tail committed");
+        assert_eq!(
+            book.bound
+                .get()
+                .expect("bound")
+                .writer
+                .lock()
+                .await
+                .pending(),
+            0,
+            "the handed tail committed"
+        );
+        assert!(
+            book.holds(),
+            "the final waiting for its binding is money not yet committed"
+        );
         let ticker = book.bound.get().expect("bound").writer.lock().await;
         assert_eq!(
             ticker.runs.stated(),
