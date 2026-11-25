@@ -233,7 +233,7 @@ All notable changes to Busbar are documented here. The format is based on
 - `POST /api/v1/admin/keys` with `issue_aws_credential: true` and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant. `auth.operator_pub` is gone; drop it, and stop signing corrections.
 - `POST /api/v1/admin/keys/{id}/rotate` answers `400 invalid_request` for an id over 64 characters, not `404`.
-- `POST /api/v1/admin/adjust` requires `pool` (a configured pool, else `400`).
+- There is no `POST /api/v1/admin/adjust`: the count-correction verb was removed before 1.6.0 shipped (1.5.5 had none). A role binding naming `adjust` in `verbs:` fails validation.
 - The admin API reads its credential only from `Authorization: Bearer`; the `x-admin-token` header is no longer read, and the OpenAPI document's `adminToken` security scheme is gone.
 - `admin_auth: []` is refused at boot; delete it and configure the operator token. 1.6.0 has no anonymous admin posture.
 - A fallback, least-bad or queue hop refused upstream with 401/403 is answered in Busbar's ingress-native auth-failure envelope (not the upstream's body) and trips the lane's breaker, as the primary hop already did.
@@ -1228,13 +1228,9 @@ each dialect translates, field by field, is listed in the
   accept backlog; a connection accepted past it is closed without a byte, counted in
   `busbar_listener_cap_refusals_total`, logged as a warning, and the listener backs off (5 ms
   doubling to 250 ms) before accepting again. See [the configuration reference](docs/configuration.md#listen).
-- **`POST /api/v1/admin/adjust` names the pool it corrects.** A count correction now carries a required
-  `pool` (a configured pool, else 400 `invalid_request`), sealed on the record, so a pool-scoped group
-  budget takes the correction and its `/groups` usage and `/metrics` bucket gauges agree with
-  `/admin/usage`. Adjusts sealed before this read exactly as they did (unscoped).
 - **One OpenAPI document describes every administrative operation, and a node serves only what
-  it mounts.** The document is generated from the code and now also describes the 20 operations
-  1.6.0 adds — the twelve kernel verbs (nine money-governance, three trust), the five ledger views
+  it mounts.** The document is generated from the code and now also describes the 19 operations
+  1.6.0 adds — the eleven kernel verbs (eight money-governance, three trust), the five ledger views
   and the three audit-chain reads —
   each marked `x-busbar-since: 1.6.0`. The `tools:`/`agents:` operations are marked
   `x-busbar-plane`, and `GET /api/v1/admin/openapi.json` serves the document filtered to the planes

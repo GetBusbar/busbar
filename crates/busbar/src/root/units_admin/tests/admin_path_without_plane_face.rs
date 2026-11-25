@@ -1112,13 +1112,10 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
         );
     }
 
-    let rejected = [
-        ("/api/v1/admin/adjust", "adjust"),
-        (
-            "/api/v1/admin/ledger/amend-rate-history",
-            "amend_rate_history",
-        ),
-    ];
+    let rejected = [(
+        "/api/v1/admin/ledger/amend-rate-history",
+        "amend_rate_history",
+    )];
     for (path, verb) in rejected {
         let (status, _, _) = over(&mounted, "POST", path, b"{}".to_vec()).await;
         assert!(
@@ -1283,7 +1280,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     }
 }
 
-const THE_REMOVED_VERBS: [(&str, &str); 10] = [
+const THE_REMOVED_VERBS: [(&str, &str); 11] = [
     ("POST", "/api/v1/admin/operator-key"),
     ("POST", "/api/v1/admin/escrow"),
     ("POST", "/api/v1/admin/dual-control"),
@@ -1296,6 +1293,9 @@ const THE_REMOVED_VERBS: [(&str, &str); 10] = [
     // NO-STORE-BACKUP-RESTORE (owner, 24 Nov): the engine restores no store; the operator restores
     // it with the database's own tools and the engine only detects it (#331).
     ("POST", "/api/v1/admin/store-restore"),
+    // A-33c (owner-locked row: adjust verbs removed from 1.6.0; 1.5.5 never had one): the admin
+    // surface corrects no counts.
+    ("POST", "/api/v1/admin/adjust"),
 ];
 
 #[tokio::test]
