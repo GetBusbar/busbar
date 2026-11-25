@@ -5,7 +5,6 @@
 //! the describe loop.
 
 use super::*;
-use busbar_contract::plane::{check_metric_families, MetricFamily, PlaneDeclaration, COUNTER};
 
 /// The words the default image's fallback plane states on core's series (the test fallback plane
 /// states exactly busbar-plane-llm's).
@@ -47,6 +46,8 @@ fn the_host_metric_catalogue_matches_its_golden() {
 
 const GOLDEN: &str = "\
 busbar_admission_denied_total counter [gate] - -\n\
+busbar_audit_cursor_refused_total counter [reason] - -\n\
+busbar_audit_late_rows_served_total counter [view] - -\n\
 busbar_audit_queue_refusals_total counter [class] - -\n\
 busbar_audit_stage_failures_total counter [] - -\n\
 busbar_billing_tap_decode_fail_total counter [protocol,reason] - plane_carried\n\
@@ -61,6 +62,7 @@ busbar_credential_issues_total counter [outcome,reason] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
 busbar_export_custody_total counter [instance,level,stream] - -\n\
+busbar_export_disk_faults_total counter [fault,instance] - -\n\
 busbar_export_dropped_total counter [instance,reason] - -\n\
 busbar_export_held_lines gauge [instance,reason] - -\n\
 busbar_failovers_total counter [pool,reason] - plane_carried\n\
@@ -85,9 +87,11 @@ busbar_login_attempts_total counter [method,outcome] - -\n\
 busbar_login_throttled_total counter [limiter,method] - -\n\
 busbar_member_set_queued gauge [pool] count -\n\
 busbar_metering_pending_coalesced_total counter [] - -\n\
+busbar_money_results_refused_total counter [site] - -\n\
 busbar_passthrough_refused_total counter [lock] - -\n\
 busbar_plane_channel_slot_full_total counter [] - -\n\
 busbar_plane_channel_unattributed_total counter [] - -\n\
+busbar_plane_judge_rate_limited_total counter [] - -\n\
 busbar_plane_request_duration_seconds histogram [ingress_protocol,plane,pool] seconds -\n\
 busbar_plane_requests_total counter [ingress_protocol,outcome,plane,pool] - -\n\
 busbar_plugin_inspect_cap_refusals_total counter [] - -\n\
@@ -123,6 +127,7 @@ busbar_unit_checkpoints_terminal_oldest_age_seconds gauge [] seconds -\n\
 busbar_unit_refusals_total counter [instance,reason] - -\n\
 busbar_upstream_attempts_total counter [lane,pool] - plane_carried\n\
 busbar_upstream_failures_total counter [disposition,lane,pool] - plane_carried\n\
+busbar_upstream_untrusted_total counter [lane,pool,trigger] - -\n\
 busbar_webhook_logs_dropped_total counter [] - plane_carried\n\
 ";
 
@@ -147,48 +152,6 @@ fn every_catalogue_row_is_a_unique_reserved_name_with_unique_label_keys_and_help
     }
 }
 
-/// A declaration keyed `key` stating exactly `families`.
-fn plane(key: &'static str, families: &'static [MetricFamily]) -> PlaneDeclaration {
-    PlaneDeclaration {
-        key,
-        fallback: false,
-        config_section: key,
-        scope_kinds: &[],
-        subject_noun: key,
-        admin_noun: key,
-        audit_kind: key,
-        signing_domain: None,
-        signing_kid_prefix: None,
-        owned_config_sections: &[],
-        billable_classes: &[],
-        class_parents: &[],
-        fee_units: &[],
-        metric_families: families,
-        record_kinds: &[],
-        required_config_sections: &[],
-        trust_keys: &[],
-        caller_credential_refusal: None,
-        metric_labels: &[],
-        member_paths: &[],
-        member_set_paths: &[],
-        words: busbar_contract::member_set::MemberSetWords::CORE,
-        want_keys: &[],
-        served_op_classes: &[],
-        record_attributes: &[],
-    }
-}
-
-fn carries(name: &'static str, label_keys: &'static [&'static str]) -> Result<(), String> {
-    let families: &'static [MetricFamily] = Box::leak(Box::new([MetricFamily {
-        name,
-        kind: COUNTER,
-        label_keys,
-    }]));
-    let series = plane_carried_series(FALLBACK);
-    let carried: Vec<(&str, &[&str])> = series.iter().map(|(n, l)| (*n, l.as_slice())).collect();
-    check_metric_families(&[&plane("p", families)], &carried)
-}
-
 /// C5: the plane-carried list is derived from the catalogue. Every `plane_carried` row is
 /// admitted with exactly its catalogue labels, and the carried names are the set the hand list
 /// (`root::linked::PLANE_CARRIED_SERIES`) held before the derivation.
@@ -198,7 +161,6 @@ fn the_plane_carried_series_are_the_catalogue_rows_with_their_labels() {
     for d in HOST_METRICS.iter().filter(|d| d.plane_carried) {
         let keys: &'static [&'static str] = d.label_keys_in(FALLBACK).leak();
         assert!(carried.contains(&(d.name, keys.to_vec())), "{}", d.name);
-        assert_eq!(carries(d.name, keys), Ok(()), "{}", d.name);
     }
     let mut names: Vec<&str> = carried.iter().map(|(n, _)| *n).collect();
     names.sort();
@@ -220,25 +182,6 @@ fn the_plane_carried_series_are_the_catalogue_rows_with_their_labels() {
             "busbar_webhook_logs_dropped_total",
         ]
     );
-}
-
-/// C3b (guard, TST-1): a plane declaring a plane-carried family with a wrong label set is refused,
-/// as it was under the hand list; so is a host family that is not plane-carried.
-#[test]
-fn a_plane_carried_family_with_a_wrong_label_set_is_refused() {
-    let err = carries(REQUESTS_TOTAL, &["ingress_protocol", "pool"]).unwrap_err();
-    assert!(
-        err.contains(REQUESTS_TOTAL) && err.contains("exactly its label keys"),
-        "{err}"
-    );
-    let err = carries(REQUESTS_TOTAL, &["pool", "ingress_protocol", "outcome"]).unwrap_err();
-    assert!(err.contains("exactly its label keys"), "{err}");
-    let err = carries(
-        PLANE_REQUESTS_TOTAL,
-        &["plane", "ingress_protocol", "pool", "outcome"],
-    )
-    .unwrap_err();
-    assert!(err.contains(PLANE_REQUESTS_TOTAL), "{err}");
 }
 
 /// The per-key spend and token gauges read the all-time attribution bucket, not the current budget

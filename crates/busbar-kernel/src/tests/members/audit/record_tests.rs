@@ -44,7 +44,7 @@ fn inputs(unit: u64) -> AuditInputs {
                 class: busbar_contract::caps::MeterClassId::new("tokens_out"),
                 quantity: 120u64.into(),
                 source: QuantitySource::Locator {
-                    direction: busbar_contract::ClassDirection::Response,
+                    direction: busbar_contract::ids::ClassDirection::Response,
                     ptr: busbar_contract::caps::LocatorPtr::new("/usage/output_tokens"),
                 },
                 estimated: false,
@@ -726,10 +726,10 @@ fn a_mixed_old_and_keyed_chain_preserves_original_old_heads() {
     }
 }
 
-fn declared_for_keyed_audit(name: &str) -> Option<busbar_contract::MeterClassId> {
+fn declared_for_keyed_audit(name: &str) -> Option<busbar_contract::ids::MeterClassId> {
     match name {
-        "tokens_out" => Some(busbar_contract::MeterClassId::new("tokens_out")),
-        "tokens_in" => Some(busbar_contract::MeterClassId::new("tokens_in")),
+        "tokens_out" => Some(busbar_contract::ids::MeterClassId::new("tokens_out")),
+        "tokens_in" => Some(busbar_contract::ids::MeterClassId::new("tokens_in")),
         _ => None,
     }
 }

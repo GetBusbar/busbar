@@ -24,8 +24,9 @@ use crate::records::{
     put_nested_in, put_pair_in, put_parts, put_prefixed_nested_in,
 };
 
-/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB.
-pub(crate) const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
+/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB. One definition: busbar-ffi's, whose `grow` grows to
+/// them (HOT-3 B).
+pub(crate) use busbar_ffi::host::CLASSES;
 
 /// The class whose size is exactly `cap`, if any.
 fn class_of(cap: usize) -> Option<usize> {
@@ -242,16 +243,18 @@ impl RawWrite for HostOut {
     }
     /// Growth (§10.1): the smallest class that fits `len + need` (or an exact zeroed block above 16 MiB), the
     /// written bytes copied over, the old block zeroed over what was written and released to its own class.
-    /// Never `reserve`/`realloc` (I11). Over max_out: Full, nothing changed. An empty handle has no room.
+    /// Never `reserve`/`realloc` (I11). Over max_out: Full, nothing changed, whatever the block holds (max_out is
+    /// checked first: a block grown to a class larger than max_out gives no room past it). An empty handle has no
+    /// room.
     fn room(&mut self, need: usize) -> Result<(), Full> {
         let queues = self.queues();
         let held = self.buf.as_mut().ok_or(Full)?;
         let want = held.len.checked_add(need).ok_or(Full)?;
-        if want <= held.cap() {
-            return Ok(());
-        }
         if want > held.max_out {
             return Err(Full);
+        }
+        if want <= held.cap() {
+            return Ok(());
         }
         let mut grown = queues.take(want, held.max_out);
         if let (Some(dst), Some(src)) = (grown.buf.get_mut(..held.len), held.buf.get(..held.len)) {
@@ -386,7 +389,7 @@ impl Default for BufQueueCaps {
 /// 1,344 KiB a thread), already zeroed by the release, and moves blocks to and from the shared queues one
 /// [`BATCH`] at a time, so a crossing that starts and ends on one worker does no CAS on a shared line in steady
 /// state; every [`TRIM_EVERY`] takes and releases a thread frees what it held unused, and one idle block of
-/// the shared queue with it, so the pool shrinks after a load goes away. Buffers above 16 MiB are never queued.
+/// the shared queue with it, so the store shrinks after a load goes away. Buffers above 16 MiB are never queued.
 pub struct BufQueues {
     queues: [ArrayQueue<OutBuf>; 4],
     misses: AtomicU64,
@@ -394,6 +397,25 @@ pub struct BufQueues {
 }
 
 static GLOBAL: OnceLock<BufQueues> = OnceLock::new();
+
+/// HOT-3 B, busbar-ffi `grow`'s take: a block of exactly the class `size` from the global queues (this thread's
+/// magazine first; a miss allocates it zeroed and is counted), all zero. None for a size that is no class.
+fn grow_take(size: usize) -> Option<Vec<u8>> {
+    class_of(size)?;
+    let mut buf = BufQueues::global().take(size, 0);
+    Some(core::mem::take(&mut buf.buf))
+}
+
+/// HOT-3 B, busbar-ffi `grow`'s give: the block it outgrew, which it wiped whole, back to the global queues (a
+/// block of no class, or one whose queue is full, is freed and counted in `drops`).
+fn grow_give(block: Vec<u8>) {
+    BufQueues::global().release(OutBuf {
+        buf: block,
+        len: 0,
+        high_water: 0,
+        max_out: 0,
+    });
+}
 
 /// C-CANCEL-OPEN (IF §14 round 8: queues instrumented to record acquire and release): one block leaving or coming
 /// back to the queues, as the process's [`observe_bufs`] observer sees it, on the thread that moved it.
@@ -430,7 +452,14 @@ impl BufQueues {
         }
     }
     pub fn global() -> &'static BufQueues {
-        GLOBAL.get_or_init(|| BufQueues::new(BufQueueCaps::default()))
+        GLOBAL.get_or_init(|| {
+            // HOT-3 B: busbar-ffi's `grow` takes and returns its blocks here (installed once, with the queues).
+            busbar_ffi::host::recycle_blocks(busbar_ffi::host::BlockRecycler {
+                take: grow_take,
+                give: grow_give,
+            });
+            BufQueues::new(BufQueueCaps::default())
+        })
     }
     pub fn acquire(&'static self, max_out: usize) -> HostOut {
         HostOut {
@@ -755,7 +784,7 @@ std::thread_local! {
 }
 
 /// After a sync call, on return and on unwind: zero what the call wrote and empty the buffer; a buffer that grew
-/// past class 0 for a large answer is released to the pool (zeroed first: its class's magazine on this thread,
+/// past class 0 for a large answer is released to the buffer store (zeroed first: its class's magazine on this thread,
 /// bounded by `LOCAL_CAP` and trimmed when unused), so the thread holds no large block in its sync buffers, the
 /// next large answer on it grows into a pooled block with no allocation, and the next call takes a class-0 block.
 fn settle(buf: &mut HostOut) {
@@ -810,7 +839,7 @@ pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut HostOut) -> R) -> R {
 /// Sync calls: each thread keeps two HostOuts in a thread-local for its sync entries (a sync call never
 /// crosses a thread, I5): `args` for a records argument core encodes (hook view, render arg, transport event)
 /// and `out` for the answer. Taken from `BufQueues::global()` once; no queue op per sync call. A thread-local buffer
-/// that grew past class 0 for a large answer is zeroed and released to the pool after the call (`settle`), so no
+/// that grew past class 0 for a large answer is zeroed and released to the store after the call (`settle`), so no
 /// sync buffer keeps a large block; the next call takes a class-0 block from the queues.
 /// **Per-call zeroing (round 6, I11):** when `f` returns (so every `Answer` borrowing `out` is gone, which the
 /// borrow checker enforces), both buffers are `reset()`: zero `[0, min(max(len, high_water), own_cap))` and `len = 0`, where
@@ -994,6 +1023,31 @@ mod tests {
         );
     }
 
+    /// HOT-3 B: busbar-ffi's `grow` takes its block from this thread's magazine and gives the outgrown one back
+    /// to it: a block given back is the next one taken (no allocation), all zero; a size of no class is refused.
+    #[test]
+    fn a_grow_takes_and_gives_its_blocks_through_the_pool() {
+        std::thread::spawn(|| {
+            let _ = BufQueues::global();
+            let first = grow_take(CLASSES[1]).expect("a class-1 block");
+            assert_eq!(first.len(), CLASSES[1]);
+            assert!(all_zero(&first));
+            let at = first.as_ptr().addr();
+            grow_give(first);
+            let again = grow_take(CLASSES[1]).expect("a class-1 block");
+            assert_eq!(
+                again.as_ptr().addr(),
+                at,
+                "the block given back is taken again"
+            );
+            assert!(all_zero(&again));
+            grow_give(again);
+            assert!(grow_take(CLASSES[1] + 8).is_none(), "no class");
+        })
+        .join()
+        .expect("the thread ran");
+    }
+
     /// BUFQ-REST (XRAY-ROUND2 H6): a thread gives back the blocks it holds and never uses. After a burst leaves
     /// 16 class-0 blocks in front of the queues, a thread that then needs one block at a time keeps at most one.
     #[test]
@@ -1126,6 +1180,53 @@ mod tests {
         );
         assert_eq!(buf.bytes(), before.as_slice());
         assert_eq!(buf.capacity(), CLASSES[0], "no growth over max_out");
+    }
+
+    /// max_out is the bound whatever the block holds: a max_out that is not a class size (128 KiB) is enforced
+    /// after the writes under it grew the block to the 1 MiB class.
+    #[test]
+    fn a_write_past_max_out_is_full_when_the_block_is_larger() {
+        let pool = pool(4);
+        let max_out = 128 << 10;
+        let chunk = vec![0xA5u8; 60 << 10];
+        let mut buf = pool.acquire(max_out);
+        buf.put_bytes(&chunk).expect("60 KiB is under max_out");
+        buf.put_bytes(&chunk).expect("120 KiB is under max_out");
+        assert_eq!(buf.capacity(), CLASSES[2], "the block grew to 1 MiB");
+        let before = buf.bytes().to_vec();
+        assert!(
+            buf.put_bytes(&chunk).is_err(),
+            "180 KiB is past a 128 KiB max_out though the block holds 1 MiB"
+        );
+        assert_eq!(buf.bytes(), before.as_slice(), "nothing changed");
+        assert_eq!(buf.capacity(), CLASSES[2]);
+        assert!(all_zero(&buf.whole()[before.len()..]));
+    }
+
+    /// The same through `acquire_with`: a request that fills the block to 120 KiB of a 128 KiB max_out takes no
+    /// further write, and one past max_out is refused outright.
+    #[test]
+    fn a_write_past_max_out_is_full_when_the_block_is_larger_through_acquire_with() {
+        let pool = pool(4);
+        let max_out = 128 << 10;
+        let chunk = vec![0xA5u8; 60 << 10];
+        let mut buf = pool
+            .acquire_with(max_out, &vec![0x5Au8; 120 << 10])
+            .expect("120 KiB is under max_out");
+        assert_eq!(buf.capacity(), CLASSES[2], "the block grew to 1 MiB");
+        let before = buf.bytes().to_vec();
+        assert!(
+            buf.put_bytes(&chunk).is_err(),
+            "180 KiB is past a 128 KiB max_out though the block holds 1 MiB"
+        );
+        assert_eq!(buf.bytes(), before.as_slice(), "nothing changed");
+        assert_eq!(buf.capacity(), CLASSES[2]);
+        assert!(all_zero(&buf.whole()[before.len()..]));
+        assert!(
+            pool.acquire_with(max_out, &vec![0x5Au8; 180 << 10])
+                .is_err(),
+            "a request past max_out is Full"
+        );
     }
 
     #[test]

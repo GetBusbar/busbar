@@ -10,7 +10,7 @@ use busbar_contract::caps::{
     Audit, Grant, OpClassId, OriginKind, Outcome, Pass, PrincipalId, VerifiedDestination,
 };
 use busbar_contract::kept::Text;
-use busbar_contract::{LaneId, UnitKey};
+use busbar_contract::{ids::LaneId, UnitKey};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 #[path = "plane_node/retire_queue.rs"]
 mod retire_queue;
@@ -1174,10 +1174,14 @@ impl serde::Serialize for HookFacts<'_> {
 
 impl NodeEndPost {
     /// A row about unit `unit`: kept in the unit's own custody (PERF-1-AUDIT C.2), else held by
-    /// the admin audit queue. Never dropped, never waited for.
+    /// the admin audit queue. Never dropped, never waited for. The row carries the unit's id as
+    /// its `request_id` (the unit id IS the request id, ADMIN-API-1.6 §3.4 C5), stamped here once.
     fn keep_unit_row(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
         let row = match self.node() {
-            Some(node) => match node.hold_unit_row(unit, row) {
+            Some(node) => match node.hold_unit_row(
+                unit,
+                row.of_unit(node.unit_id(unit).map(|id| id.to_string())),
+            ) {
                 Ok(()) => return,
                 Err(row) => row,
             },
@@ -1958,12 +1962,12 @@ impl Sealing {
     }
 }
 
-pub(crate) fn audit_finish(finish: busbar_contract::FinishClass) -> RecordFinish {
+pub(crate) fn audit_finish(finish: busbar_contract::unit::FinishClass) -> RecordFinish {
     match finish {
-        busbar_contract::FinishClass::Complete => RecordFinish::Complete,
-        busbar_contract::FinishClass::TurnComplete => RecordFinish::TurnComplete,
-        busbar_contract::FinishClass::Partial => RecordFinish::Partial,
-        busbar_contract::FinishClass::Error => RecordFinish::Error,
+        busbar_contract::unit::FinishClass::Complete => RecordFinish::Complete,
+        busbar_contract::unit::FinishClass::TurnComplete => RecordFinish::TurnComplete,
+        busbar_contract::unit::FinishClass::Partial => RecordFinish::Partial,
+        busbar_contract::unit::FinishClass::Error => RecordFinish::Error,
     }
 }
 

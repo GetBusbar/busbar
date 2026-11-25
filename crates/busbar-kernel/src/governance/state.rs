@@ -196,9 +196,13 @@ impl GovState {
         busbar_contract::crypto::fill(&mut boot_caller_ref[..])
             .expect("OS randomness for the per-boot caller-reference key");
         let signer = keys.as_ref().map(|k| &k.signer);
+        if let Some(signer) = signer {
+            // Audit cursors are tagged under a key derived from the signing key (M6-audit-late-fork).
+            crate::audit::cursor::install_key(Some(&signer.secret_bytes()[..]));
+        }
         let at_rest = signer.map(|s| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
-                &s.secret_bytes(),
+                s.secret_bytes(),
             ))
         });
         let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
@@ -229,7 +233,7 @@ impl GovState {
             admissions,
             money_view: money_view::MoneyView::default(),
             caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer {
-                Some(s) => crate::auth::CallerRefKey::derive(&s.secret_bytes()),
+                Some(s) => crate::auth::CallerRefKey::derive(s.secret_bytes()),
                 None => crate::auth::CallerRefKey::derive(&boot_caller_ref[..]),
             })))),
             deployment_caller_ref: RwLock::new(None),
@@ -407,7 +411,7 @@ impl GovState {
         Arc::clone(&self.caller_refs)
     }
 
-    pub fn bind_deployment_caller_ref(&self, material: [u8; 32]) {
+    pub fn bind_deployment_caller_ref(&self, material: busbar_contract::secure::SecureArray<32>) {
         *self
             .deployment_caller_ref
             .write()
@@ -417,13 +421,14 @@ impl GovState {
 
     fn refresh_caller_refs(&self) {
         let key = match self.signing_material() {
-            Some(m) => crate::auth::CallerRefKey::derive(&m.signer.secret_bytes()),
-            None => match *self
+            Some(m) => crate::auth::CallerRefKey::derive(m.signer.secret_bytes()),
+            None => match self
                 .deployment_caller_ref
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
             {
-                Some(m) => crate::auth::CallerRefKey::derive(&m),
+                Some(m) => crate::auth::CallerRefKey::derive(&m[..]),
                 None => crate::auth::CallerRefKey::derive(&self.boot_caller_ref[..]),
             },
         };
@@ -2216,6 +2221,9 @@ impl GovState {
         charge: &FeeCharge,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
         for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
             let mut map = self.budget.write(bucket_id);
@@ -2279,6 +2287,9 @@ impl GovState {
         charge: &FeeCharge,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {

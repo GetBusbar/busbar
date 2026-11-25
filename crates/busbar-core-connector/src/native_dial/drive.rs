@@ -742,6 +742,7 @@ mod tests {
                 stage,
                 text: std::borrow::Cow::Borrowed(""),
                 outbound,
+                untrusted: None,
             },
         }
     }

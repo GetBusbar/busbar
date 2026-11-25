@@ -441,25 +441,6 @@ pub fn origin_admitted(origin: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|a| a == origin)
 }
 
-/// A unit-less kernel refusal of `Unauthenticated`, as v1.5.5 wrote it on the wire.
-const UNITLESS_UNAUTHENTICATED: &[u8] =
-    br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"authentication failed"}}"#;
-/// A unit-less kernel refusal of `BodyTooLarge`, as v1.5.5 wrote it on the wire.
-const UNITLESS_BODY_TOO_LARGE: &[u8] = br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"request body exceeds the maximum allowed size"}}"#;
-
-/// THE JSON-RPC RENDERING OF A KERNEL REFUSAL THAT NAMES NO UNIT: the exact bytes v1.5.5 answered
-#[must_use]
-pub fn unitless_kernel_body(reason: u32) -> Option<&'static [u8]> {
-    use crate::plane::codes::RefusalCode;
-    if reason == RefusalCode::Unauthenticated.code() {
-        Some(UNITLESS_UNAUTHENTICATED)
-    } else if reason == RefusalCode::BodyTooLarge.code() {
-        Some(UNITLESS_BODY_TOO_LARGE)
-    } else {
-        None
-    }
-}
-
 const ID_PREFIX: &[u8] = b"{\"id\":";
 const RESULT_MEMBER: &[u8] = b",\"jsonrpc\":\"2.0\",\"result\":";
 const ERROR_PREFIX: &[u8] = b"{\"error\":{\"code\":";
@@ -469,7 +450,6 @@ const ERROR_ID_MEMBER: &[u8] = b"},\"id\":";
 const RESPONSE_END: &[u8] = b",\"jsonrpc\":\"2.0\"}";
 const CALL_PREFIX: &[u8] = b"\"jsonrpc\":\"2.0\",\"method\":";
 const PARAMS_MEMBER: &[u8] = b",\"params\":";
-const OBJECT_START: &[u8] = b"{";
 const OBJECT_END: &[u8] = b"}";
 const MEMBER_SEPARATOR: &[u8] = b",";
 
@@ -560,19 +540,7 @@ pub fn request_bytes(id: &[u8], method: &str, params: Option<&[u8]>) -> Vec<u8> 
     })
 }
 
-/// Write a JSON-RPC notification.
-///
-/// Supply any `params` as a serialized JSON value. The writer copies those bytes verbatim and
-/// encodes `method` as a JSON string. Passing `None` omits the `params` member.
-#[must_use]
-pub fn notification_bytes(method: &str, params: Option<&[u8]>) -> Vec<u8> {
-    envelope_bytes(|out| {
-        out.write_all(OBJECT_START)?;
-        push_call(out, method, params)
-    })
-}
-
-/// The members a request and a notification share, and the closing brace.
+/// The members a request shares with its closing brace.
 fn push_call(
     out: &mut dyn std::io::Write,
     method: &str,

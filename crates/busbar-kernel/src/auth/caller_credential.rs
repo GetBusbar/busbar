@@ -68,7 +68,7 @@ impl ConsumedCredentials {
 ///
 /// [`Secret`]: busbar_contract::Secret
 #[derive(Clone)]
-pub struct CallerCredential(busbar_contract::SharedSecret, Provenance);
+pub struct CallerCredential(busbar_contract::redacted::SharedSecret, Provenance);
 
 /// Whether the credential was judged foreign to Busbar ([`CallerCredential`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +118,7 @@ impl CallerCredential {
     /// The handle an egress input holds (an outbound auth call's caller credential): the one
     /// buffer, shared, never a copy of it.
     #[must_use]
-    pub fn lend(&self) -> busbar_contract::SharedSecret {
+    pub fn lend(&self) -> busbar_contract::redacted::SharedSecret {
         self.0.clone()
     }
 }

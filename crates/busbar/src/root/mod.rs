@@ -44,6 +44,7 @@ pub mod rate_card_history;
 // The one cold module (LINT-RULES LR-167): refusal text and rare first-sight paths the request-path
 // modules beside it call out of line.
 pub(crate) mod cold;
+// M10 SW-A4: a unit-end money result is never discarded (BUSBAR-8034).
 pub(crate) mod connect_mount;
 pub mod connector;
 pub mod credentials;
@@ -51,6 +52,7 @@ pub(crate) mod export_observer;
 pub(crate) mod min3_admin_auth;
 pub(crate) mod min3_auth;
 pub(crate) mod min3_outbound_auth;
+pub(crate) mod money_result;
 pub(crate) mod native_refusals;
 pub(crate) mod provisioning;
 pub(crate) mod provisioning_mount;

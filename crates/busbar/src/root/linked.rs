@@ -38,7 +38,7 @@ pub struct LinkedImage {
 #[derive(Clone, Copy)]
 pub struct LinkedClaims {
     /// The pure plane, as the seal's registry holds it.
-    pub plane: fn() -> Arc<dyn busbar_contract::Plugin>,
+    pub plane: fn() -> Arc<dyn busbar_contract::plugin::Plugin>,
     /// The bytes it claims.
     pub claims: &'static [busbar_contract::grammar::Claim],
 }

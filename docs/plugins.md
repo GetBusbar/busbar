@@ -23,7 +23,7 @@ called through the same table, and the same checks run on both, so a build that 
 a tarball that is dropped into the plugins directory are indistinguishable to Busbar. The `memory`
 store is such a plugin, linked into the default distribution. The plugin-boundary `unsafe` is in `busbar-ffi`
 (every `unsafe` site is registered in `unsafe.yaml`). For plugin authors, [Rebuilding a plugin against the
-1.6.0 SDK](plugin-sdk-migration-1.6.md) is the build guide.
+1.6.0 SDK](migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk) is the build guide.
 
 **A plugin built against an earlier SDK does not load.** Boot refuses it with a message naming
 the rebuild against the 1.6.0 SDK. See [Plugins and
@@ -142,7 +142,7 @@ the rebuild against the 1.6.0 SDK, and `busbar --validate` reports it without op
 A third-party plugin is rebuilt against the 1.6.0 SDK; install rebuilt releases before upgrading,
 and raise any `plugins.min_versions` floor to match. Your data carries over: a rebuilt store plugin
 opens its own database and upgrades its own data during initialization. Build steps are in [Rebuilding a
-plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md).
+plugin against the 1.6.0 SDK](migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk).
 
 ## Enabling plugins
 
@@ -199,7 +199,7 @@ boot ("native journal admission refused: CommitBoundTooSmall"), instead of refus
 store plugins this release ships declare 16 MiB.
 
 The glue is `plugin!(Store, <Type>)` in the logic crate and `export!` in the cdylib crate, tested with
-`busbar-plugin-test`'s store suite. See [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md#one-header-one-symbol).
+`busbar-plugin-test`'s store suite. See [Rebuilding a plugin against the 1.6.0 SDK](migration-1.6.md#one-header-one-symbol).
 
 Build per target:
 
@@ -286,7 +286,7 @@ are `verify` (inbound verification), `verify_io` (inbound verification that need
 `frame` (per-message wrapping of a held stream for a `STYLE_FRAME` style); the plugin declares the ones
 it implements (`M_VERIFY`, `M_VERIFY_IO`, `M_LOGIN`, `M_OUTBOUND`, `M_REFRESH`, `M_SERVE`, `M_FRAME`)
 and the others answer unsupported. Core
-retains the policy decisions and credential authority. See [SDK authoring](plugin-sdk-migration-1.6.md).
+retains the policy decisions and credential authority. See [SDK authoring](migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk).
 
 An identity provider returns **identity only**: who the caller is (`id` + `roles`). Policy (which
 pools, which group's limits, which admin scope) is resolved by Busbar from
@@ -422,9 +422,8 @@ or place the annotation on an integer alternative. The keyword accepts null only
 opaque settings are unaffected. The profile does not replace lifecycle checks for relationships
 between fields or deployment-wide constraints.
 
-The tooling's canonical implementation is its `template/settings/integer_token.rs`, rendered
-byte-for-byte to `crates/plugin-loader/src/integer_token.rs`. Its validator compiles the declared
-profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
+The canonical implementation is `crates/plugin-loader/src/integer_token.rs`. Its validator
+compiles the declared profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
 any normalization.
 
 Editors must emit canonical integer tokens and preserve their exact values. JavaScript clients
@@ -732,7 +731,7 @@ can install or remove tarballs remotely through the identical trust gate; see
 Core converts the keys it owns. Everything inside your plugin's settings block, and everything your
 plugin stores for itself, is yours to convert. Core keeps no version of a plugin's settings and
 never reads a block's format: it hands the bag to `open` and writes back whatever `open` says is the
-canonical bag. See [Upgrading Busbar](upgrading.md) for what the operator sees.
+canonical bag. See [Upgrading Busbar](migration-1.6.md#how-every-upgrade-works) for what the operator sees.
 
 - **The format marker.** Put a whole-number `format` key in your settings bag. A bag with no marker
   is the shape your first release read (format 0). Each time a release changes what an old bag
