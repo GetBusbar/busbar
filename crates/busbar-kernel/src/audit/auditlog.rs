@@ -420,6 +420,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "config.reload",
     "config.rollback",
     "config.settings",
+    "config.signing_key_refused",
     "config.tls_trust_anchor",
     "credential.at_rest.open",
     "credential.at_rest.rewrap",

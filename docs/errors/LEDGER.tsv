@@ -345,3 +345,4 @@ BUSBAR-3175	config-path-claim-overlap	1.6.0
 BUSBAR-3176	config-path-unclaimable	1.6.0
 BUSBAR-1019	journal-group-refused	1.6.0
 BUSBAR-3181	config-auth-carrier-proof-field	1.6.0
+BUSBAR-8040	signing-key-in-use	1.6.0

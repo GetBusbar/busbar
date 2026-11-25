@@ -185,6 +185,18 @@ pub(crate) fn seam_serves(handle: &IssuerHandle) -> bool {
     serving(handle).is_some()
 }
 
+/// The seam's `rewrap`: this owner's step of core's at-rest re-wrap pass over `store` under
+/// `custody` (Designer 2A-sec-A 16:17 B1).
+pub(crate) fn seam_rewrap(
+    store: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    custody: Arc<KeyCustody>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>> {
+    Box::pin(async move {
+        let carried = Carried::over(store)?;
+        carried.store().rewrap_signing_key(&custody).await
+    })
+}
+
 /// The issuer of `handle` that answers the public `path`: the serving one, or, while the
 /// generation is not yet settled, its publication at the metadata and JWKS paths only. `None`: the
 /// path is no route.
@@ -415,6 +427,46 @@ impl super::shared::Shared {
         .await
         .map_err(|e| e.0)?;
         Ok(Some(der))
+    }
+
+    /// This owner's step of core's at-rest re-wrap pass (Designer 2A-sec-A 16:17 B1): the kept
+    /// signing key, when it opens only under `custody`'s previous key, is re-sealed under its current
+    /// key. `true` when this call re-wrote the row. A row kept in the clear by an earlier build rests
+    /// on no key (the next build seals it), and a row already under the current key needs nothing.
+    /// `Err` (the pass is then not complete, so the previous key stays required): the row opens
+    /// under neither key, or it changed under the swap.
+    pub(crate) async fn rewrap_signing_key(&self, custody: &KeyCustody) -> Result<bool, String> {
+        use busbar_contract::host_records::conditional::Decision;
+        use busbar_kernel::governance::at_rest;
+        let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
+            return Ok(false);
+        };
+        let text =
+            std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
+        if at_rest::sealed_kid(text).is_none() {
+            return Ok(false);
+        }
+        let plain = match at_rest::stale(custody, &signing_key_meta(), text) {
+            Some(plain) => plain,
+            None if open_signing_key(custody, text).is_some() => return Ok(false),
+            None => return Err(super::cold::signing_key_sealed_elsewhere()),
+        };
+        let sealed = seal_signing_key(custody, plain.as_str().as_bytes())?;
+        match self
+            .submit(Self::candidate(
+                super::shared::atomic_schema("key"),
+                "signing",
+                Some(body),
+                sealed.into_bytes(),
+            ))
+            .await
+            .map_err(|e| e.0)?
+        {
+            Decision::Applied => Ok(true),
+            Decision::ConditionConflict => {
+                Err("oauth_as store: the kept signing key changed under its re-seal".to_string())
+            }
+        }
     }
 
     /// The deployment's one generated signing key: read from the store when a node already
