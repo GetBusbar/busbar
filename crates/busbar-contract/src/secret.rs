@@ -140,7 +140,8 @@ pub trait SecretResolve: Send + Sync {
 }
 
 /// How a secret plugin refused a `resolve`: the `abi::secret::ERROR_KIND_*` code its answer carried
-/// and the operator-facing text (never secret material; the host passes it through verbatim).
+/// and the source's own text. That text is free text a plugin authored: the kernel's secret resolver
+/// (`config/secret.rs`) never relays a plugin's text into a boot/apply error (SA-14); the kind survives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretRefused {
     /// One of `abi::secret::ERROR_KIND_*`; `ERROR_KIND_INTERNAL` when the plugin faulted or timed
@@ -148,6 +149,24 @@ pub struct SecretRefused {
     pub error_kind: u32,
     /// The refusal text.
     pub text: String,
+}
+
+impl SecretRefused {
+    /// The FIXED core text for a refusal class (`error_kind`): what an error may state of a source's refusal
+    /// in place of the source's own free text (SA-14).
+    #[must_use]
+    pub fn class_text(error_kind: u32) -> &'static str {
+        use crate::secret::codes::{
+            ERROR_KIND_DENIED, ERROR_KIND_INTERNAL, ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND,
+        };
+        match error_kind {
+            ERROR_KIND_NOT_FOUND => "not found (the source cannot resolve it)",
+            ERROR_KIND_DENIED => "not entitled",
+            ERROR_KIND_INVALID => "invalid settings or value",
+            ERROR_KIND_INTERNAL => "internal fault in the source",
+            _ => "refused with an unclassified error kind",
+        }
+    }
 }
 
 /// ONE OPENED SECRET PLUGIN INSTANCE'S CALLS, as the kernel's secret resolver makes them (every
