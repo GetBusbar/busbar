@@ -32,9 +32,9 @@ All notable changes to Busbar are documented here. The format is based on
   loopback-allowed class. The unused `dest.judge` host service is removed.
 
 - **Hook signal, export stream and export field names are kind-generic.**
-  1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/plugin-sdk-migration-1.6.md#hook-signal-export-stream-and-export-field-names).
+  1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names).
 
-- The [1.6 plane guide](docs/whats-new-1.6.md) covers connections for all five planes, scoped delegates, nested route isolation, response screening and deploy-time session closure.
+- Connections for all five planes are in [the connection catalog](docs/providers.md), scoped delegates in [delegated credentials](docs/delegated-credentials.md), nested route isolation in [architecture](docs/architecture.md), response screening in [output gates](docs/hooks.md#output-gates) and deploy-time session closure in [readiness and shutdown](docs/operations.md#readiness-propagation-before-shutdown).
 
 - **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**
   1.6.0 Added: a session or stream unit (realtime voice, a WebSocket session, a held stream; 1.5.5
@@ -318,7 +318,7 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
   rebuild against the 1.6.0 SDK (spec lines 1387-1389, section 11.8, "an owner-signed
   customer-visible break"). A compiled-in plugin and a dropped-in one are the same thing.
   **Migration:** install the 1.6.0 releases and rebuild any third-party plugin; see
-  [the SDK migration note](docs/plugin-sdk-migration-1.6.md) and [the plugin guide](docs/plugins.md).
+  [the SDK migration note](docs/migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk) and [the plugin guide](docs/plugins.md).
 - **Provider and identity-provider addresses that resolve to a private network are refused unless
   allowlisted.** `advanced.block_private_addresses` defaults to `true`; a provider or IdP on an
   internal DNS name needs an entry in the allowlist (spec lines 616-620, "the default-true change from
@@ -1104,8 +1104,8 @@ published union plus the `ping` and in-stream `error` events the streaming guide
 Three request fields now cross between dialects that 1.5.5 dropped on every crossing: Gemini's
 `serviceTier` and `store` translate to and from the OpenAI family's `service_tier` and `store`, and
 Bedrock Converse's `outputConfig.effort` reaches a foreign backend as the reasoning effort. What
-each dialect translates, field by field, is listed in the generated
-[LLM translation matrix](docs/llm-translation-matrix.md).
+each dialect translates, field by field, is listed in the
+[model protocol tables](docs/protocols.md).
 
 ### Upgrade
 
@@ -1553,7 +1553,7 @@ This release reshapes the config file, so give yourself a few minutes for the up
 `busbar --migrate-config <config.yaml>` does most of it for you and tells you what it changed. Busbar
 will not start on the old spellings, which is deliberate. Every breaking change below is a config
 change; [config at a glance](docs/config-at-a-glance.md) shows the finished shape on one page, and
-[Upgrade to 1.5.5](docs/upgrade-to-1.5.5.md) walks the path from 1.4.
+[Upgrade to 1.5.5](docs/migration-1.6.md#older-releases-to-155) walks the path from 1.4.
 
 ### Breaking changes
 
@@ -1661,7 +1661,7 @@ change; [config at a glance](docs/config-at-a-glance.md) shows the finished shap
 - **`auth.chain: [keys]` with no way to mint an admin token now refuses to start.** It previously
   booted as a silent open relay admitting anonymous requests. Give `auth.admin_auth` an `admin-tokens`
   entry with a `token:`, or an admin module granting `mint` or `full`, or set an explicit `admin_auth: []`
-  for development. See [Upgrade to 1.5.5](docs/upgrade-to-1.5.5.md).
+  for development. See [Upgrade to 1.5.5](docs/migration-1.6.md#older-releases-to-155).
 
 ### Changed
 
@@ -1896,7 +1896,7 @@ Maintenance release: no change in behaviour.
 
 The API release: anything you could previously do only by editing YAML and restarting, you can now do over
 an authenticated, audited API. Hooks and policies are configured differently, so **existing configs need a
-one-time update**: see [Upgrade to 1.5.5](docs/upgrade-to-1.5.5.md#from-12x-routing-hooks-and-auth-13). An old-form key reports a
+one-time update**: see [Upgrade to 1.5.5](docs/migration-1.6.md#from-12x-routing-hooks-and-auth-13). An old-form key reports a
 startup error naming exactly what to write instead.
 
 ### Breaking changes

@@ -356,7 +356,7 @@ fn ignore_overlay_as_the_first_flag_is_a_usage_error_naming_config_only() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// docs/migration-1.6.md:174 (and migration-overlay-1.6.md:69): a usage error naming `--config-only`,
+/// docs/migration-1.6.md:174 (and migration-1.6.md#155-deployments-that-used-a-configuration-overlay): a usage error naming `--config-only`,
 /// wherever the flag stands.
 #[test]
 fn safe_mode_is_refused_as_usage_in_any_position() {
@@ -1305,7 +1305,7 @@ fn run_busbar_with_overlay(dir: &Path, overlay: &Path, args: &[&str]) -> (i32, S
 
 #[cfg(linked_section_pools)]
 #[test]
-/// docs/migration-overlay-1.6.md "Selection and folding": the upgrade selects `config.overlay.file`
+/// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": the upgrade selects `config.overlay.file`
 /// and folds it with its old semantics, so `--validate` (which judges the document boot's upgrade
 /// plans) judges the folded value: an invalid overlay setting is refused by its own rule. With
 /// `--config-only` the upgrade refuses an overlay that still needs folding. Neither writes a file.
@@ -1362,7 +1362,7 @@ fn validate_judges_a_selected_1_5_5_overlay_folded_without_file_effects() {
 
 #[cfg(linked_section_pools)]
 #[test]
-/// docs/migration-overlay-1.6.md "Selection and folding": a well-formed overlay the selector names is
+/// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": a well-formed overlay the selector names is
 /// folded in memory and the folded configuration validates; the plan names the selected file, and
 /// nothing is written.
 fn validate_folds_a_well_formed_selected_1_5_5_overlay_in_memory() {
@@ -1394,7 +1394,7 @@ fn validate_folds_a_well_formed_selected_1_5_5_overlay_in_memory() {
 
 #[cfg(linked_section_pools)]
 #[test]
-/// docs/migration-overlay-1.6.md "Selection and folding": with no `config.overlay` selector, a
+/// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": with no `config.overlay` selector, a
 /// nonempty `BUSBAR_CONFIG_OVERLAY` selects the 1.5.5 overlay, which the upgrade folds: `--validate`
 /// judges the folded value (an invalid one refused by its rule, a valid one over an invalid root
 /// accepted, as 1.5.5's effective configuration was) and writes nothing.
