@@ -1001,6 +1001,17 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   in that form. Update log matching.
 - A URL-userinfo credential is sent only over a secured connection; http userinfo to a private
   host is refused at dial time and audited.
+- **A plugin's private endpoint URL states its port.** A plugin instance that reaches operator
+  infrastructure or loopback (a store, a directory, a secret store) is admitted only when the URL
+  you wrote at one of its module's endpoint settings names that host and port. Only an `http`,
+  `https`, `ws` or `wss` URL may leave its port to the scheme's default; any other URL with no
+  port (`redis://cache.internal/0`, `ldaps://dir.internal/`) is refused at load with "state the
+  port" ([BUSBAR-3164](errors/1.6/BUSBAR-3164.md)). The upgrade keeps a 1.5.5 configuration
+  booting: at each endpoint setting an installed plugin declares, it writes the port the module
+  dialled into such a URL, right after the host (`redis://cache.internal:6379/0`), keeping the
+  userinfo, an IPv6 address's brackets and the rest of the URL as written, with one report line
+  naming the setting, the scheme and the port, never the URL. A URL written with `${VAR}` is not
+  rewritten; its report line names the setting, and you state the port yourself.
 - **The `busbar-transport-tcp` and `busbar-transport-stdio` plugins are gone; nothing you configured
   changes.** Busbar itself now listens on and dials every TCP socket and runs and frames
   `transport: stdio` child-process servers, so the two plugins had no work left and are not in

@@ -813,6 +813,31 @@ pub(crate) fn moves_of(
             legacy_member_key,
         });
     }
+    // BND-OPERATOR-HOSTS (b): every admitted image's `fetch` endpoint positions (`D_ENDPOINT_PATH`), under
+    // every word it answers to: where the upgrade writes a portless non-web URL's port.
+    for identity in files.images.identities() {
+        let Some(described) = files.images.described(identity) else {
+            continue;
+        };
+        let pointers: Vec<String> = described
+            .endpoint_paths()
+            .iter()
+            .filter(|path| path.purpose == busbar_ports::codec::endpoint_paths::Purpose::Fetch)
+            .map(|path| path.pointer.to_string())
+            .collect();
+        if pointers.is_empty() {
+            continue;
+        }
+        moves.fetch_paths.push(busbar_migrate::FetchPaths {
+            words: files
+                .images
+                .names(identity)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            pointers,
+        });
+    }
     Ok(moves)
 }
 
