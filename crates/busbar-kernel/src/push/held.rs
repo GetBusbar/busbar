@@ -35,7 +35,7 @@
 //! refusals and failed deliveries are reported (log line and audit row) at most once per [`REPORT_MS`] per kind,
 //! with the count of repeats.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -252,9 +252,6 @@ enum Ended {
     Failed,
     Refused,
     Expired,
-    /// A stored row that does not open (its MAC fails: rewritten in the store, or sealed by another secret; or
-    /// another build's version): never loaded, never delivered.
-    Unopened,
 }
 
 /// What a held-target audit row records (its action, a literal in [`HeldTable::row`]).
@@ -270,7 +267,7 @@ enum Act {
     Deleted,
     /// `plane_push_target_removed`: its subject no longer stands.
     Removed,
-    /// `plane_push_target_unopened`: a stored row that does not open (rate-limited, with its count).
+    /// `plane_push_target_unopened`: stored rows that do not open (one per refresh at most, with its count).
     Unopened,
     /// `plane_push_failed`.
     Failed,
@@ -429,6 +426,9 @@ pub struct HeldTable {
     by_ref: ArcSwap<HashMap<[u8; 16], Arc<Target>>>,
     /// Serialises SET, DELETE, removal and refresh (the cold path) across their store calls.
     write: tokio::sync::Mutex<()>,
+    /// The references of the rows the last refresh judged unopened: a row is counted once, when first judged
+    /// (designer 2A D3).
+    unopened: Mutex<HashSet<[u8; 16]>>,
     wake: Arc<Notify>,
     clock: fn() -> u64,
     reports: Reports,
@@ -540,7 +540,7 @@ impl HeldTable {
         );
     }
 
-    /// A held delivery left the queue (or a stored target did not open): a delivery is counted; a failure is
+    /// A held delivery left the queue: a delivery is counted; a failure is
     /// reported as a refusal is.
     fn ended(&self, ended: Ended, now: u64) {
         let (i, act, word) = match ended {
@@ -551,7 +551,6 @@ impl HeldTable {
             Ended::Failed => (Refusal::ALL.len(), Act::Failed, "failed"),
             Ended::Refused => (Refusal::ALL.len() + 1, Act::Refused, "refused"),
             Ended::Expired => (Refusal::ALL.len() + 2, Act::Expired, "expired"),
-            Ended::Unopened => (Refusal::ALL.len() + 3, Act::Unopened, "unopened"),
         };
         let Some(repeats) = self.reports.count(i, now) else {
             return;
@@ -563,6 +562,28 @@ impl HeldTable {
             "held pushes or targets ended unused (reported once a minute, with their count)"
         );
         self.row(act, "", "failure", "", format!("x{repeats}"));
+    }
+
+    /// A refresh's own report of the stored rows that did not open (designer 2A D2): one log line and one
+    /// `plane_push_target_unopened` row, written once at the refresh's end, with its counts: the rows this
+    /// refresh judged first (each row is counted once, D3), and the rows it kept, left to a later build and
+    /// deleted.
+    fn unopened_report(&self, judged: usize, kept: usize, later: usize, deleted: usize) {
+        tracing::warn!(
+            instance = %self.name,
+            judged,
+            kept,
+            later,
+            deleted,
+            "held push target rows did not open: never loaded (reported once a refresh, with their count)"
+        );
+        self.row(
+            Act::Unopened,
+            "",
+            "failure",
+            "",
+            format!("x{judged} kept {kept} later {later} deleted {deleted}"),
+        );
     }
 
     /// One audit row of `act`. Every action is stated here as a literal: the closed-set test of the catalogue
@@ -1011,6 +1032,7 @@ impl StorePushQueue {
                 plugin: who.plugin.into(),
                 by_ref: ArcSwap::from_pointee(HashMap::new()),
                 write: tokio::sync::Mutex::new(()),
+                unopened: Mutex::new(HashSet::new()),
                 wake,
                 clock: self.clock,
                 reports: Reports::new(),
@@ -1328,6 +1350,7 @@ impl StorePushQueue {
         let mut dead = Vec::new();
         let mut kept = Vec::new();
         let mut later = 0usize;
+        let mut judged = HashSet::new();
         let mut cursor = None;
         loop {
             let page = records
@@ -1363,7 +1386,7 @@ impl StorePushQueue {
                     // read, only when it can be live for no node ([`Stated::dead`]); else kept until then. A
                     // later build's row is never deleted.
                     None => {
-                        table.ended(Ended::Unopened, now);
+                        judged.insert(reference);
                         match prefix {
                             Stated::Later => later += 1,
                             prefix if prefix.dead(now) => dead.push((key, raw)),
@@ -1379,6 +1402,11 @@ impl StorePushQueue {
         }
         let count = next.len();
         table.by_ref.store(Arc::new(next));
+        // Designer 2A D3: a delete the store refused is warned once a refresh, with the number of rows it left
+        // (each kept for the next refresh to judge again).
+        let mut failed = 0usize;
+        let mut refused = None;
+        let mut deleted = 0usize;
         for chunk in expired.chunks(BATCH) {
             let mutations = chunk
                 .iter()
@@ -1388,7 +1416,8 @@ impl StorePushQueue {
                 })
                 .collect();
             if let Err(denied) = self.commit_targets(who, mutations).await {
-                tracing::warn!(instance = %who.name, ?denied, "expired push targets were not removed");
+                failed += chunk.len();
+                refused = Some(denied);
             }
         }
         // L2' c: no honest population keeps more than PER_INSTANCE unopened rows in one instance; past it the
@@ -1410,17 +1439,38 @@ impl StorePushQueue {
                 key,
             }];
             match self.commit_targets_if(who, predicates, mutations).await {
-                Ok(true) => {}
+                Ok(true) => deleted += 1,
                 Ok(false) => tracing::debug!(
                     instance = %who.name,
                     "a push target row that did not open changed since it was read: kept for the next refresh"
                 ),
-                Err(denied) => tracing::warn!(
-                    instance = %who.name,
-                    ?denied,
-                    "a push target row that did not open was not removed"
-                ),
+                Err(denied) => {
+                    failed += 1;
+                    refused = Some(denied);
+                }
             }
+        }
+        if let Some(denied) = refused {
+            tracing::warn!(
+                instance = %who.name,
+                failed,
+                ?denied,
+                "push target rows were not removed: kept for the next refresh (warned once a refresh, with their number)"
+            );
+        }
+        // Designer 2A D2, D3: each unopened row is counted once, when first judged; the refresh writes its own
+        // report once, at its end, when it judged a row first or deleted one.
+        let first = {
+            let mut last = table
+                .unopened
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let first = judged.iter().filter(|r| !last.contains(*r)).count();
+            *last = judged;
+            first
+        };
+        if first > 0 || deleted > 0 {
+            table.unopened_report(first, kept.len(), later, deleted);
         }
         drop(write);
         // DATA-PUSH-HELD-TARGET point 5: a subject that no longer stands (revoked, disabled, erased) loses its
