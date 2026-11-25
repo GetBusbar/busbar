@@ -213,6 +213,7 @@ operator-chosen and not listed.
 | `busbar_budget_overshoot_micros_total` | counter | `limit` | none | Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last |
 | `busbar_build_info` | gauge | `version` | none | Build identity: always 1, labelled with the running version |
 | `busbar_caller_credential_refused_total` | counter | `cause` | none | Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth) |
+| `busbar_credential_at_rest_plain_refused_total` | counter | none | none | Recoverable credential rows stored in the clear (v1:plain) that a keyed node refused after its boot re-seal pass completed; never used to authenticate (BUSBAR-8039) |
 | `busbar_credential_issues_total` | counter | `outcome`, `reason` | none | Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |

@@ -935,8 +935,14 @@ diagnostics! {
     /// A recoverable credential written before 1.6.0 is stored in the clear.
     CREDENTIAL_AT_REST_LEGACY_PLAIN = 8025, Governance, Actionable, "credential-at-rest-legacy-plain", "1.6.0", false,
         "A recoverable credential written before 1.6.0 is stored in the clear",
-        "A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it.",
+        "A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it. Once a keyed node's boot re-seal pass has completed, a row it then finds stored in the clear is refused instead (BUSBAR-8039).",
         "Configure auth.signing_key and reload; the row is re-sealed and no longer stored in the clear.";
+
+    /// A keyed node refused a recoverable credential stored in the clear after its boot re-seal pass (SA-16).
+    CREDENTIAL_AT_REST_PLAIN_REFUSED = 8039, Governance, Actionable, "credential-at-rest-plain-refused", "1.6.0", false,
+        "A recoverable credential stored in the clear was refused (the node's boot re-sealed every legacy row)",
+        "A node with auth.signing_key configured re-seals, at boot, every recoverable credential (a signed-request secret) stored in the clear as v1:plain. Once that boot pass has completed, every legacy row it could re-seal is sealed, so a v1:plain row the node reads afterwards was not there when the pass ran: it is refused and never used, so requests signed with it are refused, and a later re-wrap pass does not re-seal it. Accepting it would let anyone who can write to the store plant a credential the node then honours. Every refusal is counted (busbar_credential_at_rest_plain_refused_total); the line names the credential id and kind, once per credential. The decision is made once, at boot: a node whose boot pass did not complete (BUSBAR-8024) reads such a row as before until its next boot, and a node with no auth.signing_key keeps plain as its form.",
+        "Treat the row as written by someone with write access to the store: find who wrote it, then revoke the credential and mint a new one. Nothing needs configuring: the refusal is intended.";
 
     /// A plane member's upstream credential could not be refreshed; the held value is kept until its lease ends.
     UPSTREAM_CREDENTIAL_REFRESH_FAILED = 8026, Governance, Actionable, "upstream-credential-refresh-failed", "1.6.0", false,

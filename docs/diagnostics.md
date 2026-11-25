@@ -3648,7 +3648,7 @@ A boot or reload re-seals every stored recoverable credential stored in the clea
 - **Since:** 1.6.0
 - **Slug:** `credential-at-rest-legacy-plain`
 
-A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it.
+A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it. Once a keyed node's boot re-seal pass has completed, a row it then finds stored in the clear is refused instead (BUSBAR-8039).
 
 **What to do:** Configure auth.signing_key and reload; the row is re-sealed and no longer stored in the clear.
 
@@ -3783,6 +3783,17 @@ The money writer did not bill one unit's money tail, for one of two reasons. It 
 One segment of a ledger total (a bucket window's requests, its fee base in one era, or one unit on one lane in one era; or one counter of a metering row) was read below zero: the frozen base plus every node's signed rows plus the corrections summed below zero. That segment reads as zero; every other segment and every whole counter (the sum of its segments) reads as stored. A usage segment is repaired ONCE by a signed correction row (reason "below-zero repair") written on the cold tick by the node whose repair lands, and reported once then. A metering total has no correction rows: it reads as zero for that counter, and every read of it is counted and reported with the day, the metering identity and the deficit.
 
 **What to do:** For a usage segment, nothing to do: the repair is already made; the log line names the bucket, the window, the segment and the deficit. For a metering total, the invoice row of that identity and day reads zero for the counter named: keep the store and the log lines as evidence and report it, since a signed remainder is written under its session's day and this is not expected.
+
+<a id="credential-at-rest-plain-refused"></a>
+### BUSBAR-8039 — A recoverable credential stored in the clear was refused (the node's boot re-sealed every legacy row)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `credential-at-rest-plain-refused`
+
+A node with auth.signing_key configured re-seals, at boot, every recoverable credential (a signed-request secret) stored in the clear as v1:plain. Once that boot pass has completed, every legacy row it could re-seal is sealed, so a v1:plain row the node reads afterwards was not there when the pass ran: it is refused and never used, so requests signed with it are refused, and a later re-wrap pass does not re-seal it. Accepting it would let anyone who can write to the store plant a credential the node then honours. Every refusal is counted (busbar_credential_at_rest_plain_refused_total); the line names the credential id and kind, once per credential. The decision is made once, at boot: a node whose boot pass did not complete (BUSBAR-8024) reads such a row as before until its next boot, and a node with no auth.signing_key keeps plain as its form.
+
+**What to do:** Treat the row as written by someone with write access to the store: find who wrote it, then revoke the credential and mint a new one. Nothing needs configuring: the refusal is intended.
 
 <a id="signing-key-in-use"></a>
 ### BUSBAR-8040 — auth.signing_key cannot be removed or replaced while state is sealed under it (refused)
