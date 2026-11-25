@@ -174,6 +174,32 @@ async fn cancelled_measurement(r: &Rig) -> (MoneyTail, Vec<UnitTarget>) {
         capture.take().is_empty(),
         "a second release bills nothing more"
     );
+    // The cancel's tail carries the user's metering row (designer 1A-switch SW-HOST CHANGE 2):
+    // the last snapshot, once, in the user's group, no request.
+    let meters: Vec<_> = money
+        .meters()
+        .map(|(identity, delta)| {
+            (
+                identity.common.0.clone(),
+                identity.common.5.clone(),
+                delta.requests,
+                delta.usage_units.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        meters,
+        vec![(
+            KEY.to_string(),
+            GROUP.to_string(),
+            0,
+            BTreeMap::from([
+                ("gadgets".to_string(), Count::ONE),
+                ("widgets".to_string(), Count::from(8u64)),
+            ]),
+        )],
+        "the cancelled measurement's one metering row"
+    );
     (money, targets)
 }
 
@@ -745,6 +771,52 @@ async fn a_user_measurement_meters_its_last_snapshot_to_its_user_once() {
     let mut restarted = Node::fresh(&store, 57).await;
     assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
     assert_eq!(read(stored_meters(&store).await), want, "after the restart");
+
+    // THE ADMIN READER (designer 1A-switch SW-HOST CHANGE 2): what /admin/usage reads after the
+    // restart is the measurement's one row, once: its identity and the last snapshot.
+    let rows = crate::governance::batch::metering_totals(&store, metering_bucket(NOW))
+        .await
+        .expect("the admin metering reader reads");
+    let mine: Vec<_> = rows.iter().filter(|row| row.key_id == KEY).collect();
+    assert_eq!(mine.len(), 1, "one metering row for the key: {rows:?}");
+    let row = mine[0];
+    assert_eq!(
+        (
+            row.lane.as_str(),
+            row.provider.as_str(),
+            row.requests,
+            row.key_group_at_use.as_str(),
+            row.pricing_version.as_str(),
+            row.priced_from_ms,
+        ),
+        (
+            lane.as_str(),
+            "",
+            0,
+            GROUP,
+            version.as_str(),
+            era.effective_from
+        ),
+        "the measurement's own row, as the admin reader reads it"
+    );
+    let units: BTreeMap<String, Count> = row
+        .usage_units
+        .iter()
+        .map(|(class, n)| {
+            (
+                class.clone(),
+                Count::from_stored(*n, row.scale).expect("a stored count"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        units,
+        BTreeMap::from([
+            ("gadgets".to_string(), Count::ONE),
+            ("widgets".to_string(), Count::from(8u64)),
+        ]),
+        "after the restart the admin reader reads the last snapshot once"
+    );
 }
 
 #[tokio::test]
@@ -781,6 +853,16 @@ async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
             target.bucket
         );
     }
+    // Its metering row too (designer 1A-switch SW-HOST CHANGE 2): the re-drive meters nothing
+    // more.
+    assert_eq!(
+        metered_units(&stored_meters(&store).await, KEY),
+        BTreeMap::from([
+            (Counter::Unit("widgets".into()), whole(8)),
+            (Counter::Unit("gadgets".into()), whole(1)),
+        ]),
+        "the user's metering row: the last snapshot, once across the lost reply"
+    );
 }
 
 /// SW-HOST NOTE (designer 1A-switch 19:03): a REFUSED terminal accrual is never only a log line.
