@@ -1776,37 +1776,31 @@ pub struct HttpIn {
     withheld: Option<Arc<[Box<str>]>>,
 }
 
-/// The head fields core withholds whatever is admitted: the generic three (`authorization`, `proxy-authorization`,
-/// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
-/// `keys` reader (a vendor key header: its configured `issued::KeyCarriers`), the vendor key fields a
-/// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (the list's last field). Core names no proof of possession here: the field one travels in is the issuer
-/// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
-/// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
-/// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
-/// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
-/// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
-/// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
-/// never through the plane.
-pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "api-key",
-    "x-goog-api-key",
-    "x-amz-security-token",
-    "x-admin-token",
-];
+/// The head fields core withholds by a list of its own: the generic three (`authorization`, `proxy-authorization`,
+/// `cookie`). Core names no other: the fields a client of the distribution presents a credential in beyond these
+/// are its packaging data, stated once by the composition root before any configuration is read, in every build
+/// whatever planes it links (`busbar_contract::conn::codes::state_credential_fields`), and withheld beside these
+/// ([`is_withheld_by_core`]); so is the field the issuer owner carries a proof of possession in
+/// ([`crate::issuer::seam::proof_field`]), when a build links one. Every carrier an admitted instance declares
+/// ([`declare_carriers`]: the `keys` reader's configured `issued::KeyCarriers`, an auth instance's `D_CARRIER`
+/// fields) is withheld beside them: declarations only add. A plane is never lent one of them, whatever the route's
+/// chain read (an anonymous chain reads none): the plane builds every upstream request from what it is lent, so a
+/// credential the client presented to Busbar never reaches an upstream through it. The upstream gets the credential
+/// core seals for it; a caller's own credential reaches an upstream only through core's configured passthrough
+/// (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`), never through the plane.
+pub const CLIENT_CREDENTIAL_FIELDS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
 
-/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`] or the
-/// field the issuer owner carries a proof of possession in ([`crate::issuer::seam::proof_field`]; a proof binds
-/// the caller's credential, so it is the caller's too). A build that links no owner reads no proof, so names none.
+/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`], one of
+/// the client credential fields the distribution stated (`conn::codes::is_stated_credential_field`, decided once
+/// at assembly), or the field the issuer owner carries a proof of possession in
+/// ([`crate::issuer::seam::proof_field`]; a proof binds the caller's credential, so it is the caller's too). A build
+/// that links no owner reads no proof, so names none.
 #[must_use]
 pub fn is_withheld_by_core(name: &str) -> bool {
     CLIENT_CREDENTIAL_FIELDS
         .iter()
         .any(|field| field.eq_ignore_ascii_case(name))
+        || busbar_contract::conn::codes::is_stated_credential_field(name)
         || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
 }
 
@@ -2947,6 +2941,10 @@ mod begin_lent_carriers;
 #[cfg(test)]
 #[path = "tests/core_names_no_vendor_carrier.rs"]
 mod core_names_no_vendor_carrier;
+
+#[cfg(test)]
+#[path = "tests/distribution_credentials.rs"]
+pub(crate) mod distribution_credentials;
 
 /// THE KERNEL'S `forward` SPAN (docs/observability.md, the request path's spans): every admitted
 /// session the driver dispatches opens one, carrying its `request_id`, beneath the arrival's entry
