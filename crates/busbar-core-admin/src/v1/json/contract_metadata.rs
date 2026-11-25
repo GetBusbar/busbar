@@ -347,7 +347,29 @@ pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
             schema["patternProperties"] = json!({ PLANE_GRANT_PATTERN: grant.clone() });
         }
     }
+    // BYOK K1: the caller-credential grant, the role binding's own one word, on the mint body, the
+    // PATCH body and every key view (lifted with the plane grants: `keys::lift_plane_grants`).
+    let caller = json!({
+        "type": ["array", "null"],
+        "items": {"type": "string"},
+        "description": CALLER_GRANT_DESCRIPTION
+    });
+    for name in [
+        "CreateKeyReq",
+        "UpdateKeyReq",
+        "KeyView",
+        "CreatedKeyView",
+        "RotatedKeyView",
+    ] {
+        if let Some(schema) = schemas.get_mut(name) {
+            schema["properties"][busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL] =
+                caller.clone();
+        }
+    }
 }
+
+/// The OpenAPI description of a key's `allow_caller_credential` (BYOK K1, K3, K4).
+const CALLER_GRANT_DESCRIPTION: &str = "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.";
 
 /// The administrative metrics the admin listener answers beside `/api/v1/admin`
 /// (CONSOLE-API-GAPS #2): admin credential, `read-only`, in the representation `Accept` selects.
