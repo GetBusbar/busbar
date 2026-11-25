@@ -1575,18 +1575,19 @@ crate::kind! {
         /// Nothing reaches the client until core has decided. After RESPOND, a failure is P_ERROR as before.
         /// **Round 18, deferred FORWARD (at most once per session):** a `piece(FROM_CORE)` answer on a session that
         /// has not forwarded and has not begun its client response may be FORWARD + W_* (FACT/FACT_TEXT) + EXPECT*,
-        /// with any of FACT*, USAGE*, METRIC*, AUDIT*, STORE*, DELETE*, COMMIT*, EMIT*, and with no intent and no
-        /// to-client record: the route then follows what core resolved for the plane (a LOOKUP(LK_CALLER) hit naming
+        /// with any of FACT*, USAGE*, METRIC*, AUDIT*, STORE*, DELETE*, COMMIT*, EMIT*, at most ONE WORK_OPEN (as
+        /// beside a `request` answer's FORWARD), and with no other intent and no to-client record: the route then follows what core resolved for the plane (a LOOKUP(LK_CALLER) hit naming
         /// the member entry that created a stored resource, a WORK_FIND target), e.g. a plane's native
         /// GET/DELETE/cancel of a stored resource and a create that names a previous stored resource
         /// (today's ROUTE_AUTHENTICATED + `authenticated_route`). Core proceeds exactly as after a FORWARD
         /// `request` answer (hooks, `rewrite`, candidates and pricing, `upstream`). A second FORWARD, FORWARD after
-        /// RESPOND, FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer, or FORWARD beside an intent (a WORK_OPEN
-        /// included: only a `request` answer's FORWARD may carry one) = FAULT.
+        /// RESPOND, FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer, or FORWARD beside any other intent or a second
+        /// WORK_OPEN = FAULT.
         /// **Deferred FORWARD after the response (held rendezvous, MEDIA-ANSWER-FIRST):** a session that holds an
         /// accepted rendezvous exchange (RENDEZVOUS RV_ACCEPT, still open) and has not forwarded may state its one
         /// deferred FORWARD in a `piece(FROM_CORE)` answer after its client response has ended. A second FORWARD;
-        /// FORWARD beside an intent or a to-client record; FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer;
+        /// FORWARD beside an intent (a WORK_OPEN included) or a to-client record; FORWARD in a FROM_CLIENT or
+        /// FROM_UPSTREAM answer;
         /// FORWARD after the response on a session that holds no accepted rendezvous exchange (never accepted, or
         /// already closed) = FAULT. Until a walk has admitted a member that exchange is inert: core delivers the
         /// plane only its core-written stream heads (P_HEAD + STREAM_KIND), drops (and counts) the caller's
