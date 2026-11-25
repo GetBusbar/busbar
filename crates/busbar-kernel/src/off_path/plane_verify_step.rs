@@ -3,13 +3,16 @@
 
 //! `plane_driver::verify_step`'s off-path code: a seat's Verify, made once as the composition
 //! root composes the seat's walk (`busbar::root::plane_seats`), never per request. Every walk of
-//! the seat shares what it made.
+//! the seat shares what it made. And a refusal's durable row, written only when Verify refuses.
 
 use std::sync::Arc;
 
-use crate::plane_driver::verify_step::SeatVerify;
+use crate::plane_driver::verify_step::{SeatVerify, Unverified, AUDIT_DESTINATION_UNVERIFIED};
 use crate::trust::book::TrustBook;
 use crate::trust::plane_book::TrustAudit;
+
+/// The principal of a `destination_unverified` row: the kernel refused, not the caller.
+const UNVERIFIED_PRINCIPAL: &str = "kernel";
 
 impl SeatVerify {
     /// The Verify of plane instance `plane` over the kernel's trust judge `book`.
@@ -21,4 +24,19 @@ impl SeatVerify {
             plane: Arc::from(plane),
         }
     }
+}
+
+/// Verify refused `subject` of plane instance `plane` for `why`: one `destination_unverified` row,
+/// outcome rejected, on the kernel's audit chain the operator reads (`GET /audit`). It is a unit
+/// row, queued or held in order and never dropped (PERF-1-AUDIT C.2). Core text only: the
+/// instance, the destination name the walk had in hand (a name the operator configured) and the
+/// static why; never approval material or a byte of the request.
+#[cold]
+pub(crate) fn unverified_row(plane: &str, subject: &str, why: Unverified) {
+    crate::audit::auditlog::emit_unit_row_now(
+        AUDIT_DESTINATION_UNVERIFIED,
+        &format!("plane={plane} destination={subject} why={}", why.word()),
+        crate::audit_ring::OUTCOME_REJECTED,
+        UNVERIFIED_PRINCIPAL,
+    );
 }
