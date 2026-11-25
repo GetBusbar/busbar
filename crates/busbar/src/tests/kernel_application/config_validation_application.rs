@@ -1137,7 +1137,7 @@ fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
                 admin_scope: Some("readonly".to_string()),
                 verbs: None,
                 plane_grants: Default::default(),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     );
@@ -1232,7 +1232,7 @@ fn validate_admin_scope_mint_now_errors() {
                 admin_scope: Some("mint".to_string()),
                 verbs: None,
                 plane_grants: Default::default(),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     );
@@ -3817,7 +3817,7 @@ fn test_validate_role_binding_group_must_exist() {
         admin_scope: None,
         verbs: None,
         plane_grants: Default::default(),
-        allow_caller_credential: Vec::new(),
+        caller_credential_sets: Vec::new(),
     };
     let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(&["keys"], "keys", "dev", binding.clone()));

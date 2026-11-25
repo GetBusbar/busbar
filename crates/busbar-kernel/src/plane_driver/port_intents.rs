@@ -2161,6 +2161,13 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// plane session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
+    ///
+    /// The rule (designer 2A-move ~02:35; the interface states it in its next change): an accept
+    /// (RV_ACCEPT) sharing a pre-admission answer with a read (LOOKUP, ENTITLE, JUDGE, TRUST, a
+    /// WORK find) is refused as `Violation::BadRecords` (502, the image uncharged), never as a hook
+    /// prerequisite: nothing is asked, no money is judged and nothing is dialled. A read in a later
+    /// pre-admission answer after an accept is the same fault (designer 2A-move ~02:45, a2). The
+    /// hooked screens keep `SessionError::HookPrerequisite` for the same answers.
     pub async fn resolve_before_admission(
         &mut self,
         first: Answer,
@@ -2234,6 +2241,15 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 // here that could see a held write would read what the plane did not mean.
                 if writes {
                     held_writes.hold(&intents, &lent);
+                }
+                // ACCEPT-BADRECORDS (designer 2A-move ~02:35, a2 ~02:45): on a hook-less route a
+                // read in a pre-admission answer while an accept is held (this answer's, or an
+                // earlier answer's: `HeldWrites::accepted`, recorded as the writes are held) is
+                // the plane's bad records, not a hook prerequisite (no hook waits here to be shown
+                // anything): refused as `Violation::BadRecords` (502, uncharged) before any read
+                // is asked. One check covers the same answer and a later one.
+                if screen == Screen::Admission && reads && held_writes.accepted {
+                    return Err(SessionError::Violation(Violation::BadRecords));
                 }
                 if reads && !held_writes.unseen_by(&intents, &lent) {
                     return Err(SessionError::HookPrerequisite);
@@ -2395,6 +2411,9 @@ enum Screen {
 #[derive(Default)]
 struct HeldWrites {
     opaque: bool,
+    /// An RV_ACCEPT is held (this answer's or an earlier one's): ACCEPT-BADRECORDS a2, a read
+    /// beside it or after it before admission on the hook-less screen is the plane's bad records.
+    accepted: bool,
     /// The held keys, in key order: a read finds a held key under it, or one it lies under, by key.
     keys: std::collections::BTreeSet<Box<[u8]>>,
 }
@@ -2411,6 +2430,10 @@ impl HeldWrites {
                     self.keys.insert(lent.bytes(*key).into());
                 }
                 intent if prerequisite(intent) || scopes(intent) => {}
+                intent if accepts(intent) => {
+                    self.accepted = true;
+                    self.opaque = true;
+                }
                 _ => self.opaque = true,
             }
         }
@@ -2457,6 +2480,11 @@ fn prerequisite(intent: &Intent) -> bool {
             | Intent::MemberSetHealth { .. }
             | Intent::Work { op: WORK_FIND, .. }
     ) || verifies_destination(intent)
+}
+
+/// An RV_ACCEPT: the caller's offer accepted, a port bound ahead of any walk.
+fn accepts(intent: &Intent) -> bool {
+    matches!(intent, Intent::Rendezvous { flags, .. } if *flags == RV_ACCEPT)
 }
 
 /// HANDLE: the scope the anonymous caller's intents in the same answer run in. It reads nothing
@@ -3291,7 +3319,8 @@ mod run_usage_tests {
         };
         assert_eq!(answer.lent.text(*run), "wk-1");
         assert_eq!(*evidence, [3; 32]);
-        assert_eq!(*stated, rows);
+        // Every row the answer stated, one per class, in class order (`route_run_usage`).
+        assert_eq!(*stated, vec![rows[1].clone(), rows[0].clone()]);
     }
 
     #[test]

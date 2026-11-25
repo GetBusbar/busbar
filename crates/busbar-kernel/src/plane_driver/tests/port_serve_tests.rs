@@ -763,6 +763,7 @@ fn tc1_an_ungranted_callers_credential_is_never_captured_on_the_serve_path() {
         .expect("a header carrier no chain position reads");
         for ((at, _), target) in plan.targets.iter_mut() {
             if *at == walk {
+                target.credential_mode = busbar_contract::config::UpstreamCreds::Passthrough;
                 target.caller_carrier = Some(carrier.clone());
             }
         }
