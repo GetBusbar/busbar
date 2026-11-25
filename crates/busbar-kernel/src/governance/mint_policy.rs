@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND;
+
 pub fn apply_mint_ttl_ceiling(
     requested_ttl_secs: u64,
     explicit: bool,
@@ -33,7 +35,9 @@ pub struct RoleCeiling {
     pub max_ttl_secs: Option<u64>,
     /// The ceiling's grant fields, each `allowed_<root term>` with the values it allows. A field
     /// absent caps nothing through it; a field present (`[]` = none, a list = those) makes the
-    /// ceiling cap grants, so a field naming no loaded plane allows no kind (fail closed).
+    /// ceiling cap grants, so a field naming no loaded plane allows no kind (fail closed). The
+    /// caller-credential kind is capped under its own word, `allow_caller_credential`, and under no
+    /// other field: a ceiling that does not state it allows none of that kind (BYOK K3).
     pub grants: std::collections::BTreeMap<String, Vec<String>>,
     /// Binding modes (wire spellings) this role may mint. `None` = no per-role mode restriction.
     pub binding_modes: Option<Vec<String>>,
@@ -44,16 +48,26 @@ impl RoleCeiling {
     /// of its grant fields grants. Empty = the ceiling allows no kind.
     fn caps(&self) -> impl Iterator<Item = (&'static str, &[String])> {
         self.grants.iter().flat_map(|(field, list)| {
-            crate::plane_grants::grant::grant_kinds(field)
-                .unwrap_or_default()
-                .iter()
-                .map(move |kind| (*kind, list.as_slice()))
+            let kinds: &'static [&'static str] =
+                if field == crate::config::auth::ALLOW_CALLER_CREDENTIAL {
+                    &[CALLER_CREDENTIAL_KIND]
+                } else {
+                    crate::plane_grants::grant::grant_kinds(field).unwrap_or_default()
+                };
+            kinds.iter().map(move |kind| (*kind, list.as_slice()))
         })
     }
 
     /// The values this ceiling allows under `kind` (through the grant field that names `kind`), or
-    /// `None` when it does not grant the kind.
+    /// `None` when it does not grant the kind. The caller-credential kind (BYOK K3) is named by its one
+    /// word, `allow_caller_credential`, and by no plane's field.
     fn cap(&self, kind: &str) -> Option<&[String]> {
+        if kind == CALLER_CREDENTIAL_KIND {
+            return self
+                .grants
+                .get(crate::config::auth::ALLOW_CALLER_CREDENTIAL)
+                .map(Vec::as_slice);
+        }
         crate::plane_grants::grant::grant_field(kind)
             .and_then(|field| self.grants.get(&field))
             .map(Vec::as_slice)
@@ -292,6 +306,31 @@ impl MintPolicy {
                         kind,
                         &scope.value,
                         &self.union(req.roles, Pick::Kind(kind)),
+                    ));
+                }
+            }
+        }
+        // BYOK K3: the caller-credential grant is a kind whose ceiling is never "no cap". Under any
+        // held ceiling, one that does not name `allow_caller_credential` caps it at none (the
+        // ceiling stating no grant field included: that default does not extend to this kind), so
+        // a held ceiling naming the set, or stating `["*"]`, is what allows it. A minter holding no
+        // ceiling is not capped by one.
+        if any_held {
+            for scope in req
+                .requested_scopes
+                .into_iter()
+                .flatten()
+                .filter(|scope| scope.kind == CALLER_CREDENTIAL_KIND)
+            {
+                let allowed = self.held(req.roles).any(|c| {
+                    c.cap(CALLER_CREDENTIAL_KIND)
+                        .is_some_and(|list| cap_allows(list, &scope.value))
+                });
+                if !allowed {
+                    return Err(crate::cold::governance::runtime::mint_policy_value_refusal(
+                        CALLER_CREDENTIAL_KIND,
+                        &scope.value,
+                        &self.union(req.roles, Pick::Kind(CALLER_CREDENTIAL_KIND)),
                     ));
                 }
             }

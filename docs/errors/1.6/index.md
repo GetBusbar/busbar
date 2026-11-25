@@ -149,6 +149,12 @@ The thousands digit is the area.
 | [BUSBAR-3180](/docs/1.6/errors/BUSBAR-3180/) | A store does not declare that one commit applies whole or not at all | 1.6.0 |
 | [BUSBAR-3181](/docs/1.6/errors/BUSBAR-3181/) | A credential carrier is named as the proof-of-possession field | 1.6.0 |
 | [BUSBAR-3182](/docs/1.6/errors/BUSBAR-3182/) | Hosted login refused: auth.signing_key is unset | 1.6.0 |
+| [BUSBAR-3184](/docs/1.6/errors/BUSBAR-3184/) | A member set's fallback crosses the credential source | 1.6.0 |
+| [BUSBAR-3185](/docs/1.6/errors/BUSBAR-3185/) | Two outbound auth instances would carry one name | 1.6.0 |
+| [BUSBAR-3186](/docs/1.6/errors/BUSBAR-3186/) | A plane image declares a credential word core reserves | 1.6.0 |
+| [BUSBAR-3187](/docs/1.6/errors/BUSBAR-3187/) | The key a caller brought on its passthrough carrier was refused — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-3188](/docs/1.6/errors/BUSBAR-3188/) | A key's caller-credential grant names no passthrough member set | 1.6.0 |
+| [BUSBAR-3190](/docs/1.6/errors/BUSBAR-3190/) | A caller brought no upstream key on its passthrough carrier — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |
@@ -161,6 +167,10 @@ The thousands digit is the area.
 | [BUSBAR-3410](/docs/1.6/errors/BUSBAR-3410/) | A registration's allow_private was replaced by exact advanced.allow_destinations entries *(retired)* | 1.6.0 |
 | [BUSBAR-3411](/docs/1.6/errors/BUSBAR-3411/) | A retired cloud-metadata carve-out key was removed | 1.6.0 |
 | [BUSBAR-3412](/docs/1.6/errors/BUSBAR-3412/) | A protocol word is declared by two loaded planes | 1.6.0 |
+| [BUSBAR-3413](/docs/1.6/errors/BUSBAR-3413/) | A passthrough member's protocol declares no carrier for the caller's own key | 1.6.0 |
+| [BUSBAR-3414](/docs/1.6/errors/BUSBAR-3414/) | A passthrough member's caller carriers are all read by the auth chain | 1.6.0 |
+| [BUSBAR-3415](/docs/1.6/errors/BUSBAR-3415/) | A member set mixes passthrough members with other providers or sources | 1.6.0 |
+| [BUSBAR-3416](/docs/1.6/errors/BUSBAR-3416/) | A caller-credential grant names no passthrough member set | 1.6.0 |
 
 ## 4xxx: Auth & identity
 
@@ -176,7 +186,7 @@ The thousands digit is the area.
 | [BUSBAR-4008](/docs/1.6/errors/BUSBAR-4008/) | Admin auth offload saturated (permit not acquired; request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4009](/docs/1.6/errors/BUSBAR-4009/) | Admin auth chain did not complete in time (request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4010](/docs/1.6/errors/BUSBAR-4010/) | Admin request forbidden (audit record suppressed this window) | 1.6.0 |
-| [BUSBAR-4011](/docs/1.6/errors/BUSBAR-4011/) | auth.chain names `keys` alongside upstream_credentials: passthrough | 1.6.0 |
+| [BUSBAR-4011](/docs/1.6/errors/BUSBAR-4011/) | auth.chain names `keys` alongside upstream_credentials: passthrough *(retired)* | 1.6.0 |
 | [BUSBAR-4012](/docs/1.6/errors/BUSBAR-4012/) | Token-exchange refused an unsafe self-serve subject | 1.6.0 |
 | [BUSBAR-4013](/docs/1.6/errors/BUSBAR-4013/) | Egress API key contains invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4014](/docs/1.6/errors/BUSBAR-4014/) | Minted egress credential contains invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
@@ -236,6 +246,8 @@ The thousands digit is the area.
 | [BUSBAR-4070](/docs/1.6/errors/BUSBAR-4070/) | Hosted sign-in begin throttled: the node's begin ceiling is spent | 1.6.0 |
 | [BUSBAR-4071](/docs/1.6/errors/BUSBAR-4071/) | Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget | 1.6.0 |
 | [BUSBAR-4072](/docs/1.6/errors/BUSBAR-4072/) | A provider-less self-serve key was adopted by the first provider to sign its subject in | 1.6.0 |
+| [BUSBAR-4073](/docs/1.6/errors/BUSBAR-4073/) | The key a caller brought on its passthrough carrier was refused | 1.6.0 |
+| [BUSBAR-4074](/docs/1.6/errors/BUSBAR-4074/) | A caller brought no upstream key on its passthrough carrier | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 

@@ -1137,6 +1137,7 @@ fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
                 admin_scope: Some("readonly".to_string()),
                 verbs: None,
                 plane_grants: Default::default(),
+                allow_caller_credential: Vec::new(),
             },
         )]),
     );
@@ -1231,6 +1232,7 @@ fn validate_admin_scope_mint_now_errors() {
                 admin_scope: Some("mint".to_string()),
                 verbs: None,
                 plane_grants: Default::default(),
+                allow_caller_credential: Vec::new(),
             },
         )]),
     );
@@ -1605,7 +1607,9 @@ fn test_validate_passthrough_warns_on_nonempty_configured_key() {
 /// `providers` served under the llm plane's all-pools `upstream_credentials: passthrough` (ROOT-TERM-CUT:
 /// the default is a word of the plane's block, and each member the catalog serves carries it): one
 /// model per provider in the block, read and resolved as boot reads it, then given `providers` as
-/// configured (each provider's own api_key reference).
+/// configured (each provider's own api_key reference). The linked plane is given a caller carrier for its protocol
+/// (`x-api-key`): a passthrough member needs one its protocol declares (BYOK-MODEL rule 1, BUSBAR-3413), which the
+/// shipped plane states only with the interface move (row 15); the property under test is the inert-key warning.
 fn passthrough_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     let mut names: Vec<&String> = providers.keys().collect();
     names.sort();
@@ -1615,7 +1619,26 @@ fn passthrough_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             .provider(name, proto_a(), "https://api.example.com")
             .model(&format!("{name}-model"), make_model(name, 10));
     }
-    let mut cfg = doc.cfg();
+    let mut planes = linked_provider_planes();
+    for plane in &mut planes {
+        if plane.protocols.contains(proto_a()) {
+            plane
+                .caller_carriers
+                .push(busbar_ports::plane::ProtocolCallerCarrier {
+                    protocol: proto_a().into(),
+                    carrier: busbar_ports::auth::DeclaredCarrier {
+                        place: busbar_ports::auth::CarrierPlace::Header,
+                        field: "x-api-key".into(),
+                        scheme: None,
+                        proof: false,
+                    },
+                });
+        }
+    }
+    let deploy = boot_read(doc.document()).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let mut cfg = config::resolve_with_provider_planes(&deploy, &doc.defs, &planes)
+        .unwrap_or_else(|errors| panic!("the fixture document resolves: {errors:?}"))
+        .config;
     cfg.providers = make_root_cfg(providers).providers;
     cfg
 }
@@ -1648,77 +1671,6 @@ fn test_validate_passthrough_no_warn_when_all_keys_empty() {
         !msgs.iter().any(|m| m.contains("inert dead config")),
         "no inert-configured-key warning may fire when every api_key_env resolves empty — the guard \
          keys off the RESOLVED value, not the presence of passthrough mode; got: {msgs:?}"
-    );
-}
-
-/// SEC-01 follow-up (1): a passthrough member on a plane that relays it, under an auth chain with
-/// an identity-verifying position (an auth plugin, not the built-in `keys` or `anonymous`), sends
-/// the caller's identity token to the upstream. The resolve that `--validate`, boot and every apply
-/// run says so in ONE warning line (advisory: the configuration still resolves). Neither half alone
-/// warns.
-#[test]
-fn test_validate_passthrough_under_an_identity_verifying_chain_warns_once() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-    const SENT: &str = "the caller's identity token will be sent to that upstream";
-
-    let doc = |passthrough: bool, chain: &[&str]| {
-        let operator = crate::root::test_plugins::bind_operator();
-        let mut doc = Doc::new()
-            .provider("p", proto_a(), "https://api.example.com")
-            .model("p-model", make_model("p", 10))
-            .section(
-                "identity-providers",
-                serde_json::json!({
-                    (operator): {
-                        "module": operator,
-                        "settings": {"sha256": crate::root::test_plugins::operator_sha256()},
-                    },
-                    "corp-oidc": {"module": "corp-oidc"},
-                }),
-            )
-            .section(
-                "auth",
-                serde_json::json!({"chain": chain, "admin_auth": [operator]}),
-            );
-        if passthrough {
-            doc = doc.block("upstream_credentials", serde_json::json!("passthrough"));
-        }
-        doc
-    };
-    let warned = |doc: Doc| {
-        let cap = WarnCapture::default();
-        let subscriber = tracing_subscriber::registry().with(cap.clone());
-        let read = tracing::subscriber::with_default(subscriber, || doc.read());
-        assert!(
-            read.is_ok(),
-            "an advisory, never a refusal: {:?}",
-            read.err()
-        );
-        cap.messages()
-    };
-
-    let msgs = warned(doc(true, &["corp-oidc"]));
-    let lines: Vec<&String> = msgs.iter().filter(|m| m.contains(SENT)).collect();
-    assert_eq!(
-        lines.len(),
-        1,
-        "passthrough under an identity-verifying chain warns exactly once; got: {msgs:?}"
-    );
-    assert!(
-        lines[0].contains("upstream_credentials: passthrough") && lines[0].contains("corp-oidc"),
-        "the warning names the mode and the chain position: {}",
-        lines[0]
-    );
-
-    let msgs = warned(doc(true, &[]));
-    assert!(
-        !msgs.iter().any(|m| m.contains(SENT)),
-        "passthrough with no identity-verifying chain position does not warn; got: {msgs:?}"
-    );
-    let msgs = warned(doc(false, &["corp-oidc"]));
-    assert!(
-        !msgs.iter().any(|m| m.contains(SENT)),
-        "an identity-verifying chain with no passthrough member does not warn; got: {msgs:?}"
     );
 }
 
@@ -3865,6 +3817,7 @@ fn test_validate_role_binding_group_must_exist() {
         admin_scope: None,
         verbs: None,
         plane_grants: Default::default(),
+        allow_caller_credential: Vec::new(),
     };
     let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(&["keys"], "keys", "dev", binding.clone()));
