@@ -546,7 +546,12 @@ impl Drop for FeeParticipation {
         // before its charge and be repaired away). Only the money release is here; the grant's
         // concurrency slots and drain hold are released as before (below, and at its drop).
         if release {
-            self.account.gov.release_request(&self.account.money.charge);
+            // SEG3 NEEDS: observed, so an owed release (the owner ended while a child lived) still
+            // sends its fee-debt marker to the admission's observer.
+            self.account.gov.release_request_observed(
+                &self.account.money.charge,
+                self.account.observer.as_deref(),
+            );
         }
         if result == Some(FeeResult::Refunded) {
             // Fee reports decide whether this admission earned its charge. Only the charge
