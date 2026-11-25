@@ -55,7 +55,10 @@ pub fn keeps_response_field_of<'a>(
                 && !is_stated_credential_field(name)
         }
         KEEP_ALL_EXCEPT_DENIED => {
-            !ALWAYS_DENIED.contains(&name) && !denied.iter().any(|d| d.as_ref() == name)
+            !ALWAYS_DENIED.contains(&name)
+                && !NEVER_KEPT.contains(&name)
+                && !is_stated_credential_field(name)
+                && !denied.iter().any(|d| d.as_ref() == name)
         }
         _ => false,
     };
@@ -67,7 +70,8 @@ pub fn keeps_response_field_of<'a>(
 /// distribution presents a credential in are its packaging data, stated once per process by the composition root
 /// before any configuration is read ([`state_credential_fields`]), and refused a keep list beside these
 /// ([`is_stated_credential_field`]) in every build, whatever planes it links.
-/// `KEEP_ALL_EXCEPT_DENIED` strips hop-by-hop fields, `ALWAYS_DENIED` and the plugin's deny list instead.
+/// `KEEP_ALL_EXCEPT_DENIED` strips these and the stated fields too (busbar#481: a credential field never crosses to a
+/// plugin in either mode, no opt-in), beside hop-by-hop fields, `ALWAYS_DENIED` and the plugin's deny list.
 pub const NEVER_KEPT: &[&str] = &[
     "connection",
     "keep-alive",

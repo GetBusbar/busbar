@@ -45,6 +45,41 @@ fn the_keep_rules_own_list_names_no_vendor_credential_field() {
     }
 }
 
+/// busbar#481 (Aikido 937; 2A-sec ruling 25 Nov): `KEEP_ALL_EXCEPT_DENIED` keeps every response field but the
+/// kernel's own, and core's credential fields are the kernel's own: `set-cookie`, `cookie`, `authorization` and
+/// the proxy credential fields never cross to a plugin under it, whatever its deny list names (none here). An
+/// ordinary field still crosses. No opt-in in 1.6.0.
+#[test]
+fn keep_all_except_denied_never_keeps_a_credential_field() {
+    use crate::conn::codes::{keeps_response_field_of, KEEP_ALL_EXCEPT_DENIED};
+    let none: [&str; 0] = [];
+    for name in [
+        "set-cookie",
+        "cookie",
+        "authorization",
+        "proxy-authorization",
+        "proxy-authenticate",
+    ] {
+        assert!(
+            !keeps_response_field_of(
+                KEEP_ALL_EXCEPT_DENIED,
+                &none,
+                &none,
+                name,
+                std::iter::empty()
+            ),
+            "`{name}` never crosses under KEEP_ALL_EXCEPT_DENIED"
+        );
+    }
+    assert!(keeps_response_field_of(
+        KEEP_ALL_EXCEPT_DENIED,
+        &none,
+        &none,
+        "x-request-id",
+        std::iter::empty()
+    ));
+}
+
 /// G04 B1: the fields the distribution states are stated once per process, never as an empty list or a
 /// name that is not a lowercase header field name, never replaced by another list; once stated, the keep
 /// rule refuses each of them, in any case, whatever a keep list names. The only statement in this
@@ -53,7 +88,7 @@ fn the_keep_rules_own_list_names_no_vendor_credential_field() {
 fn the_stated_client_credential_fields_are_stated_once_and_never_kept() {
     use crate::conn::codes::{
         is_stated_credential_field, keeps_response_field_of, state_credential_fields,
-        stated_credential_fields, KEEP_NAMED,
+        stated_credential_fields, KEEP_ALL_EXCEPT_DENIED, KEEP_NAMED,
     };
     const STATED: [&str; 2] = ["x-g04-stated-a", "x-g04-stated-b"];
     let denied: [&str; 0] = [];
@@ -90,6 +125,16 @@ fn the_stated_client_credential_fields_are_stated_once_and_never_kept() {
         assert!(
             !keeps_response_field_of(KEEP_NAMED, &STATED, &denied, name, std::iter::empty()),
             "`{name}` is never kept"
+        );
+        assert!(
+            !keeps_response_field_of(
+                KEEP_ALL_EXCEPT_DENIED,
+                &denied,
+                &denied,
+                name,
+                std::iter::empty()
+            ),
+            "`{name}` never crosses under KEEP_ALL_EXCEPT_DENIED (busbar#481)"
         );
     }
     assert!(!is_stated_credential_field("x-g04-unstated"));
