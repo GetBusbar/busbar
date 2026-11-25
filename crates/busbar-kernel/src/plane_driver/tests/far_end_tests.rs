@@ -6309,9 +6309,22 @@ mod credential_owner_split {
         })
     }
 
+    /// alice's unit, carrying an admitted head that holds her Busbar key on `authorization` (the carrier the
+    /// gate consumed) and on a second field: a caller-mode member must present neither (designer 2A-sec T6).
     fn alices_unit() -> UnitRoute {
+        let mut head = http::HeaderMap::new();
+        let bearer = [&b"Bearer "[..], BUSBAR_KEY].concat();
+        head.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_bytes(&bearer).unwrap(),
+        );
+        head.insert(
+            http::HeaderName::from_static("x-api-key"),
+            http::HeaderValue::from_bytes(BUSBAR_KEY).unwrap(),
+        );
         UnitRoute {
             subject: Some(Arc::from("alice")),
+            admitted: Some(crate::auth_bindings::caller_source::AdmittedHead::new(head)),
             ..route()
         }
     }
@@ -6393,9 +6406,7 @@ mod credential_owner_split {
         drop(far);
         let observed = r.book.observed.lock().unwrap().clone();
         assert!(
-            observed
-                .iter()
-                .all(|(_, outcome)| *outcome == Outcome::RecordNothing),
+            observed.is_empty(),
             "the caller's own rejected grant records nothing against the member: {observed:?}"
         );
     }

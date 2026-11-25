@@ -405,3 +405,7 @@ fn rule8_a_caller_key_fingerprint_is_keyed_and_never_the_value() {
         );
     }
 }
+
+// ---- rules 1-4 at the three doors (designer 2A-sec T4) ----
+#[path = "caller_source_door_tests.rs"]
+mod door_tests;

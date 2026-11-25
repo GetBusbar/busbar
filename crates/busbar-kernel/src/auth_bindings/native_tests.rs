@@ -412,16 +412,30 @@ async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called(
         ..NativePort::default()
     });
     let binding = caller_binding(Arc::clone(&port));
-    assert!(binding.credential(cx(), &input(None), None).await.is_err());
-    for head in [
-        admitted(&[]),
-        admitted(&[("x-api-key", "")]),
-        admitted(&[("authorization", "Bearer sk-on-the-gate-carrier")]),
+    // The refusal is R_AUTH_REQUIRED (the 401 naming the carrier), never another error (designer 2A-sec T7).
+    let auth_required = |refused: Result<NativeCredential, busbar_ports::PortError>| {
+        matches!(
+            refused,
+            Err(busbar_ports::PortError::Refused { code, .. })
+                if code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED
+        )
+    };
+    assert!(
+        auth_required(binding.credential(cx(), &input(None), None).await),
+        "no admitted head"
+    );
+    for (case, head) in [
+        ("absent", admitted(&[])),
+        ("empty", admitted(&[("x-api-key", "")])),
+        (
+            "only on the gate's carrier",
+            admitted(&[("authorization", "Bearer sk-on-the-gate-carrier")]),
+        ),
     ] {
-        assert!(binding
-            .credential(cx(), &input(None), Some(&head))
-            .await
-            .is_err());
+        assert!(
+            auth_required(binding.credential(cx(), &input(None), Some(&head)).await),
+            "{case}"
+        );
     }
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
     let operator = Arc::new(NativePort::bearer());
@@ -438,6 +452,44 @@ async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called(
     .await
     .unwrap();
     assert_eq!(*operator.lent.lock().unwrap(), vec![Vec::<Vec<u8>>::new()]);
+}
+
+/// BYOK-MODEL rule 9 at the one resolution point (designer 2A-sec T5), by the work counter: an Operator-source
+/// attempt reads no carrier of the admitted head, even one that holds the caller's key; a Caller-source attempt
+/// reads its one carrier once per attempt (the control).
+#[tokio::test]
+async fn rule9_an_operator_source_attempt_reads_nothing_of_the_admitted_head() {
+    use super::caller_source::caller_work;
+    let head = admitted(&[
+        ("authorization", "Bearer bbk_busbar-virtual-key"),
+        ("x-api-key", "sk-provider-own-key"),
+    ]);
+    let operator = native_binding(
+        Arc::new(NativePort::bearer()),
+        busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        11,
+    );
+    let before = caller_work();
+    operator
+        .credential(cx(), &input(None), Some(&head))
+        .await
+        .unwrap();
+    assert_eq!(
+        caller_work() - before,
+        0,
+        "an Operator attempt does none of this"
+    );
+    let caller = caller_binding(Arc::new(NativePort::caller_lending()));
+    let before = caller_work();
+    caller
+        .credential(cx(), &input(None), Some(&head))
+        .await
+        .unwrap();
+    assert_eq!(
+        caller_work() - before,
+        1,
+        "control: a Caller attempt reads its carrier once"
+    );
 }
 
 #[test]
