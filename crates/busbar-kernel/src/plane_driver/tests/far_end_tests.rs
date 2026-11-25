@@ -646,8 +646,6 @@ impl Journal for Kept {
 #[derive(Default)]
 struct Bearer {
     calls: AtomicU64,
-    /// The caller credential each call carried.
-    callers: Mutex<Vec<Option<Vec<u8>>>>,
     /// Never answers on the spot, and its submitted call never answers at all.
     stall: std::sync::atomic::AtomicBool,
     require_secure: std::sync::atomic::AtomicBool,
@@ -697,11 +695,6 @@ impl OutboundAuth for Bearer {
         if self.refuse.load(Ordering::SeqCst) {
             return Some(Fields::Refused);
         }
-        self.callers.lock().unwrap().push(
-            r.caller_credential
-                .as_ref()
-                .map(|c| c.expose(&crate::seal::lend()).clone()),
-        );
         self.facts.lock().unwrap().push((
             r.method.to_vec(),
             r.authority.to_owned(),
@@ -2611,7 +2604,6 @@ fn auth_material_never_prints() {
         require_secure: false,
     };
     let request = FieldsRequest {
-        caller_credential: Some(b"caller-key".to_vec().into()),
         body: Default::default(),
         method: Default::default(),
         authority: Default::default(),
@@ -6368,9 +6360,10 @@ mod credential_owner_split {
                 "the caller's Busbar credential reached the far end in `{name}`"
             );
         }
-        assert!(
-            r.auth.callers.lock().unwrap().is_empty(),
-            "no configured binding was lent the caller's credential"
+        assert_eq!(
+            r.auth.calls.load(Ordering::SeqCst),
+            0,
+            "no configured binding was asked (none is ever lent a caller's credential)"
         );
     }
 

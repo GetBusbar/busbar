@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Owned auth inputs, shared secrets and service results are wiped on every exit (Q24, UNSAFE-MIN
+//! Shared secrets and service results are wiped on every exit (Q24, UNSAFE-MIN
 //! §4.4). Each owned buffer in turn carries a fresh canary; it leaves by success, failure,
 //! cancellation, unwinding, its last shared owner, a clone's drop, a late send or a transfer; then a
 //! scan of this process's memory must not find the canary. Wherever an owner is still alive part-way,
@@ -13,7 +13,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use busbar_contract::auth_calls::FieldsRequest;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::Stored;
 use busbar_contract::Secret;
@@ -23,27 +22,6 @@ use busbar_contract::canary_scan::WipeProof;
 /// The shipped allocator, so the scan reads what production would leave behind.
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
-/// A request whose one owned input, the caller credential, holds `secret` (its only copy), moved
-/// into a shared `Secret`. Every other input is lent from the outbound request the framer sends,
-/// which owns those bytes; the request copies none of them.
-fn fields_request(secret: &str) -> FieldsRequest<'static> {
-    FieldsRequest {
-        point: busbar_contract::route::AuthPoint::HeadBody,
-        conn: 1,
-        unit: 2,
-        body: Some(&b"private-body"[..]),
-        method: b"private-method",
-        authority: "private-authority",
-        path: b"/private-path",
-        query: Some(&b"credential=private-query"[..]),
-        timestamp: 0,
-        headers: &[],
-        defaults: &[],
-        caller_credential: Some(Secret::new(secret.as_bytes().to_vec()).share()),
-        extensions: b"private-extensions",
-    }
-}
 
 fn returned<T>(_owned: T, fail: bool) -> Result<(), ()> {
     if fail {
@@ -82,50 +60,6 @@ fn the_scan_distinguishes_plain_and_zeroized_buffers() {
     let wiped = SecureVec::from(proof.payload().to_vec());
     drop(wiped);
     proof.assert_absent("a SecureVec");
-}
-
-#[test]
-fn outbound_auth_inputs_wipe_on_success_failure_cancel_unwind_and_last_owner_drop() {
-    for exit in [
-        "return", "failure", "cancel", "unwind", "shared", "transfer",
-    ] {
-        let what = format!("caller-credential on {exit}");
-        let mut proof = WipeProof::text();
-        let staging = proof.text_payload();
-        let mut request = fields_request(&staging);
-        drop(staging);
-        match exit {
-            "cancel" => cancel(request, &mut proof),
-            "unwind" => {
-                assert!(std::panic::catch_unwind(move || {
-                    let _request = request;
-                    panic!("auth-input-owner-unwind fixture");
-                })
-                .is_err());
-            }
-            "shared" => {
-                let first = Arc::new(request);
-                let last = Arc::clone(&first);
-                drop(first);
-                proof.assert_held("the last shared owner still holds the inputs");
-                drop(last);
-            }
-            "transfer" => {
-                let next = FieldsRequest {
-                    caller_credential: std::mem::take(&mut request.caller_credential),
-                    ..FieldsRequest::default()
-                };
-                drop(request);
-                proof.assert_held("the next owner still holds the inputs");
-                drop(next);
-            }
-            _ => assert_eq!(
-                returned(request, exit == "failure").is_err(),
-                exit == "failure"
-            ),
-        }
-        proof.assert_absent(&what);
-    }
 }
 
 busbar_contract::own_seal!(Own);
