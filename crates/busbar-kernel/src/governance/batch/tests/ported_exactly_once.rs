@@ -491,6 +491,47 @@ fn terminal_report() -> Vec<busbar_contract::measurement::UnitCount> {
     vec![reported_micros(0, 125_000), reported_micros(1, 250_000)]
 }
 
+/// The micro-units of spend the terminal unit costs under [`terminal_cost`]: 0.125 widgets at 8
+/// plus 0.25 gadgets at 4, exactly 1 + 1 (whole micro-units, so the restarted process's spend is
+/// checked exactly; [`priced`]'s 1 micro-unit per unit would spend a fraction, 0.375).
+const TERMINAL_SPEND: i64 = 2;
+
+/// [`priced`]'s chain (a daily request limit and a budget on the key's group and its pool) with
+/// widgets priced at 8 and gadgets at 4 micro-units per unit on [`LANE`].
+fn terminal_cost() -> Arc<CostBasis> {
+    let budgeted = || {
+        vec![
+            limit(LimitMetric::Requests, 1_000_000, LimitWindow::Day),
+            limit(LimitMetric::Budget, 1_000_000_000, LimitWindow::Day),
+        ]
+    };
+    let groups = BTreeMap::from([
+        (
+            POOL.to_string(),
+            GroupCfg {
+                parent: None,
+                enabled: true,
+                limits: budgeted(),
+                ..Default::default()
+            },
+        ),
+        (
+            GROUP.to_string(),
+            GroupCfg {
+                parent: Some(POOL.into()),
+                enabled: true,
+                limits: budgeted(),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let card = BTreeMap::from([(
+        LANE.to_string(),
+        crate::config::RateEntryCfg::of([("widgets", 8_000), ("gadgets", 4_000)]),
+    )]);
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
+}
+
 /// unit_checkpoint_tests:556. A unit's terminal money is APPLIED by the Store and its
 /// acknowledgement is lost (`Reply::Lost`), then the process dies. The restarted process (fresh
 /// node; the dead id refused) charges nothing more: 0.125 widgets and 0.25 gadgets once, the
@@ -501,7 +542,7 @@ fn terminal_report() -> Vec<busbar_contract::measurement::UnitCount> {
 #[tokio::test]
 async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_charge() {
     let (store, probe) = probe_store().await;
-    let cost = priced().await;
+    let cost = terminal_cost();
     let r = rig_on(&store, cost.clone()).await;
     r.store.identity().put_key(&r.key).await.expect("the key");
     let capture = seam::capture();
@@ -524,7 +565,7 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
         74,
         &buckets,
         &terminal_units(),
-        None,
+        Some(TERMINAL_SPEND),
     )
     .await;
     let key = rig().await.other_key(KEY);
@@ -540,7 +581,7 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
 #[tokio::test]
 async fn actual_store_removed_terminal_resolves_landed_without_charging_again() {
     let (store, probe) = probe_store().await;
-    let cost = priced().await;
+    let cost = terminal_cost();
     let r = rig_on(&store, cost.clone()).await;
     r.store.identity().put_key(&r.key).await.expect("the key");
     let capture = seam::capture();
@@ -576,7 +617,7 @@ async fn actual_store_removed_terminal_resolves_landed_without_charging_again() 
         76,
         &buckets,
         &terminal_units(),
-        None,
+        Some(TERMINAL_SPEND),
     )
     .await;
 }
@@ -588,7 +629,7 @@ async fn actual_store_removed_terminal_resolves_landed_without_charging_again() 
 #[tokio::test]
 async fn actual_store_terminal_replay_after_ack_before_delete_uses_settled_receipt() {
     let (store, probe) = probe_store().await;
-    let cost = priced().await;
+    let cost = terminal_cost();
     let r = rig_on(&store, cost.clone()).await;
     r.store.identity().put_key(&r.key).await.expect("the key");
     let capture = seam::capture();
@@ -622,7 +663,7 @@ async fn actual_store_terminal_replay_after_ack_before_delete_uses_settled_recei
         78,
         &buckets,
         &terminal_units(),
-        None,
+        Some(TERMINAL_SPEND),
     )
     .await;
 }
