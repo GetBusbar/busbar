@@ -619,8 +619,13 @@ impl NativeDataRoute {
     /// grant names one of those sets passes both halves (BYOK K1): that grant is the one the set is
     /// reached under ([`RequestRoutes::reaches_a_caller_set`]), and the walk admits it to that set alone.
     pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
-        let caller =
-            || self.admission == Admission::Walk && self.owners.routes.reaches_a_caller_set(key);
+        // KC3: judged at most once per call, whichever half asks first.
+        let reached = std::cell::OnceCell::new();
+        let caller = || {
+            *reached.get_or_init(|| {
+                self.admission == Admission::Walk && self.owners.routes.reaches_a_caller_set(key)
+            })
+        };
         (super::native_keys::holds_record_scope(&self.record, key)
             || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds)
             || caller())
