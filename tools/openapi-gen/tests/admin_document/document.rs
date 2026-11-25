@@ -726,29 +726,33 @@ fn restart_answer_does_not_carry_supervisor_detected() {
     );
 }
 
-/// SW-3: `POST /store-restore` is always refused (the configured store has no restore operation,
-/// owner and architect ruling 2026-10-20, row 187), but the refusal is not silent: like every
-/// refused admin write it seals one `store_restore` row with outcome `rejected`
-/// (ADMIN-WRITE-AUDIT-TABLE), and an admitted call spends the CRUD rate budget. The published
-/// document must say so rather than claim the call records nothing.
+/// NO-STORE-BACKUP-RESTORE (owner, 24 Nov): the engine has no store backup or restore. The
+/// operator backs up and restores the store with the database's own tools; the engine only detects
+/// a restored store at boot (#331). The document publishes no restore operation, no request body
+/// for one and no audit action only that operation wrote.
 #[test]
-fn openapi_store_restore_states_its_refusal_is_audited_and_budgeted() {
+fn the_admin_document_publishes_no_store_restore() {
     let doc = busbar_openapi_gen::openapi_doc();
-    let op = &doc["paths"]["/api/v1/admin/store-restore"]["post"];
-    assert_eq!(op["x-busbar-audit-action"], "store_restore");
-    let text = op["description"]
-        .as_str()
-        .expect("store-restore describes itself");
     assert!(
-        !text.contains("records nothing"),
-        "a refused restore is audited, so it records a row: {text}"
+        doc["paths"].get("/api/v1/admin/store-restore").is_none(),
+        "the document still publishes POST /store-restore"
     );
     assert!(
-        text.contains("one `store_restore` audit row with outcome `rejected`"),
-        "the description names the audit row a refusal seals: {text}"
+        doc["components"]["schemas"]
+            .get("StoreRestoreReq")
+            .is_none(),
+        "the document still publishes the store-restore request body"
     );
     assert!(
-        text.contains("CRUD rate budget"),
-        "the description names the budget an admitted call spends: {text}"
+        doc["components"]["x-busbar-audit-actions"]
+            .get("store_restore")
+            .is_none(),
+        "the document still publishes the store_restore audit action"
+    );
+    assert!(
+        doc["components"]["x-busbar-audit-actions"]
+            .get("store.restored")
+            .is_some(),
+        "the detected restore's audit action stays published"
     );
 }

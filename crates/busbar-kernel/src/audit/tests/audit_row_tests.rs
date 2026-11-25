@@ -913,7 +913,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "admin.restart",
     "plane_record_write",
     "chain_break",
-    "store_restore",
     "commit_upgrade",
     "adjust",
     "amend_rate_history",
@@ -1398,6 +1397,10 @@ fn audit_action_catalogue_closed() {
     }
     // DES-I-3-376: no 1.6.0 writer rotates the deployment keyset, so the action is not listed.
     assert!(!AUDIT_ACTIONS.contains(&"keyset.rotated"));
+    // NO-STORE-BACKUP-RESTORE: the engine has no store-restore verb, so nothing writes its action;
+    // the detected restore's `store.restored` stays.
+    assert!(!AUDIT_ACTIONS.contains(&"store_restore"));
+    assert!(AUDIT_ACTIONS.contains(&"store.restored"));
     assert!(action_admitted(&["config"], "config.apply"));
 
     let (written, mut problems) = written_actions();

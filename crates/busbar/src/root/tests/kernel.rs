@@ -360,17 +360,6 @@ impl busbar_kernel::persistence::recovery_api::Store for ReachedStore {
             Ok(())
         })
     }
-
-    fn store_restore<'a>(
-        &'a self,
-        _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-        backup_ref: &'a str,
-    ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-        Box::pin(async move {
-            self.note(format!("store_restore {backup_ref}"));
-            Ok(())
-        })
-    }
 }
 
 #[tokio::test]
@@ -402,17 +391,10 @@ async fn the_admin_units_over_a_book_reach_that_books_store_for_every_recovery_v
         .chain_break(&units.admin_verb_token)
         .await
         .expect("chain_break applies");
-    store
-        .store_restore(&units.admin_verb_token, "nightly")
-        .await
-        .expect("store_restore applies");
 
     assert_eq!(
         configured.reached(),
-        vec![
-            "chain_break".to_string(),
-            "store_restore nightly".to_string(),
-        ],
+        vec!["chain_break".to_string()],
         "every recovery primitive landed on the book's configured store"
     );
 }

@@ -37,6 +37,12 @@ fn resolve_reads_through_a_query_string_to_the_same_row() {
 fn resolve_refuses_a_pair_the_table_does_not_declare() {
     assert!(resolve("GET", "/api/v1/admin/not-a-verb").is_none());
     assert!(resolve("TRACE", "/api/v1/admin/audit").is_none());
+    // NO-STORE-BACKUP-RESTORE: the engine has no store-restore verb; the path answers the
+    // unmounted 404 like any undeclared pair.
+    assert!(resolve("POST", "/api/v1/admin/store-restore").is_none());
+    assert!(crate::verb::TABLE
+        .iter()
+        .all(|row| row.name != "store_restore"));
 }
 
 #[test]
