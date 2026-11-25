@@ -1183,7 +1183,8 @@ mod nest_custody {
                         &mut Default::default(),
                         &mut Default::default(),
                     )
-                    .await;
+                    .await
+                    .0;
                 assert_eq!(pieces.len(), 1);
                 assert_eq!(
                     (pieces[0].exchange, pieces[0].flags),
