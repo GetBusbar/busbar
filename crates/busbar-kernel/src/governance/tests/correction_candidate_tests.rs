@@ -1607,11 +1607,7 @@ mod flush_race {
         let writer = MoneyWriter::open(
             Arc::clone(&store),
             KERNEL_TEST_NODE,
-            MoneyLatch::new(
-                Duration::from_millis(100),
-                1_000_000,
-                tokio::time::Instant::now(),
-            ),
+            MoneyLatch::new(1_000_000, tokio::time::Instant::now()),
         )
         .await
         .expect("a fresh node opens");

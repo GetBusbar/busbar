@@ -13,7 +13,6 @@
 //! appliers run on spawned tasks hands their grants back to its own thread first.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use busbar_contract::records::UsageLedger;
 
@@ -36,11 +35,7 @@ impl ColdNode {
         let writer = MoneyWriter::open(
             Arc::clone(store),
             node,
-            MoneyLatch::new(
-                Duration::from_millis(100),
-                1 << 20,
-                tokio::time::Instant::now(),
-            ),
+            MoneyLatch::new(1 << 20, tokio::time::Instant::now()),
         )
         .await
         .expect("a fresh node opens its money writer");

@@ -941,11 +941,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
 
         // The node's money tick, as the switch runs it: MW's real writer on this same Store and the
         // run work lane beside it (IX-J REVIEW 15:53 CHANGE 5).
-        let latch = MoneyLatch::new(
-            Duration::from_millis(100),
-            1_000_000,
-            tokio::time::Instant::now(),
-        );
+        let latch = MoneyLatch::new(1_000_000, tokio::time::Instant::now());
         let mut money = MoneyWriter::open(Arc::clone(&store), 9_300, latch)
             .await
             .expect("a fresh node opens its money writer");

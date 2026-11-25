@@ -27,7 +27,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use busbar_contract::count::Count;
 use busbar_contract::records::{MeteringDelta, OpId, UsageLedger, VirtualKey};
@@ -132,7 +131,7 @@ struct Writer {
 
 impl Writer {
     async fn open(store: &Arc<CoreStore>) -> Self {
-        let latch = MoneyLatch::new(Duration::from_millis(100), 1 << 20, Instant::now());
+        let latch = MoneyLatch::new(1 << 20, Instant::now());
         let writer = MoneyWriter::open(Arc::clone(store), NODE, latch)
             .await
             .expect("a fresh node opens its money writer");

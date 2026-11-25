@@ -334,7 +334,7 @@ impl std::fmt::Debug for TailBook {
 /// The one latch MW's writer and the money gate share, built for the configured interval.
 #[must_use]
 pub(crate) fn new_latch() -> Arc<MoneyLatch> {
-    MoneyLatch::live(MAX_PENDING_TAILS, tokio::time::Instant::now())
+    MoneyLatch::new(MAX_PENDING_TAILS, tokio::time::Instant::now())
 }
 
 /// THE MONEY INTERVAL: the one effective flush interval of the published configuration
