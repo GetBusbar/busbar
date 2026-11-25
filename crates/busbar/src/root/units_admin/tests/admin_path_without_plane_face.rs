@@ -962,17 +962,6 @@ impl busbar_kernel::persistence::recovery_api::Store for AnApplyingStore {
     ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
         Box::pin(async move { Ok(()) })
     }
-
-    fn store_restore<'a>(
-        &'a self,
-        _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-        backup_ref: &'a str,
-    ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-        Box::pin(async move {
-            let _ = backup_ref;
-            Ok(())
-        })
-    }
 }
 
 async fn the_operators_rows_for(router: &AdminSurface, resource: &str) -> Vec<(String, String)> {
@@ -1112,14 +1101,7 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
 
     let mounted = mounted.served(_handle, auth);
 
-    let applied = [
-        ("/api/v1/admin/chain-break", "{}", "chain_break"),
-        (
-            "/api/v1/admin/store-restore",
-            r#"{"backup_ref":"nightly"}"#,
-            "store_restore",
-        ),
-    ];
+    let applied = [("/api/v1/admin/chain-break", "{}", "chain_break")];
     for (path, body, verb) in applied {
         let (status, _, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
         assert_eq!(status, 204, "{verb} applied");
@@ -1289,15 +1271,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     let mut mounted = AdminSurface::recording(mounted).served(_handle, auth);
     mounted._book = Some(retained_book);
 
-    for (path, body, verb, answered) in [
-        ("/api/v1/admin/chain-break", "{}", "chain_break", 204),
-        (
-            "/api/v1/admin/store-restore",
-            r#"{"backup_ref":"nightly"}"#,
-            "store_restore",
-            503,
-        ),
-    ] {
+    for (path, body, verb, answered) in [("/api/v1/admin/chain-break", "{}", "chain_break", 204)] {
         let (status, answer, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
         assert_eq!(
             status,
@@ -1309,7 +1283,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     }
 }
 
-const THE_REMOVED_VERBS: [(&str, &str); 9] = [
+const THE_REMOVED_VERBS: [(&str, &str); 10] = [
     ("POST", "/api/v1/admin/operator-key"),
     ("POST", "/api/v1/admin/escrow"),
     ("POST", "/api/v1/admin/dual-control"),
@@ -1319,6 +1293,9 @@ const THE_REMOVED_VERBS: [(&str, &str); 9] = [
     ("POST", "/api/v1/admin/dispute-max-age"),
     ("POST", "/api/v1/admin/disputes/resolve"),
     ("POST", "/api/v1/admin/slices/resolve"),
+    // NO-STORE-BACKUP-RESTORE (owner, 24 Nov): the engine restores no store; the operator restores
+    // it with the database's own tools and the engine only detects it (#331).
+    ("POST", "/api/v1/admin/store-restore"),
 ];
 
 #[tokio::test]
@@ -2668,5 +2645,98 @@ fn a_spent_mutation_budget_is_a_refusal_the_admin_unit_records() {
             busbar_contract::caps::StepName::Admit,
             ReasonCode::RateLimited
         ))
+    );
+}
+
+/// PLUGIN-FAULT-POLICY v3 N10 through the HTTP verb, as designer 2A B3 amends it: `POST
+/// /api/v1/admin/plugins/{kind}/{name}/reopen` on a booted node reopens an OPEN instance (204, the next call is
+/// served), and refuses a STOPPED one (409: an integrity stop is never cleared in place), an instance that is
+/// not open (409), and a kind word or name nothing answers to (404). Every attempt is audited once as
+/// `plugin.reopen`, applied or rejected, under the operator's principal.
+#[tokio::test]
+async fn an_open_instance_reopens_by_verb_and_a_stopped_one_is_refused() {
+    use busbar_plugin_abi::types::KindCode;
+    let (_bare, mounted) = the_real_surface_bare_and_mounted().await;
+    let open = busbar_plugin_loader::instance::faulted_instance_for_test(
+        KindCode::Hook,
+        "n10-http-open",
+        false,
+    )
+    .expect("the booted node has its plugin slot table");
+    let stopped = busbar_plugin_loader::instance::faulted_instance_for_test(
+        KindCode::Hook,
+        "n10-http-stopped",
+        true,
+    )
+    .expect("the booted node has its plugin slot table");
+    assert!(!open.is_live() && !stopped.is_live());
+
+    let reopen = |kind: &str, name: &str| format!("/api/v1/admin/plugins/{kind}/{name}/reopen");
+    let (status, body, _) = over(
+        &mounted,
+        "POST",
+        &reopen("hook", "n10-http-open"),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        204,
+        "an open instance reopens: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(open.is_live(), "the reopened instance serves the next call");
+
+    for (path, answered, why) in [
+        (
+            reopen("hook", "n10-http-open"),
+            409,
+            "an instance that is not open",
+        ),
+        (
+            reopen("hook", "n10-http-stopped"),
+            409,
+            "a stopped instance is never reopened in place",
+        ),
+        (
+            reopen("hook", "n10-http-nobody"),
+            404,
+            "no instance of that name",
+        ),
+        (
+            reopen("nonsense", "n10-http-open"),
+            404,
+            "no kind answers to that word",
+        ),
+    ] {
+        let (status, body, _) = over(&mounted, "POST", &path, Vec::new()).await;
+        assert_eq!(
+            status,
+            answered,
+            "{why}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            !text.contains("n10-http") && !text.contains("nonsense"),
+            "{why}: the refusal echoes nothing the caller sent: {text}"
+        );
+    }
+    assert!(!stopped.is_live(), "the refused reopen changed nothing");
+
+    let rows = the_operators_rows_for(
+        &mounted,
+        "/api/v1/admin/plugins/%7Bkind%7D/%7Bname%7D/reopen",
+    )
+    .await;
+    assert!(
+        rows.iter().all(|(action, _)| action == "plugin.reopen"),
+        "every attempt is a plugin.reopen row: {rows:?}"
+    );
+    let count = |outcome: &str| rows.iter().filter(|(_, o)| o == outcome).count();
+    assert_eq!(
+        (count("applied"), count("rejected")),
+        (1, 4),
+        "one applied reopen and four refused ones, each audited once: {rows:?}"
     );
 }

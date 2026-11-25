@@ -822,9 +822,9 @@ Following the `on_exhausted` fallback from member set to member set leads back t
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-breaker-invalid`
 
-A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].
+A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0]. A plugin instance's `plugins.breakers.<instance>` block is judged by the same rules, merged over its kind's default, with `max_cooldown_secs` at most 3600; the block is also refused when it names no configured plugin instance, or a name configured under two kinds.
 
-**What to do:** Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default.
+**What to do:** Fix the field the message names under `<root term>.<set>.breaker:` or `plugins.breakers.<instance>:` (or name a configured instance); docs/circuit-breaker.md gives every default.
 
 <a id="config-member-set-hooks-invalid"></a>
 ### BUSBAR-3111 — A member set's hook list is invalid
@@ -1331,6 +1331,17 @@ Every plugin route (an export instance's scope or route, a hook's route) is judg
 Every plugin route's path is judged when the configuration is assembled, before any listener mounts it. It is refused when it is not a canonical path (it starts with `/`; it has no empty, `.` or `..` segment and no trailing `/`; it holds no percent-encoding, backslash, `?`, `#`, space or control character; a parameter is a whole `{name}` segment and a catch-all a whole `{*name}` segment, the last one), when it is one of core's own paths (the admin API surface, the health probes, `/stats`, the token and connect paths, the delegated-credential surface and every path the installed issuer mounts, compared without letter case), or when it lies outside the prefix its instance owns alone. A hook owns `/hooks/<instance>/` and an export `/exports/<instance>/`; a parameter or catch-all may sit only there, so no route can shadow core or another instance. The scrape sink alone may also claim a literal path outside `/hooks` and `/exports`.
 
 **What to do:** Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher.
+
+<a id="config-auth-carrier-proof-field"></a>
+### BUSBAR-3181 — A credential carrier is named as the proof-of-possession field
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-auth-carrier-proof-field`
+
+A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.
+
+**What to do:** Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header.
 
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
@@ -2725,7 +2736,7 @@ A plugin failed a call or wrote a log line with an error number that is not in i
 **What to do:** Report the plugin to its author with the logged `number`: the plugin's docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance case catches this in its own CI).
 
 <a id="plugin-settled-host-refused"></a>
-### BUSBAR-6020 — A plugin's settled configuration names a host the operator did not write
+### BUSBAR-6020 — A plugin's settled configuration names a host or port the operator did not write
 
 - **Severity:** fatal
 - **Since:** 1.6.0

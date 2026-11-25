@@ -1073,6 +1073,14 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
                 )
                 .await;
             }
+            KernelVerb::PostPluginsKindNameReopen => {
+                // A mutation like every other: current authority must still admit it.
+                let _effect = match self.admit_effect().await {
+                    Ok(guard) => guard,
+                    Err(answer) => return Ok(answer),
+                };
+                return Ok(reopen_answer(self.request.path()));
+            }
             _ => {}
         }
         Ok(self.run().await)
@@ -2684,14 +2692,6 @@ pub(crate) async fn route(
                     .chain_break(admin, &actor, granted, request.at())
                     .await
             }
-            RecoveryVerb::StoreRestore => {
-                // Validated inside, after admission: a body naming no `backup_ref` spends its
-                // budget unit and is refused 400 like every other refused write.
-                let backup_ref = backup_ref_of(request.body());
-                verbs
-                    .store_restore(admin, &actor, granted, request.at(), backup_ref.as_deref())
-                    .await
-            }
         };
         ran.map(|()| applied_answer())
     } else {
@@ -2703,22 +2703,66 @@ pub(crate) async fn route(
     Ok(())
 }
 
-/// The two verbs whose effect lands on the store rather than on a handler.
+/// The verb whose effect lands on the store rather than on a handler (`chain_break`; the engine has
+/// no store restore: NO-STORE-BACKUP-RESTORE).
 ///
-/// Named as a closed enumeration of its own rather than matched inline, so "these two and no
-/// others" is a fact with a test on it. The verbs unit draws the same line from the other side: it
-/// gives each of them a method, and gives `execute` no arm that could reach one.
+/// Named as a closed enumeration of its own rather than matched inline, so "this one and no
+/// other" is a fact with a test on it. The verbs unit draws the same line from the other side: it
+/// gives it a method, and gives `execute` no arm that could reach it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryVerb {
     ChainBreak,
-    StoreRestore,
 }
 
 fn recovery_verb(verb: KernelVerb) -> Option<RecoveryVerb> {
     match verb {
         KernelVerb::ChainBreak => Some(RecoveryVerb::ChainBreak),
-        KernelVerb::StoreRestore => Some(RecoveryVerb::StoreRestore),
         _ => None,
+    }
+}
+
+/// PLUGIN-FAULT-POLICY v3 N10 (designer 2A B3): `POST /plugins/{kind}/{name}/reopen`, the operator's reopen of an OPEN
+/// plugin instance by the kind's manifest word and the configured name ([`busbar_plugin_loader::instance::reopen_instance`]).
+/// 204 reopened; 404 no such kind or instance; 409 not open, or stopped (an integrity stop is never cleared in
+/// place); 503 before the node has plugin instances. Every answer is core's fixed text: nothing the caller sent is
+/// echoed. The verb's own audit row (`plugin.reopen`, with the principal) is the root's seal.
+fn reopen_answer(target: &str) -> AdminAnswer {
+    use busbar_plugin_loader::instance::Reopen;
+    let path = target.split(['?', '#']).next().unwrap_or(target);
+    let named = path
+        .strip_prefix(busbar_contract::surface::ADMIN_PREFIX)
+        .and_then(|rel| rel.strip_prefix("/plugins/"))
+        .and_then(|rel| rel.strip_suffix("/reopen"))
+        .and_then(|rel| rel.split_once('/'));
+    let not_found = || {
+        admin_mount::error_answer_with_message(
+            404,
+            "not_found",
+            "no running plugin instance of that kind has that name",
+        )
+    };
+    let Some((kind, name)) = named.filter(|(_, name)| !name.contains('/')) else {
+        return not_found();
+    };
+    match busbar_plugin_loader::instance::reopen_instance(kind, name) {
+        Some(Ok(Reopen::Reopened)) => applied_answer(),
+        Some(Ok(Reopen::Unknown) | Err(_)) => not_found(),
+        Some(Ok(Reopen::NotOpen)) => admin_mount::error_answer_with_message(
+            409,
+            "state_conflict",
+            "the plugin instance is not open: it serves already",
+        ),
+        Some(Ok(Reopen::Stopped)) => admin_mount::error_answer_with_message(
+            409,
+            "state_conflict",
+            "the plugin instance is stopped on integrity evidence: only a restart or a reload that opens it \
+             again clears it",
+        ),
+        None => admin_mount::error_answer_with_message(
+            503,
+            "unavailable",
+            "this node has no plugin instances yet",
+        ),
     }
 }
 
@@ -2728,43 +2772,6 @@ fn applied_answer() -> AdminAnswer {
         headers: Vec::new(),
         body: Vec::new(),
     }
-}
-
-fn backup_ref_of(body: &[u8]) -> Option<String> {
-    const FIELD: &str = "\"backup_ref\"";
-    let text = std::str::from_utf8(body).ok()?;
-    let after = &text[text.find(FIELD)? + FIELD.len()..];
-    let after = after.trim_start();
-    let after = after.strip_prefix(':')?.trim_start();
-    let mut chars = after.strip_prefix('"')?.chars();
-    let mut value = String::new();
-    loop {
-        match chars.next()? {
-            '"' => break,
-            '\\' => match chars.next()? {
-                '"' => value.push('"'),
-                '\\' => value.push('\\'),
-                '/' => value.push('/'),
-                'n' => value.push('\n'),
-                'r' => value.push('\r'),
-                't' => value.push('\t'),
-                'b' => value.push('\u{08}'),
-                'f' => value.push('\u{0c}'),
-                'u' => {
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        hex.push(chars.next()?);
-                    }
-                    value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-                }
-
-                _ => return None,
-            },
-            c => value.push(c),
-        }
-    }
-
-    (!value.is_empty()).then_some(value)
 }
 
 fn mints_its_own_identity(verb: KernelVerb) -> bool {

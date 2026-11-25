@@ -346,6 +346,20 @@ Where the target is a member of a pool the operator declared, the refusal above 
 
 ---
 
+## Plugin instances
+
+A plugin instance is guarded by the same breaker, not a second one: one cell per instance, with the same Closed, Open and HalfOpen states, the same jitter and ceiling and the same single-flight recovery probe. A malformed answer or a panic caught at the plugin boundary is a transient fault; `consecutive_n` of them in a row open the cell. When the cooldown passes, one call is the probe: its success closes the cell, and its failure reopens it with the next, longer cooldown. A slow call that returns is not a fault.
+
+The ladder counts failed probes, not the faults that caused the trip. A trip arms `base_cooldown_secs`; each probe that fails in a row doubles it, clamped to `max_cooldown_secs`; a recovery resets it, so the next trip arms the base again. An auth or store instance (base 2 s) that trips retries after about 2 s, then 4, 8, 16 and so on to the 120 s ceiling. The cell is built with this rule (it escalates on reopen); an upstream member's cell keeps the `base_cooldown_secs × 2^streak` ladder above.
+
+Two more things differ from an upstream cell. A plugin's healthy call records nothing, so its trip is always `consecutive` (never `error_rate`). And an instance has no sibling to shed a caller to, so a fault below the trip count benches nothing. The hard-down class is not used: integrity evidence stops an instance outright, which is not the breaker: the instance stays stopped until a restart, or a reload that opens it again from a verified image. The operator's reopen verb (`POST /api/v1/admin/plugins/{kind}/{name}/reopen`) applies to an open instance only: it skips the rest of the cooldown. It never clears a stop.
+
+While an instance is open (or stopped), its callers are refused before the plugin runs, and each kind answers as it answers any failed call, fail closed: an auth provider gives no verdict, so the request is answered `503` with `Retry-After` and never admitted or `401`; a store is unavailable under the 2 s stall rule; a secret does not resolve; a hook applies its configured `on_error` (the shipped default is `nothing`, so the request passes unchecked, and `reject` for a `prompt: rw` hook and an output gate; set `on_error: reject` to refuse it); an export batch is counted lost; a plane's routes answer `503` with `Retry-After` = the remaining cooldown; a transport member is down for the walk, and the member's own breaker then acts as for any dial failure.
+
+The defaults per kind and the one block that changes them, `plugins.breakers.<instance>`, are in **[Configuration → `plugins.breakers`](/docs/configuration/#pluginsbreakers)**.
+
+---
+
 ## Active health probing
 
 By default, Busbar learns a lane is healthy or sick entirely from real traffic outcomes (passive health). Active probing adds a background task, configured per provider under `health:`, that sends periodic probe requests to check lanes independently of organic traffic. There are three modes:

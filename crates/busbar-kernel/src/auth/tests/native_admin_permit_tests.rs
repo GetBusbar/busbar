@@ -293,3 +293,176 @@ fn the_native_operator_is_refused_under_a_saturated_admin_permit() {
     assert!(text.contains("diag=BUSBAR-4008"), "{text:?}");
     assert!(text.contains(ADMIN_SATURATED_TEXT), "{text:?}");
 }
+
+/// An auth position whose instance's breaker is OPEN: its port refuses every call before any entry, `Quarantined`
+/// (the call gate's answer for an open, probing or stopped instance, plugin-loader `call::gate`). Counts its calls.
+struct OpenProvider {
+    calls: AtomicUsize,
+}
+impl AuthPort for OpenProvider {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Verify::Done(Err(PortError::Call(
+            busbar_plugin_abi::fail::CallError::Quarantined,
+        )))
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        unsupported()
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        unsupported()
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        unsupported()
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        unsupported()
+    }
+}
+
+/// [`native_operator_invocation`] whose one admin position is an OPEN auth instance ([`OpenProvider`]).
+fn open_provider_invocation() -> (Invocation, Arc<OpenProvider>, RequestLease) {
+    let provider = Arc::new(OpenProvider {
+        calls: AtomicUsize::new(0),
+    });
+    let instance = Arc::new(AuthInstance {
+        opened: OpenedAuth {
+            who: Namespace {
+                plugin: "verified-image".into(),
+                name: OPERATOR.into(),
+                instance: 42,
+                slot: 4,
+            },
+            port: provider.clone(),
+            methods: busbar_plugin_abi::auth::M_VERIFY,
+            out_of_process: false,
+            limits: InstanceLimits::default(),
+        },
+        keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+        holds: Box::default(),
+    });
+    let owners = Arc::new(Owners);
+    let chain = Arc::new(NativeChain::operator(
+        vec![instance],
+        ChainPolicy::new(7, Vec::new()),
+        Arc::new(AuthOwners {
+            issued: owners.clone(),
+            replay: owners,
+            cache: Arc::new(Verdicts::new(VerdictPolicy::DEFAULT)),
+        }),
+    ));
+    let mut app = crate::inbound::native::tests::app();
+    {
+        let app = Arc::get_mut(&mut app).expect("the fixture app is not shared yet");
+        app.admin_chain = vec![OPERATOR.into()];
+        app.native_admin = Some(Arc::new(NativeAdmin::new(
+            BTreeMap::from([(OPERATOR.to_owned(), chain)]),
+            BTreeSet::new(),
+        )));
+    }
+    let process = ProcessAdmission::new(2);
+    let lease = process
+        .try_enter(AdmissionClass::Operator)
+        .expect("an operator request is admitted");
+    let request = ChargedRequestSnapshot::capture(
+        SnapshotInput {
+            method: "GET",
+            path: "/api/v1/admin/whoami",
+            query: "",
+            query_present: false,
+            authority: "node",
+            headers: std::iter::empty::<(&str, &[u8])>(),
+            peer: "peer",
+            tls_peer_cert: &[],
+            body: b"",
+            now_s: 1,
+        },
+        &lease,
+    )
+    .expect("the original request is charged");
+    let invocation = Invocation {
+        handle: Arc::new(AppHandle::new(app.clone())),
+        selected: app,
+        id: InvocationId::from_request_id(std::num::NonZeroU64::new(9).expect("non-zero")),
+        cx: CallCx {
+            deadline: std::time::Instant::now() + Duration::from_secs(30),
+            request_id: 9,
+            stack: Default::default(),
+            mono_ns: 0,
+        },
+        request,
+    };
+    (invocation, provider, lease)
+}
+
+/// PLUGIN-FAULT-POLICY v3 N7, auth, driven through the chain (designer 2A point 6: not the door built by hand). The
+/// admin chain's one position is an auth instance whose breaker is OPEN, so its port answers `Quarantined` before
+/// any entry. The chain asks it, takes the refusal as NO VERDICT, admits no one and prepares nothing; the admin door
+/// answers 503 with `Retry-After` (at least 1 s; the root installs the open provider's remaining cooldown as its
+/// source), never 401 and with no challenge: the credential was never judged.
+#[test]
+fn an_open_admin_auth_instance_driven_through_the_chain_admits_no_one() {
+    let (invocation, provider, _lease) = open_provider_invocation();
+    let (verdict, carried) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(judge(&invocation));
+    assert!(
+        provider.calls.load(Ordering::SeqCst) >= 1,
+        "the chain asked its open position"
+    );
+    assert_eq!(verdict, ChainVerdict::Denied, "no one is admitted");
+    assert!(carried.no_verdict, "the open position gave no verdict");
+    assert!(
+        carried.native.is_none(),
+        "nothing is prepared for completion"
+    );
+    let outcome = admin_chain_outcome(verdict, carried.no_verdict);
+    assert_eq!(outcome, Err(VerifierUnavailable::NoVerdict));
+    let refused =
+        admin_principal_or_response(AdminDoor::Unavailable(VerifierUnavailable::NoVerdict))
+            .expect_err("an open provider admits no one");
+    assert_eq!(
+        refused.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "fail closed with 503, never 401"
+    );
+    assert!(
+        refused
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none(),
+        "no challenge: nothing was refused for the credential"
+    );
+    let after = refused
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    assert!(
+        after.is_some_and(|secs| secs >= 1),
+        "Retry-After is stated: {after:?}"
+    );
+}

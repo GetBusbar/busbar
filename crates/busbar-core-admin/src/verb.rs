@@ -102,10 +102,10 @@ const fn audit_action_of(verb: KernelVerb) -> Option<&'static str> {
         V::PostPluginsReload => "plugin.reload",
         V::PostPluginsRollback => "plugin.rollback",
         V::DeletePluginsFile => "plugin.remove",
+        V::PostPluginsKindNameReopen => "plugin.reopen",
         V::PostRestart => "admin.restart",
         V::PlaneRecordWrite => "plane_record_write",
         V::ChainBreak => "chain_break",
-        V::StoreRestore => "store_restore",
         V::CommitUpgrade => "commit_upgrade",
         V::Adjust => "adjust",
         V::AmendRateHistory => "amend_rate_history",
@@ -279,13 +279,14 @@ pub enum KernelVerb {
     PostPluginsRollback,
     DeletePluginsFile,
     GetPluginsFileSchema,
+    /// PLUGIN-FAULT-POLICY v3 N10: the operator's reopen of an OPEN plugin instance (never a stopped one).
+    PostPluginsKindNameReopen,
 
     PostRestart,
 
     Verify,
     PlaneRecordWrite,
     ChainBreak,
-    StoreRestore,
     CommitUpgrade,
     Adjust,
     AmendRateHistory,
@@ -376,7 +377,6 @@ pub const TABLE: &[VerbRow] = table! {
     New Verify "GET" "/api/v1/admin/verify" "verify";
     New PlaneRecordWrite "POST" "/api/v1/admin/plane-record-write" "plane_record_write";
     New ChainBreak "POST" "/api/v1/admin/chain-break" "chain_break";
-    New StoreRestore "POST" "/api/v1/admin/store-restore" "store_restore";
     New CommitUpgrade "POST" "/api/v1/admin/commit-upgrade" "commit_upgrade";
     New Adjust "POST" "/api/v1/admin/adjust" "adjust";
     New AmendRateHistory "POST" "/api/v1/admin/ledger/amend-rate-history" "amend_rate_history";
@@ -395,6 +395,7 @@ pub const TABLE: &[VerbRow] = table! {
     New TrustApprove "POST" "/api/v1/admin/trust/approve" "trust_approve";
     New TrustRevoke "POST" "/api/v1/admin/trust/revoke" "trust_revoke";
     New MemberApprove "POST" "/api/v1/admin/{term}/{name}/approve" "member_approve";
+    New PostPluginsKindNameReopen "POST" "/api/v1/admin/plugins/{kind}/{name}/reopen" "post_plugins_kind_name_reopen";
     Ledger GetLedgerTotals "GET" "/api/v1/admin/ledger/totals" "get_ledger_totals";
     Ledger GetLedgerCheckpoints "GET" "/api/v1/admin/ledger/checkpoints" "get_ledger_checkpoints";
     Ledger GetLedgerReconciliation "GET" "/api/v1/admin/ledger/reconciliation" "get_ledger_reconciliation";

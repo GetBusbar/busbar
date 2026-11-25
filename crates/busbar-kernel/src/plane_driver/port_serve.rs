@@ -53,8 +53,23 @@ use crate::teller::UnitCtx;
 pub trait Books: Sync {
     /// The session's end: `End` after `end` ran, `Failed` when the plane or the session broke.
     fn ended(&self, ending: Ending, usage: &SessionUsage);
-    /// One AUDIT row the plane stated.
+    /// One AUDIT row for the session: one the plane stated, once its instance's limiter admitted it
+    /// ([`Self::stated`]), or one core states about the session.
     fn audit(&self, row: &AuditRow);
+
+    /// One AUDIT row the plane stated in an answer (the session loop's `absorb`). The books every driven session is wrapped in
+    /// ([`super::stated_audit::Stated`]) pass it through the instance's stated-audit limiter first. Default:
+    /// [`Self::audit`].
+    fn stated(&self, row: &AuditRow) {
+        self.audit(row);
+    }
+
+    /// Whether [`Self::audit`] writes a row now. A pending admission not yet admitted holds no unit and writes
+    /// none: a row the plane states then goes through the audit-only path instead ([`super::stated_audit`]), so
+    /// no stated row is dropped. Default: it does.
+    fn holds_audit(&self) -> bool {
+        true
+    }
 
     /// The end user the plane projected on its request answer (PJ_END_USER), once. Default: kept nowhere.
     fn end_user(&self, _user: &str) {}
@@ -442,7 +457,7 @@ pub(super) fn absorb(
             ran.output.said_unread();
         }
         for row in &answer.audits {
-            books.audit(row);
+            books.stated(row);
         }
         if forward.is_none() {
             *forward = answer.forward;
@@ -1440,7 +1455,7 @@ async fn end_after_answer<K: Calls + ?Sized>(
 const RETRY_AFTER: &[u8] = b"retry-after";
 
 /// Adds `retry-after: <wait>` to the first head of `items` when it states none (any case).
-fn stamp_retry_after(items: &mut [ToClient], wait: Option<u32>) {
+pub(super) fn stamp_retry_after(items: &mut [ToClient], wait: Option<u32>) {
     let Some(wait) = wait else {
         return;
     };
@@ -1470,3 +1485,7 @@ mod unbilled_tests;
 #[cfg(test)]
 #[path = "tests/unit_reserve_driver_tests.rs"]
 mod unit_reserve_driver_tests;
+
+#[cfg(test)]
+#[path = "tests/stated_audit_tests.rs"]
+mod stated_audit_tests;

@@ -131,8 +131,6 @@ fn authority_of(verb: KernelVerb) -> Authority {
         V::PostKeysIdRevoke => Changes(&[REVOKE]),
         V::PostKeysIdRotate => Changes(&[ROTATE]),
         V::DeleteKeysId => Changes(&[DELETE]),
-        // A restored store holds the keys as they stood: each is re-read on the next request.
-        V::StoreRestore => Changes(&[REVOKE, SCOPE_AND_GROUP]),
         // What a trust ruling moves into or out of service reaches admission only as declared
         // grant kinds, whose every writer advances the kinds epoch (the kinds sites below).
         V::TrustApprove | V::TrustRevoke | V::MemberApprove => Changes(KINDS_PINS),
@@ -142,6 +140,10 @@ fn authority_of(verb: KernelVerb) -> Authority {
         V::PostAuthToken => Unchanged(
             "mints a token carrying authority its principal already holds; the token is checked \
              against the store on every request, never through the role-binding key table",
+        ),
+        V::PostPluginsKindNameReopen => Unchanged(
+            "lets an open plugin instance serve again: no key, grant or kind a data request is judged on \
+             changes, and no App is published",
         ),
         V::PostRestart => Unchanged(
             "drains and exits the process: the next process boots a new App (its transaction \

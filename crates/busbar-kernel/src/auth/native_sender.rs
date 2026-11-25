@@ -32,6 +32,7 @@ use busbar_contract::secure::SecureString;
 
 use super::native_chain::NativeChain;
 use super::native_data::DataRefused;
+use super::native_keys::HeadCredentials;
 use crate::diagnostics::{diag_warn, AUTH_SENDER_CONSTRAINT_REFUSED};
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
 use crate::issuer::seam::{Constraint, Issued, IssuerVerdict};
@@ -132,8 +133,8 @@ pub(crate) fn as_bearer(
 /// A request's sender constraint, judged.
 pub(crate) enum Sender {
     /// No proof-of-possession presentation and no bound token: the head as received, for the
-    /// route's own scans and its chain.
-    Unconstrained(Arc<ChargedRequestSnapshot>),
+    /// route's own scans and its chain (the lines already read, [`HeadCredentials`]).
+    Unconstrained,
     /// A bound token whose proof of possession was proven for this request: the head restated
     /// with its proof spent ([`as_bearer`]), and what the issuer asserts about the grant. Its one
     /// credential is that token, judged by core alone (`native_keys::admit_issued`): no chain
@@ -146,21 +147,26 @@ pub(crate) enum Sender {
 /// plane states (the audience it is bound to), whose origin the proof must name.
 pub(crate) async fn judge(
     app: &App,
-    snapshot: Arc<ChargedRequestSnapshot>,
+    head: &HeadCredentials,
     chain: &NativeChain,
     cred_header: Option<&str>,
     public_url: Option<&str>,
 ) -> Result<Sender, DataRefused> {
     // The open relay (`anonymous` alone) reads no credential, so none is judged.
     if chain.is_open() {
-        return Ok(Sender::Unconstrained(snapshot));
+        return Ok(Sender::Unconstrained);
     }
-    let presented = crate::issuer::seam::constraint(snapshot.headers(), |name| {
+    // The lines the head was read into once ([`HeadCredentials`]), not the head again: every
+    // line the owner reads of a head (`authorization`, the chain's carriers, the proof field), in
+    // head order; it reads no other. The owner is asked once: the same reading states each bearer
+    // line's verdict, which the bound-carrier scan consumes (`native_data::scan_bound_carriers`).
+    let snapshot = head.snapshot();
+    let presented = head.ask_owner(|name| {
         chain.reads_header(name)
             || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))
     });
     let (authorization, token, proof) = match presented {
-        Constraint::Unbound => return Ok(Sender::Unconstrained(snapshot)),
+        Constraint::Unbound => return Ok(Sender::Unconstrained),
         Constraint::Refused(reason) => return Err(refuse(reason.as_str())),
         Constraint::Proof {
             authorization,
@@ -185,7 +191,7 @@ pub(crate) async fn judge(
         fields: &fields,
     };
     let issued = verdict(crate::issuer::seam::judge(issuer, presentation).await)?;
-    let view = as_bearer(&snapshot, token, proof_field)?;
+    let view = as_bearer(snapshot, token, proof_field)?;
     Ok(Sender::Proven(view, issued))
 }
 

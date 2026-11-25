@@ -2060,6 +2060,17 @@ async fn get_audit_as(
                 Cond::MalformedCursor,
             );
         }
+        // A restart is a cursor too: none is minted where it would not verify on every node that
+        // serves (Designer 2A 15:10 row 4).
+        match log.cursor_key_shared().await {
+            Ok(()) => {}
+            Err(AuditReadError::Unshared) => return cursor::unshared(),
+            Err(_) => {
+                return err_json(&AdminError::Unavailable(
+                    "the audit Store is unavailable".into(),
+                ))
+            }
+        }
         return restart_at(&AuditPosition::walk_start());
     }
     let after = match &w.after {
@@ -4257,7 +4268,7 @@ where
     B: Into<Bytes> + Send + 'static,
 {
     match tokio::task::spawn_blocking(build).await {
-        Ok(body) => openapi_document_response(body),
+        Ok(body) => committed_openapi_response(body),
         Err(join_err) => {
             diag_error!(
                 busbar_kernel::diagnostics::ADMIN_STORE_TASK_JOIN_FAILED,
@@ -4270,7 +4281,7 @@ where
     }
 }
 
-pub(super) fn openapi_document_response(body: impl Into<Bytes>) -> Response {
+pub(super) fn committed_openapi_response(body: impl Into<Bytes>) -> Response {
     (
         StatusCode::OK,
         [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],

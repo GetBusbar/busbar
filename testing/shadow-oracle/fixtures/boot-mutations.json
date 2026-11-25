@@ -4140,10 +4140,10 @@
       ],
       "expect": {
         "exit": 1,
-        "stderr_contains": "secret env:ORACLE_UNSET_SECRET_152 cannot resolve: environment variable 'ORACLE_UNSET_SECRET_152' is unset",
+        "stderr_contains": "secret env:ORACLE_UNSET_SECRET_152 cannot resolve: not found (the source cannot resolve it)",
         "stdout_contains": null
       },
-      "notes": "\u00a73.3 BOOT-152 (main.rs:2484-2498, :328-331): --validate ONLY (validate_builtin_secrets_resolve) in 1.5.5. From 1.6.0 BOOT is a refusal too \u2014 its boot-mode twin is BOOT-152b \u2014 so the two modes finally agree. Recorder must not export the var."
+      "notes": "\u00a73.3 BOOT-152 (main.rs:2484-2498, :328-331): --validate ONLY (validate_builtin_secrets_resolve) in 1.5.5. From 1.6.0 BOOT is a refusal too \u2014 its boot-mode twin is BOOT-152b \u2014 so the two modes finally agree. Recorder must not export the var. SA-14 (1.6.0): the text after `cannot resolve:` is core's fixed class text for the refusal kind, for every source (env and file included), never the source's own text; 1.5.5 printed `environment variable 'X' is unset` there."
     },
     {
       "id": "BOOT-152b",
@@ -4303,7 +4303,7 @@
         "stderr_contains": "settings:",
         "stdout_contains": null
       },
-      "notes": "\u00a73.3 BOOT-170 (main.rs:3449) `store '{}' settings: {e}`. A10b (2026-09-05): does NOT need durable store state \u2014 `config::secret::resolve_settings` runs on `cfg.store.settings` BEFORE the store is ever opened (the db_path is never touched), so an unresolvable SecretRef in a real store plugin's settings fails this on a single boot. Verified against the live 1.5.5 binary: `[error] store 'sqlite' settings: plugin setting 'license_key' is a secret reference that did not resolve: secret env:ORACLE_UNSET_STORE_SECRET_BOOT170 cannot resolve: environment variable 'ORACLE_UNSET_STORE_SECRET_BOOT170' is unset` (exit 1). ORACLE_UNSET_STORE_SECRET_BOOT170 must stay unexported by the recorder."
+      "notes": "\u00a73.3 BOOT-170 (main.rs:3449) `store '{}' settings: {e}`. A10b (2026-09-05): does NOT need durable store state \u2014 `config::secret::resolve_settings` runs on `cfg.store.settings` BEFORE the store is ever opened (the db_path is never touched), so an unresolvable SecretRef in a real store plugin's settings fails this on a single boot. Verified against the live 1.5.5 binary: `[error] store 'sqlite' settings: plugin setting 'license_key' is a secret reference that did not resolve: secret env:ORACLE_UNSET_STORE_SECRET_BOOT170 cannot resolve: environment variable 'ORACLE_UNSET_STORE_SECRET_BOOT170' is unset` (exit 1). ORACLE_UNSET_STORE_SECRET_BOOT170 must stay unexported by the recorder. SA-14 (1.6.0): the text after `cannot resolve:` is core's fixed class text for the refusal kind, for every source (env and file included), never the source's own text; 1.5.5 printed `environment variable 'X' is unset` there."
     },
     {
       "id": "BOOT-171",
@@ -4683,10 +4683,10 @@
       ],
       "expect": {
         "exit": 0,
-        "stderr_contains": "provider api_key did not resolve: secret env:ORACLE_UNSET_SECRET_W16 cannot resolve: environment variable 'ORACLE_UNSET_SECRET_W16' is unset",
+        "stderr_contains": "provider api_key did not resolve: secret env:ORACLE_UNSET_SECRET_W16 cannot resolve: not found (the source cannot resolve it)",
         "stdout_contains": null
       },
-      "notes": "\u00a73.4 W16 (main.rs:2841): boot degrades to an empty key with a warn (W17 co-fires). Boot only \u2014 --validate refuses (BOOT-152)."
+      "notes": "\u00a73.4 W16 (main.rs:2841): boot degrades to an empty key with a warn (W17 co-fires). Boot only \u2014 --validate refuses (BOOT-152). SA-14 (1.6.0): the text after `cannot resolve:` is core's fixed class text for the refusal kind, for every source (env and file included), never the source's own text; 1.5.5 printed `environment variable 'X' is unset` there."
     },
     {
       "id": "BOOT-W17",

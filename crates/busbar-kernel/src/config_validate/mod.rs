@@ -921,6 +921,71 @@ pub fn check_member_set_breaker(
     }
 }
 
+/// Every `plugins.breakers.<instance>` block (PLUGIN-FAULT-POLICY N3): it must name a configured
+/// plugin instance (`instances`, by name, with its kind), and its value MERGED over that kind's
+/// default ([`crate::config::sets::plugin_breaker_cfg`]) is judged by [`check_member_set_breaker`]
+/// in the member-set words (naming `<kind> plugin '<instance>'`), under the same code. A key the
+/// block does not take was already refused by its parse.
+pub fn check_plugin_breakers(
+    breakers: &std::collections::BTreeMap<String, crate::config::PluginBreakerCfg>,
+    instances: &std::collections::BTreeMap<&str, busbar_contract::plugin::Kind>,
+    errors: &mut Vec<String>,
+) {
+    for (instance, block) in breakers {
+        let Some(&kind) = instances.get(instance.as_str()) else {
+            let configured = if instances.is_empty() {
+                "none is configured".to_owned()
+            } else {
+                let names: Vec<String> = instances.keys().map(|name| format!("`{name}`")).collect();
+                format!("the configured instances are {}", names.join(", "))
+            };
+            errors.push(
+                coded::member_set_breaker_invalid(format!(
+                    "plugins.breakers.{instance}: no plugin instance is configured under that \
+                     name; {configured}"
+                ))
+                .into(),
+            );
+            continue;
+        };
+        let merged = crate::config::sets::plugin_breaker_cfg(kind, Some(block));
+        if merged.max_cooldown_secs > busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS {
+            errors.push(
+                coded::member_set_breaker_invalid(format!(
+                    "{kind} plugin '{instance}' breaker max_cooldown_secs must be <= {} (got {}); a plugin \
+                     breaker closes by itself, and a longer ceiling is a quarantine by configuration",
+                    busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS,
+                    merged.max_cooldown_secs
+                ))
+                .into(),
+            );
+        }
+        if merged.trip.consecutive_n > busbar_kernel_breaker::cfg::PLUGIN_CONSECUTIVE_CEILING {
+            errors.push(
+                coded::member_set_breaker_invalid(format!(
+                    "{kind} plugin '{instance}' breaker trip.consecutive_n must be <= {} (got {}); a count no \
+                     plugin reaches is a breaker that never opens",
+                    busbar_kernel_breaker::cfg::PLUGIN_CONSECUTIVE_CEILING,
+                    merged.trip.consecutive_n
+                ))
+                .into(),
+            );
+        }
+        let judged = crate::config::BreakerCfg {
+            base_cooldown_secs: merged.base_cooldown_secs,
+            max_cooldown_secs: merged.max_cooldown_secs,
+            trip: Some(crate::config::BreakerTripConfig {
+                mode: crate::config::BreakerTripMode::Consecutive,
+                window_secs: merged.trip.window_s,
+                threshold: merged.trip.threshold,
+                min_requests: merged.trip.min_requests,
+                consecutive_n: merged.trip.consecutive_n,
+            }),
+        };
+        check_member_set_breaker(&format!("{kind} plugin"), instance, &judged, errors);
+    }
+}
+
 #[cfg(test)]
 fn validate_limits(limits: &crate::config::LimitsResolved, errors: &mut Vec<String>) {
     validate_limits_with(limits, errors, &mut |_| {});
@@ -2362,3 +2427,7 @@ mod rate_card_sums;
 #[cfg(test)]
 #[path = "tests/scoped_units.rs"]
 mod scoped_units_tests;
+
+#[cfg(test)]
+#[path = "tests/plugin_breaker.rs"]
+mod plugin_breaker_tests;

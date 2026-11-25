@@ -1907,7 +1907,7 @@ async fn assert_refusal_audited(principal: &str, reason: &str, credential: Optio
             panic!("no admin.forbidden row for {principal} with reason {reason}: {rows:?}")
         });
     assert_eq!(row.outcome, busbar_kernel::audit_ring::OUTCOME_REJECTED);
-    let written = serde_json::to_string(row).unwrap();
+    let written = busbar_contract::json::to_string(row).unwrap();
     assert!(!written.contains("Bearer"), "{written}");
     if let Some(credential) = credential {
         assert!(!written.contains(credential), "{written}");
@@ -1947,8 +1947,10 @@ async fn queued_effect_refused_when_its_provider_credential_is_rotated() {
             definition.settings = definition
                 .settings
                 .edit(
-                    &serde_json::from_value(serde_json::json!({ "sha256": "0".repeat(64) }))
-                        .unwrap(),
+                    &busbar_contract::json::from_value(&busbar_contract::json::json!({
+                        "sha256": "0".repeat(64)
+                    }))
+                    .unwrap(),
                     &[],
                 )
                 .unwrap();

@@ -193,7 +193,12 @@ async fn exchange_answers_a_held_subject_403_with_a_coded_body() {
 async fn exchange_verifier_outcome_projection_preserves_failed_and_faulted_503() {
     // A data chain whose verifier failed, faulted or was full answers `Unavailable`
     // (`native_data::judge_head`): never a denial.
-    for unavailable in [DataRefused::Unavailable, DataRefused::Capacity] {
+    // An unpaid credential head (CRED-ONCE) is answered as the capacity failure it was before.
+    for unavailable in [
+        DataRefused::Unavailable,
+        DataRefused::Capacity,
+        DataRefused::UnpaidCredentials,
+    ] {
         let response = judged_refusal(unavailable, true);
         assert_eq!(
             (
