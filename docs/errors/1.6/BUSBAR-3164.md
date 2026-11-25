@@ -12,7 +12,7 @@ At `check`, a plugin instance declared an endpoint in a private-reach egress cla
 
 ## How to fix it
 
-Write the host the instance must reach, with its port (`host:port`, or a URL with its port or its scheme's default port), in the endpoint setting the module documents for it. If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.
+Write the host the instance must reach, with its port, in the endpoint setting the module documents for it: state the port, as `host:port` or as a URL with its port (only an http, https, ws or wss URL may leave its default port). If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.
 
 ---
 
