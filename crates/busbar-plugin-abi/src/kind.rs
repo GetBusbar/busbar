@@ -300,9 +300,10 @@ macro_rules! kind {
     (@session [] $Trait:ident $T:ident) => { () };
     (@session [session] $Trait:ident $T:ident) => { <$T as $Trait>::Session };
 
-    // ---- views: the kind's own borrowed structs, read from and written into a call field by field ----
+    // ---- views: the kind's own borrowed structs, read from and written into a call field by field. A view
+    // and its fields take doc attributes only (designer 2A-move Z3): any other attribute does not match ----
     (@views $(
-        $(#[$vd:meta])* pub struct $V:ident < $lt:lifetime > { $( $(#[$vfd:meta])* pub $vf:ident : $vt:ty ),* $(,)? }
+        $(#[doc = $vd:literal])* pub struct $V:ident < $lt:lifetime > { $( $(#[doc = $vfd:literal])* pub $vf:ident : $vt:ty ),* $(,)? }
     )*) => {
         /// The kind's views, declared where `Str`, `Bytes`, `Slice` and `Pair` are in scope, so a view
         /// block names its field types as it always did.
@@ -310,9 +311,9 @@ macro_rules! kind {
         pub mod __views {
             pub use $crate::types::{Bytes, Pair, Slice, Str};
             $(
-                $(#[$vd])*
+                $(#[doc = $vd])*
                 #[derive(Clone, Copy)]
-                pub struct $V<$lt> { $( $(#[$vfd])* pub $vf: $vt ),* }
+                pub struct $V<$lt> { $( $(#[doc = $vfd])* pub $vf: $vt ),* }
                 impl<$lt> $V<$lt> {
                     /// Reads the view from a call, field by field (the shim adapter's half).
                     #[doc(hidden)]
@@ -326,20 +327,33 @@ macro_rules! kind {
                     pub fn write(&self, w: &mut $crate::call::Packer<$lt>) {
                         $( <$vt as $crate::call::Put<$lt>>::put(self.$vf, w); )*
                     }
+                    /// Each field's type size and alignment, in order (Z3b): a field type may be an alias
+                    /// from outside the block, whose text is equal while its wire (`Get` / `Put`) is not. A
+                    /// view's own field offsets are not wire (no `repr(C)`; it crosses field by field).
+                    #[doc(hidden)]
+                    pub const LAYOUT: &'static [u64] = &[
+                        $(
+                            ::core::mem::size_of::<$vt>() as u64,
+                            ::core::mem::align_of::<$vt>() as u64,
+                        )*
+                    ];
                 }
             )*
         }
         $( pub use self::__views::$V; )*
         /// The views' wire text: names, field names, field types, in order.
         const FP_VIEWS: &str = stringify!($( struct $V { $( $vf: $vt ),* } )*);
+        /// The views' field layouts, one list per view, in order (folded into `FP` after the text).
+        const FP_VIEW_LAYOUT: &[&[u64]] = &[$( <$V<'static>>::LAYOUT ),*];
     };
 
-    // ---- pods ----
+    // ---- pods: `#[repr(C)]` records. A pod and its fields take doc attributes only (designer 2A-move Z3):
+    // the macro's own `repr(C)` and derives are the whole layout, and any other attribute does not match ----
     (@pods $(
-        $(#[$pd:meta])* pub struct $P:ident { $( $(#[$fd:meta])* pub $pf:ident : $pt:ty ),* $(,)? }
+        $(#[doc = $pd:literal])* pub struct $P:ident { $( $(#[doc = $fd:literal])* pub $pf:ident : $pt:ty ),* $(,)? }
     )*) => {
         $(
-            $(#[$pd])*
+            $(#[doc = $pd])*
             #[repr(C)]
             #[derive(
                 Clone,
@@ -349,11 +363,23 @@ macro_rules! kind {
                 $crate::plugin::__rt::zerocopy::Immutable,
                 $crate::plugin::__rt::zerocopy::KnownLayout,
             )]
-            pub struct $P { $( $(#[$fd])* pub $pf: $pt ),* }
+            pub struct $P { $( $(#[doc = $fd])* pub $pf: $pt ),* }
             impl $crate::records::Pod for $P {}
         )*
         /// The records' wire text: names, field names, field types, in order.
         const FP_PODS: &str = stringify!($( struct $P { $( $pf: $pt ),* } )*);
+        /// The records' layouts (Z3b), in order: per pod its size and alignment, then per field its offset
+        /// (`offset_of!`), its type's size and alignment. Folded into `FP` after the text, so a field type
+        /// that is an alias from outside the block moves the fingerprint when its layout moves.
+        const FP_POD_LAYOUT: &[u64] = &[$(
+            ::core::mem::size_of::<$P>() as u64,
+            ::core::mem::align_of::<$P>() as u64,
+            $(
+                ::core::mem::offset_of!($P, $pf) as u64,
+                ::core::mem::size_of::<$pt>() as u64,
+                ::core::mem::align_of::<$pt>() as u64,
+            )*
+        )*];
     };
 
     // ---- tags and consts ----
@@ -411,15 +437,24 @@ macro_rules! kind {
         const _: () = assert!(REQUIRED & !ALL == 0, "REQUIRED names a bit no method has");
         /// The kind's wire fingerprint (interface revision C.4, C.7): the header line, the views, records,
         /// tags and constants, and every method signature. Names, numbers, field types and order; never a
-        /// comment, never a default body. This is what a stamp carries for the kind.
-        pub const FP: u64 = $crate::fp::fp_parts(&[
-            FP_HEAD.as_bytes(),
-            FP_VIEWS.as_bytes(),
-            FP_PODS.as_bytes(),
-            tag::FP_TAGS.as_bytes(),
-            FP_CONSTS.as_bytes(),
-            stringify!($($sigs)*).as_bytes(),
-        ]);
+        /// comment, never a default body. Then the layouts (designer 2A-move Z3b): every pod's size,
+        /// alignment and field offsets with each field type's size and alignment, then every view field type's
+        /// size and alignment, so an alias whose text is equal and whose layout is not moves it. This is what a
+        /// stamp carries for the kind.
+        pub const FP: u64 = $crate::fp::fold_words(
+            $crate::fp::fold_words(
+                $crate::fp::fp_parts(&[
+                    FP_HEAD.as_bytes(),
+                    FP_VIEWS.as_bytes(),
+                    FP_PODS.as_bytes(),
+                    tag::FP_TAGS.as_bytes(),
+                    FP_CONSTS.as_bytes(),
+                    stringify!($($sigs)*).as_bytes(),
+                ]),
+                &[FP_POD_LAYOUT],
+            ),
+            FP_VIEW_LAYOUT,
+        );
         $crate::kind! { @finish $ctx $($gen)* }
     };
     // ---- `extras { items }`, after the last method: hand-written module items (the typed helpers, the host-side
