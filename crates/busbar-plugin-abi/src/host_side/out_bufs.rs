@@ -216,13 +216,14 @@ impl HostOut {
 
     /// Up to `n` writable bytes after the written ones (grown like any write, within max_out), counted as
     /// exposed (the mark covers them) so a handler that writes into them and commits less still has every
-    /// byte it wrote zeroed. None: no room even for one byte.
+    /// byte it wrote zeroed. Every `n` goes through `room` (max_out first); without room for all of it, the
+    /// window is what is left of min(cap, max_out). None: the handle is empty.
     pub(crate) fn spare(&mut self, n: usize) -> Option<&mut [u8]> {
-        let room = self.capacity().saturating_sub(self.written());
-        let n = if n > room && self.room(n).is_err() {
-            room
-        } else {
-            n
+        let n = match self.room(n) {
+            Ok(()) => n,
+            Err(Full) => self.buf.as_ref().map_or(0, |held| {
+                held.cap().min(held.max_out).saturating_sub(held.len)
+            }),
         };
         let held = self.buf.as_mut()?;
         let end = held.len.checked_add(n)?;
