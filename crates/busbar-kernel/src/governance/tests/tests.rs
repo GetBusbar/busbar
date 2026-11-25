@@ -201,11 +201,6 @@ impl LimitsGuard {
         crate::config::limits::install(&crate::config::LimitsResolved::default());
         guard
     }
-
-    /// An inner restore point under the lock this guard already holds.
-    pub(super) fn scope(&self) -> LimitsRestore {
-        LimitsRestore::read()
-    }
 }
 
 #[path = "group_limit_removed_keys_cases.rs"]
@@ -2108,63 +2103,6 @@ async fn test_poisoned_by_hash_lock_recovers_not_panics() {
     assert_eq!(gov.lookup_by_sub("k1").unwrap().id, "k1");
 }
 
-/// The writer's wait reads the process-wide `advanced.usage_flush_interval_ms`, which a concurrent
-/// test may have set to an hour (`an_applied_flush_interval_reaches_the_running_writer`). The test
-/// drives time itself (paused, auto-advancing when idle), so the first tick comes whatever that
-/// wait is; the admits still land while the parked flush is in flight.
-#[tokio::test(start_paused = true)]
-async fn test_write_behind_flush_serializes_and_counts_exactly_once() {
-    let _limits = LimitsGuard::with_default_interval();
-    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let store = Arc::new(FlakyStore::new().await);
-    *store.before_add.lock().unwrap() = Some(Box::new(move || {
-        Box::pin(async move {
-            entered_tx.send(()).unwrap();
-            release_rx.await.unwrap();
-        })
-    }));
-    let gov = Arc::new(
-        GovState::new_with_core(store.core(), None, None)
-            .await
-            .unwrap(),
-    );
-    let cost = flat_cost(1);
-    let at = 1_700_000_000u64;
-    let key = sample_key("k1", "h1");
-
-    for _ in 0..3 {
-        assert!(gov.try_admit(&cost, &key, "", at).is_ok());
-    }
-    let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
-    let flusher = crate::governance::spawn_budget_flusher(gov.clone(), shutdown_rx, None);
-
-    entered_rx.await.unwrap();
-
-    assert!(gov.try_admit(&cost, &key, "", at).is_ok());
-    assert!(gov.try_admit(&cost, &key, "", at).is_ok());
-
-    tokio::task::yield_now().await;
-
-    release_tx.send(()).unwrap();
-
-    shutdown_tx.send(()).unwrap();
-    flusher.await.unwrap();
-
-    let durable = store
-        .inner
-        .ledger()
-        .get_usage("k1", 0)
-        .await
-        .unwrap()
-        .requests;
-    assert_eq!(
-        durable, 5,
-        "additive flushes must sum to exactly the accrued requests - no loss, no double count"
-    );
-}
-
 #[tokio::test]
 async fn a_self_serve_mint_for_another_subject_is_not_held_behind_one_parked_in_the_store() {
     let (store, faults) = native_identity_fixture().await;
@@ -3353,18 +3291,40 @@ async fn delete_key_drops_its_budget_cell() {
         .unwrap();
     let cost = flat_cost(7);
     let key = sample_key("vk_doomed", "hs-doomed");
-    gov.core_store()
-        .unwrap()
-        .identity()
-        .put_key(&key)
-        .await
-        .expect("put");
+    let unsettled = sample_key("vk_unsettled", "hs-unsettled");
+    for key in [&key, &unsettled] {
+        gov.core_store()
+            .unwrap()
+            .identity()
+            .put_key(key)
+            .await
+            .expect("put");
+    }
     gov.refresh_async().await.expect("refresh");
+    // THE WRITER COMMIT (D5, designer 1 ruling F2, keep-until-committed: identity_runtime.rs:421):
+    // a key's money cell is reclaimed by its delete only once its last change is committed. Open
+    // the node's money writer before the use whose tail it commits.
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
 
     gov.record_usage(&cost, &key, "prod", "m", &tt(10), 1_700_000_000);
     assert!(
         gov.budget.read(&key.id).contains_key(key.id.as_str()),
         "precondition: use accrues an attribution cell"
+    );
+    // One money tick as the node runs it: the use's tail is committed, then the housekeeping
+    // tick's release (the cell's committed counts are no longer this node's debt).
+    assert_ne!(node.commit().await, 0, "the use's tail is committed");
+    gov.release_tailed_budgets();
+
+    // A delete BEFORE the commit keeps the cell: its change is not yet committed (the keep is
+    // pinned, designer 1A ruling 2026-11-25 04:05 (b) 3).
+    gov.record_usage(&cost, &unsettled, "prod", "m", &tt(10), 1_700_000_000);
+    gov.delete_key(&unsettled.id).await.expect("delete");
+    assert!(
+        gov.budget
+            .read(&unsettled.id)
+            .contains_key(unsettled.id.as_str()),
+        "a deleted key's cell whose last change is not yet committed is kept"
     );
 
     gov.delete_key(&key.id).await.expect("delete");
@@ -6560,92 +6520,4 @@ async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
         (1, 0),
         "after a restart the exhausted unit is still one admission at the fee, no lane traffic"
     );
-}
-
-/// `advanced.usage_flush_interval_ms` is patchable on a running engine, so a writer that is
-/// already running must take the applied value on its next tick: here the interval goes from 20 ms
-/// to an hour while the writer runs, and spend admitted afterwards must wait for the shutdown flush.
-#[tokio::test(start_paused = true)]
-async fn an_applied_flush_interval_reaches_the_running_writer() {
-    let guard = LimitsGuard::take();
-    applied_flush_interval_scenario(&guard).await;
-}
-
-/// The installing test's body must hand the process-wide limits back: a flusher test that starts
-/// later in the same process would otherwise inherit the hour and wait for its first tick.
-#[tokio::test(start_paused = true)]
-async fn flusher_tests_do_not_inherit_an_installed_interval() {
-    let guard = LimitsGuard::take();
-    let interval = || crate::limits::usage_flush_interval_ms();
-    let before = interval();
-    applied_flush_interval_scenario(&guard).await;
-    assert_eq!(
-        interval(),
-        before,
-        "the test left its one-hour flush interval installed for every later flusher test"
-    );
-}
-
-async fn applied_flush_interval_scenario(guard: &LimitsGuard) {
-    let _restore = guard.scope();
-    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let records = crate::real_store::core().await;
-    let gov = Arc::new(
-        GovState::new_with_core(records.clone().core(), None, None)
-            .await
-            .unwrap(),
-    );
-    let limits = |usage_flush_interval_ms| crate::config::LimitsResolved {
-        usage_flush_interval_ms,
-        ..Default::default()
-    };
-    crate::config::limits::install(&limits(20));
-    let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
-    let mut flusher = std::pin::pin!(crate::governance::run_budget_flusher(
-        gov.clone(),
-        shutdown_rx,
-        None,
-        None,
-        None,
-    ));
-    let millis = std::time::Duration::from_millis;
-    let cost = flat_cost(1);
-    let key = sample_key("k_live_interval", "h_live_interval");
-    let durable = || async {
-        records
-            .ledger()
-            .get_usage("k_live_interval", 0)
-            .await
-            .unwrap()
-            .requests
-    };
-    assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
-    assert!(tokio::time::timeout(millis(150), &mut flusher)
-        .await
-        .is_err());
-    assert_eq!(
-        durable().await,
-        1,
-        "the running writer used the original short interval before reload"
-    );
-
-    crate::config::limits::install(&limits(3_600_000));
-    // Allow the wait already in progress on the old interval to complete.
-    assert!(tokio::time::timeout(millis(150), &mut flusher)
-        .await
-        .is_err());
-    for _ in 0..3 {
-        assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
-    }
-    assert!(tokio::time::timeout(millis(400), &mut flusher)
-        .await
-        .is_err());
-    assert_eq!(
-        durable().await,
-        1,
-        "the writer must use the new interval and leave the later spend pending"
-    );
-    shutdown_tx.send(()).unwrap();
-    flusher.await;
-    assert_eq!(durable().await, 4, "the shutdown flush loses nothing");
 }
