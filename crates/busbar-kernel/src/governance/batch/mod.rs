@@ -5,9 +5,9 @@
 //! BY VALUE beside its audit line ([`MoneyTail`]), and the pure fold that sums the tails of a sealed
 //! line range into per-cell deltas ([`fold`], [`MoneyBatch`]).
 //!
-//! DARK until the switch (SW): nothing in production builds a tail or folds one yet. The items are
-//! `pub` on the lib seam (so the dark code needs no `dead_code` escape, which the source rules
-//! forbid); the seam (B2) builds tails and the journal candidate (B3) writes the batch.
+//! LIVE: the money writer folds tails into a [`MoneyBatch`] (`commit.rs`). The items are `pub` on
+//! the lib seam (the source rules forbid a `dead_code` escape); the seam (B2) builds tails and the
+//! journal candidate (B3) writes the batch.
 //!
 //! A tail is outside the signed audit body. Its cell key is today's ledger cell segment
 //! ([`crate::governance::exact_debt::UsageSegment`], mirrored one to one by [`Segment`]) under its
