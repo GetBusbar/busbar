@@ -29,7 +29,7 @@ use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace, Resolver,
 use crate::plane_driver::port_money::AuditRow;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran};
 use crate::plane_driver::port_session::{
-    finish, Calls, Effects, MediaRule, SessionError, ToClient, Violation,
+    finish, Calls, Effects, MediaRule, SessionEnding, SessionError, ToClient, Violation,
 };
 use crate::plane_driver::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::plane_driver::usage::{Ending, SessionUsage};
@@ -1584,6 +1584,292 @@ fn a_cut_on_the_inner_effects_stops_the_next_delivery_the_pump_would_make() {
         ),
         "the session ends on its cut: {:?}",
         ran.map(|r| statuses(&r.client))
+    );
+}
+
+// ---- a held session's core end (its cut) lets a carry in flight go at once (ADMITTED-UNIT c5) -------------------
+
+/// Sets its flag once dropped: what holds it (a held follow, a held reply's reader) was let go.
+struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A held reply's reader whose far end never sends its body: asked for its next piece, it fires the held
+/// session's `cut` (its key revoked, a drain, its owner retired) and never answers. `_flag` is set once the
+/// reply is let go.
+struct HeldRest {
+    cut: tokio_util::sync::CancellationToken,
+    _flag: DropFlag,
+}
+
+impl crate::plane_driver::port_upstream::UpChunks for HeldRest {
+    fn next(
+        &mut self,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<crate::plane_driver::port_upstream::Chunk>,
+            crate::plane_driver::port_upstream::SendFailed,
+        >,
+    > + Send {
+        let cut = self.cut.clone();
+        async move {
+            cut.cancel();
+            std::future::pending::<
+                Result<
+                    Option<crate::plane_driver::port_upstream::Chunk>,
+                    crate::plane_driver::port_upstream::SendFailed,
+                >,
+            >()
+            .await
+        }
+    }
+}
+
+/// The walk's carrier lent to a held session whose far end holds what the session awaits of it: with
+/// `body_held` its follow is answered 200 and the reply's body is held ([`HeldRest`]); without, the follow
+/// itself is held. Either way the held session's `cut` fires while it waits, and nothing more is answered.
+/// `sent` = the ids of the exchanges sent; `dropped` = what was held was let go.
+struct CutFar {
+    body_held: bool,
+    cut: tokio_util::sync::CancellationToken,
+    sent: Vec<u32>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+    /// Set: the held follow is not cut but its session revoked (core's end, `ClientSink::ending`), as core ends a
+    /// session that is no media-owned call.
+    revoke: Option<tokio::sync::watch::Sender<Option<SessionEnding>>>,
+}
+
+impl crate::plane_driver::port_upstream::UpSend for CutFar {
+    type Rest<'a> = HeldRest;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<
+        crate::plane_driver::port_upstream::UpOpen<Self::Rest<'a>>,
+        crate::plane_driver::port_upstream::SendFailed,
+    > {
+        Err(crate::plane_driver::port_upstream::SendFailed)
+    }
+
+    async fn follow<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        exchange: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<
+        crate::plane_driver::port_upstream::UpOpen<Self::Rest<'a>>,
+        crate::plane_driver::port_upstream::SendFailed,
+    > {
+        self.sent.push(exchange.id);
+        let flag = DropFlag(Arc::clone(&self.dropped));
+        if self.body_held {
+            return Ok(crate::plane_driver::port_upstream::UpOpen {
+                status: 200,
+                headers: Vec::new(),
+                rest: HeldRest {
+                    cut: self.cut.clone(),
+                    _flag: flag,
+                },
+            });
+        }
+        let _flag = flag;
+        // The held session is cut (or revoked) while the far end holds the follow; the far end never answers it
+        // (only the carrier's own timeout would end it).
+        match &self.revoke {
+            Some(revoke) => {
+                revoke.send_modify(|ending| {
+                    *ending = Some(SessionEnding {
+                        reason: busbar_plugin_abi::plane::END_REVOKED,
+                        remaining: Duration::ZERO,
+                    });
+                });
+            }
+            None => self.cut.cancel(),
+        }
+        std::future::pending().await
+    }
+}
+
+/// A further exchange the plane opened on `id`, for the walk's served member.
+fn further(id: u32) -> crate::plane_driver::port_session::UpExchange {
+    crate::plane_driver::port_session::UpExchange {
+        id,
+        method: Some("POST".into()),
+        path: Some("/messages".into()),
+        body: b"request".to_vec(),
+        end: true,
+        ..crate::plane_driver::port_session::UpExchange::default()
+    }
+}
+
+/// What a bounded carry came to: `Err` = it was still waiting at the bound.
+type Carried = Result<Result<(), SessionError>, tokio::time::error::Elapsed>;
+
+/// Carries exchanges 2 and 3 to a far end that holds the first (`body_held`: its reply's body; else the
+/// follow itself) while the held session's cut fires, bounded so an unraced carry fails rather than hangs:
+/// what carry came to, what was sent, whether what was held was let go, and every piece the plane was handed.
+fn carry_cut_mid_flight(body_held: bool) -> (Carried, Vec<u32>, bool, Handed) {
+    carry_mid_flight(body_held, false)
+}
+
+/// A client side with core's end of its request (`ClientSink::ending`): what it is handed is taken.
+struct EndingClient(tokio::sync::watch::Receiver<Option<SessionEnding>>);
+
+impl crate::plane_driver::port_session::ClientSink for EndingClient {
+    fn ending(&self) -> Option<tokio::sync::watch::Receiver<Option<SessionEnding>>> {
+        Some(self.0.clone())
+    }
+
+    fn poll_items(
+        &self,
+        _: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        items.clear();
+        std::task::Poll::Ready(true)
+    }
+}
+
+struct EndingEffects(EndingClient);
+
+impl Effects for EndingEffects {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn client(&self) -> Option<&dyn crate::plane_driver::port_session::ClientSink> {
+        Some(&self.0)
+    }
+}
+
+/// [`carry_cut_mid_flight`]; `revoked`: the far end holding the follow revokes the session (core's end on its
+/// client side) instead of cutting it, as core ends a held session that is no media-owned call.
+fn carry_mid_flight(body_held: bool, revoked: bool) -> (Carried, Vec<u32>, bool, Handed) {
+    let (revoke, ending) = tokio::sync::watch::channel(None);
+    let ending = EndingEffects(EndingClient(ending));
+    let effects: &dyn Effects = if revoked { &ending } else { &Quiet };
+    let plane = plane(Vec::new(), Vec::new());
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let cut = tokio_util::sync::CancellationToken::new();
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut far = CutFar {
+        body_held,
+        cut: cut.clone(),
+        sent: Vec::new(),
+        dropped: Arc::clone(&dropped),
+        revoke: revoked.then_some(revoke),
+    };
+    let member = candidate("member");
+    let (mut task, first) =
+        crate::plane_driver::port_session::Task::begin(&plane, &req(), b"{}", &Quiet).unwrap();
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    let mut ran = Ran::default();
+    let mut follow = Some(super::Follow {
+        send: &mut far,
+        member: &member,
+    });
+    let out = finish(tokio::time::timeout(
+        Duration::from_secs(5),
+        super::CarrierSession::carry(
+            &mut task,
+            &mut ran,
+            &resolver,
+            effects,
+            &NoBooks,
+            &mut follow,
+            vec![further(2), further(3)],
+            Some(&cut),
+        ),
+    ));
+    drop(follow);
+    let handed = std::mem::take(&mut *plane.log.lock().unwrap());
+    (out, far.sent, dropped.load(Ordering::SeqCst), handed)
+}
+
+/// ADMITTED-UNIT c5 (reviewer 1, 07:24; 2A-sec 07:17: a revoked or drained call ends at once): a held session
+/// whose far end holds the follow it sent (`UpSend::follow`, bounded only by the carrier's own timeout) lets it go
+/// at the session's cut. Carry returns at once (the hold loop then ends the session once, through its own cut and
+/// core-end arms), the held follow is dropped, the queued exchange 3 is never sent and the plane is handed
+/// nothing. Bounded: were the follow unraced, carry would wait out the bound and fail here.
+#[test]
+fn a_held_session_cut_while_its_far_end_holds_a_follow_lets_the_follow_go_at_the_cut() {
+    let (out, sent, dropped, handed) = carry_cut_mid_flight(false);
+    assert!(
+        matches!(out, Ok(Ok(()))),
+        "carry returns at the cut, not when the far end lets go: {out:?}"
+    );
+    assert!(dropped, "the held follow was let go at the cut");
+    assert_eq!(sent, [2], "nothing is sent after the cut");
+    assert!(
+        handed.is_empty(),
+        "nothing of the held follow reaches the plane: {handed:?}"
+    );
+}
+
+/// ADMITTED-UNIT c5: as above, the far end answering the follow's head and then holding its body: the reply in
+/// hand is dropped at the cut (no P_END, no P_ERROR is handed for it), carry returns at once and exchange 3 is
+/// never sent.
+#[test]
+fn a_held_session_cut_while_its_far_end_holds_a_reply_body_lets_the_reply_go_at_the_cut() {
+    let (out, sent, dropped, handed) = carry_cut_mid_flight(true);
+    assert!(
+        matches!(out, Ok(Ok(()))),
+        "carry returns at the cut, not when the far end lets go: {out:?}"
+    );
+    assert!(dropped, "the held reply was let go at the cut");
+    assert_eq!(sent, [2], "nothing is sent after the cut");
+    let pieces: Vec<(u32, u32, u32)> = handed
+        .iter()
+        .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
+        .collect();
+    assert_eq!(
+        pieces,
+        [(FROM_UPSTREAM, 2, busbar_plugin_abi::plane::P_HEAD)],
+        "exchange 2's head alone reaches the plane; nothing after the cut"
+    );
+}
+
+/// ADMITTED-UNIT c5, reviewer 1 07:39 c1: core's end on the client side (`core_ending`, a revocation or a drain)
+/// is raced as well as the cut (here never fired). Revoked while its far end holds the follow it sent, it lets
+/// the follow go at once: carry returns (the hold loop then ends the session once, through `ending_with_drain`),
+/// the held follow is dropped, exchange 3 is never sent and the plane is handed nothing. Bounded: were the
+/// follow raced against the cut alone, carry would wait out the bound and fail here.
+#[test]
+fn a_held_session_revoked_while_its_far_end_holds_a_follow_lets_the_follow_go_at_once() {
+    let (out, sent, dropped, handed) = carry_mid_flight(false, true);
+    assert!(
+        matches!(out, Ok(Ok(()))),
+        "carry returns at the revocation, not when the far end lets go: {out:?}"
+    );
+    assert!(dropped, "the held follow was let go at the revocation");
+    assert_eq!(sent, [2], "nothing is sent after the revocation");
+    assert!(
+        handed.is_empty(),
+        "nothing of the held follow reaches the plane: {handed:?}"
+    );
+}
+
+/// ADMITTED-UNIT c5, reviewer 1 07:45 c3: a held session that is no media-owned call is ended by core through its
+/// cut alone (a revoked request is cancelled; a connection that ended never cuts an answered stream), so carry
+/// races the cut for every held session. Cut while its far end holds the follow it sent, it lets the follow go at
+/// once: carry returns, the held follow is dropped, exchange 3 is never sent and the plane is handed nothing.
+/// Bounded: were the cut raced for media-owned calls only, carry would wait out the bound and fail here.
+#[test]
+fn a_held_session_that_is_no_media_owned_call_cut_mid_follow_lets_the_follow_go_at_the_cut() {
+    let (out, sent, dropped, handed) = carry_mid_flight(false, false);
+    assert!(
+        matches!(out, Ok(Ok(()))),
+        "carry returns at the cut, not when the far end lets go: {out:?}"
+    );
+    assert!(dropped, "the held follow was let go at the cut");
+    assert_eq!(sent, [2], "nothing is sent after the cut");
+    assert!(
+        handed.is_empty(),
+        "nothing of the held follow reaches the plane: {handed:?}"
     );
 }
 
