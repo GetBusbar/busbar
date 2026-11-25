@@ -127,19 +127,18 @@ struct UnitCheckpointRecord {
     metered: bool,
     ended: bool,
     /// The terminal operations a pre-release custody record carried: read and ignored (nothing
-    /// replays custody any more).
-    #[serde(default)]
-    #[allow(dead_code)]
-    terminal: Option<serde::de::IgnoredAny>,
+    /// replays custody any more). Kept under its stored name for the record's shape only.
+    #[serde(default, rename = "terminal")]
+    _terminal: Option<serde::de::IgnoredAny>,
     audit: Option<AuditFacts>,
     #[serde(default)]
     measurement: Option<crate::host_measurement::MeasurementEvidence>,
     #[serde(default)]
     unread: Option<busbar_contract::kept::Text>,
-    /// Never present on a record a released build wrote: reading one is refused by name.
-    #[serde(default)]
-    #[allow(dead_code)]
-    partitions: Option<partitions::RetiredSelectedPartitions>,
+    /// Never present on a record a released build wrote: reading one is refused by name (the
+    /// member has no value: `RetiredSelectedPartitions` refuses it as it is read).
+    #[serde(default, rename = "partitions")]
+    _partitions: Option<partitions::RetiredSelectedPartitions>,
 }
 
 impl<'de> Deserialize<'de> for UnitCheckpoint {
@@ -162,11 +161,11 @@ impl<'de> Deserialize<'de> for UnitCheckpoint {
             targets,
             metered,
             ended,
-            terminal: _,
+            _terminal: _,
             audit,
             measurement,
             unread,
-            partitions: _,
+            _partitions: _,
         } = UnitCheckpointRecord::deserialize(deserializer)?;
         Ok(Self {
             id,

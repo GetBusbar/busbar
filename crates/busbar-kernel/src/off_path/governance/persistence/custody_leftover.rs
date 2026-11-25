@@ -330,17 +330,18 @@ async fn page(
 }
 
 /// A pre-release recovery head's frozen shape (`persistence/recovery.rs` `Head`, deleted by D4):
-/// read only to validate a historical record before its address is named.
+/// read only to validate a historical record before its address is named. `revision` and
+/// `event_digest` are checked for their presence and type only (the frozen shape), never read.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LegacyHead {
     version: u8,
     node: u64,
     sequence: u64,
-    #[allow(dead_code)]
-    revision: u64,
-    #[allow(dead_code)]
-    event_digest: [u8; 32],
+    #[serde(rename = "revision")]
+    _revision: u64,
+    #[serde(rename = "event_digest")]
+    _event_digest: [u8; 32],
 }
 
 /// The address of a historical recovery head (`busbar.usage-recovery-head.v1`, whose record key
