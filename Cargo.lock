@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "dimpl"
-version = "0.7.6"
+version = "0.9.0"
 dependencies = [
  "arrayvec",
  "log",

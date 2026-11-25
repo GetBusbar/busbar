@@ -336,7 +336,7 @@ fn dtls13_survives_random_packet_loss_pattern() {
     let should_drop = |round: usize, packet_idx: usize| -> bool {
         // Only drop on certain rounds, and only if there are multiple packets
         // This ensures we don't drop critical single-packet flights
-        round > 2 && round % 7 == 0 && packet_idx == 0
+        round > 2 && round.is_multiple_of(7) && packet_idx == 0
     };
 
     for round in 0..100 {
@@ -585,11 +585,12 @@ fn dtls13_selective_retransmit_only_missing_records() {
             attempts_connected += 1;
         }
 
-        if let Some(retransmit_flight_size) = selective_retransmit_flight_size {
-            if client_connected && server_connected {
-                success = Some((attempt, original_flight_size, retransmit_flight_size));
-                break;
-            }
+        if let Some(retransmit_flight_size) = selective_retransmit_flight_size
+            && client_connected
+            && server_connected
+        {
+            success = Some((attempt, original_flight_size, retransmit_flight_size));
+            break;
         }
     }
 
@@ -628,6 +629,7 @@ fn dtls13_retransmit_exponential_backoff() {
     // Use enough retries to observe several backoff steps
     let config = Arc::new(
         Config::builder()
+            .dangerously_set_rng_seed(42)
             .flight_retries(6)
             .handshake_timeout(Duration::from_secs(300))
             .build()
@@ -686,16 +688,11 @@ fn dtls13_retransmit_exponential_backoff() {
         );
     }
 
-    // Verify rough doubling: each timeout should be at least 1.5x the previous
-    // (accounting for jitter of +/- 0.25s)
-    for i in 1..timeouts.len() {
-        let ratio = timeouts[i].as_secs_f64() / timeouts[i - 1].as_secs_f64();
+    for (attempt, timeout) in timeouts.iter().enumerate() {
+        let nominal = Duration::from_secs(1 << attempt);
         assert!(
-            ratio > 1.4,
-            "Timeout ratio {}/{} = {:.2} should be > 1.4 (exponential backoff)",
-            i,
-            i - 1,
-            ratio
+            *timeout >= nominal.mul_f64(0.75) && *timeout <= nominal.mul_f64(1.25),
+            "Timeout {attempt} ({timeout:?}) must be within +/-25% of {nominal:?}"
         );
     }
 
