@@ -439,3 +439,34 @@ fn an_accept_naming_a_member_the_key_is_not_granted_is_refused_at_its_walk() {
         other => panic!("both are refused at the walk: {other:?}"),
     }
 }
+
+/// MC5 (designer 2A-move 16:06): an accept's walk never stands beside an ATTEMPT, so the kernel skips none. An ATTEMPT
+/// in the `request` answer that accepts and states the walk is out of place (`AttemptOutOfPlace`, the adapter's
+/// placement too): the plane is faulted before its walk resolves, nothing asked of the money, nothing dialled.
+#[test]
+fn an_accepts_walk_beside_an_attempt_is_a_plane_fault() {
+    for verdict in [
+        busbar_plugin_abi::plane::ATT_OK,
+        busbar_plugin_abi::plane::ATT_RETRY,
+        busbar_plugin_abi::plane::ATT_HARD,
+    ] {
+        let beside = admit(
+            vec![
+                It::Rendezvous(RV_ACCEPT),
+                It::Want(W_MEMBER, "m"),
+                It::Attempt(verdict),
+            ],
+            None,
+        );
+        assert!(
+            matches!(
+                beside.ran,
+                Err(SessionError::Violation(Violation::AttemptOutOfPlace(_)))
+            ),
+            "{verdict}: {:?}",
+            beside.ran
+        );
+        assert!(beside.asked.is_empty(), "{verdict}: {:?}", beside.asked);
+        assert_eq!(beside.dials, 0, "{verdict}");
+    }
+}
