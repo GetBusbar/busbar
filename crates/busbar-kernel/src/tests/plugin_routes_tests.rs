@@ -1265,3 +1265,31 @@ fn path_claim_a_plugin_get_claim_claims_head_as_served() {
     )
     .is_ok());
 }
+
+/// P2: a plane pattern passes the same form check as every plugin route
+/// ([`crate::path_claims::claim_form`]): a pattern a request could reach under another spelling
+/// (`//`, a trailing `/`, a dot segment, percent-encoding) is refused under BUSBAR-3176.
+#[test]
+fn path_claim_plane_patterns_pass_the_claim_form() {
+    for pattern in [
+        "/zz-path-claims-p2//x",
+        "/zz-path-claims-p2/",
+        "/zz-path-claims-p2/./x",
+        "/zz-path-claims-p2/../x",
+        "/zz-path-claims-p2/%2e",
+        "zz-path-claims-p2",
+        "/zz-path-claims-p2/:name",
+    ] {
+        let err = expect_err(build_route_table_beside(
+            Vec::new(),
+            &[plane("chat", pattern, GET_BIT)],
+        ));
+        assert!(err.starts_with("BUSBAR-3176: "), "{pattern}: {err}");
+        assert!(err.contains("\"chat\""), "{pattern}: {err}");
+    }
+    assert!(build_route_table_beside(
+        Vec::new(),
+        &[plane("chat", "/zz-path-claims-p2/{name}/x", GET_BIT)],
+    )
+    .is_ok());
+}
