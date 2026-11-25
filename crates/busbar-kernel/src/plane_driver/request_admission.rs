@@ -379,7 +379,7 @@ impl RequestRoutes {
         self.listed
             .iter()
             .filter(move |listed| {
-                (listed.scoped && self.key_admits(key, &listed.name))
+                (listed.scoped && self.listed_admits(key, &listed.name))
                     || (listed.group && self.section_member_set_admits(key, None, &listed.name))
             })
             .map(|listed| listed.name.as_str().to_owned())
@@ -471,6 +471,21 @@ impl RequestRoutes {
                     && kind.is_none_or(|kind| approves(key, Some(kind), name))
             }
             None => approves(key, kind, name),
+        }
+    }
+
+    /// Whether a member listing shows `key` the scoped name `name`: by the grant the walk of that name is reached
+    /// under, as the walk judges it (BYOK-MODEL rule 3): a Caller-source set by `allow_caller_credential` alone, any
+    /// other name by the key's grant of the seat's kind ([`Self::key_admits`]).
+    fn listed_admits(&self, key: &VirtualKey, name: &str) -> bool {
+        if self.caller_sets.iter().any(|set| **set == *name) {
+            approves(
+                key,
+                Some(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND),
+                name,
+            )
+        } else {
+            self.key_admits(key, name)
         }
     }
 
