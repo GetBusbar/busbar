@@ -517,6 +517,14 @@ impl RegisteredResponse {
                     }
                 }
                 let bytes = Payload::copy(&source, &[]).map_err(|_| InputError::Capacity)?;
+                // UNIT-COMPLETED-SEAL: the answer has ended; its END goes to the transport next.
+                // Marked before the END is handed on, so no caller can read the last byte and
+                // close its connection first: that close then leaves the request running, and
+                // its unit finishes and seals what it served. A committed upgrade is not marked:
+                // its caller's connection is its session.
+                if session_limit.is_none() {
+                    owner.answer_ended();
+                }
                 let mut result = outlet
                     .send(Piece {
                         piece: E_END,
