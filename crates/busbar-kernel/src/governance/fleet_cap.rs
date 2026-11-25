@@ -136,6 +136,11 @@ struct Lease {
     /// gives back what it holds unspent above one admission. A restart starts both afresh.
     seen_used: Option<Figures>,
     idle_ticks: u64,
+    /// R10-LEASE2 (1A BLOCKER 2): the tick that last read `seen_used` found this node had admitted
+    /// on the lease since the tick before. Only a SPENDING lease renews ahead ("as much again as
+    /// used", [`renewal_ask`]); one that admitted nothing asks for its next admission alone, so
+    /// the tick never re-claims the room its idle return just gave back.
+    spent: bool,
 }
 
 /// How many cold-read merges a lease holds unsettled. Every admission check and every tick settles
@@ -1018,9 +1023,12 @@ impl GovState {
             if debts.iter().all(|debt| debt.owed == 0 && debt.carried == 0) {
                 continue;
             }
-            if !self
+            // R10-LEASE2: a return in doubt may have applied: it is settled as given (retried, it
+            // could be taken off the record twice). Known unwritten: tried again next tick.
+            if self
                 .give_back(ledger, &bucket_id, lease.window, lease.unit, &debts, cost)
                 .await
+                == Given::Unwritten
             {
                 continue;
             }
@@ -1044,8 +1052,10 @@ impl GovState {
     /// credit the record must keep counting, as it does the window's work). So a return never lowers
     /// the record below what the window has counted, even after a claim's floor raise has already
     /// absorbed what is owed (FC-r6). Every unit is given back under its own name: `count` (the
-    /// lease's count unit) names no figure here. Answers whether the record took it; on failure the
-    /// credit stays counted (the fleet admits less, never more) and the failure is logged.
+    /// lease's count unit) names no figure here. Answers whether the record took it ([`Given`]):
+    /// taken; known to have written nothing (the credit stays counted: the fleet admits less, never
+    /// more); or in doubt (it may have applied, so the caller treats it as returned and never
+    /// spends it again). Every failure is logged.
     async fn give_back(
         &self,
         ledger: &FleetCapStore,
@@ -1054,12 +1064,12 @@ impl GovState {
         count: &'static str,
         debts: &[Debt],
         cost: &crate::cost::CostBasis,
-    ) -> bool {
+    ) -> Given {
         let stored = match self.stored_cell_async(bucket_id, window).await {
             Ok(stored) => stored,
             Err(error) => {
                 tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's figures for this window could not be read; unspent credit not returned, it stays counted");
-                return false;
+                return Given::Unwritten;
             }
         };
         let mut names = Extras::new();
@@ -1072,7 +1082,7 @@ impl GovState {
             }
             let Some(counted) = key_figure(debt.key, Some(&stored), window, cost) else {
                 tracing::warn!(bucket = %bucket_id, "fleet cap: the store's spend for this window could not be derived; unspent credit not returned, it stays counted");
-                return false;
+                return Given::Unwritten;
             };
             let at_least = counted.saturating_add(debt.held);
             if debt.key == REQUESTS_KEY {
@@ -1091,10 +1101,16 @@ impl GovState {
             .release_named(bucket_id, window, count, &names, &given, &floor)
             .await
         {
-            Ok(()) => true,
+            Ok(()) => Given::Taken,
+            // R10-LEASE2 (1A BLOCKER 1): the commit's outcome is unknown (release_named maps every
+            // failure past its submit to `Unsettled`): it may have applied.
+            Err(crate::persistence::fleet_caps::Error::Unsettled) => {
+                tracing::warn!(bucket = %bucket_id, "fleet cap: the return of unspent credit is in doubt; it is held as returned, never spent again");
+                Given::InDoubt
+            }
             Err(error) => {
                 tracing::warn!(bucket = %bucket_id, %error, "fleet cap: unspent credit not returned; it stays counted until the window rolls");
-                false
+                Given::Unwritten
             }
         }
     }
@@ -1231,7 +1247,8 @@ impl GovState {
     /// bucket ([`Self::warm_fleet_leases`]); a lease's FIRST ask (no claim answered since it
     /// opened or restarted) is `max(one admission, ceil(room / N))`, N the roster's live nodes
     /// ([`Self::fleet_nodes`]): with N = 1 the whole room, never the whole room of a fleet;
-    /// every later ask is the ruled renewal, capped by the room. A lease idle over its last R
+    /// every later ask is the ruled renewal (renewing ahead only while the lease is spending,
+    /// [`Lease::spent`]), capped by the room. A lease idle over its last R
     /// ticks gives back what it holds above one admission first ([`Self::return_idle`]).
     ///
     /// EXACTLY ONCE (ruling 4): a renewal whose outcome is uncertain answers
@@ -1320,9 +1337,18 @@ impl GovState {
                 continue;
             };
             let used = current.less(&lease.base);
-            let Some(ask) =
-                renewal_ask(&lease.caps, &lease.extras, &used, &lease.granted, lease.fee)
-            else {
+            // R10-LEASE2 (1A BLOCKER 2): spending = admitted since the tick before, as this tick's
+            // idle reading found it ([`Lease::spent`]), or since that reading.
+            let spending = lease.spent
+                || lease.seen_used.as_ref() != Some(&mask(&lease.caps, &lease.extras, &used));
+            let Some(ask) = renewal_ask(
+                &lease.caps,
+                &lease.extras,
+                &used,
+                &lease.granted,
+                lease.fee,
+                spending,
+            ) else {
                 continue;
             };
             let floor = match self
@@ -1482,9 +1508,10 @@ impl GovState {
     ///
     /// The credit leaves the lease FIRST, in one section with the consumption it is measured
     /// from (the bucket's shard lock, then the leases: admission's order), so no admission can
-    /// spend credit being returned. A return that fails puts it back on the lease it left, while
-    /// that lease is still the same generation (otherwise the credit stays counted unspent: the
-    /// fleet admits less, never more).
+    /// spend credit being returned. A return known to have written nothing ([`Given::Unwritten`])
+    /// puts it back on the lease it left, while that lease is still the same generation (otherwise
+    /// the credit stays counted unspent: the fleet admits less, never more). A return in doubt
+    /// ([`Given::InDoubt`]) is never put back (R10-LEASE2, 1A BLOCKER 1).
     async fn return_idle(&self, ledger: &FleetCapStore, cost: &crate::cost::CostBasis, now: u64) {
         let refresh = super::batch::ColdReadPolicy::default().refresh_ticks.max(1);
         let ids: Vec<String> = self
@@ -1520,10 +1547,13 @@ impl GovState {
                 };
                 let used = mask(&lease.caps, &lease.extras, &current.less(&lease.base));
                 if lease.seen_used.as_ref() != Some(&used) {
+                    // Spending since the last tick (a first reading: whatever it has used).
+                    lease.spent = lease.seen_used.is_some() || !used.is_zero();
                     lease.seen_used = Some(used);
                     lease.idle_ticks = 0;
                     continue;
                 }
+                lease.spent = false;
                 lease.idle_ticks = lease.idle_ticks.saturating_add(1);
                 if lease.idle_ticks < refresh {
                     continue;
@@ -1539,9 +1569,14 @@ impl GovState {
                 let debts = figure_debts(&lease.caps, lease.unit, &lease.extras, &excess, &kept);
                 (lease.window, lease.generation, lease.unit, debts, excess)
             };
+            // R10-LEASE2 (1A BLOCKER 1): put back ONLY what is known never to have left: a return
+            // that was taken or is in doubt (it may have applied) stays off the lease. Put back
+            // after an applied return, it would be credit the record no longer counts while this
+            // node still spends it, and another node could be granted the same room.
             if self
                 .give_back(ledger, &bucket_id, window, unit, &debts, cost)
                 .await
+                != Given::Unwritten
             {
                 continue;
             }
@@ -1644,19 +1679,26 @@ fn adopt(
 
 /// The tick's ask on one lease (M10 cold path), from `used`, what this node has charged since the
 /// lease opened, and `granted`, what it holds: at least what one more admission charging `fee`
-/// needs (`need`, zero when the lease already covers it), ideally that plus as much again as the
-/// node has used (`want`, renewing ahead). `None`: nothing to ask.
+/// needs (`need`, zero when the lease already covers it), ideally, for a `spending` lease (one this
+/// node admitted on since the tick before), that plus as much again as the node has used (`want`,
+/// renewing ahead). A lease that admitted nothing asks `need` alone (R10-LEASE2, 1A BLOCKER 2: the
+/// tick never re-claims the room an idle return just gave back). `None`: nothing to ask.
 fn renewal_ask(
     caps: &Caps,
     extras: &[(&'static str, u128)],
     used: &Figures,
     granted: &Figures,
     fee: i64,
+    spending: bool,
 ) -> Option<Ask> {
     let used = mask(caps, extras, used);
     let need_total = demand(caps, extras, &used, fee);
     let need = mask(caps, extras, &need_total.less(granted));
-    let want = mask(caps, extras, &need_total.plus(&used).less(granted)).max(&need);
+    let want = if spending {
+        mask(caps, extras, &need_total.plus(&used).less(granted)).max(&need)
+    } else {
+        need.clone()
+    };
     (!want.is_zero()).then_some(Ask { need, want })
 }
 
@@ -1715,6 +1757,7 @@ impl Lease {
             fee: 0,
             seen_used: None,
             idle_ticks: 0,
+            spent: false,
         }
     }
 
@@ -2038,6 +2081,21 @@ fn owe_figures(
     if caps.spend.is_some() {
         owe(owed, SPEND_KEY, figures.spend);
     }
+}
+
+/// R10-LEASE2 (designer 1A BLOCKER 1): what one floored return ([`GovState::give_back`]) did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Given {
+    /// The fleet record took it.
+    Taken,
+    /// Known to have written nothing (the store's figures could not be read or derived, the ledger
+    /// read failed, the record did not decode, or the backend answered with no effect): the credit
+    /// is still counted for this node, so a lease it left may hold it again.
+    Unwritten,
+    /// The commit's outcome is unknown: it may have applied. Treated as returned: the credit is
+    /// never put back on a lease nor returned a second time (counted at worst: the fleet admits
+    /// less, never more).
+    InDoubt,
 }
 
 /// One metric of a lease as the fleet ledger is given credit back ([`lease_debts`]): what the
