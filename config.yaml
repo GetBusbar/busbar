@@ -146,7 +146,7 @@ auth:
   # role_bindings:
   #   corp-ad:
   #     growth-eng: { allowed_pools: [fast], group: growth }
-  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = NO pools (deny by default; ["*"] = all)
+  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = NO pools (write ["*"] for all)
   #     auditors:   { verbs: [get_audit, get_ledger_totals] } # per-verb admin allow-list ("*" = full)
   signing_key: { file: /var/lib/busbar/signing.key }        # REQUIRED with `keys` above; fleet-shared
   #                                                          # key. Generate: `busbar --generate-signing-key`.
