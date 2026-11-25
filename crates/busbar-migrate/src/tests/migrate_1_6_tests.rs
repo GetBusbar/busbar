@@ -882,3 +882,43 @@ fn open_chain_spelling_answers_for_every_shape_of_the_data_chain() {
         );
     }
 }
+
+/// Designer 1A review 21:51 r3: a TTL write unit the migrator leaves unpriced (its write rate is
+/// not an exact rate) is a price-required class a present card leaves unpriced, which boot refuses
+/// (BUSBAR-3118, INTERFACE-MOVE row 10): the report line names that refusal.
+#[test]
+fn a_write_rate_that_is_not_exact_leaves_its_units_unpriced_and_names_the_boot_refusal() {
+    let facts = Facts {
+        open_units: WRITE_TIER_UNITS
+            .iter()
+            .map(|unit| (*unit).to_owned())
+            .collect(),
+        ..facts()
+    };
+    let (after, report) = passes(
+        "rate_card:\n  claude: {input_utok: 3, cache_write_utok: 0.0000001}\n",
+        &facts,
+    )
+    .unwrap();
+    for unit in WRITE_TIER_UNITS {
+        assert!(
+            after
+                .at("rate_card")
+                .at("claude")
+                .get("units")
+                .and_then(|units| units.get(unit))
+                .is_none(),
+            "{unit} is left unpriced, never guessed: {after:?}"
+        );
+    }
+    let line = report
+        .iter()
+        .find(|line| line.contains("left unpriced"))
+        .unwrap_or_else(|| panic!("the unpriced units are reported: {report:?}"));
+    assert_eq!(
+        line,
+        "rate_card.claude.units: cache_write_30m, cache_write_12h left unpriced: cache_write_utok \
+         is not an exact rate; boot refuses this rate card (BUSBAR-3118, a price-required class \
+         left unpriced) until each is priced",
+    );
+}
