@@ -704,6 +704,17 @@ impl FleetCaps {
         }
     }
 
+    /// c12: retire `bucket`'s [`OthersNet`] of any window before `window`, as its lease opens or
+    /// restarts in `window` (a roll): the cell of a later window holds none of those others. One
+    /// of `window` itself is kept: the cell still holds them, and a re-base reads them. Lock
+    /// order: the shard lock, then the leases, then this.
+    fn retire_others_before(&self, bucket: &str, window: u64) {
+        let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        if others.get(bucket).is_some_and(|seen| seen.window < window) {
+            others.remove(bucket);
+        }
+    }
+
     /// FX-FLEET2: whether this node's lease of `window` on `bucket` lost the cell it measures and
     /// `cell` is not it ([`Lease::lost_cell`]): `cell` was made again in the window and holds none
     /// of its committed rows. The cold read's merge asks, under the cell's shard lock (the shard
@@ -916,6 +927,8 @@ impl GovState {
                 #[cfg(test)]
                 self.fleet.in_the_gap();
                 let mut leases = self.fleet.leases();
+                // c12: the bucket's others of an earlier window retire with that window's lease.
+                self.fleet.retire_others_before(bucket_id, window);
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
                 let (base, granted, floored, exhausted, refused, generation) =
@@ -1342,6 +1355,8 @@ impl GovState {
         #[cfg(test)]
         self.fleet.in_the_gap();
         let mut leases = self.fleet.leases();
+        // c12: the bucket's others of an earlier window retire with that window's lease.
+        self.fleet.retire_others_before(bucket.bucket_id, window);
         match leases.get_mut(bucket.bucket_id) {
             Some(lease) if lease.serves(window, caps, unit, &extras) => {}
             Some(lease) => {
@@ -1430,7 +1445,8 @@ impl GovState {
     /// every other node's grant, even when a node joins and claims, or a conflicting commit
     /// re-decides, between the re-base and the return: the cap never admits more. Without it a
     /// fleet of one forfeits its first share, the whole room, and a `total` bucket refuses for
-    /// good. A return that fails or is in doubt is never retried: the credit stays counted (admits less, never more).
+    /// good. A return that fails or is in doubt is never retried: the credit stays counted
+    /// (admits less, never more).
     async fn return_unspent_forfeits(&self, forfeits: Vec<Forfeit>, cost: &crate::cost::CostBasis) {
         let ledger = FleetCapStore::new(self.core.clone());
         for forfeit in forfeits {
