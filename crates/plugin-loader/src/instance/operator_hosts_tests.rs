@@ -590,6 +590,73 @@ fn an_endpoint_path_has_a_literal_head_one_wildcard_at_most_and_never_overlaps_a
     }
 }
 
+/// A plane describe stating D_PUBLIC_URL_PATH `public_url` and the D_ENDPOINT_PATH `items` (purpose, pointer),
+/// judged as admission judges it.
+fn decode_plane(
+    public_url: &str,
+    items: &[(u32, &str)],
+) -> Result<Described, crate::refusal::Refusal> {
+    let mut frame = Reply::new();
+    frame
+        .put_pod(
+            tag::D_METHODS,
+            &MaskRec {
+                mask: busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+            },
+        )
+        .unwrap();
+    frame
+        .put_text(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH, public_url)
+        .unwrap();
+    for (purpose, pointer) in items {
+        frame
+            .put_pod_tail(
+                tag::D_ENDPOINT_PATH,
+                &EndpointPathRec {
+                    purpose: *purpose,
+                    _r: 0,
+                },
+                pointer.as_bytes(),
+            )
+            .unwrap();
+    }
+    crate::chains::decode_described(KindCode::Plane, Records::new(frame.as_bytes()))
+}
+
+/// Designer 2A-move E6: core writes its own `public_url` at a plane's D_PUBLIC_URL_PATH, so admission refuses a
+/// D_ENDPOINT_PATH that overlaps that position (the same, one under the other, or meeting it through `*`; the
+/// rule two endpoint paths are held to), whatever its purpose. A core-written value is then never at a `fetch`
+/// position, and the settle check needs no exception for it.
+#[test]
+fn an_endpoint_path_overlapping_the_planes_public_url_path_is_refused_at_admission() {
+    let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
+    for (public_url, items) in [
+        ("/public_url", &[(f, "/public_url")][..]),
+        ("/public_url", &[(f, "/url"), (b, "/public_url")]),
+        ("/endpoint/base", &[(f, "/endpoint")]),
+        ("/endpoint", &[(f, "/endpoint/base/host")]),
+        ("/agents/gateway", &[(f, "/agents/*")]),
+    ] {
+        assert!(
+            decode_plane(public_url, items).is_err(),
+            "{public_url} {items:?}"
+        );
+    }
+    for (public_url, items) in [
+        ("/public_url", &[(f, "/url")][..]),
+        (
+            "/public_url",
+            &[(f, "/public_urls/*"), (b, "/authorize_base")],
+        ),
+        ("/endpoint/base", &[(f, "/endpoint/host")]),
+    ] {
+        assert!(
+            decode_plane(public_url, items).is_ok(),
+            "{public_url} {items:?}"
+        );
+    }
+}
+
 /// Designer 2A-move E2: a settled write-back may not put a secret reference at a declared `fetch` position
 /// unless the operator's own bag holds that same reference at one: the next boot would resolve it and grant
 /// whatever host it names. Moving the operator's reference is allowed; a new one, or a different one, is refused
