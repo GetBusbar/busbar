@@ -334,9 +334,14 @@ impl<N: Needs> State<N> {
             None => self.exec(&op, decode).await,
             Some(lane) => {
                 let state = Arc::clone(self);
-                lane.run(move || once(state.exec(&op, decode)))
-                    .await
-                    .unwrap_or_else(|e| Err(call_failure(e, commit)))
+                // The lane finishes the call as the work of whoever submitted it (upkeep or not).
+                let attribution = busbar_contract::work_count::Attribution::current();
+                lane.run(move || {
+                    let _attributed = attribution.enter();
+                    once(state.exec(&op, decode))
+                })
+                .await
+                .unwrap_or_else(|e| Err(call_failure(e, commit)))
             }
         }
     }
