@@ -12,7 +12,7 @@ A login plugin answered a sign-in BEGIN with an authorization URL whose origin i
 
 ## How to fix it
 
-Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider names its `authorization_endpoint`; its issuer is not one), then check the plugin.
+Check that the provider's authorization setting names the endpoint the plugin signs in through (its issuer is not one), then check the plugin.
 
 ---
 

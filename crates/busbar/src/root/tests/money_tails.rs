@@ -566,7 +566,7 @@ mod run_book_commit {
             governed_binder(None, Default::default()),
             Arc::new(|| NOW * 1_000),
         ));
-        book.attach_runs(work, Arc::new(gov));
+        book.publish_runs(work, Arc::new(gov));
     }
 
     fn hand_one(book: &TailBook) {
@@ -832,7 +832,7 @@ mod run_book_commit {
                 .await
                 .expect("governance over the store"),
         );
-        book.attach_runs(Arc::clone(&draining), Arc::clone(&gov));
+        book.publish_runs(Arc::clone(&draining), Arc::clone(&gov));
         // Past its close time the draining generation's recovery scan finds it: never polled,
         // held for the next money tick's close.
         now.store(1_000_000 + 60_000 + RUN_CLOSE_MARGIN_MS, Ordering::SeqCst);
@@ -850,7 +850,7 @@ mod run_book_commit {
             standing(),
             Arc::new(|| 1_000_000),
         ));
-        book.attach_runs(published, gov);
+        book.publish_runs(published, gov);
         drop(draining);
         hand_one(&book);
         assert!(matches!(book.commit().await, FlushPass::Applied));
@@ -967,7 +967,7 @@ mod run_book_commit {
         let gov = GovState::new_with_core(Arc::clone(&core), None, None)
             .await
             .expect("governance over the store");
-        book.attach_runs(Arc::clone(&work), Arc::new(gov));
+        book.publish_runs(Arc::clone(&work), Arc::new(gov));
         let caller = widgets();
         let alice = alice();
         let opening = work

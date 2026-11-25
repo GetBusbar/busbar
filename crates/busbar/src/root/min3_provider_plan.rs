@@ -70,7 +70,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         if !names.insert(instance) {
             return Err("candidate plane aliases collide".into());
         }
-        // BYOK-MODEL B6 (AB1): the caller-credential grant kind is core's. A plane image stating it among the words its
+        // CALLER-KEY B6 (AB1): the caller-credential grant kind is core's. A plane image stating it among the words its
         // describe can make a scope kind of (a walk kind, a route's resource kind, a checked kind: the ONE reading the
         // kind declaration takes, `port_routes::described_kinds`) is refused here, where every door reads every
         // plane's describe, whether or not the plane serves providers.
@@ -105,7 +105,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         else {
             continue;
         };
-        // BYOK-MODEL rule 1, B4: the head fields a caller may present its own upstream key on, per protocol word. A
+        // CALLER-KEY rule 1, B4: the head fields a caller may present its own upstream key on, per protocol word. A
         // field core withholds from every plane for Busbar's or a proxy's own credential is a fault of the image,
         // refused here, where every door reads a plane's describe, never left to a choice at assembly.
         let caller_carriers = described
@@ -269,7 +269,7 @@ pub(crate) fn capture(
     catalogs: &ProviderCatalogs,
 ) -> Result<Plan, String> {
     let descriptors = descriptors(files)?;
-    // BYOK-MODEL (INTERFACE-MOVE row 15 (b)): EVERY caller carrier a plane declares, chosen or not, is a
+    // CALLER-KEY (INTERFACE-MOVE row 15 (b)): EVERY caller carrier a plane declares, chosen or not, is a
     // credential carrier: never lent to a plane, so never in the head the plane or the upstream receives.
     // Only the chosen one's value is read, at the one resolution point.
     busbar_kernel::plane_driver::port::declare_carriers(
@@ -394,7 +394,7 @@ pub(crate) fn capture(
         styles: &styles,
         operator: &operator_views,
     };
-    // BYOK-MODEL: each Caller-source member's attempt (its carrier fixed at assembly) is bound to its own
+    // CALLER-KEY: each Caller-source member's attempt (its carrier fixed at assembly) is bound to its own
     // keyless instance, opened below with the others: never the provider's keyed one. None without one. No two
     // instances, authored or implicit, may carry one name (B2): which one a member gets never depends on a race.
     let callers: BTreeSet<(&str, &str)> = catalogs
