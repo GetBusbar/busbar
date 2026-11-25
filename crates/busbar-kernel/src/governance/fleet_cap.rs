@@ -2206,3 +2206,7 @@ mod cold_read_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_lease_open_cases.rs"]
 mod lease_open_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_blind_rebase_cases.rs"]
+mod blind_rebase_cases;
