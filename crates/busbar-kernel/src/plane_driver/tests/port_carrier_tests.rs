@@ -2732,6 +2732,38 @@ fn answer_first_a_forward_after_the_response_on_a_held_rendezvous_walks_and_bill
     );
 }
 
+/// 3b. REALTIME-CUT: a wake time the plane states in an answer of its walk's reply (a placed call asks its
+/// checkpoint wake as it accepts the provider's answer, REALTIME-M1) is the held session's, as one stated in any
+/// other answer is: the held session after the walk is handed P_TIMER when it passes, so the call's running
+/// usage is stated and judged while the call lasts. Dropped, the call states nothing more until it ends and a
+/// hard budget its duration dries never cuts it.
+#[test]
+fn answer_first_a_wake_time_stated_on_the_walks_reply_reaches_the_held_session() {
+    use busbar_plugin_abi::plane::P_HEAD;
+    // The P_TIMER answers FORWARD; the answer to the reply's head asks for a wake now.
+    let call = place(Placed::new(answered_first(vec![
+        vec![It::Forward],
+        vec![It::WakeAt(0)],
+    ])));
+    let ran = call.ran.expect("the call walks");
+    assert_eq!(
+        call.sent,
+        [(0, "/calls".to_owned())],
+        "the member is called"
+    );
+    assert_eq!(ran.member.as_deref(), Some("member"));
+    let walked = call
+        .log
+        .iter()
+        .position(|piece| *piece == (FROM_UPSTREAM, 0, P_HEAD))
+        .expect("the reply reached the plane");
+    assert!(
+        call.log[walked..].contains(&(FROM_CORE, 0, P_TIMER)),
+        "the wake the walk's reply answer asked for never reached the held session: {:?}",
+        call.log
+    );
+}
+
 /// 4a. The client response is complete: a to-client record after the late FORWARD is FAULT, beside it (nothing
 /// is walked) or in an answer of its walk (the walk ran; the record never reaches the client).
 #[test]
