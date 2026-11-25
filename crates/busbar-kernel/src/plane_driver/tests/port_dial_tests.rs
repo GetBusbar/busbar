@@ -10,6 +10,7 @@
 //! are fakes, and the carrier under a real [`Rendezvous`] is a fake datagram carrier.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
@@ -30,7 +31,7 @@ use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_intents::{dial_on, IntentHost, Looked, RendezvousAnswer, Resolver};
 use crate::plane_driver::port_services::MediaHeld;
 use crate::plane_driver::port_session::{
-    finish, Calls, Effects, MediaRule, SessionError, Task, UpExchange,
+    finish, Calls, ClientSink, Effects, MediaRule, SessionError, Task, ToClient, UpExchange,
 };
 use crate::plane_driver::port_upstream::tests::NoAudits;
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
@@ -120,6 +121,9 @@ struct MediaHost {
     accept: Arc<Rendezvous<dyn DatagramCarrier>>,
     dial: Option<Arc<Rendezvous<dyn DatagramCarrier>>>,
     declared: Option<u32>,
+    /// A dial the media service holds and never completes (ADMITTED-UNIT c4); `None` = every dial goes through
+    /// `dial`.
+    held_dial: Option<HeldDial>,
 }
 
 impl IntentHost for MediaHost {
@@ -180,6 +184,18 @@ impl IntentHost for MediaHost {
         route: u32,
         opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+        if let Some(held) = &self.held_dial {
+            held.asked.store(true, Ordering::SeqCst);
+            let cut = held.cut.clone();
+            let flag = DropFlag(Arc::clone(&held.dropped));
+            return Box::pin(async move {
+                let _flag = flag;
+                // The request is cut (its client gone, its key revoked, a drain) while the carrier holds the
+                // dial; the carrier never answers it (only its own timeout would end it).
+                cut.cancel();
+                std::future::pending::<Result<RendezvousAnswer, RecordsDenied>>().await
+            });
+        }
         dial_on(self.dial.as_deref(), route, opening)
     }
 }
@@ -197,6 +213,7 @@ fn host(declared: Option<u32>, media: bool) -> (MediaHost, Shared) {
         accept: Arc::clone(&rendezvous),
         dial: media.then_some(rendezvous),
         declared,
+        held_dial: None,
     };
     (host, log)
 }
@@ -386,6 +403,7 @@ fn candidate(name: &str) -> Candidate {
 struct Walk {
     queue: VecDeque<Candidate>,
     served: Vec<String>,
+    failed: Vec<String>,
 }
 
 impl Members for Walk {
@@ -393,7 +411,9 @@ impl Members for Walk {
         self.queue.pop_front()
     }
     fn declined(&mut self, _: &Candidate) {}
-    fn failed(&mut self, _: &Candidate, _: &Failure) {}
+    fn failed(&mut self, c: &Candidate, _: &Failure) {
+        self.failed.push(c.upstream.to_string());
+    }
     fn served(&mut self, c: &Candidate) {
         self.served.push(c.upstream.to_string());
     }
@@ -715,4 +735,131 @@ fn lines_open_a_leg_only_on_a_route_that_is_not_mirror_only() {
     );
     assert_eq!(piece_on(&plane, FROM_CORE, 0).0, P_RENDEZVOUS);
     assert!(far.sent.is_empty(), "the leg itself is never sent");
+}
+
+/// The dial a media service holds ([`MediaHost::held_dial`]): asked, it fires the request's `cut` and never
+/// completes. `asked` = the carrier was asked to dial; `dropped` = the held dial was let go.
+struct HeldDial {
+    cut: tokio_util::sync::CancellationToken,
+    asked: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+/// Sets its flag once dropped: the held dial's future was let go.
+struct DropFlag(Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A client side with a core-decided end ([`ClientSink::cut`]); what it is handed is taken.
+struct CutClient(tokio_util::sync::CancellationToken);
+
+impl ClientSink for CutClient {
+    fn poll_items(
+        &self,
+        _: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        items.clear();
+        std::task::Poll::Ready(true)
+    }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        Some(self.0.clone())
+    }
+}
+
+struct CutEffects(CutClient);
+
+impl Effects for CutEffects {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn client(&self) -> Option<&dyn ClientSink> {
+        Some(&self.0)
+    }
+}
+
+/// ADMITTED-UNIT c4 (reviewer 1, 07:18): the walk's dial of a datagram leg (`dial_leg`, the transport's dial
+/// through the media rendezvous, bounded only by its own timeout) is raced against the walk's one cut, as the
+/// open's wait is. A cut that fires while the carrier holds the dial drops the dial at the cut: the walk ends
+/// at once with `SessionError::Cut` (its owner settles the 502 cut once), nothing is held under the exchange,
+/// no outcome of the dial reaches the plane, nothing goes to the far end, the member is not failed and no
+/// usage is stated. Bounded: were the dial unraced, the walk would wait out the bound and fail here.
+#[test]
+fn a_cut_while_the_carrier_holds_the_dial_lets_the_dial_go_at_the_cut() {
+    let plane = placed_call();
+    let (open, _log) = host(Some(MS_REMOTE | MS_MIRROR_ONLY), true);
+    let cut = tokio_util::sync::CancellationToken::new();
+    let asked = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let host = MediaHost {
+        held_dial: Some(HeldDial {
+            cut: cut.clone(),
+            asked: Arc::clone(&asked),
+            dropped: Arc::clone(&dropped),
+        }),
+        ..open
+    };
+    *plane.upstream.lock().unwrap() = VecDeque::from([mirror_leg()]);
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", b"");
+    let (mut task, first) = Task::begin(&plane, &req(), b"", &Quiet).unwrap();
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    let mut members = Walk {
+        queue: VecDeque::from([candidate("a")]),
+        ..Walk::default()
+    };
+    let mut far = Far::default();
+    let effects = CutEffects(CutClient(cut));
+    let out = finish(tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        super::run_attempts(
+            &mut task,
+            &Wants::default(),
+            "chat",
+            "m",
+            &mut members,
+            &mut far,
+            &resolver,
+            &effects,
+            &NoAudits,
+        ),
+    ));
+    assert!(
+        asked.load(Ordering::SeqCst),
+        "the carrier was asked to dial"
+    );
+    assert!(
+        matches!(out, Ok(Err(SessionError::Cut))),
+        "the walk ends at the cut, not when the carrier's dial ends: {out:?}"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the held dial was let go at the cut"
+    );
+    assert!(
+        !task.held.contains_key(&0),
+        "nothing is held under the cut leg's exchange"
+    );
+    assert!(
+        !shape(&plane)
+            .iter()
+            .any(|piece| piece.0 == FROM_CORE && piece.1 == 0),
+        "no outcome of the held dial is handed to the plane"
+    );
+    assert!(far.sent.is_empty(), "nothing goes to the far end");
+    assert!(
+        members.failed.is_empty(),
+        "a cut is no member failure: {:?}",
+        members.failed
+    );
+    assert!(
+        task.usage().last().is_empty(),
+        "nothing is stated to charge: {:?}",
+        task.usage().last()
+    );
 }
