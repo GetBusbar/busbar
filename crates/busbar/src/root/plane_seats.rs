@@ -249,17 +249,12 @@ pub(crate) fn registration_rows(
                 destination: member.destination,
                 upstream: member.upstream.clone(),
                 selection: Selection::Instance(auth.instance.clone()),
-                // A registration is never a Caller source (only a provider catalog member has a carrier fixed at
-                // assembly): `passthrough` here is refused at config, and fails closed as a connection row would.
-                source: match mode {
-                    busbar_contract::config::UpstreamCreds::Own => {
-                        busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator
-                    }
-                    busbar_contract::config::UpstreamCreds::Connection
-                    | busbar_contract::config::UpstreamCreds::Passthrough => {
-                        busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Connection
-                    }
-                },
+                // The one mapping (P6, `caller_source::source_of`). A registration is never a Caller source (only a
+                // provider catalog member has a carrier fixed at assembly): `passthrough` here is refused at config,
+                // and fails closed as a connection row would.
+                source: busbar_kernel::auth_bindings::caller_source::source_of(mode, None).unwrap_or(
+                    busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Connection,
+                ),
                 cache_max_s: auth.cache_max_s,
             });
         }
