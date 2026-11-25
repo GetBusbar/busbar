@@ -87,8 +87,9 @@
 //! No selected money (decision (a)): a tail carrying a selected role or selected-fee evidence is
 //! refused alone, never written.
 //!
-//! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold,
-//! B6's final flush and the public `node_cells`), so the dark code needs no `dead_code` escape.
+//! LIVE since the switch: root boot opens the MoneyWriter (boot.rs) and the money flusher commits
+//! through it. The items stay `pub` on the lib seam (as B1's fold, B6's final flush and the public
+//! `node_cells`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
