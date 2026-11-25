@@ -1291,10 +1291,11 @@ impl<'h> Resolver<'h> {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// GEMLEAK, decided ONCE at the session's end: `unserved` = the walk served no member (it exhausted, or
-    /// core drove none of the FORWARD). A run this session's WORK_OPEN opened, when the walk was not served
-    /// AND never dialled the far end, is closed unread (`UnreadReason::Unsent`): one push to the run inbox
-    /// ([`IntentHost::run_unsent`]), no store call. A served walk never closes a run.
+    /// GEMLEAK, decided ONCE at the session's end: `unserved` = every end but a served one (the walk exhausted,
+    /// or core ended the session: NotDriven, Cut, Violation, a plane failure). A run this session's
+    /// WORK_OPEN opened, when the session was not served AND never dialled the far end, is closed unread
+    /// (`UnreadReason::Unsent`): one push to the run inbox ([`IntentHost::run_unsent`]), no store call.
+    /// A served walk never closes a run.
     pub(super) fn walk_ended(&self, unserved: bool) {
         let unsent = unserved && !self.reached.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(run) = self.opened_run.get().filter(|_| unsent) {
