@@ -185,10 +185,15 @@ fn priced(
     }
     if let Some(per_call) = prices.per_call_micros {
         // The card is present, so it prices every class the fee plane declares (BUSBAR-3118): the
-        // rate of `tool_calls` as stated, every other declared class explicitly free.
+        // rate of `tool_calls` as stated, every other declared class explicitly free. The rate is
+        // read as a document writes it, in micro-units per call (`RateEntryCfg::of` takes
+        // nano-units, so it would price the call a thousandth of the stated rate).
+        let tool_calls: busbar_kernel::config::RateEntryCfg =
+            serde_json::from_value(serde_json::json!({ "units": { "tool_calls": per_call } }))
+                .expect("a rate entry");
         let entry = crate::distribution::rig::native_admin::the_rest_free_of_plane(
             planes().fee,
-            busbar_kernel::config::RateEntryCfg::of([("tool_calls", per_call)]),
+            tool_calls,
         );
         document[fee.as_str()]["rate_card"] = serde_json::json!({
             "srv.read": serde_json::to_value(&entry).expect("a rate entry serializes"),
