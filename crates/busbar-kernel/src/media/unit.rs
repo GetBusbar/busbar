@@ -20,7 +20,7 @@ use busbar_plugin_abi::plane::{
 use super::DatagramBridge;
 
 /// The audit action of a media session core opened (an accepted offer, a dialled leg), on the session's books
-/// (`Books::audit` of the plane driver, the kernel's audit chain) like its end.
+/// (`Books::audit_now` of the plane driver: on the kernel's audit chain at once, while the session lasts).
 pub const MEDIA_SESSION_OPENED: &str = "media_session_opened";
 
 /// The audit action of a media session core refused before any carrier opened it (an undeclared route, a caller

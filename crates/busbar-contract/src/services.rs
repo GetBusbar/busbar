@@ -110,9 +110,6 @@ pub const UNSERVED: &str = "unimplemented";
 /// Where a pended service's result goes: called once, from any thread. The mechanism stores the
 pub type Later = Box<dyn FnOnce(Stored) + Send>;
 
-/// Completion of one invocation-bound durable observation exchange.
-pub type ObservationDone = Box<dyn FnOnce(Result<Vec<u8>, &'static str>) + Send>;
-
 /// A `unit.nest` request, as the host copied it out of the caller's `in`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestAsk {

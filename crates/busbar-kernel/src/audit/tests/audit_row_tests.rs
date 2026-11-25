@@ -659,6 +659,15 @@ const DYNAMIC: &[Dynamic] = &[
         why: "refresh::Report::audit (the upstream credential refresh, the secret re-resolve)",
     },
     Dynamic {
+        file: "busbar-kernel/src/auth_bindings/native.rs",
+        expr: "value",
+        feeds: &[],
+        listed: &[],
+        why: "not a refresh row: the Caller arm's AdmittedHead::audit(value) hands the caller's key \
+              bytes, never an action, to caller_source::audit_unit, whose one row is its own \
+              `emit_unit_row_now(CALLER_CREDENTIAL_USED` site (scanned as an emitter)",
+    },
+    Dynamic {
         file: "busbar-kernel/src/plane_driver/mod.rs",
         expr: "action",
         feeds: &[
