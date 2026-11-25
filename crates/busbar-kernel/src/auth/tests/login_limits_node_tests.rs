@@ -743,3 +743,47 @@ fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches(
         "every record held back is summarised"
     );
 }
+
+/// 2B-features 19:02 R1: THE LATCH TABLE IS BOUNDED. 70,000 distinct failing subjects in one
+/// window (more than [`MAX_TRACKED`]) leave the gate's latch table at or under [`MAX_TRACKED`],
+/// and a node row (exempt) of that window is still written, once.
+#[test]
+fn seventy_thousand_failing_subjects_in_one_window_keep_the_latch_table_bounded() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 900;
+    for i in 0..70_000u32 {
+        let _ = g.admit(
+            "auth.login_failed",
+            &format!("fp:{i:08x}"),
+            900,
+            AuditBudget::Shared,
+            now,
+        );
+    }
+    assert!(
+        g.latched <= MAX_TRACKED,
+        "the latch table holds {} latches, over {MAX_TRACKED}",
+        g.latched
+    );
+    let tracked: usize = g.latches.values().map(|s| s.len()).sum();
+    assert!(
+        tracked <= MAX_TRACKED,
+        "the latch maps hold {tracked} latches, over {MAX_TRACKED}"
+    );
+    let node = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt,
+        now + 1,
+    );
+    assert!(node.record && node.first, "the node row is written");
+    let again = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt,
+        now + 2,
+    );
+    assert!(!again.record, "and once a minute");
+}
