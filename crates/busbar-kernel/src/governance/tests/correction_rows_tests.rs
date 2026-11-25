@@ -957,7 +957,7 @@ async fn a_correction_committed_during_a_paged_read_is_seen_whole_or_not_at_all(
         release: tokio::sync::Notify::new(),
     });
     let shared: Arc<dyn PersistenceBackend> = backend.clone();
-    let writer = crate::real_store::started_over(shared.clone()).await;
+    let writer = crate::writer_takeover::started_over(shared.clone()).await;
     admin(&writer).await;
     let both = [(WIDGETS, units(1)), (GADGETS, units(1))];
     assert!(applied(
@@ -999,7 +999,7 @@ async fn a_correction_committed_during_a_paged_read_is_seen_whole_or_not_at_all(
 #[tokio::test]
 async fn a_dead_correcting_nodes_rows_compact_and_every_sum_is_kept() {
     let backend = crate::real_store::native_backend().await;
-    let dead = crate::real_store::started_over(backend.clone()).await;
+    let dead = crate::writer_takeover::started_over(backend.clone()).await;
     admin(&dead).await;
     let registry = Arc::new(BootIdentity::new(dead.clone()).expect("registry opens"));
     let mut nodes = Vec::new();
@@ -1012,9 +1012,9 @@ async fn a_dead_correcting_nodes_rows_compact_and_every_sum_is_kept() {
         assert!(applied(&outcome), "{outcome:?}");
     }
     let before = reading(&dead).await;
-    let live = crate::real_store::started_over(backend).await;
+    let live = crate::writer_takeover::started_over(backend).await;
     let authority = dead.authority().expect("the writer's authority");
-    crate::real_store::take_over(&live, authority)
+    crate::writer_takeover::take_over(&live, authority)
         .await
         .expect("the takeover");
     let compacted = Compactor::new(&live, None)

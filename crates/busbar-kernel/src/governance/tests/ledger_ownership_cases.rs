@@ -110,7 +110,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     let now = crate::store::now();
     let (entered, observed) = tokio::sync::oneshot::channel();
     let (release, resume) = tokio::sync::oneshot::channel();
-    let store = crate::real_store::started_over(Arc::new(PausedCorrection {
+    let store = crate::writer_takeover::started_over(Arc::new(PausedCorrection {
         inner: crate::real_store::native_backend().await,
         day: crate::governance::metering_bucket(now),
         pause: std::sync::Mutex::new(Some((entered, resume))),

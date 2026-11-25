@@ -2663,12 +2663,13 @@ async fn test_hydrate_budgets_propagates_store_error() {
         .await
         .unwrap();
     store.usage_read_down.store(true, Ordering::SeqCst);
-    let err = gov
+    // ColdReads has no Debug, so `expect_err` cannot print the Ok arm: match it instead.
+    let Err(err) = gov
         .hydrate_node_budgets(&crate::cost::CostBasis::flat(1), 1, 0)
         .await
-        .expect_err(
-            "a store get_usage error must PROPAGATE (fail boot), not reset budgets to zero",
-        );
+    else {
+        panic!("a store get_usage error must PROPAGATE (fail boot), not reset budgets to zero");
+    };
     assert!(
         err.to_string().contains("Unavailable"),
         "the store error must surface verbatim; got: {err}"

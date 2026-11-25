@@ -66,7 +66,9 @@ async fn after_the_switch_the_old_budget_flush_writes_no_shared_cell() {
         .await
         .expect("read");
     assert!(
-        plain.is_zero(),
+        plain.requests == 0
+            && plain.billable_requests == 0
+            && plain.lanes.iter().all(|lane| lane.is_zero()),
         "the frozen shared cell holds nothing written after the switch"
     );
 }
