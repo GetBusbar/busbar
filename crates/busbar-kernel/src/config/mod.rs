@@ -2526,7 +2526,7 @@ fn resolve_advised(
             resolved_auth.as_ref(),
             &min3.route_auth_instances,
             &deploy.identity_providers,
-            deploy.grammar.prepared(),
+            deploy.grammar.prepared().map(|read| &**read),
         );
         let grants: Vec<&str> = resolved_auth
             .iter()
