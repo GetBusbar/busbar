@@ -1283,6 +1283,20 @@ mod tests {
         source.to_yaml_bytes().unwrap()
     }
 
+    /// SA-15 B2: a config scalar or key spelled `<redacted>` at a non-secret position is ordinary
+    /// text and loads; only a secret position refuses the marker.
+    #[test]
+    fn a_config_scalar_spelled_the_serialized_marker_loads() {
+        let base = "public_url: <redacted>\ngroups:\n  <redacted>: {}\n";
+        assert!(
+            source::SourceDocument::parse(base).is_ok(),
+            "a scalar spelled the marker is ordinary text at a non-secret position"
+        );
+        let bytes = source_text(&patch(json!({"set": {"/added": 1}})), base);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("public_url: <redacted>"), "{text}");
+    }
+
     #[test]
     fn sequence_shifts_keep_untouched_scalar_and_key_spellings() {
         let base = "members:\n  - {name: removed}\n  - name: TRUE\n    code: 0x10\n    wide: 18446744073709551617\n    tags: {TRUE: CANARY}\n  - {name: third}\n";
