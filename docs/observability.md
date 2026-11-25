@@ -216,6 +216,7 @@ operator-chosen and not listed.
 | `busbar_bucket_units` | gauge | `bucket`, `model`, `unit` | none | Per-(bucket, model, unit) count of each unit of the one list in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the ledger at scrape time) |
 | `busbar_budget_overshoot_micros_total` | counter | `limit` | none | Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last |
 | `busbar_build_info` | gauge | `version` | none | Build identity: always 1, labelled with the running version |
+| `busbar_caller_credential_refused_total` | counter | `cause` | none | Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth) |
 | `busbar_credential_issues_total` | counter | `outcome`, `reason` | none | Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |
@@ -246,7 +247,6 @@ operator-chosen and not listed.
 | `busbar_member_set_queued` | gauge | `pool` | count | Per-pool requests currently parked in the on_exhausted queue bounded wait (scrape-time) |
 | `busbar_metering_pending_coalesced_total` | counter | none | none | Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed |
 | `busbar_money_results_refused_total` | counter | `site` | none | Money steps at a unit's end that answered an error, so their money was not carried and the step is retried (BUSBAR-8034), by site |
-| `busbar_passthrough_refused_total` | counter | `lock` | none | Attempts refused before dialling because they would relay the caller's credential (upstream_credentials: passthrough), by lock: plane (the plane does not admit passthrough) or credential (the credential is Busbar's own, or was not judged foreign) |
 | `busbar_plane_channel_slot_full_total` | counter | none | none | Plane channel messages dropped because the receiving slot's queue was full |
 | `busbar_plane_channel_unattributed_total` | counter | none | none | Plane channel messages dropped because no ask was open and there was no fallback to write them to |
 | `busbar_plane_forward_walk_refused_total` | counter | none | none | Plane FORWARDs refused because they named another walk than the one their unit was admitted on |

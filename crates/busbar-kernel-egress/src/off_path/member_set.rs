@@ -24,7 +24,6 @@ impl Member {
             attempt_timeout_ms: None,
             capacity: std::sync::Arc::default(),
             lane: None,
-            passthrough: false,
         }
     }
 

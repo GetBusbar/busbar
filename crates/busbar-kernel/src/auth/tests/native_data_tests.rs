@@ -327,6 +327,7 @@ fn fixture_charging(
                     "allowed_pools".into(),
                     vec![if allowed { "chat" } else { "other" }.into()],
                 )]),
+                allow_caller_credential: Vec::new(),
             },
         )]),
     )]));
@@ -341,6 +342,7 @@ fn fixture_charging(
                 admin_scope: None,
                 verbs: None,
                 plane_grants: BTreeMap::new(),
+                allow_caller_credential: Vec::new(),
             },
         )]),
     );
@@ -2006,6 +2008,77 @@ fn the_keys_member_reads_the_configured_carriers_and_withholds_them() {
     assert_eq!(without_keys.key_carriers().count(), 0);
 }
 
+/// BYOK-MODEL B5 as ruled (designer 2A-sec-B 16:12 terms 1-4): the gate of a chain consumes, and its route withholds,
+/// exactly what the ONE derivation (`gate_consumed`) answers over the chain's readers: `authorization` only where
+/// one reads it. The open relay reads none, so a caller's own `Authorization` (the 1.5.5 recipe's carrier) is no
+/// credential it judged; `keys` reads it; an instance that declares no carrier fails closed (it may read
+/// `authorization` and `cookie`).
+#[test]
+fn b5_the_gate_consumes_authorization_only_where_a_reader_of_the_chain_reads_it() {
+    use crate::auth::native_chain::BuiltIn;
+    let consumed = |chain: &NativeChain, field: &str| {
+        (
+            chain.consumes(field),
+            super::withheld_carriers(chain)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(field)),
+        )
+    };
+    let open = NativeChain::data_with(
+        7,
+        Vec::new(),
+        chain_owners(),
+        BuiltIn {
+            anonymous: true,
+            keys: false,
+        },
+    )
+    .unwrap();
+    assert!(open.is_open());
+    assert_eq!(
+        consumed(&open, "authorization"),
+        (false, false),
+        "the open relay reads no credential: the caller's own Authorization is not consumed"
+    );
+    let keys = NativeChain::data_with(
+        7,
+        Vec::new(),
+        chain_owners(),
+        BuiltIn {
+            anonymous: true,
+            keys: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        consumed(&keys, "authorization"),
+        (true, true),
+        "`keys` reads it"
+    );
+    let port = Arc::new(Port {
+        calls: AtomicUsize::new(0),
+        not_mine: false,
+        native: true,
+    });
+    let undeclared = NativeChain::data_with(
+        7,
+        vec![instance(42, port)],
+        chain_owners(),
+        BuiltIn {
+            anonymous: true,
+            keys: false,
+        },
+    )
+    .unwrap();
+    for field in ["authorization", "cookie"] {
+        assert_eq!(
+            consumed(&undeclared, field),
+            (true, true),
+            "an instance declaring no carrier fails closed on `{field}`"
+        );
+    }
+}
+
 /// The built-in member `keys` (core's own token verifier) is a member only of a data chain that
 /// names it: the operator chain never has it, so a core-minted token is never judged on the
 /// admin listener.
@@ -3036,4 +3109,141 @@ fn an_instance_challenge_is_written_for_its_route() {
         super::instance_challenge(TEXT, Some("https://gw.example.com/\"x"), None),
         None
     );
+}
+
+/// A verifier reading its credential from `x-corp-key` alone (one header D_CARRIER): a chain of it reads no
+/// `Authorization` (B5a).
+struct CorpPort {
+    calls: AtomicUsize,
+    carriers: [Box<str>; 1],
+}
+impl AuthPort for CorpPort {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &self.carriers
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Verify::Done(Ok(VerifyAnswer::NotMine))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        unsupported()
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        unsupported()
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        unsupported()
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        unsupported()
+    }
+}
+
+/// B5a (designer 2A-sec 19:43): the head scans read the SEAT's stored consumed set, not the chain's. On a seat whose
+/// ticket desk is open (core's ticket verifier reads `authorization`) and whose chain reads no `Authorization`, a
+/// bearer on `Authorization` is still scanned before any verifier runs: one bound to another audience (the
+/// audience scan) and one bound to a key (the bound-carrier scan) are refused, and the chain's verifier is never
+/// asked.
+#[tokio::test]
+async fn b5a_a_ticket_desk_seat_scans_the_authorization_its_chain_does_not_read() {
+    use base64::Engine as _;
+    const AUDIENCE: &str = "https://api.example.com/plane-a";
+    let jwt = |payload: &str| {
+        let part = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        format!(
+            "{}.{}.{}",
+            part(r#"{"alg":"none"}"#),
+            part(payload),
+            part("sig")
+        )
+    };
+    let bound_here = jwt(&format!(r#"{{"aud":"{AUDIENCE}"}}"#));
+    crate::issuer::issuer_seam_tests::owner();
+    for authorization in [
+        format!(
+            "Bearer {}",
+            jwt(r#"{"aud":"https://other.example/resource"}"#)
+        ),
+        "Bearer eyJhbGciOiJub25lIn0.eyJjbmYiOnsiamt0IjoieCJ9fQ.x".to_owned(),
+    ] {
+        let corp = Arc::new(CorpPort {
+            calls: AtomicUsize::new(0),
+            carriers: [Box::from("x-corp-key")],
+        });
+        let chain = Arc::new(
+            NativeChain::data(
+                7,
+                vec![Arc::new(AuthInstance {
+                    opened: OpenedAuth {
+                        who: Namespace {
+                            plugin: "verified-image".into(),
+                            name: "provider-42".into(),
+                            instance: 42,
+                            slot: 4,
+                        },
+                        port: corp.clone(),
+                        methods: busbar_plugin_abi::auth::M_VERIFY,
+                        out_of_process: false,
+                        limits: InstanceLimits::default(),
+                    },
+                    keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+                    holds: Box::default(),
+                })],
+                chain_owners(),
+            )
+            .unwrap(),
+        );
+        assert!(
+            !chain.consumes("authorization"),
+            "the chain reads no Authorization"
+        );
+        let seat = super::withheld_on_seat(&chain, true);
+        assert!(
+            seat.iter().any(|field| &**field == "authorization"),
+            "the seat's ticket verifier reads it: {seat:?}"
+        );
+        let mut f = fixture(true);
+        let route = Arc::get_mut(&mut f.route).unwrap();
+        route.withheld_names =
+            crate::auth::native_chain::HeaderNames::of(seat.iter().map(|field| &**field));
+        route.withheld = seat;
+        route.audience = Some(Arc::from(AUDIENCE));
+        route.owners.chain = chain;
+        let (request, selected, cx, _owner) = arrival_with_fields(
+            &f,
+            1,
+            vec![
+                ("authorization".into(), authorization.clone().into_bytes()),
+                ("x-corp-key".into(), bound_here.clone().into_bytes()),
+            ],
+        );
+        let prepared = f.route.prepare_test(request, selected, cx).await;
+        assert_eq!(
+            corp.calls.load(Ordering::SeqCst),
+            0,
+            "{authorization}: refused on the seat's consumed set before any verifier runs"
+        );
+        assert!(
+            matches!(prepared, Err(DataRefused::Credential)),
+            "{authorization}"
+        );
+    }
 }
