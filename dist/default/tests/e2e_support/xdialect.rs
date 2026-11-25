@@ -2285,25 +2285,29 @@ fn degraded_equal(
         .filter(|d| d.caller == caller && d.upstream == upstream)
         .map(|d| d.audit.as_str())
         .collect();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    // Each action seen, with its rows (printed with the fault: the row says what was dropped).
+    let mut seen: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for row in audit {
         if row["request_id"].as_str() == unit && unit.is_some() {
             if let Some(action) = row["action"].as_str() {
-                seen.insert(action);
+                seen.entry(action).or_default().push(row);
             }
         }
     }
-    seen.difference(&declared)
-        .map(|action| {
+    seen.iter()
+        .filter(|(action, _)| !declared.contains(**action))
+        .map(|(action, rows)| {
+            let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
             Fault::product(
                 4,
                 format!(
-                    "the unit carries an AUDIT_DEGRADED row `{action}` that the case does not declare dropped for {caller} to {upstream} ({})",
+                    "the unit carries an AUDIT_DEGRADED row `{action}` that the case does not declare dropped for {caller} to {upstream} ({}): {}",
                     if declared.is_empty() {
                         "it declares no drop".to_owned()
                     } else {
                         format!("it declares {declared:?}")
-                    }
+                    },
+                    rows.join(" ; ")
                 ),
             )
         })
