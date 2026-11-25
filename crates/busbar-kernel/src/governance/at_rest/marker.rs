@@ -12,7 +12,8 @@
 //!   (Designer 2A-sec 22:02 P1); then the keys are installed and re-wrapped. An apply names them
 //!   as its build's last fallible step, and a boot that fails before it installs them restores
 //!   what the marker named (Designer 2A-sec 22:17 c1): a key a failed build never installed is
-//!   not left named. A re-wrap pass that completed drops the previous key the config names and
+//!   not left named. An apply whose built candidate is not published restores it at its config
+//!   transaction's one exit (Designer 2A-sec 22:34 g2). A re-wrap pass that completed drops the previous key the config names and
 //!   adds the current one; ids its keys do not open stay named (it re-sealed nothing under them).
 //!   Otherwise the current key and the previous key are added to what it already names (a pending
 //!   pass names its previous key again, Designer 2A-sec 21:45 F2). A pass completes only when
