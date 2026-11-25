@@ -205,7 +205,7 @@ async fn admit_exchange_mint<'a>(
 /// 401.
 fn judged_refusal(refused: DataRefused, presented: bool) -> Response {
     match refused {
-        DataRefused::Unavailable | DataRefused::Capacity => {
+        DataRefused::Unavailable | DataRefused::Capacity | DataRefused::UnpaidCredentials => {
             crate::limits::admission::inbound_overloaded_response()
         }
         _ => unverified(presented),

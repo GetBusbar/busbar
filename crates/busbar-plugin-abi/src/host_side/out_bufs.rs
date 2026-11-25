@@ -216,13 +216,14 @@ impl HostOut {
 
     /// Up to `n` writable bytes after the written ones (grown like any write, within max_out), counted as
     /// exposed (the mark covers them) so a handler that writes into them and commits less still has every
-    /// byte it wrote zeroed. None: no room even for one byte.
+    /// byte it wrote zeroed. Every `n` goes through `room` (max_out first); without room for all of it, the
+    /// window is what is left of min(cap, max_out). None: the handle is empty.
     pub(crate) fn spare(&mut self, n: usize) -> Option<&mut [u8]> {
-        let room = self.capacity().saturating_sub(self.written());
-        let n = if n > room && self.room(n).is_err() {
-            room
-        } else {
-            n
+        let n = match self.room(n) {
+            Ok(()) => n,
+            Err(Full) => self.buf.as_ref().map_or(0, |held| {
+                held.cap().min(held.max_out).saturating_sub(held.len)
+            }),
         };
         let held = self.buf.as_mut()?;
         let end = held.len.checked_add(n)?;
@@ -1201,6 +1202,27 @@ mod tests {
         assert_eq!(buf.bytes(), before.as_slice(), "nothing changed");
         assert_eq!(buf.capacity(), CLASSES[2]);
         assert!(all_zero(&buf.whole()[before.len()..]));
+    }
+
+    /// `spare` is a writable window like any write: min(cap, max_out). After two 60 KiB writes under a 128 KiB
+    /// max_out grew the block to 1 MiB, a spare of 64 KiB hands out the 8 KiB left under max_out, not 64 KiB.
+    #[test]
+    fn spare_past_max_out_hands_out_only_what_is_left_under_it() {
+        let pool = pool(4);
+        let max_out = 128 << 10;
+        let chunk = vec![0xA5u8; 60 << 10];
+        let mut buf = pool.acquire(max_out);
+        buf.put_bytes(&chunk).expect("60 KiB is under max_out");
+        buf.put_bytes(&chunk).expect("120 KiB is under max_out");
+        assert_eq!(buf.capacity(), CLASSES[2], "the block grew to 1 MiB");
+        let got = buf.spare(64 << 10).map_or(0, |window| window.len());
+        assert_eq!(
+            got,
+            max_out - (120 << 10),
+            "spare stops at max_out though the block holds 1 MiB"
+        );
+        buf.commit(64 << 10);
+        assert!(buf.written() <= max_out, "nothing committed past max_out");
     }
 
     /// The same through `acquire_with`: a request that fills the block to 120 KiB of a 128 KiB max_out takes no

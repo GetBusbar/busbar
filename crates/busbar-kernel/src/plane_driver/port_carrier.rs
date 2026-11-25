@@ -171,6 +171,10 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
         self.inner.served(member);
     }
 
+    fn answered_session(&mut self, member: &Candidate) {
+        self.inner.answered_session(member);
+    }
+
     fn retry_after(&self) -> Option<u32> {
         self.inner.retry_after()
     }

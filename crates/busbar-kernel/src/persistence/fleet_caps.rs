@@ -389,11 +389,34 @@ impl Record {
         }
     }
 
-    /// Take `unused` off the unit named `name`'s entry, never below zero (an entry the record
-    /// lacks has nothing to return to).
-    fn return_unit(&mut self, name: &str, unused: u128) {
+    /// THE FLOORED RETURN (FC-r6), the one way credit goes back: every figure becomes
+    /// `max(figure - owed, floor)`: requests, spend, the count figure under `count`'s name (when
+    /// given) and each further unit under its name, at its position in `owed` and `floor`. An entry
+    /// the record lacks has nothing to return to and is left absent.
+    fn return_floored(
+        &mut self,
+        count: Option<&str>,
+        units: &[(&'static str, u128)],
+        owed: &Figures,
+        floor: &Figures,
+    ) {
+        self.requests = self
+            .requests
+            .saturating_sub(owed.requests)
+            .max(floor.requests);
+        self.spend = self.spend.saturating_sub(owed.spend).max(floor.spend);
+        if let Some(name) = count {
+            self.return_unit(name, owed.tokens_micros, floor.tokens_micros);
+        }
+        for (at, &(name, _)) in units.iter().enumerate() {
+            self.return_unit(name, unit_at(&owed.units, at), unit_at(&floor.units, at));
+        }
+    }
+
+    /// [`Self::return_floored`] on the unit named `name`'s entry.
+    fn return_unit(&mut self, name: &str, owed: u128, floor: u128) {
         if let Some(entry) = self.units.iter_mut().find(|entry| &*entry.unit == name) {
-            entry.granted = entry.granted.saturating_sub(unused);
+            entry.granted = entry.granted.saturating_sub(owed).max(floor);
         }
     }
 
@@ -800,14 +823,23 @@ impl FleetCapStore {
         }
     }
 
-    /// Return credit a node was granted and will never spend (graceful shutdown). Never takes
-    /// the record below zero; a failed return only leaves the credit counted (under-admission).
+    /// Return credit a node was granted and will never spend, with no floor (every figure
+    /// `max(figure - unused, 0)`): [`Self::release_named`]. A failed return only leaves the credit
+    /// counted (under-admission).
     pub async fn release(&self, bucket: &str, window: u64, unused: Figures) -> Result<(), Error> {
-        self.release_named(bucket, window, UNNAMED_COUNT, &[], &unused)
-            .await
+        self.release_named(
+            bucket,
+            window,
+            UNNAMED_COUNT,
+            &[],
+            &unused,
+            &Figures::default(),
+        )
+        .await
     }
 
-    /// [`Self::release_named`] for a caller that does not name the count figure's unit.
+    /// [`Self::release_named`] with no floor, for a caller that does not name the count figure's
+    /// unit.
     pub async fn release_units(
         &self,
         bucket: &str,
@@ -815,14 +847,28 @@ impl FleetCapStore {
         units: &[(&'static str, u128)],
         unused: &Figures,
     ) -> Result<(), Error> {
-        self.release_named(bucket, window, UNNAMED_COUNT, units, unused)
-            .await
+        self.release_named(
+            bucket,
+            window,
+            UNNAMED_COUNT,
+            units,
+            unused,
+            &Figures::default(),
+        )
+        .await
     }
 
-    /// [`Self::release`] on a bucket whose count figure counts the unit named `count` and that
-    /// also caps the named `units`: each figure of `unused` is returned to its unit's entry, the
-    /// further units' at their position in `unused` (an entry the record lacks has nothing to
-    /// return to).
+    /// THE ONE WAY CREDIT GOES BACK (FC-r6): the tick's return of what a lease owes and the
+    /// graceful shutdown's release alike. On a bucket whose count figure counts the unit named
+    /// `count` and that also caps the named `units`, each figure of `unused` is given back to its
+    /// entry FLOORED: the entry becomes `max(entry - unused, floor)` (the further units' figures at
+    /// their position in `unused` and `floor`; an entry the record lacks has nothing to return
+    /// to). The caller's `floor` is at least the store's flushed figures for the window, so a
+    /// return never lowers what the ledger holds below what the window has counted: a claim's floor
+    /// raise (`held = max(record, floor)`) may already have absorbed the credit owed, and a plain
+    /// subtraction would then take it off twice. Atomic in the record's put loop: a conflicting
+    /// commit re-reads and decides again. A record left as it was is not written. A failed return
+    /// only leaves the credit counted (under-admission).
     pub async fn release_named(
         &self,
         bucket: &str,
@@ -830,26 +876,24 @@ impl FleetCapStore {
         count: &'static str,
         units: &[(&'static str, u128)],
         unused: &Figures,
+        floor: &Figures,
     ) -> Result<(), Error> {
         if unused.is_zero() {
             return Ok(());
         }
         // The count's entry is read only when there is count to return (a bucket capping no
         // count names no unit for it).
-        check_units((unused.tokens_micros != 0).then_some(count), units)?;
+        let count = (unused.tokens_micros != 0).then_some(count);
+        check_units(count, units)?;
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
             let Some(mut record) = record else {
                 return Ok(());
             };
-            record.requests = record.requests.saturating_sub(unused.requests);
-            record.spend = record.spend.saturating_sub(unused.spend);
-            record.return_unit(count, unused.tokens_micros);
-            for (at, &(name, _)) in units.iter().enumerate() {
-                record.return_unit(name, unit_at(&unused.units, at));
-            }
-            if self.put(address.clone(), current, &record).await? {
+            let read = record.clone();
+            record.return_floored(count, units, unused, floor);
+            if record == read || self.put(address.clone(), current, &record).await? {
                 return Ok(());
             }
         }

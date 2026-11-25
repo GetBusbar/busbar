@@ -21,7 +21,7 @@ use busbar_contract::Secret;
 use busbar_kernel_ledger::cost::RawRateEra;
 use tokio::time::Instant;
 
-use super::{Ended, FinalFlush, Pass};
+use super::{Ended, FinalFlush, FlushPass};
 use crate::governance::batch::{fold, CellKey, MoneyTail, Segment};
 use crate::governance::drain::{EXIT_SPEND_SAVED_STREAMS_CUT, EXIT_SPEND_UNSAVED};
 use crate::governance::{cohort_tag, BudgetEra};
@@ -171,16 +171,16 @@ impl SimNode {
 
     /// ONE FLUSH: pull (carried first), fold, and commit the node's own rows and head in one
     /// candidate under the head predicate. What does not commit is carried for the next pass.
-    async fn flush(&self) -> Pass {
+    async fn flush(&self) -> FlushPass {
         self.passes.fetch_add(1, Ordering::SeqCst);
         let mut tails = std::mem::take(&mut *self.carried.lock().unwrap());
         tails.extend(std::mem::take(&mut *self.outbox.lock().unwrap()));
         if tails.is_empty() {
-            return Pass::Applied;
+            return FlushPass::Applied;
         }
         if self.down.load(Ordering::SeqCst) {
             self.carry(tails);
-            return Pass::Unavailable("the store refuses the batch".into());
+            return FlushPass::Unavailable("the store refuses the batch".into());
         }
         let batch = fold(tails.iter()).expect("the tails fold");
         let deltas: Vec<(UsageCell, i128)> = batch
@@ -211,7 +211,7 @@ impl SimNode {
             Ok(id) => id,
             Err(error) => {
                 self.carry(tails);
-                return Pass::Unavailable(format!("the writer cannot stamp: {error:?}"));
+                return FlushPass::Unavailable(format!("the writer cannot stamp: {error:?}"));
             }
         };
         let prepared = PreparedCandidate::new(Candidate {
@@ -233,20 +233,20 @@ impl SimNode {
                 SubmitResult::Decided(decision) if matches!(*decision, Decision::Applied(_)) => {
                     self.totals.lock().unwrap().extend(write.totals);
                     *self.head.lock().unwrap() = Some(next);
-                    Pass::Applied
+                    FlushPass::Applied
                 }
                 SubmitResult::NoEffect(_) if cause == Some(NoEffectCause::Fenced) => {
                     self.carry(tails);
-                    Pass::Fenced("the store fenced this writer".into())
+                    FlushPass::Fenced("the store fenced this writer".into())
                 }
                 other => {
                     self.carry(tails);
-                    Pass::Unavailable(format!("not committed: {other:?}"))
+                    FlushPass::Unavailable(format!("not committed: {other:?}"))
                 }
             },
             Err(error) => {
                 self.carry(tails);
-                Pass::Unavailable(format!("not admitted: {error:?}"))
+                FlushPass::Unavailable(format!("not admitted: {error:?}"))
             }
         }
     }
@@ -532,7 +532,7 @@ async fn a_first_run_dropped_mid_pass_lets_the_waiting_run_take_over_with_one_ou
         || {},
         || {
             passes.fetch_add(1, Ordering::SeqCst);
-            std::future::pending::<Pass>()
+            std::future::pending::<FlushPass>()
         },
         || async {
             retired.fetch_add(1, Ordering::SeqCst);
@@ -553,7 +553,7 @@ async fn a_first_run_dropped_mid_pass_lets_the_waiting_run_take_over_with_one_ou
         || {},
         || {
             passes.fetch_add(1, Ordering::SeqCst);
-            async { Pass::Applied }
+            async { FlushPass::Applied }
         },
         || async {
             retired.fetch_add(1, Ordering::SeqCst);
@@ -589,7 +589,7 @@ async fn a_first_run_dropped_mid_pass_lets_the_waiting_run_take_over_with_one_ou
     let later = final_flush
         .run(
             || {},
-            || async { Pass::Fenced("never driven".into()) },
+            || async { FlushPass::Fenced("never driven".into()) },
             || async { Ok(()) },
             until,
             Duration::from_millis(20),

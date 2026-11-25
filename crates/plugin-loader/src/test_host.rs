@@ -299,3 +299,69 @@ impl NativeStores {
         Self::new(admitted, Arc::new(PlainBinder))
     }
 }
+
+/// Native transports for tests outside a booted root: one registry over one admitted transport image, opening each
+/// instance of it with `{}` as its config, no Needs, no reference source and a binder that binds nothing
+/// ([`PlainBinder`]). Enough for a transport whose `open` makes no NEED (a linked fixture framer: what a scripted
+/// test transport takes its real `TransportSession`s from). The registry outlives every port it opened.
+pub struct NativeTransports {
+    registry: crate::instance::Registry,
+    identity: String,
+}
+
+impl NativeTransports {
+    /// One registry over `admitted`, on the test binary's one set of process plugin resources.
+    ///
+    /// # Errors
+    /// The process resources or the image's admission refusal.
+    pub fn plain(admitted: crate::admit::Admitted) -> Result<Self, crate::refusal::Refusal> {
+        let process = shared_process().map_err(|error| {
+            crate::refusal::Refusal::new(
+                crate::refusal::RefusalCode::Integrity,
+                "process",
+                error.clone(),
+                "process resources",
+            )
+        })?;
+        let identity = admitted.identity().to_owned();
+        let mut images = crate::instance::ImagesBuilder::new(
+            &busbar_plugin_abi::host_side::host_vt::HOST,
+            Arc::clone(process.slots()),
+            crate::instance::Ceilings::DEFAULT,
+        );
+        images.admit(admitted)?;
+        Ok(Self {
+            registry: crate::instance::Registry::new(
+                images.finish(),
+                Arc::new(PlainBinder),
+                Arc::clone(process.ids()),
+            ),
+            identity,
+        })
+    }
+
+    /// `Registry::open_transport` of instance `name` of the image, with every NEED denied and no reference source.
+    ///
+    /// # Errors
+    /// The open's refusal.
+    pub async fn open(
+        &self,
+        name: &str,
+    ) -> Result<Arc<dyn busbar_ports::transport::TransportPort>, crate::instance::OpenError> {
+        let spec = crate::instance::InstanceSpec {
+            purpose: crate::instance::OpenPurpose::Canonical,
+            store_migration: None,
+            identity: &self.identity,
+            name,
+            config_json: b"{}",
+            limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            public_url: None,
+            caller_upstreams: &[],
+            token_exchange_upstreams: &[],
+            route_auth: None,
+        };
+        let needs = Arc::new(crate::chains::DeniedNeeds);
+        let refs: Arc<dyn busbar_ports::binder::RefSource> = Arc::new(crate::chains::DeniedRefs);
+        self.registry.open_transport(&spec, &needs, &refs).await
+    }
+}

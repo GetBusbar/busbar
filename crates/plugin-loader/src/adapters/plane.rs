@@ -2686,9 +2686,10 @@ impl<N: Needs> PlaneAdapter<N> {
         &self.proxy
     }
 
+    /// The early check before a call is prepared: LIVE, or PROBE (the call gate lets the one probe in).
     fn live(&self) -> Result<usize, PortError> {
         let inst = self.proxy.instance();
-        if inst.is_live() {
+        if inst.may_enter() {
             Ok(inst.max_out)
         } else {
             Err(PortError::Call(CallError::Quarantined))
@@ -3096,6 +3097,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         } else {
             max_out
         };
+        // The buffer bound is floored at the first class (4 KiB), so a FAIL record always fits (§3.2);
+        // byte_limit is judged on the answer below, not by the buffer.
+        let max_out = max_out.max(busbar_ffi::host::CLASSES[0]);
         let req = plane_req(req);
         sync_out(max_out, |out| {
             let answer = self
@@ -3104,6 +3108,15 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .map_err(PortError::Call)?;
             self.failure(&answer)?;
             let bytes = answer.records().rest();
+            if bytes.len() > byte_limit {
+                return Err(PortError::Failed {
+                    code: failed::F_LIMIT,
+                    text: "the resource answer passed its byte limit".into(),
+                    retry_after_s: None,
+                    backend_status: None,
+                    error: None,
+                });
+            }
             let valid = if mode == p::RESOURCE_SELECT {
                 resources::decode_selection(bytes).map(|scopes| {
                     scopes
@@ -5467,6 +5480,10 @@ mod old_judge;
 #[cfg(test)]
 #[path = "plane_answer_differential_tests.rs"]
 mod answer_differential_tests;
+
+#[cfg(test)]
+#[path = "plane_select_bound_tests.rs"]
+mod select_bound_tests;
 
 /// The per-route describe items: the admission is required and judged by the contract's load rules and kept as
 /// written; the retired route challenge is refused.

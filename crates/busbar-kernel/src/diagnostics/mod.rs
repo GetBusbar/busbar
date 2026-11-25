@@ -387,6 +387,13 @@ diagnostics! {
         example "export instance prom (the scrape sink) declares GET /{*rest}",
         detail "plugin \"prom\" cannot register /{*rest} — a parameter or catch-all is claimable only under /exports/prom/*, the prefix the instance owns alone";
 
+    /// CRED-ONCE: a credential carrier named as the proof field of core's issuer of OAuth grants. Refused at load, by `--validate`, on an admin apply and when a chain is assembled, never per request.
+    CONFIG_AUTH_CARRIER_PROOF_FIELD = 3181, Config, Fatal, "config-auth-carrier-proof-field", "1.6.0", false,
+        "A credential carrier is named as the proof-of-possession field",
+        "A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
+        "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header."
+        => config_auth_carrier_proof_field(at, carrier) "{at} names `{carrier}`, the field a proof of possession is carried in; a proof is not a credential, so remove it from the carriers";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",
@@ -1478,8 +1485,8 @@ diagnostics! {
 
     CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-member-set-breaker-invalid", "1.6.0", false,
         "A member set's circuit-breaker settings are invalid",
-        "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
-        "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default."
+        "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0]. A plugin instance's `plugins.breakers.<instance>` block is judged by the same rules, merged over its kind's default, with `max_cooldown_secs` at most 3600; the block is also refused when it names no configured plugin instance, or a name configured under two kinds.",
+        "Fix the field the message names under `<root term>.<set>.breaker:` or `plugins.breakers.<instance>:` (or name a configured instance); docs/circuit-breaker.md gives every default."
         => config_member_set_breaker_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first]\n    breaker: { base_cooldown_secs: 0 }",
         detail "<set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";

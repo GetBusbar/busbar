@@ -686,6 +686,13 @@ pub(crate) async fn audit_stream(
         None => None,
         // One cursor format: an id of a form from before v4 is never read; the stream restarts.
         Some(None) if last.as_deref().is_some_and(AuditPosition::is_legacy_key) => {
+            // A restart is a cursor too: none is minted where it would not verify on every node
+            // that serves (Designer 2A 15:10 row 4).
+            match AUDIT_LOG.cursor_key_shared().await {
+                Ok(()) => {}
+                Err(AuditReadError::Unshared) => return unshared_stream(),
+                Err(_) => return stream_answer(Ended(Some(End::Unavailable)), limit, stall, drain),
+            }
             let start = AuditPosition {
                 chain: chain.clone(),
                 ..AuditPosition::walk_start()
@@ -720,18 +727,22 @@ pub(crate) async fn audit_stream(
         }
         Err(AuditReadError::Expired(restart)) => return audit_restart(&restart, &scope),
         // No key every node shares: no event id this stream hands out would verify on another node.
-        Err(AuditReadError::Unshared) => {
-            return busbar_kernel::admin::gate::admin_error_envelope_with(
-                409,
-                "conflict",
-                Some("cursor_key_unshared"),
-                "more than one node serves and no `auth.signing_key` is configured, so an audit event id minted on one node is refused by the others; configure the same `auth.signing_key` on every node",
-                &json::json!({}),
-            )
-        }
+        Err(AuditReadError::Unshared) => return unshared_stream(),
         Ok(events) => feed.opened = events.unwrap_or_default(),
     }
     stream_answer(feed, limit, stall, drain)
+}
+
+/// `409 cursor_key_unshared`: more than one node serves and no `auth.signing_key` is configured,
+/// so no event id (a restart included) this stream would hand out verifies on another node.
+fn unshared_stream() -> Response {
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        409,
+        "conflict",
+        Some("cursor_key_unshared"),
+        "more than one node serves and no `auth.signing_key` is configured, so an audit event id minted on one node is refused by the others; configure the same `auth.signing_key` on every node",
+        &json::json!({}),
+    )
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -147,13 +147,7 @@ async fn every_formerly_irreducible_verb_is_admitted_by_its_grant_alone() {
     v.chain_break(&admin, "alice", VerbScope::Full, 0)
         .await
         .expect("chain_break is admitted by its grant");
-    v.store_restore(&admin, "alice", VerbScope::Full, 0, Some("backup-1"))
-        .await
-        .expect("store_restore is admitted by its grant");
-    assert_eq!(
-        v.store_for_test().reached(),
-        vec!["chain_break", "store_restore"]
-    );
+    assert_eq!(v.store_for_test().reached(), vec!["chain_break"]);
 }
 
 #[tokio::test]
@@ -175,16 +169,11 @@ async fn every_formerly_irreducible_verb_is_refused_to_a_grant_that_does_not_cov
     assert!(log.lock().unwrap().is_empty());
 
     let v = recovery_verbs();
-    for err in [
-        v.chain_break(&admin, "alice", VerbScope::ReadOnly, 0)
-            .await
-            .unwrap_err(),
-        v.store_restore(&admin, "alice", VerbScope::ReadOnly, 0, Some("backup-1"))
-            .await
-            .unwrap_err(),
-    ] {
-        assert_eq!(err.reason, crate::refusal::ReasonCode::Unauthorized);
-    }
+    let err = v
+        .chain_break(&admin, "alice", VerbScope::ReadOnly, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, crate::refusal::ReasonCode::Unauthorized);
     assert!(v.store_for_test().reached().is_empty());
 }
 
@@ -732,16 +721,6 @@ impl Store for RecordingStore {
             Ok(())
         })
     }
-    fn store_restore<'a>(
-        &'a self,
-        _admin: &'a Grant<AdminVerb>,
-        _backup_ref: &'a str,
-    ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-        Box::pin(async move {
-            self.0.lock().unwrap().push("store_restore");
-            Ok(())
-        })
-    }
 }
 
 fn recovery_verbs() -> Verbs<FakeGovernance, RecordingStore> {
@@ -757,29 +736,18 @@ async fn the_recovery_verbs_are_gated_before_anything_reaches_the_store() {
     let admin = admin();
 
     let v = recovery_verbs();
-    for err in [
-        v.chain_break(&admin, "alice", VerbScope::ReadOnly, 0)
-            .await
-            .unwrap_err(),
-        v.store_restore(&admin, "alice", VerbScope::ReadOnly, 0, Some("backup-1"))
-            .await
-            .unwrap_err(),
-    ] {
-        assert_eq!(err.reason, crate::refusal::ReasonCode::Unauthorized);
-    }
+    let err = v
+        .chain_break(&admin, "alice", VerbScope::ReadOnly, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, crate::refusal::ReasonCode::Unauthorized);
     assert!(v.store_for_test().reached().is_empty());
 
     let v = recovery_verbs();
     v.chain_break(&admin, "alice", VerbScope::Full, 0)
         .await
         .expect("admitted");
-    v.store_restore(&admin, "alice", VerbScope::Full, 0, Some("backup-1"))
-        .await
-        .expect("admitted");
-    assert_eq!(
-        v.store_for_test().reached(),
-        vec!["chain_break", "store_restore"]
-    );
+    assert_eq!(v.store_for_test().reached(), vec!["chain_break"]);
 }
 
 #[tokio::test]
@@ -787,17 +755,11 @@ async fn an_admitted_recovery_verb_on_a_node_with_no_store_is_a_store_failure() 
     let admin = admin();
     let v: Verbs<FakeGovernance, RecordingStore> =
         Verbs::new(FakeGovernance::new(), None, node_limiter());
-    let refused = [
-        v.chain_break(&admin, "alice", VerbScope::Full, 0).await,
-        v.store_restore(&admin, "alice", VerbScope::Full, 0, Some("backup-1"))
-            .await,
-    ];
-    for r in refused {
-        assert_eq!(
-            r.expect_err("no store, nothing to reach").reason,
-            crate::refusal::ReasonCode::StoreError
-        );
-    }
+    let refused = v.chain_break(&admin, "alice", VerbScope::Full, 0).await;
+    assert_eq!(
+        refused.expect_err("no store, nothing to reach").reason,
+        crate::refusal::ReasonCode::StoreError
+    );
 }
 
 #[tokio::test]

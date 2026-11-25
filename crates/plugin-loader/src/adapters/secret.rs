@@ -105,9 +105,10 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
             let error = self.errors.resolve(answer.fail_error(), &self.latch);
             match decode_accepted(&inst.scrub, &answer, error, self.metrics.as_deref()) {
                 Ok(answer) => Ok(answer),
-                Err(e @ PortError::Call(_)) => {
-                    inst.quarantine();
-                    Err(e)
+                // A malformed answer: charged on the instance's one fault path (its breaker counts it, the
+                // health row is written there), never a second mechanism.
+                Err(PortError::Call(CallError::Fault(reason))) => {
+                    Err(PortError::Call(inst.charge(reason)))
                 }
                 Err(e) => Err(e),
             }

@@ -3484,7 +3484,7 @@ impl std::fmt::Display for Joined<'_> {
 fn at_rest_keys_of(keys: &SigningKeys) -> super::at_rest::AtRestKeys {
     let previous = keys.verify_only.first();
     super::at_rest::AtRestKeys::new(
-        &keys.signer.secret_bytes(),
+        keys.signer.secret_bytes(),
         previous.map(|previous| &previous[..]),
     )
 }

@@ -77,22 +77,37 @@ impl LoadedImage {
 }
 
 /// Round 14: one slot's state word and ceiling row (IF §11.2 `SlotCell`), the watchdog's whole view of an owner.
-/// `state` is `(epoch << 32) | st`: the registry's `alloc` bumps the epoch and stores LIVE; quarantine is a CAS from
-/// `(epoch, LIVE)`; `is_live` is one Acquire load. `ceilings_us` is the §10.6 row, written by `alloc` (Relaxed,
-/// before any lease exists) and read by `watch::scan`. The registry owns the table of cells and hands each
-/// instance an `Arc` of its own; this crate owns the cell type because `Instance` (here) reaches it and the
-/// loader depends on this crate, not the other way round.
+/// `state` is `(epoch << 32) | st`: the registry's `alloc` bumps the epoch and stores LIVE; `is_live` is one
+/// Acquire load, the whole cost of a healthy call. PLUGIN-FAULT-POLICY v3: `st` mirrors the instance's one breaker
+/// cell (the loader's, never touched by a call): LIVE (closed), OPEN (calls refused while it cools down), PROBE
+/// (the cooldown passed: the next call that wins the compare-and-swap PROBE -> OPEN is the recovery probe) and
+/// STOPPED (integrity evidence: refused until a new lease of a verified image, a restart or a reload; the operator's
+/// reopen applies to OPEN only). Every move but the probe
+/// claim is made by the loader on the cold side (watchdog, fault path, a returning probe). `ceilings_us` is the
+/// §10.6 row, written by `alloc` (Relaxed, before any lease exists) and read by `watch::scan`. The registry owns
+/// the table of cells and hands each instance an `Arc` of its own; this crate owns the cell type because
+/// `Instance` (here) reaches it and the loader depends on this crate, not the other way round.
 pub struct SlotCell {
     state: AtomicU64,
     ceilings_us: [AtomicU32; 64],
 }
 impl SlotCell {
-    /// st: the slot is serving.
+    /// st: the slot is serving (its breaker is closed).
     pub const LIVE: u64 = 0;
-    /// st: the watchdog (or the entry guard's FAULT path) took the slot out of service.
-    pub const QUARANTINED: u64 = 1;
+    /// st: the instance's breaker is open (a hang, or faults in a row): every call is refused until the stuck
+    /// call returns or a recovery probe succeeds.
+    pub const OPEN: u64 = 1;
     /// st: the lease is being released.
     pub const CLOSING: u64 = 2;
+    /// st: the cooldown has passed; one call may enter, as the recovery probe ([`SlotCell::claim_probe`]).
+    pub const PROBE: u64 = 3;
+    /// st: integrity evidence (an answer outside its buffer, a forged token): refused until a new lease of a
+    /// verified image. Never left by itself, nor by the operator's reopen.
+    pub const STOPPED: u64 = 4;
+    /// st: serving, with a fault streak below the trip count (PLUGIN-FAULT-POLICY v3: the count is consecutive). A
+    /// call enters through the gate's cold side, and the first that returns an answer clears the streak (back to
+    /// LIVE), so a clean instance never records a success: its call stays the one load.
+    pub const FAULTED: u64 = 5;
 
     /// A cell in `epoch`, LIVE, with `ceilings` as its row (what `alloc` writes).
     pub fn new(epoch: u32, ceilings: &[u32; 64]) -> SlotCell {
@@ -107,18 +122,49 @@ impl SlotCell {
     pub fn is_live(&self, epoch: u32) -> bool {
         self.state.load(Ordering::Acquire) == ((u64::from(epoch) << 32) | Self::LIVE)
     }
-    /// CAS `(epoch, LIVE)` to `(epoch, QUARANTINED)`; true when this call made the change. A slot already
-    /// quarantined, closing, or re-allocated to a later epoch is left alone.
-    pub fn quarantine(&self, epoch: u32) -> bool {
-        let live = (u64::from(epoch) << 32) | Self::LIVE;
+    /// LIVE or FAULTED in `epoch`: the instance serves (one Acquire load). The registry's view, never the call gate.
+    pub fn serving(&self, epoch: u32) -> bool {
+        matches!(self.state(epoch), Some(Self::LIVE | Self::FAULTED))
+    }
+    /// The state `st` when the word is in `epoch`; None once the slot was re-allocated (one Acquire load).
+    pub fn state(&self, epoch: u32) -> Option<u64> {
+        let word = self.state.load(Ordering::Acquire);
+        ((word >> 32) as u32 == epoch).then_some(word & 0xFFFF_FFFF)
+    }
+    /// CAS `(epoch, from)` to `(epoch, to)`; true when this call made the change.
+    pub fn shift(&self, epoch: u32, from: u64, to: u64) -> bool {
+        let at = u64::from(epoch) << 32;
         self.state
-            .compare_exchange(
-                live,
-                (u64::from(epoch) << 32) | Self::QUARANTINED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange(at | from, at | to, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+    /// CAS `(epoch, LIVE)` to `(epoch, OPEN)`; true when this call made the change. A slot already open,
+    /// probing, stopped, closing, or re-allocated to a later epoch is left alone. A test's direct move only
+    /// (PLUGIN-FAULT-POLICY v3, designer 2A point 9): it opens the slot without the instance's breaker cell, so
+    /// nothing would tend it; production opens go through the loader's slot table, which moves the word and the
+    /// cell as one.
+    #[cfg(any(test, feature = "conformance"))]
+    pub fn quarantine(&self, epoch: u32) -> bool {
+        self.shift(epoch, Self::LIVE, Self::OPEN)
+    }
+    /// The call gate's cold side: CAS `(epoch, PROBE)` to `(epoch, OPEN)`. True for exactly one caller per
+    /// probe: the one call that may enter; every other call sees OPEN and is refused. No lock.
+    pub fn claim_probe(&self, epoch: u32) -> bool {
+        self.shift(epoch, Self::PROBE, Self::OPEN)
+    }
+    /// Latch `(epoch, STOPPED)` from LIVE, FAULTED, OPEN or PROBE; true when this call made the change. A closing or
+    /// re-allocated slot is left alone.
+    pub fn stop(&self, epoch: u32) -> bool {
+        loop {
+            match self.state(epoch) {
+                Some(st @ (Self::LIVE | Self::FAULTED | Self::OPEN | Self::PROBE)) => {
+                    if self.shift(epoch, st, Self::STOPPED) {
+                        return true;
+                    }
+                }
+                _ => return false,
+            }
+        }
     }
     /// The slot's current epoch (Acquire).
     pub fn epoch(&self) -> u32 {
@@ -224,18 +270,52 @@ impl Instance {
     pub fn live<K: Kind>(&self) -> Option<Arc<LiveInstance<K>>> {
         Arc::clone(&self.live).downcast::<LiveInstance<K>>().ok()
     }
-    /// One Acquire load of the slot's state word (LIVE in this lease's epoch).
+    /// One Acquire load of the slot's state word (LIVE in this lease's epoch): the whole call gate of a healthy
+    /// call.
     pub fn is_live(&self) -> bool {
         self.cell.is_live(self.epoch)
     }
-    /// Charges this instance for a contract break the host found in one of its answers (§8.6 once rules): the FAULT
-    /// sink's instance-owned arm (quarantine, audit `plugin_fault`), exactly as a break the decode finds. Returns
-    /// the call error a caller may hand back.
+    /// The gate's cold side, taken only when [`Instance::is_live`] said no: whether this call won the recovery
+    /// probe (one CAS, no lock). Every other caller of an open, probing or stopped instance is refused.
+    pub fn claim_probe(&self) -> bool {
+        self.cell.claim_probe(self.epoch)
+    }
+    /// An adapter's early check before it prepares a call: LIVE, FAULTED (serving with a streak), or PROBE (the
+    /// call gate decides which one call enters). One load; a healthy instance answers on its first comparison, as [`Instance::is_live`].
+    pub fn may_enter(&self) -> bool {
+        let word = self.cell.state.load(Ordering::Acquire);
+        let at = u64::from(self.epoch) << 32;
+        word == (at | SlotCell::LIVE)
+            || word == (at | SlotCell::FAULTED)
+            || word == (at | SlotCell::PROBE)
+    }
+    /// The gate's cold side, taken only when [`Instance::is_live`] said no: whether the instance serves with a fault
+    /// streak (FAULTED), so the call enters and, if it returns an answer, clears the streak. One load.
+    pub fn faulted(&self) -> bool {
+        self.cell.state(self.epoch) == Some(SlotCell::FAULTED)
+    }
+    /// The epoch of this instance's lease of its slot.
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+    /// Charges this instance for a contract break the host found in an answer the call gate let through (a kind's
+    /// decode or walk refused it, §8.6 once rules): the refusal sink when the loader installed one (the refusal is
+    /// also the verdict on that answer, PLUGIN-FAULT-POLICY v3 M1: an answer counts as served only once its judge
+    /// accepted it), else the FAULT sink's instance-owned arm. Returns the call error a caller may hand back.
     pub fn charge(&self, reason: FaultReason) -> CallError {
+        report_refusal(self.slot, reason)
+    }
+    /// The call's own FAULT, found by the call layer before it hands any answer back (the envelope, an answer outside
+    /// its buffer): the FAULT sink's instance-owned arm. No answer was let through, so no verdict is owed on one.
+    pub fn fault(&self, reason: FaultReason) -> CallError {
         report_fault(self.slot, false, reason)
     }
-    /// CAS (epoch, LIVE) → (epoch, QUARANTINED) on the slot's state word; the watchdog's `SlotTable::hung` and the
-    /// entry guard's FAULT path both land here.
+    /// CAS (epoch, LIVE) → (epoch, OPEN) on the slot's state word, with no breaker transition and no audit row:
+    /// a test's direct move, never compiled into a production build (designer 2A point 9). The host's own moves
+    /// (the watchdog's `SlotTable::hung`, the FAULT path) go through the registry's slot table, which keeps the
+    /// word and the instance's breaker cell as one; an adapter that finds a broken answer charges it
+    /// ([`Instance::charge`]).
+    #[cfg(any(test, feature = "conformance"))]
     pub fn quarantine(&self) {
         self.cell.quarantine(self.epoch);
     }
@@ -518,6 +598,28 @@ pub(crate) fn report_fault(slot: u32, image_owned: bool, reason: FaultReason) ->
 }
 
 static FAULT_SINK: OnceLock<fn(u32, bool, FaultReason)> = OnceLock::new();
+
+/// PLUGIN-FAULT-POLICY v3 (designer 2A-sec-B M1): where a judge's refusal of an answer the call gate let through is
+/// reported: `sink(slot, reason)`. The loader installs it once beside the FAULT sink; it charges the fault there and
+/// takes it as the verdict on that answer. Before installation a refusal goes to the FAULT sink. A second call is
+/// ignored.
+pub fn set_refusal_sink(sink: fn(slot: u32, reason: FaultReason)) {
+    let _ = REFUSAL_SINK.set(sink);
+}
+
+/// A judge refused an answer of the instance in `slot` ([`Instance::charge`]): reported to the refusal sink, or to
+/// the FAULT sink when none is installed, and returned as the call's error.
+pub(crate) fn report_refusal(slot: u32, reason: FaultReason) -> CallError {
+    match REFUSAL_SINK.get() {
+        Some(sink) => {
+            sink(slot, reason);
+            CallError::Fault(reason)
+        }
+        None => report_fault(slot, false, reason),
+    }
+}
+
+static REFUSAL_SINK: OnceLock<fn(u32, FaultReason)> = OnceLock::new();
 
 /// Installs the process's resume tap: `tap(slot, results)` runs just before a parked chain of `slot` is
 /// resumed with `results` (the bytes of its Needs' answers: bytes the engine hands a plugin, so the

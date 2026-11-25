@@ -1270,6 +1270,10 @@
             "description": "How many of `items`, from the first, are such late rows, as a decimal string.",
             "type": "string"
           },
+          "missing": {
+            "description": "Rows of ended chains the reader was already handed are no longer held (removed by retention\nor deleted) since its last page. Nothing unread is skipped; the ended chains still held are\nre-read, flagged `late`.",
+            "type": "boolean"
+          },
           "next_cursor": {
             "type": [
               "string",
@@ -1331,6 +1335,7 @@
           "late",
           "late_rows",
           "overflow",
+          "missing",
           "truncated",
           "next_cursor"
         ],
@@ -1853,8 +1858,8 @@
             "description": "`session` or `attempt`.",
             "type": "string"
           },
-          "selected_pool": {
-            "description": "Actual selected pool.",
+          "selected_set": {
+            "description": "Actual selected member set of the plane's declared root term (wire name pinned by the\nstored record contract).",
             "type": [
               "string",
               "null"
@@ -1876,7 +1881,7 @@
           "instance",
           "lane",
           "provider",
-          "selected_pool",
+          "selected_set",
           "resource",
           "transport",
           "finality",
@@ -5586,7 +5591,7 @@
         "description": "`GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API\nrevision it serves and the compiled-in build proof. Every admin credential reads it, so it names\nno topology and no process-local counter: node lease rows are the `core/process` view `nodes`,\ncounts come from `/kinds`, and the `/kinds` ETag is the discovery revision.",
         "properties": {
           "api_revision": {
-            "description": "The revision of the admin API document this engine serves: a small integer raised by one\nwhenever the document changes shape (an operation, parameter, header, schema member, type\nor enum value is added; the API is frozen against removals and renames). A client that\nneeds something added at revision N checks `api_revision >= N`; an engine that omits this\nmember predates revision 1. Description-only changes do not move it.",
+            "description": "The revision of the admin API document this engine serves: a small integer, raised by one\nin a release whose document changes shape (an operation, parameter, header, schema member,\ntype or enum value is added; the API is frozen against removals and renames) and never\nmoved between builds of one release. A client that\nneeds something added at revision N checks `api_revision >= N`; an engine that omits this\nmember predates revision 1. Description-only changes do not move it.",
             "format": "uint32",
             "minimum": 1,
             "type": "integer"
@@ -7313,6 +7318,13 @@
               "null"
             ]
           },
+          "member_set": {
+            "description": "The member-set scope: present when the limit is scoped to one member set (it accounts and\nenforces only that set's traffic, per `(group, set)`); absent for a group-wide limit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metric": {
             "description": "`requests`, the name of a unit of the one list of units, `budget` or `concurrent`.",
             "type": "string"
@@ -7348,13 +7360,6 @@
           "per_key": {
             "type": [
               "boolean",
-              "null"
-            ]
-          },
-          "pool": {
-            "description": "The pool scope: present when the limit carries `pool: <name>` (it accounts and enforces\nonly that pool's traffic, per `(group, pool)`); absent for a group-wide limit.",
-            "type": [
-              "string",
               "null"
             ]
           },
@@ -9631,19 +9636,6 @@
           "settled"
         ]
       },
-      "StoreRestoreReq": {
-        "description": "`POST /store-restore`: the backup to restore. There is no default and no empty one.",
-        "properties": {
-          "backup_ref": {
-            "description": "The backup the operator names. A request that names none is refused before the ceremony.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "backup_ref"
-        ],
-        "type": "object"
-      },
       "TrustKeyReq": {
         "description": "`POST /trust/approve` and `/trust/revoke`: the trust key decided.",
         "properties": {
@@ -9912,8 +9904,8 @@
               "null"
             ]
           },
-          "request_pool": {
-            "description": "Original request pool.",
+          "request_set": {
+            "description": "Original request member set of the plane's declared root term (wire name pinned by the\nstored record contract).",
             "type": "string"
           },
           "revision": {
@@ -9949,7 +9941,7 @@
         "required": [
           "version",
           "revision",
-          "request_pool",
+          "request_set",
           "routing_generation",
           "era",
           "session_instance",
@@ -11681,6 +11673,13 @@
         },
         "noun": "plane-usage-unread"
       },
+      "plane_audit_suppressed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_audit_suppressed"
+      },
       "plane_judge_rate_limited": {
         "data_schema": {
           "additionalProperties": true,
@@ -11821,14 +11820,14 @@
         },
         "noun": "plugin"
       },
-      "plugin.reloaded": {
+      "plugin.remove": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
         },
         "noun": "plugin"
       },
-      "plugin.remove": {
+      "plugin.reopen": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -11911,13 +11910,6 @@
           "type": "object"
         },
         "noun": "store"
-      },
-      "store_restore": {
-        "data_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "noun": "store_restore"
       },
       "ticket_signing_rotated": {
         "data_schema": {
@@ -12135,6 +12127,14 @@
           "type": "object"
         },
         "http": 409,
+        "retryable": false
+      },
+      "foreign_principal": {
+        "code": "forbidden",
+        "details_schema": {
+          "type": "object"
+        },
+        "http": 403,
         "retryable": false
       },
       "governance_off": {
@@ -13088,6 +13088,21 @@
           "encode"
         ]
       },
+      "member_set_not_permitted": {
+        "class": "policy",
+        "steps": [
+          "arrival",
+          "decode",
+          "authenticate",
+          "verify",
+          "approve",
+          "admit",
+          "route",
+          "meter",
+          "audit",
+          "encode"
+        ]
+      },
       "meter_disputed": {
         "class": "engine",
         "steps": [
@@ -13195,21 +13210,6 @@
       },
       "plane_panic": {
         "class": "engine",
-        "steps": [
-          "arrival",
-          "decode",
-          "authenticate",
-          "verify",
-          "approve",
-          "admit",
-          "route",
-          "meter",
-          "audit",
-          "encode"
-        ]
-      },
-      "pool_not_permitted": {
-        "class": "policy",
         "steps": [
           "arrival",
           "decode",
@@ -43433,6 +43433,412 @@
         "x-busbar-verb": "get_plugins_file_schema"
       }
     },
+    "/api/v1/admin/plugins/{kind}/{name}/reopen": {
+      "post": {
+        "description": "Addressed by the kind's manifest word (`auth`, `store`, `secret`, `hook`, `export`, `plane`, `transport`) and the configured instance name. An OPEN instance (its breaker cooling down after a hang or faults in a row) serves again at once: its breaker closes with its counts kept, and one `plugin.health` row (`reopened`, cause `operator`) is written beside this verb's own `plugin.reopen` row, which names the admin principal. A STOPPED instance (integrity evidence) is never reopened in place: 409, and only a restart or a reload that opens it again from a verified image clears it. The request body is not read.",
+        "operationId": "PostPluginsKindNameReopen",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Reopened: the instance serves the next call. No body",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing/invalid admin credential (error code `unauthorized`)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`not_found`: no kind answers to that word, or no running instance of the kind has that name",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`state_conflict`: the instance is not open (it serves already), or it is stopped on integrity evidence (only a restart or a reload clears it)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Per-principal administrative budget exhausted (rate_limited)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`unavailable`: the node has no plugin instances yet. The body is the admin error envelope with code `unavailable`",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Reopen an open plugin instance now (skip the rest of its cooldown)",
+        "x-busbar-audit-action": "plugin.reopen",
+        "x-busbar-required-scope": "full",
+        "x-busbar-since": "1.6.0",
+        "x-busbar-verb": "post_plugins_kind_name_reopen"
+      }
+    },
     "/api/v1/admin/records": {
       "get": {
         "description": "A read-time projection of this node's sealed per-unit audit records, oldest first. `next_cursor` is always a string; `complete: true` means caught up. With no cursor the feed starts at the oldest retained record. A request scans at most 10000 sealed records, so a filtered page may be short or empty with a cursor that continues. Records are per node: the `core/process` view `nodes` lists every node. Spend is priced at read by the rule `GET /usage` uses. A record's plane facts are its `attributes`, as its kind's `/kinds` row declares them (`record_attributes`); `attr.<name>=<value>` filters on one exactly, and an attribute no plane declares (or the `kind` filter's plane does not) is refused. A read: it mutates nothing and is never posture-gated.",
@@ -44884,404 +45290,6 @@
         "x-busbar-audit-action": "admin.restart",
         "x-busbar-required-scope": "full",
         "x-busbar-verb": "post_restart"
-      }
-    },
-    "/api/v1/admin/store-restore": {
-      "post": {
-        "description": "Refused, always: the configured store has no restore operation, so this node restores nothing and changes nothing. Restores happen off-node, with the store's own tooling. An admitted call spends one unit of the CRUD rate budget first; then a body that names no `backup_ref` is refused 400, and any other is refused 503 `unavailable` and the node logs one error line naming the verb. Either refusal is audited: one `store_restore` audit row with outcome `rejected`.",
-        "operationId": "PostStoreRestore",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StoreRestoreReq"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Never answered: this build has no restore operation (an admitted call is refused 503)",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "`invalid_request`: the body names no `backup_ref` string, or a request body that could not be read to the operator's size cap",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing/invalid admin credential (error code `unauthorized`)",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "WWW-Authenticate": {
-                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "WWW-Authenticate": {
-                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "`not_found`: never answered: there is no restore operation to look `backup_ref` up in",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Admin request exceeds the listener body limit (request_too_large)",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Per-principal administrative budget exhausted (rate_limited)",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "Retry-After": {
-                "description": "Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.",
-                "schema": {
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "`unavailable`: the configured store has no restore operation, so nothing was restored (restores happen off-node), or the node could not take the unit. The body is the admin error envelope with code `unavailable`",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "Retry-After": {
-                "description": "Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.",
-                "schema": {
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.",
-            "headers": {
-              "Cache-Control": {
-                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              },
-              "X-Client-Request-Id": {
-                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
-                "schema": {
-                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-                  "type": "string"
-                }
-              },
-              "X-Request-Id": {
-                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "traceparent": {
-                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
-                "schema": {
-                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Refused: the configured store has no restore operation (disaster recovery)",
-        "x-busbar-audit-action": "store_restore",
-        "x-busbar-required-scope": "full",
-        "x-busbar-since": "1.6.0",
-        "x-busbar-verb": "store_restore"
       }
     },
     "/api/v1/admin/trust": {
@@ -49051,10 +49059,6 @@
         "scope": "full"
       },
       {
-        "name": "store_restore",
-        "scope": "full"
-      },
-      {
         "name": "commit_upgrade",
         "scope": "full"
       },
@@ -52727,7 +52731,6 @@
                       "verify",
                       "plane_record_write",
                       "chain_break",
-                      "store_restore",
                       "commit_upgrade",
                       "adjust",
                       "amend_rate_history",

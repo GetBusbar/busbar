@@ -761,14 +761,6 @@ pub(crate) struct CommitUpgradeView {
     hash: String,
 }
 
-/// `POST /store-restore`: the backup to restore. There is no default and no empty one.
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct StoreRestoreReq {
-    /// The backup the operator names. A request that names none is refused before the ceremony.
-    #[serde(rename = "backup_ref")]
-    _backup_ref: String,
-}
-
 enum Success {
     Json(Value, &'static str),
 
@@ -888,44 +880,6 @@ fn doc_for(
                     "`not_found`: the store names no such resource".to_string(),
                 ),
                 unavailable_503("the node could not take the unit, or the store failed"),
-            ],
-        },
-        KernelVerb::StoreRestore => VerbDoc {
-            summary: "Refused: the configured store has no restore operation (disaster recovery)",
-            description: "Refused, always: the configured store has no restore operation, \
-                          so this node restores nothing and changes nothing. Restores \
-                          happen off-node, with the store's own tooling. An admitted call \
-                          spends one unit of the CRUD rate budget first; then a body that \
-                          names no `backup_ref` is refused 400, and any other is refused \
-                          503 `unavailable` and the node logs one error line naming the \
-                          verb. Either refusal is audited: one `store_restore` audit row \
-                          with outcome `rejected`."
-                .to_string(),
-            success: Success::NoContent(
-                "Never answered: this build has no restore operation (an admitted call is refused \
-                 503)",
-            ),
-            request: Some(schema_of(req_gen.subschema_for::<StoreRestoreReq>())),
-            query: Vec::new(),
-            errors: vec![
-                (
-                    "400",
-                    format!(
-                        "`invalid_request`: the body names no `backup_ref` string, or \
-                         {BODY_UNREADABLE}"
-                    ),
-                ),
-                gated_403(),
-                (
-                    "404",
-                    "`not_found`: never answered: there is no restore operation to look \
-                     `backup_ref` up in"
-                        .to_string(),
-                ),
-                unavailable_503(
-                    "the configured store has no restore operation, so nothing was restored \
-                     (restores happen off-node), or the node could not take the unit",
-                ),
             ],
         },
 
@@ -1647,6 +1601,37 @@ fn doc_for(
                 ],
             }
         }
+        KernelVerb::PostPluginsKindNameReopen => VerbDoc {
+            summary: "Reopen an open plugin instance now (skip the rest of its cooldown)",
+            description: "Addressed by the kind's manifest word (`auth`, `store`, `secret`, `hook`, \
+                `export`, `plane`, `transport`) and the configured instance name. An OPEN instance \
+                (its breaker cooling down after a hang or faults in a row) serves again at once: \
+                its breaker closes with its counts kept, and one `plugin.health` row (`reopened`, \
+                cause `operator`) is written beside this verb's own `plugin.reopen` row, which \
+                names the admin principal. A STOPPED instance (integrity evidence) is never \
+                reopened in place: 409, and only a restart or a reload that opens it again from a \
+                verified image clears it. The request body is not read."
+                .to_string(),
+            success: Success::NoContent("Reopened: the instance serves the next call. No body"),
+            request: None,
+            query: instance_parameters(&["kind", "name"], &[]),
+            errors: vec![
+                gated_403(),
+                (
+                    "404",
+                    "`not_found`: no kind answers to that word, or no running instance of the \
+                     kind has that name"
+                        .to_string(),
+                ),
+                (
+                    "409",
+                    "`state_conflict`: the instance is not open (it serves already), or it is \
+                     stopped on integrity evidence (only a restart or a reload clears it)"
+                        .to_string(),
+                ),
+                unavailable_503("the node has no plugin instances yet"),
+            ],
+        },
         KernelVerb::GetRecords => records_doc(schema_of(
             gen.subschema_for::<busbar_core_admin::v1::records::RecordsPage>(),
         )),
