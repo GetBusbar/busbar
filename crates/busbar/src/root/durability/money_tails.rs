@@ -34,8 +34,12 @@ use std::time::Duration;
 
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
 use busbar_kernel::governance::batch::final_flush::Pass;
+use busbar_kernel::governance::batch::run_riders::{self, GovSpend};
+use busbar_kernel::governance::batch::run_tail::RunBook;
 use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
 use busbar_kernel::governance::batch::MoneyTail;
+use busbar_kernel::governance::GovState;
+use busbar_kernel::plane_driver::port_work::StoreWork;
 
 /// The money outbox bound MW's latch enforces at admission: a flag the flusher sets from its own
 /// count (outboxes + writer). THE REAL MEMORY BOUND (15:33 point 6): a request reserves no place,
@@ -146,10 +150,27 @@ thread_local! {
     static OUTBOX: RefCell<Mine> = const { RefCell::new(Mine(Vec::new())) };
 }
 
-/// The node's money writer and the one latch it shares with the money gate.
+/// The node's money writer and its RUN BOOK (IX-J): the run book's entries ride the writer's
+/// candidate, so both are held together for one tick.
+struct Ticker {
+    writer: MoneyWriter,
+    runs: RunBook,
+}
+
+/// The node's money writer (with its run book) and the one latch it shares with the money gate.
 struct Bound {
-    writer: tokio::sync::Mutex<MoneyWriter>,
+    writer: tokio::sync::Mutex<Ticker>,
     latch: Arc<MoneyLatch>,
+}
+
+/// THE RUN WORK of the published serving generation (IX-J): its durable WORK rows (IX-C
+/// `StoreWork`, one per generation) and the node's governance (the admission view a committed run
+/// final raises, with no tail). Attached by the generation ([`TailBook::attach_runs`]); until then
+/// the run book is neither expired, resolved, ridden nor settled.
+#[derive(Clone)]
+struct RunWork {
+    work: Arc<StoreWork>,
+    gov: Arc<GovState>,
 }
 
 /// One node's money tails on their way to its own money writer.
@@ -169,6 +190,8 @@ pub(crate) struct TailBook {
     refused: AtomicU64,
     /// The generation the previous applied tick closed (governance's committed watermark).
     applied_generation: AtomicU64,
+    /// The published generation's run work (IX-J), replaced when a new generation attaches its own.
+    runs: Mutex<Option<RunWork>>,
 }
 
 impl Default for TailBook {
@@ -206,6 +229,7 @@ impl TailBook {
             ticking: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
             applied_generation: AtomicU64::new(0),
+            runs: Mutex::new(None),
         }
     }
 
@@ -217,7 +241,10 @@ impl TailBook {
     ) -> Result<(), &'static str> {
         self.bound
             .set(Bound {
-                writer: tokio::sync::Mutex::new(writer),
+                writer: tokio::sync::Mutex::new(Ticker {
+                    writer,
+                    runs: RunBook::new(),
+                }),
                 latch,
             })
             .map_err(|_| "the node's money writer is already bound")
@@ -233,6 +260,21 @@ impl TailBook {
     #[must_use]
     pub(crate) fn latch(&self) -> Option<&Arc<MoneyLatch>> {
         self.bound.get().map(|bound| &bound.latch)
+    }
+
+    /// THE RUN WORK the money tick drives (IX-J): the published serving generation's durable WORK
+    /// and the node's governance. A later generation attaches its own (the previous one's rows are
+    /// scoped by instance and its runs close at their ceilings like any run).
+    pub(crate) fn attach_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
+        *self.runs.lock().unwrap_or_else(PoisonError::into_inner) = Some(RunWork { work, gov });
+    }
+
+    /// The attached run work, cloned out (no lock is held across a tick's awaits).
+    fn run_work(&self) -> Option<RunWork> {
+        self.runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Run `put` on this thread's outbox for this book (registered at its first tail, the only
@@ -374,12 +416,32 @@ impl TailBook {
         let Some(bound) = self.bound.get() else {
             return Pass::Applied;
         };
-        let mut writer = bound.writer.lock().await;
+        let mut ticker = bound.writer.lock().await;
+        let Ticker { writer, runs } = &mut *ticker;
         self.ticking.fetch_add(1, Ordering::AcqRel);
         let closed = seam::advance_generation();
         // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
         // this re-stamps the outbox, so no unsaved tail is ever unstamped.
         bound.latch.writer_holds(tokio::time::Instant::now());
+        // THE RUN-ONCE JOIN, before the tick (IX-J): every run past its close time is closed once
+        // (unread), each stated final finds its committed binding, then every held run entry
+        // boards this candidate as ONE rider (its row, its run tail's money and `W` commit together).
+        let run_work = self.run_work();
+        if let Some(run_work) = &run_work {
+            let node = writer.node();
+            run_riders::expire(runs, &run_work.work, node);
+            match run_work.gov.core_store() {
+                Ok(store) => {
+                    if let Err(error) = runs.resolve(store, node).await {
+                        tracing::warn!(?error, "the run book could not resolve its stated finals this tick; they are resolved on the next");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "no store for the run book this tick; its stated finals wait");
+                }
+            }
+            run_riders::ride(runs, writer);
+        }
         let outcome = {
             let tick = writer.tick(self.take());
             tokio::pin!(tick);
@@ -393,12 +455,30 @@ impl TailBook {
                 }
             }
         };
+        // After the tick: each rider end told back to the run book; a committed final raises the
+        // admission view on its own cells, with no tail and no metering row (IX-J REVIEW 15:53).
+        if let Some(run_work) = &run_work {
+            run_riders::ended(
+                runs,
+                &outcome,
+                Some(&GovSpend {
+                    gov: run_work.gov.as_ref(),
+                }),
+            );
+        }
         self.held_by_writer
             .store(writer.pending(), Ordering::Release);
         // The flusher sums the count; the bound is the flag it sets (designer 1A point 7).
         let held = writer.pending().saturating_add(self.waiting());
         bound.latch.publish_outbox(held);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
+        // After the money commit: the waiting run work rows whose binding committed are written
+        // (their creates wake), and every receipted run is settled. Outside `ticking`: work rows are
+        // not money. OPEN (IX-J REVIEW 15:53 CHANGE 5): not bounded per tick yet.
+        if let Some(run_work) = &run_work {
+            let flush = run_riders::after_commit(runs, &run_work.work).await;
+            tracing::trace!(?flush, "run work rows after the money commit");
+        }
         let pass = outcome.pass();
         if matches!(pass, Pass::Applied) {
             let committed = self.applied_generation.swap(closed, Ordering::AcqRel);
