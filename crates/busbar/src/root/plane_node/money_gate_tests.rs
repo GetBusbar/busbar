@@ -262,7 +262,10 @@ mod money_latch {
 #[tokio::test]
 async fn a_core_flusher_that_panics_refuses_billable_opens_at_once() {
     let (journal, node) = fixture(882).await;
-    assert!(node.money_gate().is_ok(), "a healthy journal admits");
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "a healthy journal admits"
+    );
     let flusher = tokio::spawn(Arc::clone(&node).watched(async {
         panic!("the core flusher panicked");
     }));
@@ -272,11 +275,14 @@ async fn a_core_flusher_that_panics_refuses_billable_opens_at_once() {
         "a dead flusher is the stall: the journal refuses money"
     );
     let refusal = node
-        .money_gate()
+        .money_gate(tokio::time::Instant::now())
         .expect_err("no billable unit opens with no flusher");
     assert_eq!(refusal.status, 503);
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    assert!(node.money_gate().is_err(), "and nothing lifts it");
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_err(),
+        "and nothing lifts it"
+    );
 }
 
 /// Binding 1, the other way a flusher ends early: its task is dropped (aborted, or never polled)
@@ -288,7 +294,7 @@ async fn a_core_flusher_dropped_before_its_stop_refuses_billable_opens() {
     flusher.abort();
     assert!(flusher.await.expect_err("aborted").is_cancelled());
     assert!(journal.refuses_money().is_some());
-    assert!(node.money_gate().is_err());
+    assert!(node.money_gate(tokio::time::Instant::now()).is_err());
 }
 
 /// Binding 1 refuses only a flusher that ended early: a flusher that returns from its stop (the
@@ -298,5 +304,5 @@ async fn a_core_flusher_that_stops_leaves_billable_opens_admitted() {
     let (journal, node) = fixture(884).await;
     Arc::clone(&node).watched(async {}).await;
     assert!(journal.refuses_money().is_none());
-    assert!(node.money_gate().is_ok());
+    assert!(node.money_gate(tokio::time::Instant::now()).is_ok());
 }
