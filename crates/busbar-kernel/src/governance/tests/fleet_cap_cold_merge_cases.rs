@@ -105,6 +105,9 @@ fn held(node: &GovState) -> u64 {
 async fn a_cold_read_of_other_nodes_spend_does_not_count_against_this_nodes_grant() {
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
+    // FLEET-FIRST-LEASE: a fleet of two live nodes, so each first ask takes its share of the room.
+    a.fleet.roster_for_test(2);
+    b.fleet.roster_for_test(2);
     let cm = rates();
     let k = key("vk_sw_fleet_cold_merge");
     let window = budget_window("day", NOW);

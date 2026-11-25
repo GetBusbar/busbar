@@ -442,6 +442,10 @@ async fn a_renewal_the_store_never_answers_is_adopted_once_when_the_store_recove
     let a = node(&store).await;
     let cm = rates();
     let k = key("vk_bfleet_retry_never_answers");
+    // FLEET-FIRST-LEASE: a fleet of CAP live nodes, so the first ask's per-node share is one unit:
+    // the adopted grant is spent by one unit of work, and the next tick has a renewal to send.
+    a.fleet
+        .roster_for_test(usize::try_from(CAP).expect("CAP fits a usize"));
     a.open_fleet_leases(&cm, &k, NOW);
 
     faulty.arm(Fault::ApplyNeverAnswer);
@@ -678,6 +682,10 @@ async fn a_store_in_doubt_for_many_ticks_plans_nothing_new_and_never_over_admits
     let store = started_over(&faulty).await;
     let a = node(&store).await;
     let k = key("vk_bfleet_b5b_stalled");
+    // FLEET-FIRST-LEASE: a fleet of CAP live nodes, so the first ask's per-node share is one unit:
+    // after one unit of work on it the next tick has a renewal to send.
+    a.fleet
+        .roster_for_test(usize::try_from(CAP).expect("CAP fits a usize"));
     a.open_fleet_leases(&cm, &k, NOW);
     tick(&a, &cm).await;
     assert!(work_held(&a, &cm, &k), "one unit of work on a clean grant");

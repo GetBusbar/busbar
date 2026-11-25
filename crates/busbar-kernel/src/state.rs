@@ -1365,6 +1365,12 @@ impl AppHandle {
         // publication, before the App is stored (synchronous: no caller can drop it).
         if let Some(governance) = &next.governance {
             governance.apply_fleet_cap_lists(&next.cost);
+            // R10-LEASE (designer 1A FLEET-FIRST-LEASE (i)): the apply wakes the housekeeping
+            // tick, which warms a lease on every bucket the published scheme caps (one first
+            // capped by this reload included) under the shard-then-leases lock and claims for it
+            // at once. Nothing here reads a clock, awaits or calls the store (the window is the
+            // tick's reading); a request on a lease no claim has reached refuses (fails closed).
+            governance.wake_fleet_warm();
         }
         #[cfg(test)]
         if let Some(hook) = INSIDE_NEXT_SECTION.with(|hook| hook.borrow_mut().take()) {

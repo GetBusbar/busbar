@@ -189,9 +189,11 @@ impl Backlog {
     }
 }
 
-/// One governed admission gate: a live-admission count that only falls after the unit's terminal
-/// is transferred, a closed bit set at C1, and the terminal backlog (finished units not yet
-/// settled) it reports. Every `AdmitGrant` passes through `enter`.
+/// One governed admission gate: a live-admission count that only falls once the admission is
+/// settled (`AdmitGrant::settled`: its last unit's end closed and that unit's tail handed, R10-LEASE)
+/// or its grant dropped unsettled (a refusal, a cancel, a drain), a closed bit set at C1, and the
+/// terminal backlog (finished units not yet settled) it reports. Every `AdmitGrant` passes through
+/// `enter`.
 pub struct AdmissionGate {
     /// Bit 63 = closed; bits 0..=62 = live governed admissions.
     word: AtomicU64,
@@ -212,7 +214,9 @@ impl AdmissionGate {
     }
 }
 
-/// One live governed admission's count. Dropped with the last `Arc` of its `AdmitGrant`.
+/// One live governed admission's count, held by its `AdmitGrant` (`hold_place`). Released by
+/// `AdmitGrant::settled`, after the admission's last unit's tail is handed (R10-LEASE), or else
+/// by the grant's drop: once either way.
 pub struct GateHold(Arc<AdmissionGate>);
 
 impl Drop for GateHold {

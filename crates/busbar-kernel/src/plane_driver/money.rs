@@ -585,7 +585,8 @@ impl Drop for FeeParticipation {
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
             // Every participant has settled: the admission's slots are free in this same step,
-            // before its record can be read, never before (SESSION-SLOT-ORDER).
+            // never before (SESSION-SLOT-ORDER); since R10-LEASE at the close of this step's tail,
+            // once it is handed (below), so on this thread the settlement returns with them free.
             if let Some(grant) = grant {
                 // HARD BUDGETS OF A UNIT (design d): the last participant to post normally gave
                 // the admission's hold on capped windows back in the step that published its
@@ -597,7 +598,13 @@ impl Drop for FeeParticipation {
                 self.account
                     .gov
                     .settle_unit_hold(&m.cost, &m.key, grant, &m.member_set);
-                grant.settled();
+                // R10-LEASE (designer 1A FLEET-FIRST-LEASE (iii)): the admission's slots and its
+                // governed place are freed once this end's tail (`_one`, or the unit end it
+                // joins) has closed and been handed, never inside it: the drain's Settle wait
+                // (live admissions 0) cannot let the final pass start ahead of the last tail. The
+                // deferred call holds the grant, so its last drop also falls after the hand.
+                let grant = Arc::clone(grant);
+                crate::governance::batch::seam::after_handed(move || grant.settled());
             }
             self.account.completion.complete(result);
         }
