@@ -33,9 +33,22 @@ impl SeatVerify {
 /// static why; never approval material or a byte of the request.
 #[cold]
 pub(crate) fn unverified_row(plane: &str, subject: &str, why: Unverified) {
+    unverified_into(unit_row, plane, subject, why);
+}
+
+/// [`unverified_row`], writing its row's resource to `sink`.
+pub(crate) fn unverified_into(sink: fn(&str), plane: &str, subject: &str, why: Unverified) {
+    sink(&format!(
+        "plane={plane} destination={subject} why={}",
+        why.word()
+    ));
+}
+
+/// The `destination_unverified` row on `resource`: outcome rejected, principal kernel.
+fn unit_row(resource: &str) {
     crate::audit::auditlog::emit_unit_row_now(
         AUDIT_DESTINATION_UNVERIFIED,
-        &format!("plane={plane} destination={subject} why={}", why.word()),
+        resource,
         crate::audit_ring::OUTCOME_REJECTED,
         UNVERIFIED_PRINCIPAL,
     );

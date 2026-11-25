@@ -218,3 +218,52 @@ fn verify_step_a_sighting_probe_reaches_an_unapproved_counterparty_and_nothing_e
         "a sighting is no way to reach a destination nobody registered"
     );
 }
+
+std::thread_local! {
+    /// The `destination_unverified` rows this test's thread wrote, as their resources.
+    static ROWS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A row sink for `off_path::plane_verify_step::unverified_into`: records the row's resource.
+fn row(resource: &str) {
+    ROWS.with(|rows| rows.borrow_mut().push(resource.to_owned()));
+}
+
+/// The rows written since the last call, taken.
+fn rows() -> Vec<String> {
+    ROWS.with(std::cell::RefCell::take)
+}
+
+/// 2A-sec a1: a refusal of a subject no record names (`Unregistered`, whose subject is whatever the
+/// request named) is the log line only, never a durable row: never-dropped rows of caller text would
+/// be unbounded, and a full outbox refuses traffic. A subject the trust book holds and distrusts
+/// gets its row.
+#[test]
+fn verify_step_only_a_subject_the_book_holds_gets_a_durable_refusal_row() {
+    use crate::off_path::plane_verify_step::unverified_into;
+    rows();
+    for n in 0..100 {
+        unverified_into(
+            row,
+            "alpha",
+            &format!("caller-text-{n}"),
+            Unverified::Unregistered,
+        );
+    }
+    assert_eq!(
+        rows(),
+        Vec::<String>::new(),
+        "an unregistered subject is caller text: no durable row"
+    );
+    unverified_into(
+        row,
+        "alpha",
+        "cp",
+        Unverified::Distrusted(Distrust::Unsighted),
+    );
+    assert_eq!(
+        rows(),
+        vec!["plane=alpha destination=cp why=unsighted".to_owned()],
+        "a subject the trust book holds and distrusts is written"
+    );
+}
