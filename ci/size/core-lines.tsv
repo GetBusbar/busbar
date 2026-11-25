@@ -32,6 +32,7 @@
 # pt1/round-n4: total 433187 -> 433252, the exact count at the round tip, no headroom; +65 = TRANSPORT-2 diag f59e2cb9d1 +55 (busbar-contract work_count.rs +44 / plugin-loader adapters/store.rs +6 / rest: a test-support-gated store-trip watch, no-op without the feature; 2A-sec "may land" 02:30; 1B asked), REALTIME-ROWS da720bd154 +7, BYOK-KERNEL f4bf743638 +4, STATIC-RULES 8aa1c092b1 +4 (approved fixes, 19:42 standing term).
 # pt1/round-n5: total 433252 -> 433272, the exact count at the round tip, no headroom; +20 = TRANSPORT-2 a7db0bdc8e + c5a77f553b +9 (core-connector framed_stream/session.rs), ACCEPT-BADRECORDS 516ce0c5e4 + a2 4c1db51086 +11 (kernel port_intents.rs); approved fixes, 19:42 standing term. NOTE (1B RULING 02:36): the 433252 base still holds the work-budget diag f59e2cb9d1 (dev 655e04f943; ~45 test-support-gated lines the counter cannot exclude, ~10 production); the whole diag leaves with its fix commit.
 # money switch landing (1A-switch APPROVED 3c3715583f; 1B core-lines APPROVED +616 with w1 exact row last commit, w2 lower than dev): total 433272 -> 416790, the exact count (cl.sh = count2.sh rule) at the landing tip = 3c3715583f merged with dev ae9549c97d, no headroom; -16482 = the money switch.
+# money AFTER-SWITCH c1-c7 + OUTBOX-ITEM (1A APPROVED): total 416790 -> 416705, the exact count (cl.sh = count2.sh rule) at the AFTER-SWITCH tip (engine dev f79b0205e4 + merges of rows c1-c7 + c1 retire + OUTBOX-ITEM), no headroom; -85 = OUTBOX-ITEM 784bce7704 -114 (governance/batch/item.rs OutboxItem, TailBytes, range_tails, decode_range and their re-exports; no production caller), rows c1-c7 net +29.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -58,4 +59,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	416790
+total	416705
