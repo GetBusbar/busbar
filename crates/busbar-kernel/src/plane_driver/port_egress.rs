@@ -1784,8 +1784,11 @@ impl PortEgress {
         // BYOK-MODEL rule 5 (designer 2A-sec P1): what the walk holds of the head is a fact of its ROUTE, fixed at
         // assembly: only a walk of a Caller-source member set captures the carrier lines its members read, copied
         // once into wiped bytes (`AdmittedHead`), shared by its attempts and wiped with the route. A walk of any
-        // other set, and every walk on a seat with no Caller-source member (rule 9), captures nothing.
+        // other set, and every walk on a seat with no Caller-source member (rule 9), captures nothing. by1 (designer
+        // 2A-sec 21:33 / 21:40): a capture needs a caller-credential grant judged for the set and carried by the
+        // walk, its receipt; a receipt-less walk captures nothing, whatever the set.
         route.admitted = head
+            .filter(|_| receipt.is_some())
             .zip(
                 self.egress
                     .caller_fields
