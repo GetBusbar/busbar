@@ -278,14 +278,15 @@ cursor is minted and nothing is served: the read is `409 conflict` with `error.r
 cursor_capacity`. That is the bound on LIVE chains in one fleet read, never reached by ended chains;
 read each chain with `chain=` (one chain's cursor always fits), as `/audit/stream` does.
 
-There is one cursor format: a `k1` cursor on `/audit` (every cursor a 1.6.0 pre-release build issued) is
-never read: ascending, it is `410 cursor_expired` with
+There is one cursor format: `/audit` mints only `k2` cursors and never reads a `k1` cursor bound to it:
+ascending, it is `410 cursor_expired` with
 `details.oldest_available`, a `k2` cursor that restarts the walk from the oldest retained row;
 descending, it is `400 malformed_cursor` (restart the walk without `cursor`). The
 `oldest_available` of every `410` is a `k2` cursor too. On the `/audit/stream` event stream every
 event id is such a full cursor after its event (tagged for that chain's stream), so a reconnect
-after any event resumes exactly after it; an id a 1.6.0 pre-release build issued is answered `410
-cursor_expired` with an `oldest_available` that restarts the stream.
+after any event resumes exactly after it; an id that is an audit position in a form older than
+`v4:` is answered `410 cursor_expired` with an `oldest_available` that restarts the stream, and any
+other id that is not an audit position is `400 malformed_cursor`.
 
 
 `GET /audit/range?from=F&to=T` reads the **separate sealed unit audit chain**, in
