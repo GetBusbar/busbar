@@ -1498,3 +1498,53 @@ async fn committed_run_cells_the_view_did_not_take_are_counted_on_the_metric() {
         "every cell not taken is counted on the metric"
     );
 }
+
+/// IX-J REVIEW 19:07 CHANGE 2 (designer 1A-switch): a rider end the book never issued (or one
+/// already ended) is counted by the book (`RunStats::unknown`) AND exported as
+/// `busbar_run_rider_unknown_total`, by exactly the ends `ended` told the book that named no
+/// riding entry; an end below `RUN_RIDER_IDS` is never the book's and is not counted. Red: the
+/// count was the book's only, no metric.
+#[tokio::test]
+async fn a_rider_end_the_book_never_issued_is_counted_on_the_metric() {
+    use crate::governance::batch::final_flush::commit::Refusal;
+    let seen = Seen::new();
+    let store = store(&seen).await;
+    let money = writer(&store, 9).await;
+    let mut book = RunBook::new();
+    book.bind(run(), binding());
+    let boarded = book.board();
+    assert_eq!(boarded.len(), 1);
+    let own = boarded[0].id;
+    let outcome = TickOutcome {
+        chunks: 0,
+        committed: Vec::new(),
+        refused: Vec::new(),
+        riders: vec![
+            RiderEnd::Committed(RiderId(own)),
+            RiderEnd::Committed(RiderId(own)),
+            RiderEnd::Refused {
+                id: RiderId(RUN_RIDER_IDS + 4_242),
+                refusal: Refusal::TooLarge,
+            },
+            RiderEnd::Committed(RiderId(RUN_RIDER_IDS - 1)),
+        ],
+        end: TickEnd::Applied,
+        watermark: money.watermark(),
+    };
+    let counters = Counters::default();
+    metrics::with_local_recorder(&counters, || ended(&mut book, &outcome, None));
+    assert_eq!(
+        book.stats().unknown,
+        2,
+        "the second end of its own rider and an id never issued"
+    );
+    assert_eq!(
+        counters.get("busbar_run_rider_unknown_total{}"),
+        2,
+        "every end the book never issued is counted on the metric"
+    );
+    assert!(
+        book.bound(INSTANCE, &REFERENCE),
+        "its own end bound the run"
+    );
+}
