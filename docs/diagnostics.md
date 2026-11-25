@@ -1339,7 +1339,7 @@ Every plugin route's path is judged when the configuration is assembled, before 
 - **Since:** 1.6.0
 - **Slug:** `config-auth-carrier-proof-field`
 
-A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.
+A data chain would read a credential from the head field that carries a proof of possession (RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.
 
 **What to do:** Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header.
 
