@@ -2,11 +2,102 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+
+/// The store-side pause of the source (FlakyStore `before_add`, which matched only the old
+/// shared-row correction commit), on the switch: the FIRST commit that writes a correction's
+/// audit rows (its `NODE_ADJUSTMENT` partition index of the corrected day) signals `entered` and
+/// waits for `release` before it reaches the Store. Every other commit passes straight through.
+struct PausedCorrection {
+    inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    day: u64,
+    pause: std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+}
+
+impl PausedCorrection {
+    /// Whether `prepared` writes the correction audit rows of `self.day`.
+    fn is_correction(&self, prepared: &busbar_contract::persistence::PreparedCandidate) -> bool {
+        let Ok(busbar_contract::persistence::Mutation::Put { address: index, .. }) =
+            crate::off_path::governance::persistence::node_cells::family_index_put(
+                crate::off_path::governance::correction_cells::NODE_ADJUSTMENT,
+                self.day,
+            )
+        else {
+            return false;
+        };
+        prepared.candidate().mutations.iter().any(|mutation| {
+            matches!(
+                mutation,
+                busbar_contract::persistence::Mutation::Put { address, .. } if *address == index
+            )
+        })
+    }
+}
+
+impl busbar_contract::persistence::PersistenceBackend for PausedCorrection {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.inner.max_commit_bytes()
+    }
+    fn commit(
+        &self,
+        prepared: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        Box::pin(async move {
+            let pause = if self.is_correction(&prepared) {
+                self.pause
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+            } else {
+                None
+            };
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                tokio::time::timeout(std::time::Duration::from_secs(10), release)
+                    .await
+                    .expect("the paused correction commit is released")
+                    .expect("the release is sent, not dropped");
+            }
+            self.inner.commit(prepared, key).await
+        })
+    }
+}
+
 // PORTED onto the switch (designer 1A-switch ruling, 24 Nov 20:5x): live money on the admin path.
-// Node 1's 100 units are committed by its money writer before either correction runs; then both
-// nodes' `adjust_usage_async` start at once (multi_thread) while that writer keeps ticking, so a
-// correction re-judged after a money commit is never stalled. No hook: the claim holds in every
-// interleaving (each candidate guards every row it read; the loser rebuilds on a fresh read).
+// Node 1's 100 units are committed by its money writer before either correction runs. The
+// source's FORCED interleaving is kept (B9B): node 1's correction reads the shared count and
+// builds its candidate, and its commit is held at the Store (`PausedCorrection`) before anything
+// lands; node 2's correction then runs to the end over the same count and lands (100 - 60); only
+// then is node 1's commit released. It must not land on the count it read: its guards fail, it
+// rebuilds from a fresh read (40 left) and is refused `Exceeds`. Node 1's money writer keeps
+// ticking throughout, so a correction re-judged after a money commit is never stalled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     const INITIAL_INPUT_UNITS: u64 = 100;
@@ -14,8 +105,17 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     const ACCEPTED_INPUT_UNITS: i64 = 40;
     const MODEL: &str = "m";
     const COORDINATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    const TICK: std::time::Duration = std::time::Duration::from_millis(30);
 
-    let store = Arc::new(FlakyStore::new().await);
+    let now = crate::store::now();
+    let (entered, observed) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    let store = crate::real_store::started_over(Arc::new(PausedCorrection {
+        inner: crate::real_store::native_backend().await,
+        day: crate::governance::metering_bucket(now),
+        pause: std::sync::Mutex::new(Some((entered, resume))),
+    }))
+    .await;
     let key = key("vk_shared_correction_floor", None);
     store.identity().put_key(&key).await.unwrap();
     let first_node = Arc::new(
@@ -24,7 +124,6 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             .unwrap(),
     );
     let cm = model(&[]);
-    let now = crate::store::now();
     // Node 1 accrues the count; its money writer commits it (the tails its accrual built).
     let capture = seam::capture();
     first_node.record_usage(&cm, &key, "", MODEL, &toks(INITIAL_INPUT_UNITS, 0), now);
@@ -39,15 +138,13 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     );
     second_node.hydrate_budgets_async(&cm, now).await.unwrap();
 
-    let start = Arc::new(tokio::sync::Barrier::new(2));
     let correct = |node: Arc<GovState>| {
-        let (key_id, start) = (key.id.clone(), start.clone());
+        let key_id = key.id.clone();
         tokio::spawn(async move {
             let delta = BTreeMap::from([(
                 busbar_contract::test_units::UNIT_INPUT.to_string(),
                 CORRECTION_INPUT_UNITS,
             )]);
-            start.wait().await;
             node.adjust_usage_async(
                 &model(&[]),
                 &super::super::Adjustment {
@@ -64,29 +161,62 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
             .await
         })
     };
-    let first = correct(first_node.clone());
-    let second = correct(second_node.clone());
-    // Node 1's money writer keeps ticking while both corrections run (nothing new to commit: an
-    // empty tick writes nothing, it only moves the committed watermark a re-judge waits for).
     let deadline = tokio::time::Instant::now() + COORDINATION_TIMEOUT;
-    while !(first.is_finished() && second.is_finished()) {
+    // Node 1's correction reaches the Store after its validation reads, and is held there.
+    let first = correct(first_node.clone());
+    let mut observed = observed;
+    loop {
+        match tokio::time::timeout(TICK, &mut observed).await {
+            Ok(paused) => {
+                paused.expect("the first correction reaches the store after its validation reads");
+                break;
+            }
+            Err(_) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the first correction reaches the store within the coordination timeout"
+                );
+                assert!(
+                    !first.is_finished(),
+                    "the first correction answered before its commit reached the store"
+                );
+                money_tick(&mut writer, Vec::new()).await;
+            }
+        }
+    }
+    // Node 2's correction runs to the end while node 1's commit is held.
+    let second = correct(second_node.clone());
+    while !second.is_finished() {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "both corrections answer within the coordination timeout"
+            "the second correction answers while the first is held"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        tokio::time::sleep(TICK).await;
+        money_tick(&mut writer, Vec::new()).await;
+    }
+    assert!(!first.is_finished(), "the first correction is still held");
+    let second = second.await.unwrap().unwrap();
+    // Only now is node 1's commit released; it was built on the count node 2 already corrected.
+    release
+        .send(())
+        .expect("the held correction waits for its release");
+    while !first.is_finished() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the released correction answers within the coordination timeout"
+        );
+        tokio::time::sleep(TICK).await;
         money_tick(&mut writer, Vec::new()).await;
     }
     let first = first.await.unwrap().unwrap();
-    let second = second.await.unwrap().unwrap();
 
     assert!(
         matches!(
             (&first, &second),
-            (Ok(()), Err(super::super::AdjustRefused::Exceeds { .. }))
-                | (Err(super::super::AdjustRefused::Exceeds { .. }), Ok(()))
+            (Err(super::super::AdjustRefused::Exceeds { .. }), Ok(()))
         ),
-        "exactly one correction may consume the shared count: {first:?}, {second:?}"
+        "exactly one correction may consume the shared count: the one that landed first keeps it, \
+         the held one is refused on a fresh read: {first:?}, {second:?}"
     );
     let accepted = first_node
         .usage_adjustments_async(crate::governance::metering_bucket(now))
