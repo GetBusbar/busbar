@@ -2321,3 +2321,135 @@ async fn a_terminal_writer_keeps_its_held_tails_their_places_and_the_stall_until
     assert_eq!(money.pending(), 2);
     assert!(stored(&store).await.is_empty(), "nothing applied");
 }
+
+/// Overwrite `node`'s money watermark behind its writer's back (a foreign watermark): the
+/// writer's next `W` read refuses it terminally.
+async fn overwrite_watermark(store: &Arc<CoreStore>, node: u64) {
+    let foreign = Watermark {
+        seq: 9,
+        digest: [5; 32],
+    };
+    let overwrite = PreparedCandidate::new(Candidate {
+        id: store.next_id().unwrap(),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: vec![Mutation::Put {
+            address: watermark_address(node).unwrap(),
+            value: Secret::new(foreign.encode(node)),
+        }],
+        time: None,
+        result: Secret::new(Vec::new()),
+    })
+    .unwrap();
+    store.submit(overwrite).await.unwrap();
+}
+
+/// Drive plain refusals of the HANDED batch until the writer shrinks it once (several items,
+/// refused plainly `REFUSALS_BEFORE_HALVING` times, `W` read unchanged), then the rebuilt smaller
+/// batch is handed too and refused.
+async fn tick_until_one_shrink(money: &mut MoneyWriter, first: Vec<(TailId, MoneyTail)>) {
+    let mut first = Some(first);
+    for _ in 0..TICKS_TO_SETTLE {
+        let outcome = money.tick(first.take().unwrap_or_default()).await;
+        assert!(
+            matches!(outcome.end, TickEnd::Uncertain(_)),
+            "only plain refusals: {outcome:?}"
+        );
+        if money.stats().halvings == 1 {
+            return;
+        }
+    }
+    panic!("the batch never shrank: {:?}", money.stats());
+}
+
+/// Designer 1A-switch row c4 (pins efa42cfa71, "Shrink in_doubt"): a batch of four tails HANDED to
+/// the store is shrunk (plain refusals, `W` read unchanged) and rebuilt as the front two; then the
+/// writer ends for good (a foreign watermark). An attempt of the larger handed batch may still
+/// apply, so EVERY tail it carried is coded `in_doubt=true`, not only the rebuilt front two.
+/// Red before efa42cfa71: `name_held` marked only `chunk.tails.len()` front tails of the batch in
+/// flight (`let sent_tails = sent.map_or(0, |chunk| chunk.tails.len());`), so tails 3 and 4 were
+/// coded `in_doubt=false`.
+#[tokio::test]
+async fn a_terminal_end_after_a_shrink_codes_every_tail_the_handed_batch_carried_in_doubt() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let node = 421;
+    let mut money = open(&store, node).await;
+    faults.refuse.store(true, Ordering::SeqCst);
+    let held = ids(&[unit(51), unit(52), unit(53), unit(54)]);
+    tick_until_one_shrink(&mut money, held.clone()).await;
+    let in_flight = money
+        .chunk
+        .as_ref()
+        .expect("the rebuilt batch is in flight");
+    assert_eq!(in_flight.tails.len(), 2, "rebuilt as the front two");
+    faults.refuse.store(false, Ordering::SeqCst);
+    overwrite_watermark(&store, node).await;
+    let refused = money.tick(Vec::new()).await;
+    assert!(matches!(refused.end, TickEnd::Refused(_)), "{refused:?}");
+    assert!(money.tick(Vec::new()).await.terminal());
+    let lines = logs.lines_with("BUSBAR-8036");
+    for (id, _) in &held {
+        assert_eq!(naming(&lines, *id), 1, "tail {} once: {lines:?}", id.0);
+        let unit = format!("unit={} ", id.0);
+        let line = lines.iter().find(|line| line.contains(&unit)).unwrap();
+        assert!(
+            line.contains("in_doubt=true"),
+            "the shrunk handed batch carried tail {}: {line}",
+            id.0
+        );
+    }
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(money.stats().unbilled, 4);
+    assert!(stored(&store).await.is_empty(), "nothing applied");
+}
+
+/// Row c4, the riders half: a batch of two run riders (no tail) HANDED to the store is shrunk to
+/// the front rider; the other is given back to the held riders. A terminal end codes BOTH
+/// `in_doubt=true` (the larger handed batch may still apply). Red before efa42cfa71: a held
+/// rider was always coded `in_doubt=false` (`unbilled_rider(self.node, rider, &reason, false)`).
+#[tokio::test]
+async fn a_terminal_end_after_a_shrink_codes_every_rider_the_handed_batch_carried_in_doubt() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let node = 431;
+    let mut money = open(&store, node).await;
+    let (front, front_receipt) = run_rider(71, b"run-front-of-the-shrunk-batch", 60);
+    let (back, back_receipt) = run_rider(72, b"run-back-of-the-shrunk-batch", 70);
+    money.ride(front);
+    money.ride(back);
+    faults.refuse.store(true, Ordering::SeqCst);
+    tick_until_one_shrink(&mut money, Vec::new()).await;
+    let in_flight = money
+        .chunk
+        .as_ref()
+        .expect("the rebuilt batch is in flight");
+    assert_eq!(in_flight.riders.len(), 1, "rebuilt as the front rider");
+    assert_eq!(money.riders.len(), 1, "the back rider is held again");
+    faults.refuse.store(false, Ordering::SeqCst);
+    overwrite_watermark(&store, node).await;
+    let refused = money.tick(Vec::new()).await;
+    assert!(matches!(refused.end, TickEnd::Refused(_)), "{refused:?}");
+    assert!(refused.riders.is_empty(), "no rider end: {refused:?}");
+    assert!(money.tick(Vec::new()).await.terminal());
+    let lines = logs.lines_with("BUSBAR-8036");
+    for (id, delta) in [(71, "delta=60"), (72, "delta=70")] {
+        let named = naming_rider(&lines, RUN_RIDER_IDS | id);
+        assert_eq!(named.len(), 1, "rider {id} once: {lines:?}");
+        assert!(
+            named[0].contains("in_doubt=true") && named[0].contains(delta),
+            "the shrunk handed batch carried rider {id}: {named:?}"
+        );
+    }
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(money.stats().unbilled, 2);
+    assert_eq!(
+        read_rows(&store, vec![front_receipt, back_receipt])
+            .await
+            .unwrap(),
+        vec![None, None]
+    );
+    assert!(stored(&store).await.is_empty(), "nothing applied");
+}

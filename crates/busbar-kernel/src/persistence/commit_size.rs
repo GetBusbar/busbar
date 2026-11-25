@@ -8,8 +8,8 @@
 //! store would refuse for size is halved before it is ever sent.
 //!
 //! It lives here because only the persistence facade may mint a commit key (`slot_seal`). The key's
-//! wire is a fixed-size `(slot, seq)`, so a placeholder key measures the same bytes. DARK: no
-//! production caller until the switch.
+//! wire is a fixed-size `(slot, seq)`, so a placeholder key measures the same bytes. Its caller is
+//! the money writer's commit chunking (`governance::batch::commit`).
 
 use busbar_contract::persistence::PreparedCandidate;
 
