@@ -30,6 +30,13 @@ fn measured_output(write: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
 
 #[test]
 fn every_jsonrpc_producer_allocates_only_its_final_output_even_with_heavy_escaping() {
+    // The counts are process-wide: they hold only on the main thread of a binary with no test
+    // harness thread beside it (libtest's main thread allocates while its test thread runs).
+    assert_eq!(
+        std::thread::current().name(),
+        Some("main"),
+        "measured beside a test harness thread"
+    );
     const ID: &[u8] = br#""private-id""#;
     const BODY: &[u8] = br#"{"credential":"private-body"}"#;
     let text = "private\u{0}\n\r\t\"\\雪".repeat(4096);
