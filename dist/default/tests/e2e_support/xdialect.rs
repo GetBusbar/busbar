@@ -10,7 +10,8 @@
 //! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
 //! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
-//! dialect (a stream row's failing run is made later, on a node of its own round: `schedule`);
+//! dialect (a stream row's failing run, and a whole row whose far end answers a transient status,
+//! is made later, on a node of its own round: `schedule_with`);
 //! then every row of `cells.tsv` runs under its own minted key and is held to six checks:
 //!
 //! 1. the caller's request is valid against the CALLER's pinned request shape (a failure here is a
@@ -4185,31 +4186,90 @@ pub struct Pass {
 /// far end on round n's node of its own, where it is the only failure of that member. No run is
 /// dropped, and the product's bench is not touched.
 pub fn schedule(cells: &[Cell]) -> Vec<Pass> {
+    schedule_with(cells, |_| false)
+}
+
+/// [`schedule`], where `benches` names the whole rows whose one run is itself a failure of its
+/// member: a far end scripted to answer a transient status ([`transient_status`]: core's breaker
+/// records it and benches the member, retry-after about 30 s, DIAG-B10). Such a row's run is made
+/// as a failing run is, on a round of its own for its far end (one count with the failing runs),
+/// so no later run to that far end on any node follows it.
+pub fn schedule_with(cells: &[Cell], benches: impl Fn(&Cell) -> bool) -> Vec<Pass> {
     let mut plan = Vec::with_capacity(cells.len());
     let mut failing = Vec::new();
     let mut rounds: BTreeMap<&str, usize> = BTreeMap::new();
     for (at, cell) in cells.iter().enumerate() {
         let mut runs = runs_of(cell);
-        if runs.last() == Some(&Run::Failing) {
-            runs.pop();
+        let isolated = if runs.last() == Some(&Run::Failing) {
+            runs.pop()
+        } else if runs == [Run::Whole] && benches(cell) {
+            runs.pop()
+        } else {
+            None
+        };
+        if let Some(run) = isolated {
             let round = rounds.entry(cell.upstream.as_str()).or_insert(0);
             *round += 1;
             failing.push(Pass {
                 cell: at,
-                runs: vec![Run::Failing],
+                runs: vec![run],
                 round: *round,
             });
         }
-        plan.push(Pass {
-            cell: at,
-            runs,
-            round: 0,
-        });
+        if !runs.is_empty() {
+            plan.push(Pass {
+                cell: at,
+                runs,
+                round: 0,
+            });
+        }
     }
     // Round by round (one node each), table order within a round.
     failing.sort_by_key(|pass| pass.round);
     plan.extend(failing);
     plan
+}
+
+/// Whether a far end's status is one core reads as a transient fault of its member (the
+/// connector's reading, busbar-core-connector native_dial.rs: 3xx, 408, 429 and 5xx): core's
+/// breaker records it, fails over, and benches the member.
+pub fn transient_status(status: u16) -> bool {
+    matches!(status, 300..=399 | 408 | 429 | 500..=599)
+}
+
+/// CHECK 3, a whole row whose far end answered a transient status and whose caller reads 503: core
+/// exhausted the walk, and a 503 from exhaustion states how long to back off (docs/failover.md
+/// "`reject`": `503` with `Retry-After`; core stamps it, plane_driver port_serve.rs
+/// `stamp_retry_after`), as delta-seconds.
+pub fn retry_after_holds(far_status: u16, read: &Answered) -> Vec<Fault> {
+    if !transient_status(far_status) || read.status != 503 {
+        return Vec::new();
+    }
+    match read.header("retry-after") {
+        Some(wait) if !wait.is_empty() && wait.bytes().all(|b| b.is_ascii_digit()) => Vec::new(),
+        other => vec![Fault::product(
+            3,
+            format!(
+                "the far end answered {far_status} and the caller read 503, whose Retry-After is \
+                 {other:?}, not delta-seconds (docs/failover.md: 503 with Retry-After)"
+            ),
+        )],
+    }
+}
+
+/// The status a case scripts its far end's whole answer with for `cell` (200 when it states none),
+/// or None when the cell's upstream spells no whole answer.
+fn scripted_whole_status(table: &Table, cell: &Cell) -> Option<u16> {
+    let side = &table.cases.get(&cell.case)?.upstream.get(&cell.upstream)?["whole"];
+    if side.is_null() || side["local"].as_bool() == Some(true) {
+        return None;
+    }
+    Some(
+        side["answer"]["status"]
+            .as_u64()
+            .and_then(|s| u16::try_from(s).ok())
+            .unwrap_or(200),
+    )
 }
 
 /// A key's AWS credential: its access key id and secret access key.
@@ -5641,6 +5701,16 @@ impl<'t> Matrix<'t> {
                 }),
             content_type: side["content_type"].as_str().map(str::to_ascii_lowercase),
         };
+        // A transient far status exhausts core's walk: its 503 states Retry-After.
+        if run == Run::Whole && matches!(caller_transport, Transport::Http | Transport::SigV4) {
+            let far_status = up["answer"]["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(200);
+            if expect.status == 503 {
+                faults.extend(retry_after_holds(far_status, &read));
+            }
+        }
         let stream = if run == Run::Whole {
             None
         } else {
@@ -6135,12 +6205,18 @@ pub fn run_part(plane: &str, part: usize, of: usize) {
     // can end on its time limit, when no panic prints the node's log).
     let mut stream_log_shown = false;
     let mut bench_log_shown = false;
-    for pass in schedule(&table.cells) {
+    // A whole row whose far end is scripted a transient status benches its member, as a failing
+    // stream run does: its run is made on a round of its own ([`schedule_with`]).
+    let benches = |cell: &Cell| scripted_whole_status(&table, cell).is_some_and(transient_status);
+    // Each cell's line is printed at its first pass (round 0, or its own round when that is its
+    // only pass); a later pass's faults each get a line of their own.
+    let mut printed: BTreeSet<usize> = BTreeSet::new();
+    for pass in schedule_with(&table.cells, benches) {
         let cell = &table.cells[pass.cell];
         matrix.select(cell, pass.round);
         let log_before = matrix.node.log().len();
         let faults = matrix.cell(cell, &pass.runs);
-        if pass.round == 0 {
+        if printed.insert(pass.cell) {
             ran += 1;
             println!("{}", cell_line(plane, cell, &faults));
         } else {
