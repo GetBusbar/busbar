@@ -527,6 +527,10 @@ pub struct Registry {
     settled: Mutex<HashMap<Box<str>, Settled>>,
     /// LEGACY-KEYFILE-MARKER r2 section 3: the marked D_SECRET_PATH pointers of an instance's next converting open.
     legacy: Mutex<HashMap<Box<str>, Vec<Box<str>>>>,
+    /// PLUGIN-FAULT-POLICY v3, N3 point 3: this generation's own breaker source ([`Self::set_breaker_cfgs`]): every lease
+    /// this registry reserves takes its cell from it, so a candidate's cells never reach the process's installed
+    /// source ([`SlotTable::set_breaker_cfgs`]) before it is published.
+    breaker_cfgs: OnceLock<BreakerCfgs>,
 }
 
 /// One admitted image as `add` left it: the verified identity, its `former_names` words, whether it is
@@ -677,6 +681,7 @@ impl Registry {
             applied: Mutex::new(HashMap::new()),
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
+            breaker_cfgs: OnceLock::new(),
         }
     }
 
@@ -685,6 +690,13 @@ impl Registry {
     pub fn with_plane_max_out(mut self, bytes: usize) -> Self {
         self.ceilings.max_out_plane = bytes;
         self
+    }
+
+    /// This registry's own breaker source: every lease it reserves from here on builds its cell from `cfgs`, and
+    /// the process's installed source is left as it is (a candidate's cells come into force with it). Set once:
+    /// false, and nothing changed, when already set.
+    pub fn set_breaker_cfgs(&self, cfgs: BreakerCfgs) -> bool {
+        self.breaker_cfgs.set(cfgs).is_ok()
     }
 
     /// Reserve before S7; dropping a failed candidate never returns its process ID.
@@ -697,7 +709,7 @@ impl Registry {
         })?;
         let id = self.ids.next()?;
         let kind = entry.described.kind;
-        let lease = self.slots.alloc(
+        let lease = self.slots.alloc_with(
             SlotRecord {
                 kind,
                 name: Arc::from(spec.name),
@@ -706,6 +718,7 @@ impl Registry {
                 undeclared_warned: AtomicBool::new(false),
             },
             &entry.ceilings,
+            self.breaker_cfgs.get(),
         );
         // PLUGIN-FAULT-POLICY v3: the image owns the lease until its open builds the instance (`SlotLease::adopt`).
         lease.own_by_image();
@@ -2531,6 +2544,17 @@ impl SlotTable {
     /// it a later epoch and a LIVE cell, and returns the lease. Every entry (describe included: round 14 withdraws
     /// the inert slot 0) runs under a leased slot.
     pub fn alloc(self: &Arc<Self>, rec: SlotRecord, ceilings: &[u32; 64]) -> SlotLease {
+        self.alloc_with(rec, ceilings, None)
+    }
+
+    /// [`Self::alloc`], the lease's breaker built from `own` when the leasing registry carries its generation's own
+    /// source ([`Registry::set_breaker_cfgs`]), else from the installed one ([`Self::set_breaker_cfgs`]).
+    pub fn alloc_with(
+        self: &Arc<Self>,
+        rec: SlotRecord,
+        ceilings: &[u32; 64],
+        own: Option<&BreakerCfgs>,
+    ) -> SlotLease {
         let mut cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = match cold.0.pop() {
             Some(slot) => slot,
@@ -2551,7 +2575,7 @@ impl SlotTable {
         entry.epoch.store(epoch, Ordering::Relaxed);
         entry.image.store(false, Ordering::Relaxed);
         let cell = Arc::new(SlotCell::new(epoch, ceilings));
-        let breaker = Arc::new(self.new_breaker(rec.kind, &rec.name));
+        let breaker = Arc::new(self.new_breaker(rec.kind, &rec.name, own));
         let rec = Arc::new(rec);
         entry.record.store(Some(Arc::clone(&rec)));
         entry.breaker.store(Some(breaker));
