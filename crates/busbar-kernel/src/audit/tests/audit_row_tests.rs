@@ -536,6 +536,8 @@ const EMITTERS: &[Emitter] = &[
     every("emit_admin_hostless_from(", Take::Arg(1)),
     every("AuditRowInput {", Take::Field("action")),
     every("EngineEvent {", Take::Field("action")),
+    // A plane session's row on its unit's books (`Books::audit`): core's media rows and a plane's AUDIT frame.
+    every("AuditRow {", Take::Field("action")),
 ];
 
 /// An emitter site whose action is not a literal or a `&str` constant: what it can carry. `feeds`
@@ -671,7 +673,33 @@ const DYNAMIC: &[Dynamic] = &[
         expr: "row.action",
         feeds: &[],
         listed: &[],
-        why: "a row a plane wrote (its AUDIT frame): the plane's own action, not core's",
+        why: "a session's row on its unit's books: a plane's AUDIT frame (its own action), or core's own \
+              AuditRow (each `AuditRow {` is an emitter site)",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/port_intents.rs",
+        expr: "action",
+        feeds: &[within(
+            "busbar-kernel/src/plane_driver/port_intents.rs",
+            "self.media_audit(",
+            Take::Arg(1),
+        )],
+        listed: &[],
+        why: "Resolver::media_audit, the session's media rows (opened, refused)",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/port_session.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &[],
+        why: "a plane's AUDIT frame: the plane's own action, not core's",
+    },
+    Dynamic {
+        file: "busbar-migrate/src/records/convert.rs",
+        expr: "cols.text(2)?",
+        feeds: &[],
+        listed: &[],
+        why: "a 1.5.5 audit row migrated as it was sealed, not a row the engine writes",
     },
     Dynamic {
         file: "busbar-kernel/src/plane_driver/port_money.rs",

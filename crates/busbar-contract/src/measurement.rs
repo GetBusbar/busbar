@@ -34,7 +34,8 @@ pub const fn units_bill(source: u32) -> bool {
     )
 }
 
-/// One exact cumulative raw count.
+/// One exact cumulative raw count. A running report for a unit is cumulative and never lower than the
+/// previous report of the same class and source.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct UnitCount {
@@ -42,7 +43,8 @@ pub struct UnitCount {
     pub class: u32,
     /// Whole-unit source 0/1/2, or the corresponding explicit micro-unit source 3/4/5.
     pub source: u32,
-    /// The cumulative count, interpreted using `source`; legacy whole values are unchanged.
+    /// The cumulative count, interpreted using `source`; legacy whole values are unchanged. Never lower than
+    /// the previous report's count for the same class and source.
     pub amount: u64,
 }
 

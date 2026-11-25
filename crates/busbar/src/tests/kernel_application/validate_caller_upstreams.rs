@@ -26,10 +26,11 @@ impl<const CALLERS: bool> Open for Fixture<CALLERS> {
     }
 
     fn check(_: &Host, config: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+        use busbar_contract::json::JsonValueTrait as _;
         use busbar_plugin_abi::fail::refused::R_CONFIG;
-        let bag: serde_json::Value =
-            serde_json::from_slice(config).map_err(|_| Fail::refused(R_CONFIG))?;
-        let expected = CALLERS.then(|| serde_json::json!(["member"]));
+        let bag =
+            busbar_contract::json::parse_value(config).map_err(|_| Fail::refused(R_CONFIG))?;
+        let expected = CALLERS.then(|| busbar_contract::json::json!(["member"]));
         if bag.get("callers") != expected.as_ref() {
             return Err(Fail::refused_because(
                 R_CONFIG,
@@ -91,19 +92,20 @@ async fn the_offline_check_receives_only_its_own_resolved_caller_registrations()
     cfg.store = None;
     cfg.identity_providers.insert(
         "per-user".into(),
-        serde_json::from_value(serde_json::json!({
+        busbar_contract::json::from_value(&busbar_contract::json::json!({
             "module": "oauth", "settings": {"style": "caller-connection"}
         }))
         .unwrap(),
     );
-    let section = |name: &'static str, members: serde_json::Value| {
+    let section = |name: &'static str, members: busbar_contract::json::Value| {
         let bag =
-            busbar_contract::yaml::to_value(serde_json::json!({ "members": members })).unwrap();
+            busbar_contract::yaml::to_value(busbar_contract::json::json!({ "members": members }))
+                .unwrap();
         Arc::new((name, bag)) as Arc<dyn std::any::Any + Send + Sync>
     };
     let with = "fixture-with-callers";
     let without = "fixture-without-callers";
-    cfg.endpoint_resources.insert(with, section(with, serde_json::json!({
+    cfg.endpoint_resources.insert(with, section(with, busbar_contract::json::json!({
         "member": { "url": "https://example.org", "auth": "per-user", "upstream_credentials": "connection" },
         "service": { "url": "https://example.org" }
     })));
@@ -112,7 +114,7 @@ async fn the_offline_check_receives_only_its_own_resolved_caller_registrations()
         without,
         section(
             without,
-            serde_json::json!({"member": { "url": "https://example.org", "auth": "absent" }}),
+            busbar_contract::json::json!({"member": { "url": "https://example.org", "auth": "absent" }}),
         ),
     );
     let process = images::process().unwrap();
@@ -142,7 +144,7 @@ async fn the_offline_check_receives_only_its_own_resolved_caller_registrations()
         with,
         section(
             with,
-            serde_json::json!({"member": { "url": "https://example.org" }}),
+            busbar_contract::json::json!({"member": { "url": "https://example.org" }}),
         ),
     );
     let refusals = opened.plane_refusals(&cfg, &files).await;

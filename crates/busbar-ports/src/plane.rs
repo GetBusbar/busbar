@@ -159,15 +159,20 @@ pub enum PlaneOut<'o> {
     /// audio, a block the plane does not describe). Core refuses the window it is in (fail closed).
     OutputUnread,
     /// Selected exchange-zero correlation; host authority is retained separately.
-    SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
-    PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
-    AttemptUsage(busbar_plugin_abi::fallback_usage::AttemptUsage<'o>),
-    AttemptUsageEnd(busbar_plugin_abi::fallback_usage::AttemptEnd),
+    SelectedResource(crate::codec::fallback_wire::SelectedResource<'o>),
+    PreparedEstimates(crate::codec::fallback_wire::PreparedEstimates<'o>),
+    AttemptUsage(crate::codec::fallback_wire::AttemptUsage<'o>),
+    AttemptUsageEnd(crate::codec::fallback_wire::AttemptEnd),
     Usage {
         class: &'o str,
         amount: u64,
         scale: u32,
         source: u32,
+    },
+    /// USAGE_UNREAD (INTERFACE-MOVE row 11): this answer's usage could not be read, for `reason`
+    /// (UR_UNREADABLE or UR_TRUNCATED).
+    UsageUnread {
+        reason: u8,
     },
     /// EXPECT (request answer, or round 18 a deferred-FORWARD `piece(FROM_CORE)` answer).
     Expect {
@@ -188,26 +193,10 @@ pub enum PlaneOut<'o> {
         action: &'o str,
         resource: &'o str,
     },
-    /// OBS_SCOPE: scope is the 32-byte id for ATTACH/CLOSE; require = the OBS_REQUIRE class texts (nested TEXT).
-    ObsScope {
-        check: u32,
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: Records<'o>,
-    },
-    /// OBSERVE: counts = the OBS_COUNT records (UsageRec + class), validated by the adapter.
-    Observe {
-        check: u32,
-        state: u32,
-        rated_subject: u32,
-        revision_order: u64,
-        scope: [u8; 32],
-        event: &'o [u8],
-        component: &'o [u8],
-        revision: Option<&'o [u8]>,
-        counts: Records<'o>,
-        evidence: Option<&'o [u8]>,
-    },
+    /// RUN_USAGE (RUN-ONCE, 1.6.0): the USAGE rows of this answer are the final usage of the run whose work
+    /// reference is `run.run` (the WK_REF text core answered its WORK_OPEN with), not the stating request's.
+    /// At most one per answer (a second is BadRecords); USAGE rows without it bill the request as before.
+    RunUsage(RunUsage<'o>),
     Lookup {
         flags: u32,
         limit: u32,
@@ -252,11 +241,6 @@ pub enum PlaneOut<'o> {
         resource: &'o str,
         record: Option<&'o [u8]>,
     },
-    Sign {
-        check: u32,
-        flags: u32,
-        payload: &'o [u8],
-    },
     /// A credential operation under the original caller's authority.
     Credential {
         check: u32,
@@ -272,6 +256,20 @@ pub enum PlaneOut<'o> {
     },
     /// Raw nested records (H_METHOD, PUSH_URL, PAIR*, BODY); core's push queue copies and owns them.
     Push {
+        ttl_s: u64,
+        recs: Records<'o>,
+    },
+    /// PUSH_TARGET: set (flags 0: H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF, PAIR*) or delete (PT_DELETE:
+    /// PUSH_REF) the held push target of a task, validated by the adapter; core answers in P_PUSH.
+    PushTarget {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        recs: Records<'o>,
+    },
+    /// A held PUSH (its tail opens with PUSH_REF: the target's reference and task, then BODY), validated by the
+    /// adapter; core answers in P_PUSH. Decided once, when the record is read: never an addressed push.
+    PushHeld {
         ttl_s: u64,
         recs: Records<'o>,
     },
@@ -337,12 +335,14 @@ pub enum PlaneOut<'o> {
         carrier: u64,
         bytes: &'o [u8],
     },
-    /// Round 10: WORK (§12.24). OPEN carries `target` (WK_TARGET); FIND and SETTLE carry `reference` (WK_REF).
+    /// Round 10: WORK (§12.24). OPEN carries `target` (WK_TARGET) and `lifetime_s` (WK_LIFETIME, the run's
+    /// lifetime, 1..=RUN_LIFETIME_MAX_S); FIND and SETTLE carry `reference` (WK_REF).
     Work {
         check: u32,
         op: u32,
         target: Option<&'o str>,
         reference: Option<&'o str>,
+        lifetime_s: Option<u32>,
     },
 }
 
@@ -444,20 +444,6 @@ pub struct UsageClass {
     pub expected_units: Option<f64>,
 }
 
-/// One answer core encodes for P_OBSERVED (§8.8 `encode_observed`), in intent order.
-pub enum ObservedAnswer<'a> {
-    Scope {
-        check: u32,
-        status: u32,
-        scope: Option<[u8; 32]>,
-    },
-    Receipt {
-        check: u32,
-        status: u32,
-        receipt: &'a [u8],
-    },
-}
-
 /// Round 10: one answer core encodes for P_WORK (§8.8 `encode_work_answers`), in intent order. `reference` is
 /// "" when refused; `target` is "" except for FIND.
 pub struct WorkAnswer<'a> {
@@ -466,6 +452,15 @@ pub struct WorkAnswer<'a> {
     pub state: u32,
     pub reference: &'a str,
     pub target: &'a str,
+}
+
+/// RUN_USAGE (RUN-ONCE), as `codec::plane::decode_run_usage` reads it: the run (its WK_REF text, the work core
+/// opened for it) whose final usage the answer's USAGE rows are, and the plane's evidence digest, recorded beside
+/// the run's receipt and never compared (the receipt digest is the run id, class and count only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunUsage<'o> {
+    pub run: &'o str,
+    pub evidence: [u8; 32],
 }
 
 /// One answer core encodes for the member-set health piece P_SET (`encode_set_answers`), in intent order.
@@ -480,6 +475,15 @@ pub struct MemberSetAnswer {
     pub inflight: u64,
     /// The set's members' breaker trips (sum).
     pub trip_count: u64,
+}
+
+/// One D_PROTOCOL_CALLER_CARRIER item (BYOK-MODEL rule 1): `protocol` (one of the plane's D_PROVIDER_PROTOCOL
+/// words)'s callers may present their own upstream credential on `carrier` (the auth kind's carrier grammar,
+/// a head field only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolCallerCarrier {
+    pub protocol: Box<str>,
+    pub carrier: crate::auth::DeclaredCarrier,
 }
 
 pub trait PlanePort: Send + Sync + 'static {
@@ -630,6 +634,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn upstream_carriers(&self) -> &[Box<str>] {
         &[]
     }
+    /// D_PROTOCOL_CALLER_CARRIER (BYOK-MODEL rule 1): per protocol word, the head fields a caller may present its
+    /// own upstream credential on, in preference order. Empty (the default, and a port that predates the item):
+    /// no protocol of the plane can be a Caller source.
+    fn caller_carriers(&self) -> &[ProtocolCallerCarrier] {
+        &[]
+    }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its protocol, those
     /// core decides before any caller is verified included. Additive: a port that predates the item
     /// renders none of them, and core writes its own envelope there.
@@ -646,6 +656,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// (`P_LOW_BALANCE`) on its live sessions. Additive: a port that predates the item states it not,
     /// and core ends its held units with no last message from it.
     fn ending(&self) -> bool {
+        false
+    }
+    /// D_HELD_PUSH: the plane's sessions state PUSH_TARGET and the held PUSH. Core assembles held push for the
+    /// instance (its target table and the cold-path refresh) only then. `false` (the default, and a port that
+    /// predates the item): the instance has no held push at all.
+    fn held_push(&self) -> bool {
         false
     }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.

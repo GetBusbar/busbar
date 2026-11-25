@@ -355,6 +355,15 @@ impl Describe<'_> {
     pub fn ref_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(tag::D_REF_PATH, pointer))
     }
+    /// INTERFACE-MOVE row 17 (row 13 folded in): a config position whose operator-written value names a host, and
+    /// its purpose (`records::endpoint_purpose::FETCH`: core dials it for this instance; `BROWSER_REDIRECT`: a
+    /// browser login is sent there) (D_ENDPOINT_PATH). Any kind, at most 16, each pointer once, never `""`. Only a
+    /// value the operator wrote at a FETCH position lets a private-reach CHECK endpoint name its host, and such a
+    /// value states its port (`host:port`, or a URL with its port or its scheme's default).
+    pub fn endpoint_path(&mut self, purpose: u32, pointer: &'static str) -> &mut Self {
+        let rec = crate::records::EndpointPathRec { purpose, _r: 0 };
+        self.write(|w| w.put_pod_tail(tag::D_ENDPOINT_PATH, &rec, pointer.as_bytes()))
+    }
     /// Round 14, plane only: the config position where core writes its top-level `public_url` (D_PUBLIC_URL_PATH,
     /// a JSON string or `null`). D_SCHEMA states `{"type": ["string", "null"]}` there.
     pub fn public_url_path(&mut self, pointer: &'static str) -> &mut Self {
@@ -747,7 +756,10 @@ macro_rules! plugin {
                     ::core::option_env!("BUSBAR_PLUGIN_NAME"),
                     ::core::env!("CARGO_PKG_NAME"),
                 ),
-                version: ::core::env!("CARGO_PKG_VERSION"),
+                version: $crate::stamp::pick_version(
+                    ::core::env!("CARGO_PKG_VERSION"),
+                    ::core::option_env!("BUSBAR_RELEASE_VERSION"),
+                ),
                 build_id: ::core::option_env!("BUSBAR_BUILD_ID"),
                 crypto: $crate::plugin!(@if [$($oop)?] { ::core::env!("BUSBAR_PLUGIN_CRYPTO") } { "host" }),
             });

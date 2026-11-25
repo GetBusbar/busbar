@@ -128,7 +128,8 @@ pub fn generate() -> String {
     layout!("bb_stamp" = Stamp {
         magic = magic, format = format, size = size, kind = kind, kind_abi = kind_abi,
         core_abi = core_abi, flags = flags, layout = layout, core_layout = core_layout,
-        kind_minor = kind_minor, core_minor = core_minor, _reserved2 = _reserved2, engine_min = engine_min,
+        kind_minor = kind_minor, core_minor = core_minor, kind_revision = kind_revision, _reserved2 = _reserved2,
+        engine_min = engine_min,
         engine_max = engine_max, name = name, version = version, target = target, build_id = build_id,
         crypto = crypto, _reserved = _reserved
     });
@@ -159,6 +160,13 @@ pub fn generate() -> String {
     eq("offsetof(bb_call, head)", abi::types::CALL_HEAD_AT as u64);
     eq("offsetof(bb_call, texts)", abi::types::CALL_TEXTS_AT as u64);
     eq("offsetof(bb_call, blobs)", abi::types::CALL_BLOBS_AT as u64);
+    eq("offsetof(bb_call, pairs)", abi::types::CALL_PAIRS_AT as u64);
+    // Move row 14: 72 bytes, the pair mask last; the Rust side states it once (CALL_SIZE).
+    eq("sizeof(bb_call)", abi::types::CALL_SIZE as u64);
+    eq(
+        "_Alignof(bb_call)",
+        align_of::<abi::types::Call<'static>>() as u64,
+    );
     eq(
         "sizeof(bb_call)",
         size_of::<abi::types::Call<'static>>() as u64,
@@ -213,6 +221,7 @@ pub fn generate() -> String {
     eq("BB_CORE", versions::CORE.into());
     eq("BB_CORE_MINOR", versions::CORE_MINOR.into());
     eq("BB_SECRET_MINOR", abi::secret::MINOR.into());
+    eq("BB_SECRET_REVISION", abi::secret::REVISION.into());
     eq("BB_SECRET_ABI", versions::SECRET.into());
     eq("BB_SECRET_ABI", abi::secret::ABI.into());
     eq("BB_KIND_SECRET", KindCode::Secret as u64);

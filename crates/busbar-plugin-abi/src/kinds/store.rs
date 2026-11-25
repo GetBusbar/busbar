@@ -163,6 +163,16 @@ crate::kind! {
         /// the open (`OpenError::Config { code: R_INVALID, text }`, core text "the store's `info` durability
         /// disagrees with its describe facts") before any read or write.
             FB_EPHEMERAL: u64 = 0b10;
+        /// 1.6 growth (designer ruling 3, the money cold path), describe fact bit (D_FACTS): one `commit` of this
+        /// store applies the slot row, every FENCE, the guard, every PREDICATE and every MUTATION together, or none
+        /// of them, on any error, timeout, cancellation or loss of the connection. Every FENCE, the guard and every
+        /// PREDICATE are judged before the first MUTATION is written, and an answer that applies nothing (FENCED,
+        /// STALE, OPID_CONFLICT, CONDITION_CONFLICT, TIME_GUARD_FAILED, CAPACITY_REFUSED, a REFUSED or FAILED status)
+        /// leaves no MUTATION written: at most an evaluated verdict's own slot row, written with that verdict.
+        /// Static: core reads it from the describe. A store that does not declare it
+        /// is refused at `check` (`--validate`) and at `open` (`OpenError::Config { code: R_CONFIG, text }`,
+        /// BUSBAR-3180) before any read or write.
+            FB_ATOMIC_COMMIT: u64 = 0b100;
         /// InfoRec.durability (persistence.rs Durability): state lost with the process / acknowledged on
         /// authoritative local storage / acknowledged by a durable quorum (async replicas are not a quorum).
             DUR_EPHEMERAL: u32 = 1;

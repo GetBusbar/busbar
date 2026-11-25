@@ -241,6 +241,54 @@ async fn detach_observable() {
     println!("{WITNESS}");
 }
 
+/// The fallback plane's walks fire core's every-walk list (`App::global_hooks`, fed by a hook
+/// registered `global: true`) and then that plane section's own `hooks` (the list the `pools`
+/// attach writes): the read-back of `pools` answers both, in that firing order, never one of the
+/// two in place of the other.
+#[tokio::test]
+async fn a_hook_attached_through_the_overlay_and_one_in_the_section_are_both_read_back() {
+    isolated!(CHILD, WITNESS, witness = "hook attachment");
+    let s = serve("hook-attach-both-lists", false).await;
+    s.register("h1").await;
+    let attached = s.attach("h1", "pools", json::json!("last")).await;
+    assert_eq!(
+        attached.status().as_u16(),
+        200,
+        "{:?}",
+        attached.text().await
+    );
+    let made = s
+        .send(reqwest::Method::POST, "/hooks")
+        .body(
+            json::json!({"name": "h2", "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "https://127.0.0.1:1/"}, "global": true}})
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let status = made.status();
+    assert!(
+        status.is_success(),
+        "register global h2: {status}: {:?}",
+        made.text().await
+    );
+    assert_eq!(
+        s.attachments("h2").await,
+        json::json!([{"target": "pools", "instance": null, "position": 0}]),
+        "the every-walk hook fires first on the fallback plane's walks and reads back there"
+    );
+    assert_eq!(
+        s.attachments("h1").await,
+        json::json!([{"target": "pools", "instance": null, "position": 1}]),
+        "the section's hook still fires, after the every-walk list"
+    );
+    // A repeat attach of a hook already read back changes nothing.
+    let again = s.attach("h1", "pools", json::json!("last")).await;
+    assert_eq!(again.status().as_u16(), 200, "{:?}", again.text().await);
+    s.finish();
+    println!("{WITNESS}");
+}
+
 #[tokio::test]
 async fn attach_base_defined_409() {
     isolated!(CHILD, WITNESS, witness = "hook attachment");

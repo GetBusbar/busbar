@@ -4,8 +4,13 @@
 //! Request encoders and answer decoders, one file per kind (IF §8.8), plus shared settled-open decoding.
 
 pub mod auth;
+/// Every kind (INTERFACE-MOVE row 17): the D_ENDPOINT_PATH describe items.
+pub mod endpoint_paths;
 pub mod export;
 pub mod fallback_usage;
+/// The selected-session words the plane interface retired (INTERFACE-MOVE row 1-I): core's own, until
+/// DEL-SELECTED deletes them.
+pub mod fallback_wire;
 pub mod hook;
 pub mod plane;
 pub mod secret;

@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Initial native listener suppliers and upgrade targets from one complete serving generation, and the
-//! outbound carrier table: which admitted transport carries each dial carrier.
+//! outbound carrier table: which admitted transport carries each dial carrier. Core names each carrier by its
+//! own framing word; what a carrier's transport frames and which head fields it owns come only from the
+//! image's declarations (`D_MESSAGES`, `D_OWNED_HEAD`), read once when the table is assembled.
 
 use std::sync::Arc;
 
@@ -13,13 +15,15 @@ use busbar_ports::plane::core_carrier;
 
 use super::min3_boot::transports::ServedTransport;
 
-/// The four carriers a transport image can be assigned, with the word every printout and the manifest's
-/// `[package.metadata.busbar.carriers]` key names each by. `CARRIER_STDIO` is core's own child-process path
-/// and `CARRIER_DEFAULT` means "the route's carrier": neither is ever a slot of the table.
+/// The four carriers a transport image can be assigned, with core's own word for each (its framing, never the
+/// protocol of a transport that carries it): the word every printout, a claim's transport and the manifest's
+/// `[package.metadata.busbar.carriers]` key name it by (`linked_gen.rs` `CARRIER_KEYS` holds the same words).
+/// `CARRIER_STDIO` is core's own child-process path and `CARRIER_DEFAULT` means "the route's carrier": neither is
+/// ever a slot of the table.
 const CARRIERS: [(u32, &str); 4] = [
     (core_carrier::HTTP, "http"),
-    (core_carrier::FRAMED_MESSAGES, "grpc"),
-    (core_carrier::FRAMED_DUPLEX, "websocket"),
+    (core_carrier::FRAMED_MESSAGES, "framed-messages"),
+    (core_carrier::FRAMED_DUPLEX, "framed-duplex"),
     (CARRIER_DATAGRAM, "rtc"),
 ];
 
@@ -198,24 +202,60 @@ impl Carriers<Arc<str>> {
     }
 }
 
-/// The carrier a plane claim's transport word means (the words planes claimed on with the old transports' scheme
-/// claims, dial decision v2 section 3.1): each word of the match below names its carrier. Any other word names
-/// no carrier.
-pub(crate) fn carrier_of_claim(word: &str) -> Option<u32> {
-    match word.to_ascii_lowercase().as_str() {
-        "http" | "https" | "sse" => Some(core_carrier::HTTP),
-        "grpc" => Some(core_carrier::FRAMED_MESSAGES),
-        "ws" | "wss" | "websocket" => Some(core_carrier::FRAMED_DUPLEX),
-        "webrtc" | "rtc" => Some(CARRIER_DATAGRAM),
-        _ => None,
-    }
+/// The carrier a claim's transport word names: core's own word for it ([`CARRIERS`], compared case-insensitively).
+/// The claims a build holds are core's own (the linked `claims` axis is retired), so no transport's protocol word
+/// is a claim word; any other word names no carrier.
+fn carrier_of_claim(word: &str) -> Option<u32> {
+    CARRIERS
+        .iter()
+        .find(|(_, named)| named.eq_ignore_ascii_case(word))
+        .map(|(carrier, _)| *carrier)
 }
 
 impl<T> Carriers<T> {
-    /// Whether this table has a supplier for the carrier a claim's transport `word` means.
+    /// Whether this table has a supplier for the carrier a claim's transport `word` names.
     pub(crate) fn serves_claim(&self, word: &str) -> bool {
         carrier_of_claim(word).is_some_and(|carrier| self.get(carrier).is_ok())
     }
+}
+
+/// THE CARRIER'S FRAMING AS ITS IMAGE DECLARES IT (transport 1.1 `D_MESSAGES`): the duplex carrier rides messages,
+/// every other stream carrier a byte stream, so an image is offered a stream carrier only when its declaration
+/// agrees. An image that declares no framing is never bridged onto the duplex carrier (fail closed: the
+/// configuration, or the boot binding, is refused naming the carrier). The datagram carrier's role is its
+/// `FB_DATAGRAM` fact ([`Carriers::check`]).
+fn framing_agrees(carrier: u32, identity: &str, messages: bool) -> Result<(), String> {
+    if carrier == CARRIER_DATAGRAM || messages == (carrier == core_carrier::FRAMED_DUPLEX) {
+        return Ok(());
+    }
+    Err(format!(
+        "carrier `{}`: transport image `{identity}` {} message framing (D_MESSAGES); the carrier is offered only \
+         by an image whose declaration agrees",
+        word(carrier),
+        if messages {
+            "declares"
+        } else {
+            "does not declare"
+        }
+    ))
+}
+
+/// [`framing_agrees`] for every assigned stream carrier, on what each assigned image declares (`messages` answers
+/// an identity's `D_MESSAGES`, `None` when its declarations are not read here: [`Carriers::check`] already refused
+/// an assigned image that is not admitted).
+fn check_framing(
+    carriers: &Carriers<Arc<str>>,
+    messages: impl Fn(&str) -> Option<Result<bool, String>>,
+) -> Result<(), String> {
+    for (carrier, _) in CARRIERS {
+        let Ok(identity) = carriers.get(carrier) else {
+            continue;
+        };
+        if let Some(declared) = messages(identity).transpose()? {
+            framing_agrees(carrier, identity, declared)?;
+        }
+    }
+    Ok(())
 }
 
 /// The build's assignment: each generated row admitted (a read of its static header) for its identity.
@@ -258,7 +298,7 @@ pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Resul
         |identity| images.described(identity).is_some(),
     )?;
     carriers.check(|identity| images.described(identity).map(|one| (one.kind, one.facts)))?;
-    install_schemes(&carriers, |identity| {
+    let declared = |identity: &str| {
         images.described(identity).map(|one| {
             let invalid = || format!("transport image `{identity}`: its declarations are invalid");
             let items = || one.items.iter().map(|(tag, body)| (*tag, body.as_slice()));
@@ -266,7 +306,11 @@ pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Resul
                 busbar_ports::codec::transport::decode_declares(items()).map_err(|_| invalid())?;
             Ok((declares, declared_protocols(items()).ok_or_else(invalid)?))
         })
-    })
+    };
+    check_framing(&carriers, |identity| {
+        declared(identity).map(|one| one.map(|(declares, _)| declares.messages))
+    })?;
+    install_schemes(&carriers, declared)
 }
 
 /// The protocol words a transport image's describe states (`D_PROTOCOL`, TEXT): the words a plane's `T_PROTOCOL`
@@ -367,35 +411,6 @@ pub(crate) fn listing() -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// What the connector needs to know of a carrier's framing: whether it frames messages, and the head lines it
-/// writes itself on its opening, AS THE TRANSPORT DECLARES THEM (transport 1.1 `D_MESSAGES`, `D_OWNED_HEAD`).
-/// PHASE-1 BRIDGE (ARCH-E12): an image built before 2.1 declares neither; for it alone the facts its carrier
-/// number stood for are used. The bridge goes with that carrier number in phase 2, once every transport repins.
-fn declared_framing(
-    carrier: u32,
-    port: &dyn busbar_ports::transport::TransportPort,
-) -> (bool, Arc<[Box<str>]>) {
-    if port.messages() || !port.owned_head().is_empty() {
-        return (port.messages(), Arc::from(port.owned_head()));
-    }
-    if carrier == core_carrier::FRAMED_DUPLEX {
-        (
-            true,
-            Arc::from(
-                [
-                    "upgrade",
-                    "connection",
-                    "sec-websocket-key",
-                    "sec-websocket-version",
-                ]
-                .map(Box::from),
-            ),
-        )
-    } else {
-        (false, Arc::from([]))
-    }
-}
-
 /// The already admitted/opened transport table. Connections retain this immutable generation through
 /// security preparation and any upgrade; publishing a new table cannot change their selected instance.
 #[derive(Clone)]
@@ -416,7 +431,8 @@ impl NativeFramers {
     }
 
     /// Bind each assigned carrier to its opened instance (named by the image identity). An assigned image with
-    /// no opened instance refuses the boot.
+    /// no opened instance, or whose declared framing does not agree with its carrier ([`framing_agrees`]),
+    /// refuses the boot: the carrier is never offered on a framing the image did not declare.
     pub(crate) fn carrying(mut self, assigned: &Carriers<Arc<str>>) -> Result<Self, String> {
         for (carrier, word) in CARRIERS {
             let Ok(identity) = assigned.get(carrier) else {
@@ -431,6 +447,9 @@ impl NativeFramers {
                         "carrier `{word}`: its transport image `{identity}` has no opened instance"
                     )
                 })?;
+            if let Some(one) = self.served.get(index) {
+                framing_agrees(carrier, identity, one.port.messages())?;
+            }
             let at = slot(carrier).map_err(|why| why.to_string())?;
             if let Some(entry) = self.carriers.slots.get_mut(at) {
                 *entry = Some(index);
@@ -459,21 +478,22 @@ impl NativeFramers {
     }
 
     /// The connector's view of the assignment: each assigned carrier's instance and port (two reference counts
-    /// each, once at boot). `limits.stream_stall_ms` has no transport section to come from, so the kind's default
-    /// holds (`None`), as for the listeners.
+    /// each, once at boot), and its framing exactly as the image declares it: whether it frames messages
+    /// (`D_MESSAGES`) and the head fields it writes itself on its opening (`D_OWNED_HEAD`). Core adds no head
+    /// field of its own for any carrier. `limits.stream_stall_ms` has no transport section to come from, so the
+    /// kind's default holds (`None`), as for the listeners.
     pub(crate) fn native_carriers(&self) -> Vec<busbar_core_connector::native_dial::NativeCarrier> {
         CARRIERS
             .iter()
             .filter_map(|(carrier, _)| {
                 self.for_carrier(*carrier).ok().map(|one| {
-                    let (messages, owned_head) = declared_framing(*carrier, &*one.port);
                     busbar_core_connector::native_dial::NativeCarrier {
                         instance: Arc::clone(&one.instance),
                         port: Arc::clone(&one.port),
                         carrier: *carrier,
                         stall_ms: None,
-                        messages,
-                        owned_head,
+                        messages: one.port.messages(),
+                        owned_head: Arc::from(one.port.owned_head()),
                     }
                 })
             })
