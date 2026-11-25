@@ -202,9 +202,7 @@ fn refused(sink: RefusalSink, removed: bool, principal: &str) {
         "{}",
         REFUSAL
     );
-    // Red scaffolding: the row does not name who tried yet.
-    let _ = principal;
-    sink(change, "busbar");
+    sink(change, principal);
 }
 
 /// The audit action of a refused signing-key change.
