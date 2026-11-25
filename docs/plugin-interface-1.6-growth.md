@@ -63,6 +63,9 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Media sessions: `MS_REMOTE: u32 = 1`, `MS_MIRROR_ONLY: u32 = 2` (RouteMediaRec.flags); `SK_MEDIA: u32 = 1`, `SK_CHANNEL: u32 = 2` (StreamKindRec.kind); EX_MSG flags `MSG_FLUSH: u32 = 16` (alone, empty tail, on a media stream of a rendezvous exchange: discard what is queued) and `MSG_PACED: u32 = 32` (with TEXT/BINARY: send at media time); either anywhere else is FAULT.
 - `STREAM_KIND` 0x017E (call record, core-built): Pod `StreamKindRec { kind: u32, line: u32 }` + the opening's word (media kind or channel label); on a D_ROUTE_MEDIA route only, the first record after the stream's U64Rec in the stream's one P_HEAD piece, before its first message. A message on a stream with no such head is never delivered.
 - `ISSUE_ONCE: u32 = 1`, `MAX_ISSUED_RECORD: u64 = 65_536`, `P_ISSUED: u32 = 0x400_0000`.
+- The piece-flag word is full: the 32 `P_*` flags (retired names included, their bits reserved) are one bit each,
+  and `P_PUSH` 0x8000_0000 took the last free bit. The next FROM_CORE piece is an ADDED record with its own word,
+  never another `P_*` bit (`growth_items` asserts every bit distinct and the word full).
 - `FK_TEXT: u32 = 1`, `FK_LABEL: u32 = 2`, `FK_CORE_SERVED: u32 = 4`, `FK_CORE_NAMED: u32 = 8`. Plane fact key range `FACT_KEY_FIRST: u32 = 0x300`, `FACT_KEY_LAST: u32 = 0x3FF`.
 - Wants (FACT keys, 0x100 space): `W_MEMBER: u32 = 0x106` (FACT_TEXT: the member of the route's walk kind the request names; replaces W_MODEL), `W_NEEDS: u32 = 0x107` (FACT_TEXT `<want-key>=<decimal u64>`, repeatable: the member must carry tag `capacity.<want-key>` ≥ value; with FORWARD = initial need; in an answer whose ATTEMPT continues the walk (ATT_RETRY or ATT_HARD, any class) = the raised need for later members; replaces W_MAX_TOKENS and the context-window logic), `W_STICKY: u32 = 0x108` (FACT_TEXT ≤ 256: the sticky-routing key, under RQ_AFFINITY; replaces W_AFFINITY), `W_SIGHT: u32 = 0x109` (FACT 1, with FORWARD and W_UPSTREAM on an operator-admitted ROUTE_ADMIN route only: the operator's sighting fetch of that one member, e.g. a connect verb's listing request (an A2A card GET, an MCP `tools/list`); core walks the named member with TGT_SIGHT, sends only plain HTTP request/reply exchanges (no WebSocket, no message) and opens no unit; in any other session the walk reaches no member, R_NOT_TRUSTED; an operator FORWARD without it is never a sighting).
 - Failure classes: `FC_RETRY_ELSEWHERE: u32 = 11` (this member cannot serve this request; another may, possibly with W_NEEDS), `FC_MEMBER_DOWN: u32 = 12` (the member is unusable for every request until its breaker recovers; replaces BILLING). `FC_CLIENT` (1) is the plan's FC_CLIENT_FAULT (no new number; CONTENT_POLICY maps to it).
@@ -203,7 +206,16 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
   written: at most an evaluated verdict's own slot row, written with that verdict. Required: a store image that does not declare it is refused at `check` (`--validate`) and at `open`
   (`OpenError::Config`, `R_CONFIG`, BUSBAR-3180) before any read or write. A store states in its describe doc
   which native mechanism makes the claim true (one transaction, one script whose checks all precede its first
-  write, one mutex). Adding the bit moves the store fingerprint (`ci/abi.pin` `store` line).
+  write, one mutex). Adding the bit moves the store fingerprint (`ci/abi.pin` `store` line). That slot row is the
+  writer's (slot, seq) record of the evaluated CONDITION_CONFLICT or TIME_GUARD_FAILED verdict, never visible to
+  `read` or `scan` as data: a replay of the same candidate at that (slot, seq) answers the recorded verdict, and a
+  different body there is OPID_CONFLICT. A FENCED answer writes not even its slot row.
+- The commit bound (interface move row 12b, no new item): the largest encoded `commit` a store instance accepts is
+  its describe `max_out` (`Describe::max_out`, D_MAX_OUT, clamped by core), read by core as
+  `PersistenceBackend::max_commit_bytes`; core sizes every commit it builds under it. `INFO` (InfoRec) is unchanged
+  and carries no second bound. A store that accepts less than it declares is a store defect, caught when it refuses
+  (a journal group: BUSBAR-1019). The floor is 256 KiB (`MIN_COMMIT_BOUND`): a store declaring a smaller bound is
+  refused at boot, by name, when its journal opens (`CommitBoundTooSmall`).
 - Superseded (still in the 1.6.0 interface): `R0_KEY` 1, `R0_USAGE` 5, `R0_METERING` 6 column-order documentation (the values stay
   reserved).
 
@@ -260,6 +272,46 @@ no bound request. A serving plane calls `credential_mint` or `credential_revoke`
 `busbar_ports::codec::plane` and reads each result with `decode_credential_answer`.
 Core takes the verified authority and instance from the admitted unit and checks the instance
 against `delegated_mint.instances`.
+
+## The interface move: one line per row
+Rows 4 (`F_NAMED_UNIT`), 6 (`member_set`), 12 (`FB_ATOMIC_COMMIT`) and 18 (`TAKEN`) are in the sections above.
+- Row 2, run usage: the usage-observation intents and answers leave (`OBS_SCOPE` .. `OBS_REQUIRE`, 0x013B..=0x0145 on
+  `plane::RETIRED_TAGS`; `ObsScopeRec`, `ObsScopeAns`, `ObserveRec`, `ObsReceipt` deleted; `P_OBSERVED` 0x40_0000
+  stays a name only, never set). New `RUN_USAGE` 0x0201: nested `WK_REF` (the run id its WORK_OPEN answered) then
+  `RU_EVIDENCE` 0x0203 (32 bytes); the USAGE rows of that answer are the run's final usage, at most one per answer,
+  only from the image that opened the work. Every WORK_OPEN states `WK_LIFETIME` 0x0204 (U32Rec, 1..=
+  `RUN_LIFETIME_MAX_S`, 2,592,000 s); missing, 0 or larger is FAULT BadRecords, logged as BUSBAR-7116. A retired
+  number stated is refused, logged as BUSBAR-7115.
+- Row 3: the section keys `POOL_MEMBER_NAME_KEY` and `POOL_MEMBER_MODEL_KEY` leave `busbar_contract::section`; a plane
+  that used them keeps its own.
+- Row 5: `RefusalCode` (with `ChallengeExhausted`, `UnsentAuthFailed`) is `busbar_contract::caps::RefusalCode`, values
+  unchanged; `busbar_contract::plane::codes` no longer exports it.
+- Row 7: the conformance kit's `shapes.tsv` header names its first column `protocol` (was `dialect`).
+- Row 8: host signing leaves the plane kind: `SIGN` 0x011F, `SIGNED` 0x0120, `SG_PROTECTED` 0x012A, `SG_SIGNATURE`
+  0x012B are on `plane::RETIRED_TAGS`; `SignRec`, `SignedRec` and the `SIGN_JWS_*` flags are deleted; `P_SIGNED`
+  0x8000 stays a name only. A plane stating one is refused (BUSBAR-7115).
+- Row 9, held push target: describe `D_HELD_PUSH` 0x01CE (empty, at most once; SDK `plane::held_push(d)`); call record
+  `PUSH_TARGET` 0x0200 (`PushTargetRec { check, flags, ttl_s }`, flags 0 = SET or `PT_DELETE` 1, nested `PUSH_REF` =
+  the task); core answers in the `P_PUSH` 0x8000_0000 piece with `PushAns { check, status }` (+ the target's reference
+  after a SET). Without `D_HELD_PUSH` a PUSH_TARGET or held PUSH is answered R_UNSUPPORTED.
+- Row 10: `UsageClassRec { unit, flags, expected_units }`: `flags` replaces the reserved `_r`. 0 = price required (a lane
+  whose rate card does not price the class is refused at config apply); `UC_PRICE_OPTIONAL` 1 = unpriced costs
+  nothing; any other bit is DescribeInvalid.
+- Row 11: `USAGE_UNREAD` 0x0202, one reason byte `UR_UNREADABLE` 1 or `UR_TRUNCATED` 2 (any other is FAULT
+  BadRecords), at most once per answer: the one form of "this usage could not be read".
+- Row 14: the FFI `Call` record is 72 bytes, the pair mask `pairs` last (bit i: blob i is a pair list the host built);
+  Rust reads pairs only through `Args::pairs`, C through `bb_call_pairs`, and an unmarked blob is never read as pairs.
+  Moves CORE_FP.
+- Row 15: describe `D_PROTOCOL_CALLER_CARRIER` 0x01CD: `CarrierRec` + TEXT protocol word + `DC_FIELD` + `DC_SCHEME`?,
+  at most `CALLER_CARRIERS_PER_PROTOCOL` (4) per word, in preference order; SDK
+  `plane::protocol_caller_carrier(d, word, field, scheme)`. Absent: no protocol of the plane can be a Caller source.
+- Row 16 (doc text only, not hashed): a running USAGE report is cumulative and never lower than the previous one for
+  the same (class, source); `PROJECT_FIELD` states each declared name at most once per answer, and one `CONTENT` (or
+  one CONVERSATION) document of at most 4 MiB per answer.
+- Row 19: the contract trait `LendCredential` leaves `busbar-contract` with its one core impl; no plugin implemented it.
+- Row 20: usage sources `SRC_ESTIMATED` 2 and `SRC_FLOOR` 3 leave (on `plane::RETIRED_VALUES`, never reused):
+  `SRC_REPORTED` is the one source; a USAGE stating 2 or 3 is refused (BUSBAR-7115); EXPECT's `source` must be 0.
+  Usage a plane cannot read is stated with `USAGE_UNREAD`, never estimated.
 
 ## Loader acceptance (`crates/plugin-loader/src/adapters/plane.rs` `decode_describe`)
 Accepted and kept on `PlaneDescribe`: D_ROOT_TERM (`root_term`), D_ADOPTS_ROOT (`adopts_roots`), D_ROUTE_CALLER
