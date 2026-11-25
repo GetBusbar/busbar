@@ -298,6 +298,12 @@ impl Pending {
                 if !members.select_request(&receipt, wants) {
                     return Err(unresolved("no member could be selected for the walk"));
                 }
+                // A provider the request names (W_PROVIDER) that serves no member of the selected walk: known
+                // here, so refused here, before any hook, money or dial, as a name no route serves (404
+                // `no_destination`, audited once by the walk): nothing is billed (1A RULING (m)).
+                if members.provider_unserved(wants) {
+                    return Err(SessionError::AdmissionRefused(no_destination_refusal()));
+                }
                 receipt
             }
             None => allocation.local(&self.routes).map_err(|error| {
