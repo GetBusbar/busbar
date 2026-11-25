@@ -412,7 +412,9 @@ async fn a_held_push_naming_another_task_is_refused() {
 }
 
 /// Design point 9: a second SET for one task replaces the first (one `replaced` row), and the old reference
-/// is dead; a DELETE removes the target (one `deleted` row) and its reference is dead too.
+/// is dead; a DELETE removes the target (one `deleted` row) and its reference is dead too. Design point 7: the
+/// two held pushes on a dead reference are refusals, audited rate-limited: one `plane_push_held_refused` row
+/// in the window (the first, `x1`), never one per refusal.
 #[tokio::test]
 async fn a_second_set_for_one_task_replaces_it_and_the_old_reference_is_dead() {
     let revoked = Arc::new(AtomicBool::new(false));
@@ -470,9 +472,15 @@ async fn a_second_set_for_one_task_replaces_it_and_the_old_reference_is_dead() {
         [
             "plane_push_target_set",
             "plane_push_target_replaced",
+            "plane_push_held_refused",
             "plane_push_target_deleted"
         ],
-        "SET, replace and DELETE each write one row"
+        "SET, replace and DELETE each write one row; the two dead-reference refusals write one, rate-limited"
+    );
+    assert_eq!(
+        rows.0.lock().unwrap()[2].message,
+        "unknown_reference x1",
+        "the refused row names the refusal and its count, nothing of the request"
     );
 }
 

@@ -366,6 +366,12 @@ impl<N: Needs> State<N> {
         }
         .map_err(|e| call_failure(e, commit))?;
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::StoreRoundTrip);
+        match op {
+            Op::Read(read) => busbar_contract::work_count::note_store_trip("read", read),
+            Op::Scan(scan) => busbar_contract::work_count::note_store_trip("scan", scan),
+            Op::Commit(_, key) => busbar_contract::work_count::note_store_trip("commit", key),
+            Op::Clock(dataset) => busbar_contract::work_count::note_store_trip("clock", dataset),
+        }
         if commit {
             busbar_contract::work_count::tally(busbar_contract::work_count::Work::StoreCommit);
         }
