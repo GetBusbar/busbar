@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::count::Count;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER};
+use busbar_plugin_abi::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER, W_STREAM};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::{FactRef, PortError};
 
@@ -101,6 +101,8 @@ enum Then {
     Restate,
     /// `forward <member>`: the deferred FORWARD, naming `member`.
     Forward(&'static str),
+    /// `forward m stream`: the deferred FORWARD naming `m` again, with W_STREAM 1 the accept did not state.
+    ForwardStream,
 }
 
 impl Then {
@@ -109,6 +111,7 @@ impl Then {
             b"restate" => Self::Restate,
             b"forward m" => Self::Forward("m"),
             b"forward p" => Self::Forward("p"),
+            b"forward m stream" => Self::ForwardStream,
             _ => panic!("an answer-first fixture body names what follows"),
         }
     }
@@ -238,6 +241,11 @@ impl Calls for Plane {
                 Some(Then::Forward(member)) => {
                     sink(PlaneOut::Forward { stream: false });
                     sink(PlaneOut::Want(W_MEMBER, FactRef::Text(member)));
+                }
+                Some(Then::ForwardStream) => {
+                    sink(PlaneOut::Forward { stream: false });
+                    sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
+                    sink(PlaneOut::Want(W_STREAM, FactRef::U(1)));
                 }
                 // Core's own pieces (the walk exhausted) are answered with nothing: core renders.
                 None => {}
