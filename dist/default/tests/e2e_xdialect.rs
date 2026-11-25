@@ -21,39 +21,113 @@ mod common;
 mod e2e_support;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use busbar_contract::json::{self, JsonValueTrait as _, Value};
 use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
-    self, answer_valid, bill_holds, billing_identity, bind_call_id, caller_request_valid,
-    cell_line, crc32, door_entries, ends_failed, ends_whole, semantics, stream_holds, tool_call_id,
-    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, Rule, Run,
-    StreamEvent, StreamExpect,
+    self, aip193_refusal_holds, answer_valid, bare_refusal_holds, bill_holds, billing_identity,
+    bind_call_id, caller_request_valid, carriers_declared, cell_line, crc32, door_entries,
+    ends_failed, ends_whole, semantics, stream_holds, tool_call_id, unheld_admitted, Aftermath,
+    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, PlaneBilling, Rule,
+    Run, StreamEvent, StreamExpect,
 };
 
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm() {
-    xdialect::run("llm");
+/// A plane's table as several tests: part `n` of `of` runs the cells of its share of the table's
+/// cases through [`xdialect::run_part`] (the whole judgement, only fewer rows on a node of its own),
+/// and the guard test holds that the parts between them run every row exactly once. The part
+/// numbers are listed once, here, and the count of parts is the length of that list.
+macro_rules! xdialect_parts {
+    ($cfg:meta, $plane:literal, $guard:ident, of = $of:literal, $($name:ident = $part:literal),+ $(,)?) => {
+        $(
+            #[cfg($cfg)]
+            #[test]
+            fn $name() {
+                xdialect::run_part($plane, $part, $of);
+            }
+        )+
+
+        #[cfg($cfg)]
+        #[test]
+        fn $guard() {
+            let parts: &[usize] = &[$($part),+];
+            assert!(
+                parts.len() == $of,
+                "XDIALECT {}: {} part tests are listed, `of` is {}",
+                $plane,
+                parts.len(),
+                $of
+            );
+            xdialect::parts_cover($plane, parts);
+        }
+    };
 }
 
-#[cfg(linked_section_decisions)]
-#[test]
-fn e2e_xdialect_decisions() {
-    xdialect::run("decisions");
-}
+// The llm table is 548 rows in 54 cases, 770 runs; its heaviest case (`chat_text_stream`, 36 stream
+// rows of four runs) is one part of its own, since a case is never cut.
+xdialect_parts!(
+    linked_section_pools,
+    "llm",
+    e2e_xdialect_llm_parts_cover_every_row_once,
+    of = 24,
+    e2e_xdialect_llm_part_00 = 0,
+    e2e_xdialect_llm_part_01 = 1,
+    e2e_xdialect_llm_part_02 = 2,
+    e2e_xdialect_llm_part_03 = 3,
+    e2e_xdialect_llm_part_04 = 4,
+    e2e_xdialect_llm_part_05 = 5,
+    e2e_xdialect_llm_part_06 = 6,
+    e2e_xdialect_llm_part_07 = 7,
+    e2e_xdialect_llm_part_08 = 8,
+    e2e_xdialect_llm_part_09 = 9,
+    e2e_xdialect_llm_part_10 = 10,
+    e2e_xdialect_llm_part_11 = 11,
+    e2e_xdialect_llm_part_12 = 12,
+    e2e_xdialect_llm_part_13 = 13,
+    e2e_xdialect_llm_part_14 = 14,
+    e2e_xdialect_llm_part_15 = 15,
+    e2e_xdialect_llm_part_16 = 16,
+    e2e_xdialect_llm_part_17 = 17,
+    e2e_xdialect_llm_part_18 = 18,
+    e2e_xdialect_llm_part_19 = 19,
+    e2e_xdialect_llm_part_20 = 20,
+    e2e_xdialect_llm_part_21 = 21,
+    e2e_xdialect_llm_part_22 = 22,
+    e2e_xdialect_llm_part_23 = 23,
+);
 
-#[cfg(linked_section_streams)]
-#[test]
-fn e2e_xdialect_streaming() {
-    xdialect::run("streams");
-}
+// The decisions table is 38 rows, about 6 s in loop 40475: one part.
+xdialect_parts!(
+    linked_section_decisions,
+    "decisions",
+    e2e_xdialect_decisions_parts_cover_every_row_once,
+    of = 1,
+    e2e_xdialect_decisions = 0,
+);
 
-#[cfg(linked_section_agents)]
-#[test]
-fn e2e_xdialect_a2a() {
-    xdialect::run("a2a");
-}
+// The streaming table is 6 rows in 4 cases, 83 s in loop 40475 (boot of the carriers and far ends
+// dominates): two parts.
+xdialect_parts!(
+    linked_section_streams,
+    "streams",
+    e2e_xdialect_streaming_parts_cover_every_row_once,
+    of = 2,
+    e2e_xdialect_streaming_part_0 = 0,
+    e2e_xdialect_streaming_part_1 = 1,
+);
+
+// The A2A table is 150 rows in 5 cases of 30 (send, stream, get, cancel, subscribe), about 2 s a row.
+xdialect_parts!(
+    linked_section_agents,
+    "a2a",
+    e2e_xdialect_a2a_parts_cover_every_row_once,
+    of = 5,
+    e2e_xdialect_a2a_part_0 = 0,
+    e2e_xdialect_a2a_part_1 = 1,
+    e2e_xdialect_a2a_part_2 = 2,
+    e2e_xdialect_a2a_part_3 = 3,
+    e2e_xdialect_a2a_part_4 = 4,
+);
 
 /// MCP's table is caller revision x upstream form x operation (XD-6), so it runs through its own
 /// runner (`e2e_support::xdialect_mcp`): sessions, the HTTP+SSE stream and a stdio child are no
@@ -107,6 +181,10 @@ const DOCUMENTED: &str = r#"{"id":"documented","op":"chat",
 
 const UNIT: &str = "node_0000000000000001.00000000000000000000000000000001.1";
 
+/// An observed call far longer than any planted measured class: check 6's upper bound is not what
+/// the bill plants judge.
+const AMPLE: Duration = Duration::from_secs(60);
+
 fn tree(text: &str) -> Value {
     json::parse_value(text.as_bytes()).expect("self-test JSON")
 }
@@ -120,6 +198,7 @@ fn selftest_cell(caller: &str) -> Cell {
         mode: Mode::Whole,
         case: "planted".to_owned(),
         expect: Expect::Served,
+        unheld: false,
     }
 }
 
@@ -292,16 +371,173 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     let sealed = tree(
         r#"{"usage":{"classes":{"input":"2","output":"3","request_bytes":"40"},"fee_count":0}}"#,
     );
+    let plain = PlaneBilling::default();
     reported(
         &gamma,
-        &bill_holds(&cell, &planted, std::slice::from_ref(&sealed)),
+        &bill_holds(
+            &cell,
+            &planted,
+            std::slice::from_ref(&sealed),
+            &plain,
+            AMPLE,
+        ),
         6,
         &["output"],
     );
     let right = tree(
         r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#,
     );
-    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right)).is_empty());
+    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right), &plain, AMPLE).is_empty());
+    // An unstated fee is 0 (designer 1A, XD-STACK-HARNESS CHANGE 1): a case that states no fee unit
+    // is judged against `fee_count` all the same, so a fee charged where none is due is reported.
+    let unstated_fee = tree(
+        r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":1}}"#,
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &planted,
+            std::slice::from_ref(&unstated_fee),
+            &plain,
+            AMPLE,
+        ),
+        6,
+        &["charged", "fee"],
+    );
+
+    // 3b. A plane's fee unit and measured class, read from its declared facts: a stated fee is
+    //     judged against `fee_count`, a measured class billed above 0 and left out of the
+    //     cross-pair comparison; a measured class declared in another family is judged exactly.
+    let billing = PlaneBilling::of(&tree(
+        r#"{"fee_units":["per_session"],"billable_classes":[
+            {"class":"input","family":"count"},{"class":"per_session","family":"count"},
+            {"class":"session_ms","family":"duration"}]}"#,
+    ))
+    .expect("declared facts read");
+    assert!(billing.fee_units.contains("per_session") && billing.measured.contains("session_ms"));
+    let counted = PlaneBilling::of(&tree(
+        r#"{"fee_units":[],"billable_classes":[{"class":"session_ms","family":"count"}]}"#,
+    ))
+    .expect("declared facts read");
+    assert!(
+        counted.measured.is_empty(),
+        "a count-family class is judged exactly"
+    );
+    let fee_case = xdialect::case_of(
+        "fee",
+        r#"{"id":"fee","op":"chat","caller":{"alpha":{"whole":{}}},"upstream":{"beta":{"whole":{}}},
+            "facts":[],"units":{"input":2,"per_session":1}}"#,
+    );
+    let session = |classes: &str, fees: u8| {
+        tree(&format!(
+            r#"{{"usage":{{"classes":{{{classes}}},"fee_count":{fees}}}}}"#
+        ))
+    };
+    let held = session(r#""input":"2","session_ms":"41""#, 1);
+    assert!(
+        bill_holds(
+            &cell,
+            &fee_case,
+            std::slice::from_ref(&held),
+            &billing,
+            AMPLE
+        )
+        .is_empty(),
+        "a stated fee in fee_count and a measured class above 0 hold"
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"2","session_ms":"41""#, 0)],
+            &billing,
+            AMPLE,
+        ),
+        6,
+        &["fee", "per_session"],
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"2""#, 1)],
+            &billing,
+            AMPLE,
+        ),
+        6,
+        &["session_ms", "above 0"],
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"2","session_ms":"0""#, 1)],
+            &billing,
+            AMPLE,
+        ),
+        6,
+        &["session_ms", "above 0"],
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"3","session_ms":"41""#, 1)],
+            &billing,
+            AMPLE,
+        ),
+        6,
+        &["input"],
+    );
+    // A measured class is bounded above by the wall time the harness observed around the call
+    // (designer 1A, CHANGE 2): 41 ms in a call observed for 41 ms holds, in one observed for 40 ms
+    // (a doubled or invented duration) it is reported.
+    assert!(
+        bill_holds(
+            &cell,
+            &fee_case,
+            std::slice::from_ref(&held),
+            &billing,
+            Duration::from_millis(41),
+        )
+        .is_empty(),
+        "a measured class at the observed time holds"
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            std::slice::from_ref(&held),
+            &billing,
+            Duration::from_millis(40),
+        ),
+        6,
+        &["session_ms", "41", "observed", "40 ms"],
+    );
+    let later = session(r#""input":"2","session_ms":"47""#, 1);
+    let measured_bills = vec![
+        (cell.label(), "beta".to_owned(), billing.comparable(&held)),
+        (gamma.label(), "beta".to_owned(), billing.comparable(&later)),
+    ];
+    assert!(
+        billing_identity(&fee_case, &measured_bills).is_empty(),
+        "a measured class differs between runs and is never compared"
+    );
+    let unmeasured_bills = vec![
+        (cell.label(), "beta".to_owned(), plain.comparable(&held)),
+        (gamma.label(), "beta".to_owned(), plain.comparable(&later)),
+    ];
+    assert_eq!(
+        billing_identity(&fee_case, &unmeasured_bills).len(),
+        1,
+        "a class the plane does not measure is compared across pairs"
+    );
 
     // 4. An answer the caller's document refuses: alpha's `text` is a string.
     let read = Answered {
@@ -382,6 +618,169 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         5,
         &["whole row"],
     );
+}
+
+/// RULING XD-A2A-GRPC-REST: an AIP-193 caller's refusal is `{"error": Status}` with an ErrorInfo
+/// only for an A2A error (none invented for the gateway's own 503); a 0.3 HTTP+JSON caller's is its
+/// status, words and Content-Type; an `unheld` row stands only while the build assigns its far
+/// end's carrier nothing, and their count is pinned.
+#[test]
+fn e2e_xdialect_selftest_judges_aip193_bare_refusals_and_the_unheld_outcome() {
+    let record = tree(r#"{"unit":"u-1","usage":{"classes":{},"fee_count":0}}"#);
+    let after = Aftermath {
+        dialled: 0,
+        records: std::slice::from_ref(&record),
+        audit: &[],
+    };
+    let refusal = |status: u16, kind: &str, words: &str| spec::Refusal {
+        status,
+        kind: kind.to_owned(),
+        words: words.to_owned(),
+        audit: None,
+    };
+    let answered = |status: u16, media: &str, body: &str| Answered {
+        status,
+        headers: vec![("content-type".to_owned(), media.to_owned())],
+        body: body.as_bytes().to_vec(),
+        complete: true,
+        ..Answered::default()
+    };
+    let none_words = "no upstream is available for this request";
+    let google_rpc = tree(
+        r#"{"503 UNAVAILABLE": {"status": "UNAVAILABLE"},
+            "404 TASK_NOT_FOUND": {"status": "NOT_FOUND", "reason": "TASK_NOT_FOUND", "domain": "a2a-protocol.org"}}"#,
+    );
+    let v10 = selftest_cell("http_json-v10");
+    let unavailable = refusal(503, "UNAVAILABLE", none_words);
+    // The gateway's own 503, as ruled: no details, so no invented reason.
+    let ruled = answered(
+        503,
+        "application/json",
+        r#"{"error":{"code":503,"status":"UNAVAILABLE","message":"no upstream is available for this request"}}"#,
+    );
+    assert!(
+        aip193_refusal_holds(&v10, &unavailable, &ruled, &google_rpc, &after).is_empty(),
+        "the ruled AIP-193 503 holds"
+    );
+    // The same 503 with an invented ErrorInfo (what the pinned plane renders today, loop 40394).
+    let invented = answered(
+        503,
+        "application/json",
+        r#"{"error":{"code":503,"status":"UNAVAILABLE","message":"no upstream is available for this request","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNAVAILABLE","domain":"a2a-protocol.org"}]}}"#,
+    );
+    reported(
+        &v10,
+        &aip193_refusal_holds(&v10, &unavailable, &invented, &google_rpc, &after),
+        4,
+        &["no A2A error", "ErrorInfo"],
+    );
+    // A2A's TaskNotFound: NOT_FOUND with exactly one ErrorInfo, reason TASK_NOT_FOUND.
+    let not_found = refusal(404, "TASK_NOT_FOUND", "task not found: t-0");
+    let with_info = answered(
+        404,
+        "application/json",
+        r#"{"error":{"code":404,"status":"NOT_FOUND","message":"task not found: t-0","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org"}]}}"#,
+    );
+    assert!(
+        aip193_refusal_holds(&v10, &not_found, &with_info, &google_rpc, &after).is_empty(),
+        "an A2A error with its ErrorInfo holds"
+    );
+    let bare_404 = answered(
+        404,
+        "application/json",
+        r#"{"error":{"code":404,"status":"NOT_FOUND","message":"task not found: t-0"}}"#,
+    );
+    reported(
+        &v10,
+        &aip193_refusal_holds(&v10, &not_found, &bare_404, &google_rpc, &after),
+        4,
+        &["A2A error", "TASK_NOT_FOUND"],
+    );
+    let wrong_status = answered(
+        404,
+        "application/json",
+        r#"{"error":{"code":404,"status":"INVALID_ARGUMENT","message":"task not found: t-0","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org"}]}}"#,
+    );
+    reported(
+        &v10,
+        &aip193_refusal_holds(&v10, &not_found, &wrong_status, &google_rpc, &after),
+        4,
+        &["error.status", "NOT_FOUND"],
+    );
+    let unmapped = aip193_refusal_holds(
+        &v10,
+        &refusal(429, "RESOURCE_EXHAUSTED", "slow down"),
+        &ruled,
+        &google_rpc,
+        &after,
+    );
+    assert!(
+        unmapped
+            .iter()
+            .any(|f| f.bad_case && f.why.contains("maps no")),
+        "a refusal the case maps nowhere is a bad case: {unmapped:?}"
+    );
+
+    // A 0.3 HTTP+JSON caller: status, words and Content-Type; the table states no kind.
+    let v03 = selftest_cell("http_json-v03");
+    let error =
+        tree(r#"{"document":"none","words":"/error/message","content_type":"application/json"}"#);
+    let bare = refusal(503, "-", none_words);
+    assert!(
+        bare_refusal_holds(&v03, &bare, &invented, &error, &after).is_empty(),
+        "status, words and Content-Type hold"
+    );
+    let as_text = answered(
+        503,
+        "text/plain",
+        std::str::from_utf8(&invented.body).expect("text"),
+    );
+    reported(
+        &v03,
+        &bare_refusal_holds(&v03, &bare, &as_text, &error, &after),
+        4,
+        &["content type"],
+    );
+    reported(
+        &v03,
+        &bare_refusal_holds(
+            &v03,
+            &refusal(503, "-", "another reason"),
+            &invented,
+            &error,
+            &after,
+        ),
+        4,
+        &["another reason"],
+    );
+    let kinded = bare_refusal_holds(&v03, &unavailable, &invented, &error, &after);
+    assert!(
+        kinded
+            .iter()
+            .any(|f| f.bad_case && f.why.contains("no kind")),
+        "a kind stated for a caller with no error document is a bad case: {kinded:?}"
+    );
+
+    // The build's carrier line, read once; an `unheld` row stands only while its carrier is unassigned.
+    let log = "2026-11-24T22:49:04.143656Z  INFO outbound carriers (assigned by the build): \
+               http=busbar-transport-http framed-messages=none framed-duplex=none rtc=busbar-transport-webrtc\n";
+    let declared = carriers_declared(log).expect("the carrier line");
+    assert_eq!(declared.get("http"), Some(&true));
+    assert_eq!(declared.get("framed-messages"), Some(&false));
+    assert!(carriers_declared("no such line\n").is_none());
+    assert!(unheld_admitted("grpc-v10", Some("framed-messages"), Some(&declared)).is_ok());
+    let carried = carriers_declared(
+        "outbound carriers (assigned by the build): http=a framed-messages=busbar-transport-grpc\n",
+    )
+    .expect("the carrier line");
+    let refused = unheld_admitted("grpc-v10", Some("framed-messages"), Some(&carried))
+        .expect_err("a build that carries the far end's carrier");
+    assert!(refused.contains("runs in full as served"), "{refused}");
+    assert!(unheld_admitted("grpc-v10", None, Some(&declared)).is_err());
+    assert!(unheld_admitted("grpc-v10", Some("grpc"), Some(&declared)).is_err());
+    assert!(unheld_admitted("grpc-v10", Some("framed-messages"), None).is_err());
+    assert_eq!(xdialect::unheld_pinned("a2a"), 15);
+    assert_eq!(xdialect::unheld_pinned("llm"), 0);
 }
 
 #[test]

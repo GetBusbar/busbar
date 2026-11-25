@@ -1414,7 +1414,7 @@ pub async fn bootstrap_store_inputs(
     let signer = resolve_signing_key(cfg.auth.as_ref(), resolver)?;
     let at_rest = signer
         .as_ref()
-        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(&s.secret_bytes()));
+        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(s.secret_bytes()));
     publish_bootstrap_at_rest(Ok(at_rest.is_some()));
     Ok(registry)
 }
@@ -1447,7 +1447,7 @@ pub fn records_keys_from(signing_key: Option<&[u8]>) -> Result<RecordsKeys, Stri
         .transpose()?;
     let at_rest = signer
         .as_ref()
-        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(&s.secret_bytes()));
+        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(s.secret_bytes()));
     Ok(RecordsKeys { at_rest, signer })
 }
 
@@ -2394,13 +2394,16 @@ async fn build_app_native(
             gs.install_transition_self_holds(transition_holds);
             let auth = cfg.auth.as_ref();
             // The keys come from THIS config every reload: `None` (no `auth.signing_key`) drops the
-            // old signing key and the audit cursor key derived from it.
+            // old signing key and the audit cursor key derived from it. A reload that neither holds
+            // nor brings keys changes nothing, so it prepares no credential rotation.
             let signer = resolve_signing_keys(auth, &secret_resolver)?;
-            rotate_gov_credentials = Some(Box::pin(async move {
-                if install_gov_signing_keys(&gs, signer) {
-                    rewrap_at_rest(&gs).await;
-                }
-            }));
+            if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
+                rotate_gov_credentials = Some(Box::pin(async move {
+                    if install_gov_signing_keys(&gs, signer) {
+                        rewrap_at_rest(&gs).await;
+                    }
+                }));
+            }
         }
         p.governance.clone()
     } else {

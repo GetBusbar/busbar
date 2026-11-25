@@ -416,8 +416,6 @@ impl State {
     }
 
     fn await_client_hello(self, server: &mut Server) -> Result<Self, InternalError> {
-        // Drawn from the provider on the first ClientHello, before the hello borrows the buffer.
-        let cookie_secret = server.cookie_secret()?;
         // Save transcript length so we can roll back if a stale ClientHello
         // arrives after HelloRetryRequest (no cookie → must discard).
         let transcript_len_before = server.engine.transcript.len();
@@ -435,6 +433,10 @@ impl State {
         let Some(handshake) = maybe else {
             return Ok(self);
         };
+
+        // Drawn from the provider when the first ClientHello arrives, not when the server starts
+        // (handle_timeout runs this state with no hello yet); kept for every later hello.
+        let cookie_secret = server.cookie_secret()?;
 
         let Body::ClientHello(ref client_hello) = handshake.body else {
             unreachable!()

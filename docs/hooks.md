@@ -424,7 +424,7 @@ A `tap`, being fire-and-forget, has no `on_error` to speak of: its reply is disc
 The plugin exports `busbar_plugin` through the **memory ABI**. A native hook declares one opinion
 slot, `on` for synchronous decisions or `on_io` for decisions that need host I/O. Core passes the
 decision point and its view to that slot. At the notification point core reads only metric records
-from the reply. See [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md)
+from the reply. See [Rebuilding a plugin against the 1.6.0 SDK](migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk)
 for stamp compatibility.
 
 ### The forwarded wire

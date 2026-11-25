@@ -151,8 +151,9 @@ pub(crate) fn configure(cfg: &RecordsCfg) {
 }
 
 /// Keep `K_user`, derived from the deployment keyset when it is bound. The first call wins.
-pub(crate) fn bind_user_key(key: [u8; 32]) {
-    let _ = USER_KEY.set(Secret::held(key));
+pub(crate) fn bind_user_key(key: busbar_contract::secure::SecureArray<32>) {
+    // `key` is wiped when it drops here; the held copy is wiped with the Secret.
+    let _ = USER_KEY.set(Secret::held(*key));
 }
 
 /// Warn, once the keyset is bound, when `records.user: pseudonymous` has no key to derive from:
