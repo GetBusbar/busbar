@@ -508,18 +508,15 @@ async fn test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_tr
     const WITNESS: &str = "actual root case test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_transport completed";
     isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let (module, directory, settings) = crate::distribution::rig::actual_store(
-        "test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_transport-actual-store",
-    );
+    // The transport is a separately installed plugin, staged beside the Store as the fixture publisher;
+    // the process starts over that folder, as the node does.
+    let (module, directory, settings, transport) =
+        crate::distribution::rig::actual_store_with_dropped_in_transport(
+            "test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_transport-actual-store",
+        );
     assert!(
         settings.is_object(),
         "the actual Store settings are an object"
-    );
-    // The transport is a separately installed plugin, staged beside the Store as the fixture publisher.
-    let transport = crate::root::test_plugins::stage_dropped_in(
-        &directory,
-        "transport",
-        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
@@ -706,17 +703,13 @@ async fn test_admin_v1_config_apply_refused_after_the_breaker_judge_leaves_the_b
     isolated!(CHILD, WITNESS);
     use busbar_plugin_abi::types::KindCode;
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let (module, directory, settings) = crate::distribution::rig::actual_store(
-        "test_admin_v1_config_apply_refused_after_the_breaker_judge_leaves_the_breaker_settings-actual-store",
-    );
+    let (module, directory, settings, transport) =
+        crate::distribution::rig::actual_store_with_dropped_in_transport(
+            "test_admin_v1_config_apply_refused_after_the_breaker_judge_leaves_the_breaker_settings-actual-store",
+        );
     assert!(
         settings.is_object(),
         "the actual Store settings are an object"
-    );
-    let transport = crate::root::test_plugins::stage_dropped_in(
-        &directory,
-        "transport",
-        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
@@ -831,17 +824,13 @@ async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_appl
     isolated!(CHILD, WITNESS);
     use busbar_plugin_abi::types::KindCode;
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let (module, directory, settings) = crate::distribution::rig::actual_store(
-        "test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_apply-actual-store",
-    );
+    let (module, directory, settings, transport) =
+        crate::distribution::rig::actual_store_with_dropped_in_transport(
+            "test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_apply-actual-store",
+        );
     assert!(
         settings.is_object(),
         "the actual Store settings are an object"
-    );
-    let transport = crate::root::test_plugins::stage_dropped_in(
-        &directory,
-        "transport",
-        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
