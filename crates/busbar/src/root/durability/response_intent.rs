@@ -110,6 +110,9 @@ pub(crate) enum ResponseRecord {
     /// `advanced.wait_for_commit`: this line goes to the core's outbox and the release waits for
     /// the group commit that holds it.
     Committed(Box<AuditInputs>),
+    /// A verified answer with no unit: its one line goes to the core's outbox at release and the
+    /// release does not wait; the flusher's group commit takes it.
+    Staged(Box<AuditInputs>),
 }
 
 /// One root service for this actual journal incarnation: response identities only.
@@ -474,6 +477,16 @@ impl ResponseFinalizer {
                     line.unit.status = status;
                 }
                 state.ticket = Some(self.scope.core.records().append_and_ask(*line));
+            }
+            Some(ResponseRecord::Staged(mut line)) => {
+                if let ResponseDisposition::End {
+                    status: Some(status),
+                }
+                | ResponseDisposition::Refuse { status, .. } = intent.disposition
+                {
+                    line.unit.status = status;
+                }
+                self.scope.core.records().append(*line);
             }
         }
         if let Some(ticket) = state.ticket {
