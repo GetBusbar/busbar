@@ -286,10 +286,42 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             Some("recoverable-test-secret")
         );
 
+        // Replacing the key the sealed credential rests on, without naming it as previous, is
+        // refused before anything is installed or persisted (BUSBAR-8040): the serving
+        // generation and the at-rest keys stay, and no maintenance runs.
         std::fs::write(&signing_path, [5_u8; 32]).unwrap();
-        overlay_faults.fail_writes.store(true, Ordering::SeqCst);
         let before = handle.load();
         let calls = store.listings.load(Ordering::SeqCst);
+        let replaced = client
+            .put(format!("http://{addr}/api/v1/admin/config/settings"))
+            .json(&json::json!({"limits": {"request_body_max_bytes": 5000123}}))
+            .send()
+            .await
+            .unwrap();
+        assert!(!replaced.status().is_success());
+        let replaced_text = replaced.text().await.unwrap();
+        assert!(
+            replaced_text.contains("BUSBAR-8040 signing-key-in-use"),
+            "{replaced_text}"
+        );
+        assert!(Arc::ptr_eq(&before, &handle.load()));
+        assert_eq!(
+            store.listings.load(Ordering::SeqCst),
+            calls,
+            "a refused key replacement does not run credential maintenance"
+        );
+
+        // A documented rotation (the new key as auth.signing_key, the old one first in
+        // auth.signing_keys_verify_only) is admitted, so its commit reaches the overlay write.
+        let previous_path = dir.join("previous.key");
+        std::fs::write(&previous_path, [4_u8; 32]).unwrap();
+        disk["auth"]["signing_keys_verify_only"] = json::json!([{"file": previous_path}]);
+        std::fs::write(
+            dir.join("config.yaml"),
+            busbar_contract::yaml::to_string(&disk).unwrap(),
+        )
+        .unwrap();
+        overlay_faults.fail_writes.store(true, Ordering::SeqCst);
         let rejected = client
             .put(format!("http://{addr}/api/v1/admin/config/settings"))
             .json(&json::json!({"limits": {"request_body_max_bytes": 5000123}}))
