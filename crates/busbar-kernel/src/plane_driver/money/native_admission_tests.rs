@@ -301,7 +301,7 @@ fn moved_cells(
 /// KEY, exactly what the admission's own tail states it charged (`build::admitted`: the request
 /// and the fee on every cell, at the window and cohort it landed on), in the same step that ends
 /// the admission, so it nets to nothing and builds no tail. A crash at any point bills nothing.
-/// Dark, the counts are today's.
+/// Uncaptured, the counts are the old path's literal totals.
 #[tokio::test]
 async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
     use crate::governance::batch::{build, seam, MoneyTail};
@@ -350,11 +350,18 @@ async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
     assert_eq!(totals(&gov, &unit).await, (0, 0));
     drop(capture);
 
-    assert!(!seam::building());
+    // Uncaptured (the switch has no dark mode to turn off: the seam always reports, and with no
+    // capture or sink a finished tail is kept by nobody), the same admission and rollback leave
+    // the old path's literal totals: (1, 5) admitted, (0, 0) rolled back.
+    assert_eq!(
+        charged_cells(&gov, &charge),
+        before,
+        "the rollback left the cells as they were before the admission"
+    );
     let dark = pending(&gov, &unit);
     assert_eq!(totals(&gov, &unit).await, (1, 5));
     drop(dark);
     assert_eq!(totals(&gov, &unit).await, (0, 0), "today's rollback");
     let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
+    assert!(capture.take().is_empty(), "nothing was built uncaptured");
 }
