@@ -123,6 +123,28 @@ pub fn operator_credential_changes(
         .collect()
 }
 
+/// THE REMOVAL REFUSAL (Q4-RELOAD-CRED j1, 2A-sec): of the `changes` a rebuild would make
+/// ([`operator_credential_changes`]), one that removes an operator definition (deleted, or
+/// re-pointed away from the operator module) refuses the candidate as a whole, before any of it
+/// opens: the running generation and its credential keep serving and a restart removes it. The
+/// refusal and its one `auth.operator.refused` row name the first removed definition, never its
+/// settings. Adding and changing the credential apply.
+pub fn operator_credential_not_removed(changes: &[(String, &'static str)]) -> Result<(), String> {
+    let Some((name, _)) = changes.iter().find(|(_, what)| *what == "removed") else {
+        return Ok(());
+    };
+    crate::audit::auditlog::record_operator(
+        crate::audit::auditlog::OperatorAudit::RefusedRemoved,
+        name,
+        "reload",
+    );
+    Err(format!(
+        "identity-providers.{name} is the operator credential: this configuration removes it, so \
+         the change was refused and nothing was changed; the running configuration keeps serving \
+         with its operator credential. Restart the process to remove the operator credential."
+    ))
+}
+
 /// THE PROVENANCE RULE (§3.5 "File policy"): the first operator-backed definition `cfg` holds from
 /// the admin overlay rather than the base file.
 pub fn overlay_operator_definition(cfg: &RootCfg) -> Option<&str> {
