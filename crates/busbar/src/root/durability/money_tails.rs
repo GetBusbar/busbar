@@ -796,3 +796,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/money_tails_binding_read.rs"]
 mod binding_read_tests;
+
+#[cfg(test)]
+#[path = "../tests/money_tails_unit_order.rs"]
+mod unit_order_tests;
