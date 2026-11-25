@@ -2369,7 +2369,9 @@ node:
 
 **Default: unset.** Left out, the node keeps the identity its data directory (`BUSBAR_DATA_DIR`)
 holds in the file `node-identity`: minted at its first boot as `nid_` + 32 hex and read back at
-every later one. With no data directory a node takes a new identity at every boot.
+every later one. With no data directory a node takes a new identity at every boot when `node.id`
+is unset; when `node.id` is set, that id is used on each boot, and since nothing is kept a change
+of `node.id` between boots is then not detected.
 
 The value takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a
 letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine
