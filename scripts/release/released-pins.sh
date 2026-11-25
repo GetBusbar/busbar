@@ -10,8 +10,12 @@
 #
 # A lock file that does not exist is written with that one line (the first release). One whose last line
 # is that line is left alone. A new version is appended (a later release). A version that already has a
-# line with another fingerprint is refused: a released line is never edited (the abi-frozen repository
-# check refuses an edit without an Owner-Ruling trailer).
+# line with another fingerprint is refused: a released line is never edited. A 0x0 fingerprint (the move pin
+# commit's placeholder) in ci/abi.frozen or in a lock file is refused.
+#
+# A new released line is the owner's act (designer 2A-move 19:54 B3): pins/ is on the abi-frozen guarded list
+# (MOVE-Z), so the commit that carries this script's output, an appended line too, needs an
+# `Owner-Ruling: <inbox id>` trailer.
 #
 # --check writes nothing: it prints every contract's line and fails when a lock file is not up to date.
 #
@@ -54,6 +58,14 @@ compare() {
 }
 
 line_shape='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) 0x[0-9a-f]{16}$'
+zero='0x0000000000000000'
+# 0x0 is the move pin commit's placeholder, never a fingerprint (designer 2B-console 19:41 B2): refused before
+# anything is written.
+placeholder="$(grep -E "^(mechanism|store|secret|auth|hook|export|plane|transport) [0-9]+ ${zero}\$" "$frozen" || true)"
+if [ -n "$placeholder" ]; then
+  echo "released-pins: ci/abi.frozen holds the 0x0 placeholder (${placeholder//$'\n'/; }): write the pins once CI has computed the real values" >&2
+  exit 1
+fi
 stale=0
 mkdir -p "$pins"
 # contract word : ci/abi.frozen word : versions.rs name
@@ -84,6 +96,10 @@ for row in core:mechanism:CORE store:store:STORE secret:secret:SECRET auth:auth:
   while IFS= read -r have || [ -n "$have" ]; do
     if ! [[ "$have" =~ $line_shape ]]; then
       echo "released-pins: pins/${word}.pin: \`${have}\` is not \`<first>.<second> 0x<16 hex>\`" >&2
+      exit 1
+    fi
+    if [ "${have#* }" = "$zero" ]; then
+      echo "released-pins: pins/${word}.pin: \`${have}\` carries the 0x0 placeholder, not a fingerprint" >&2
       exit 1
     fi
     if [ -n "$last" ] && [ "$(compare "${last%% *}" "${have%% *}")" != -1 ]; then
