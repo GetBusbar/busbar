@@ -1396,6 +1396,17 @@ impl PlaneMoney {
         drop(tail);
     }
 
+    /// TEST ONLY (FX-B9B's NEEDS, the port of the custody book's revision bound): set the open
+    /// unit's checkpoint revision, so a test reaches its wrap (`u32`, `wrapping_add` per replacing
+    /// checkpoint) without 2^32 reports. `false`: no such open unit.
+    #[cfg(test)]
+    pub(crate) fn set_revision_for_test(&self, key: UnitKey, rev: u32) -> bool {
+        self.shard(key)
+            .get_mut(&key)
+            .map(|open| open.rev = rev)
+            .is_some()
+    }
+
     /// The unit's last reported counts by class (tests read what the unit last reported).
     #[cfg(test)]
     #[must_use]
