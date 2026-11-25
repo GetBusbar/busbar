@@ -486,8 +486,21 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
                 .map(|(unit, count)| (unit, i128::from(count)))
                 .collect()
         );
-        // A served plane row keeps the provider that served it: none is filed under the plane key.
-        assert!(rows.iter().all(|row| row.provider != "tp"), "{rows:?}");
+        // A served plane row keeps the provider that served it. R12-FILED-REQ: the one row filed
+        // under the plane key is its fee-lane row (lane ""), carrying the one `per_request` the
+        // admission kept (reported; its unreported `per_session` was given back), and no request.
+        let under_plane: Vec<_> = rows.iter().filter(|row| row.provider == "tp").collect();
+        assert_eq!(under_plane.len(), 1, "{rows:?}");
+        assert_eq!(
+            (under_plane[0].lane.as_str(), under_plane[0].requests),
+            ("", 0),
+            "{rows:?}"
+        );
+        assert_eq!(
+            under_plane[0].usage_units,
+            BTreeMap::from([("per_request".to_string(), 1_000_000i128)]),
+            "{rows:?}"
+        );
     }
 }
 
