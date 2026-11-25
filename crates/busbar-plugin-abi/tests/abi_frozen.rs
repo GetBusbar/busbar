@@ -138,15 +138,12 @@ fn the_pin_states_every_fingerprint_revision_and_additions_hash() {
     );
 }
 
-/// Every kind's revision is 1 after the move and states its additions hash (row 24: all current items are BASE).
+/// Every kind states its `.added` line: revision, floor, second number and additions hash (row 24). The revision
+/// is whatever the pin line carries (Z8: no `revision == 1` special case; ADDED starts at 2 in kind!).
 #[test]
-fn every_kind_is_at_revision_one_with_its_additions_hash_pinned() {
+fn every_kind_states_its_additions_line() {
     let pin = read("abi.pin");
     for (word, kind, _, _, revision, additions) in KINDS {
-        assert_eq!(
-            revision, 1,
-            "{word}: every kind's revision is 1 after the move"
-        );
         let line = added_line(word, kind, revision, additions);
         assert!(
             pin.lines().any(|have| have == line),
