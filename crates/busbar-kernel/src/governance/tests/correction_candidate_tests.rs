@@ -9,13 +9,11 @@ use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::state::ledger_adjust::{ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET};
-use crate::governance::{cohort_lane, era_bucket, metering_bucket, BudgetEra, GovState};
+use crate::governance::{metering_bucket, GovState};
 use busbar_contract::count::COUNT_SCALE;
 use busbar_contract::records::correction::canonical_ledger;
-use busbar_contract::records::{
-    LaneTokens, LaneTokensDelta, MeteringDelta, ScopeRef, UsageDelta, VirtualKey,
-};
-use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+use busbar_contract::records::{LaneTokens, MeteringDelta, ScopeRef, VirtualKey};
+use busbar_kernel_ledger::cost::RawRateEra;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1003,185 +1001,9 @@ const CASES: &[Case] = &[
     },
 ];
 
-fn lane_delta(lanes: &[(String, i128)]) -> UsageDelta {
-    UsageDelta {
-        lanes: lanes
-            .iter()
-            .filter(|(_, micros)| *micros != 0)
-            .map(|(lane, micros)| LaneTokensDelta {
-                scale: COUNT_SCALE,
-                lane: lane.clone(),
-                usage_units: BTreeMap::from([(WIDGETS.to_owned(), *micros)]),
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
-
 fn canonical(mut row: UsageLedger) -> UsageLedger {
     canonical_ledger(&mut row).expect("a canonical row");
     row
-}
-
-#[tokio::test]
-async fn the_candidate_matches_todays_path_for_a_table_of_cases() {
-    let raw = RawRateEra::entry(0, EntryId([91; 12]));
-    for (index, case) in CASES.iter().enumerate() {
-        let store = crate::real_store::core().await;
-        let gov = GovState::new_with_core(store.clone(), None, None)
-            .await
-            .expect("a native store");
-        let id = format!("vk_c1_eq_{index}");
-        let key = VirtualKey {
-            id: id.clone(),
-            generation_hash: format!("h:{id}"),
-            name: id.clone(),
-            enabled: true,
-            revision: 1,
-            ..Default::default()
-        };
-        store.identity().put_key(&key).await.expect("key persists");
-        let cost = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
-        let now = crate::store::now();
-        let day = metering_bucket(now);
-        let plain = case.historical + case.dated;
-        if plain != 0 {
-            store
-                .ledger()
-                .add_usage(&id, 0, &lane_delta(&[(LANE.to_owned(), plain)]))
-                .await
-                .expect("plain row");
-            store
-                .ledger()
-                .add_usage(
-                    &era_bucket(&id),
-                    0,
-                    &lane_delta(&[
-                        (cohort_lane(BudgetEra::from(raw), LANE), case.historical),
-                        (cohort_lane(BudgetEra::at(raw, now), LANE), case.dated),
-                    ]),
-                )
-                .await
-                .expect("dated row");
-        }
-        store
-            .ledger()
-            .add_metering(&MeteringDelta {
-                pricing: None,
-                scale: COUNT_SCALE,
-                key_id: id.clone(),
-                bucket: day,
-                lane: LANE.into(),
-                provider: String::new(),
-                requests: 1,
-                billable_requests: 1,
-                key_group_at_use: String::new(),
-                pricing_version: EntryId([91; 12]).metering_version(),
-                priced_from_ms: 0,
-                usage_units: BTreeMap::from([(WIDGETS.to_owned(), case.metered)]),
-            })
-            .await
-            .expect("metering row");
-        let addresses = [
-            at(&id, 0),
-            at(&era_bucket(&id), 0),
-            at(ADJUST_UP_BUCKET, day),
-            at(ADJUST_DOWN_BUCKET, day),
-        ];
-        // Seed both layouts with what the store holds now (per-node: all of it on node a).
-        let shared: Shared = Arc::new(Mutex::new(Book::default()));
-        let nodes: Shared = Arc::new(Mutex::new(Book::default()));
-        let metering: Vec<MeteringRow> = store.ledger().list_metering(day).await.expect("metering");
-        for (target, node) in [(&shared, SHARED), (&nodes, "a")] {
-            let mut b = book(target);
-            b.keys.insert(id.clone(), true);
-            b.metering.insert(day, metering.clone());
-            for address in &addresses {
-                let row = store
-                    .ledger()
-                    .get_usage(&address.bucket_id, address.window_start)
-                    .await
-                    .expect("row");
-                for lane in row.lanes {
-                    for (unit, n) in lane.usage_units {
-                        let micros = Count::from_stored(n, lane.scale)
-                            .expect("a stored count")
-                            .micros();
-                        b.put(node, address, &lane.lane, &unit, micros);
-                    }
-                }
-            }
-        }
-        let changes = delta(case.changes);
-        let adjustment = Adjustment {
-            key_id: &id,
-            set: "",
-            lane: LANE,
-            entry_era: raw.effective_from,
-            entry_id: raw.entry_id,
-            rate_card_epoch_ms: now * 1_000,
-            delta: &changes,
-            now,
-        };
-        let today = gov
-            .adjust_usage_exact_async(&cost, &adjustment)
-            .await
-            .expect("today's path reads");
-        let targets = correction_targets(&cost, &key, "", now);
-        let history = crate::rate_apply::dated_history();
-        let op = OpId::from_parts(10, u64::try_from(index).expect("a small index"));
-        let on_shared = apply_correction_candidate(
-            &SharedCell(shared.clone()),
-            op,
-            &adjustment,
-            &targets,
-            history.as_deref(),
-            crate::store::now_ms(),
-        )
-        .await
-        .expect("the shared layout reads");
-        let on_nodes = apply_correction_candidate(
-            &NodeRows {
-                book: nodes.clone(),
-                node: "b",
-            },
-            op,
-            &adjustment,
-            &targets,
-            history.as_deref(),
-            crate::store::now_ms(),
-        )
-        .await
-        .expect("the per-node layout reads");
-        for (name, outcome) in [("shared", &on_shared), ("per-node", &on_nodes)] {
-            match (&today, outcome) {
-                (Ok(()), Ok(CorrectionOutcome::Applied(_))) => {}
-                (Err(was), Err(got)) => {
-                    assert_eq!(was, got, "case {index}, {name}: the same refusal")
-                }
-                (was, got) => panic!("case {index}, {name}: today {was:?}, candidate {got:?}"),
-            }
-        }
-        for address in &addresses {
-            let fresh = canonical(
-                store
-                    .ledger()
-                    .get_usage(&address.bucket_id, address.window_start)
-                    .await
-                    .expect("row"),
-            );
-            assert_eq!(
-                canonical(book(&shared).total(address)),
-                fresh,
-                "case {index}, shared, {address:?}"
-            );
-            assert_eq!(
-                canonical(book(&nodes).total(address)),
-                fresh,
-                "case {index}, per-node, {address:?}"
-            );
-        }
-    }
 }
 
 /// THE SWITCH (SW-CORR) against the FL race (money/FL, ledger_correction.rs): the FL test

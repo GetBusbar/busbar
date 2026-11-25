@@ -345,8 +345,8 @@ The thousands digit is the area.
 | [BUSBAR-8027](/docs/1.6/errors/BUSBAR-8027/) | A plane member's upstream credential lapsed or was revoked at its source | 1.6.0 |
 | [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied | 1.6.0 |
 | [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (draining, or finished requests await settlement) | 1.6.0 |
-| [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used | 1.6.0 |
+| [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (the gateway is draining) | 1.6.0 |
+| [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8032](/docs/1.6/errors/BUSBAR-8032/) | A fleet cap bucket is refused for this window (pre-release record or invalid unit list) | 1.6.0 |
 | [BUSBAR-8033](/docs/1.6/errors/BUSBAR-8033/) | A ledger total read below zero — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8034](/docs/1.6/errors/BUSBAR-8034/) | A money step at a unit's end was refused and its money was not carried | 1.6.0 |

@@ -65,37 +65,6 @@ impl ExactUsageDelta {
     fn lanes_mut(&mut self) -> &mut Vec<ExactLaneDelta> {
         &mut self.lanes
     }
-    /// Take an acknowledged chunk off this debt, reading the chunk where it lies: its lane and
-    /// unit names are not copied into a second delta first.
-    pub(crate) fn subtract(&mut self, chunk: &UsageDelta) {
-        let micros = |count: i128, scale: u32| {
-            Count::from_stored(count, scale)
-                .expect("internally generated raw debt has a valid scale")
-                .micros()
-        };
-        // Every count is read at its scale before anything is taken off, as it was when the
-        // chunk was converted whole: a chunk with an invalid scale changes nothing.
-        for lane in &chunk.lanes {
-            for count in lane.usage_units.values() {
-                let _ = micros(*count, lane.scale);
-            }
-        }
-        self.requests = self
-            .requests
-            .checked_sub(i128::from(chunk.requests))
-            .expect("acknowledged request debt overflow");
-        self.billable_requests = self
-            .billable_requests
-            .checked_sub(i128::from(chunk.billable_requests))
-            .expect("acknowledged fee debt overflow");
-        for lane in &chunk.lanes {
-            for (unit, count) in &lane.usage_units {
-                self.subtract_unit(&lane.lane, unit, micros(*count, lane.scale))
-                    .expect("acknowledged raw debt overflow");
-            }
-        }
-    }
-
     pub(crate) fn is_zero(&self) -> bool {
         self.requests == 0
             && self.billable_requests == 0
@@ -129,6 +98,8 @@ impl ExactUsageDelta {
         *slot = slot.checked_add(change).ok_or(CountError::Overflow)?;
         Ok(())
     }
+    /// Test-only since its custody callers are deleted (D4): `SegmentedUsage::of`.
+    #[cfg(test)]
     fn subtract_unit(&mut self, lane: &str, unit: &str, count: i128) -> Option<()> {
         if let Some(position) =
             crate::off_path::governance::runtime::exact_debt_lane_index(self.lanes(), lane)
@@ -303,8 +274,12 @@ pub(crate) enum UsageSegment {
     },
 }
 
+/// A debt split into its plain and dated segments. Its producer was the raw recovery custody
+/// (deleted, D4); the segment arithmetic it held is kept for the tests that freeze it.
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct SegmentedUsage(pub(crate) BTreeMap<UsageSegment, i128>);
+#[cfg(test)]
 impl SegmentedUsage {
     pub(crate) fn of(plain: &ExactUsageDelta, dated: &ExactUsageDelta) -> RecordStoreResult<Self> {
         let invalid = || RecordStoreError("invalid aggregate/dated raw usage segments".into());
@@ -383,77 +358,11 @@ impl SegmentedUsage {
         Ok(result)
     }
 
-    pub(crate) fn deltas(&self) -> (ExactUsageDelta, ExactUsageDelta) {
-        let mut plain = ExactUsageDelta::default();
-        let mut dated = ExactUsageDelta::default();
-        for (segment, count) in &self.0 {
-            Self::add(&mut plain, &mut dated, segment, *count);
-        }
-        (plain, dated)
-    }
-    pub(crate) fn add(
-        plain: &mut ExactUsageDelta,
-        dated: &mut ExactUsageDelta,
-        segment: &UsageSegment,
-        count: i128,
-    ) {
-        match segment {
-            UsageSegment::Requests => {
-                plain.requests = plain
-                    .requests
-                    .checked_add(count)
-                    .expect("request segments overflow")
-            }
-            UsageSegment::Fee(era) => {
-                plain.billable_requests = plain
-                    .billable_requests
-                    .checked_add(count)
-                    .expect("fee segments overflow");
-                if let Some(era) = era {
-                    dated.unit(
-                        era,
-                        ERA_FEE_UNIT,
-                        count.checked_mul(1_000_000).expect("fee count fits Count"),
-                    );
-                }
-            }
-            UsageSegment::Unit { lane, unit, era } => {
-                plain.unit(lane, unit, count);
-                if let Some(era) = era {
-                    crate::off_path::governance::runtime::exact_debt_unit_in_era(
-                        dated,
-                        era,
-                        ERA_LANE_SEP,
-                        lane,
-                        unit,
-                        count,
-                    );
-                }
-            }
-        }
-    }
     /// Only the positive segments, in place: every caller owns the usage it narrows and does not
     /// read it again, so no segment is copied.
     pub(crate) fn positive(mut self) -> Self {
         crate::off_path::governance::runtime::exact_debt_keep_positive(&mut self.0);
         self
-    }
-    pub(crate) fn merge(&mut self, other: &Self) {
-        for (segment, count) in &other.0 {
-            let slot = self.0.entry(segment.clone()).or_default();
-            *slot = slot.checked_add(*count).expect("raw segment overflow");
-        }
-    }
-    pub(crate) fn subtract(&mut self, other: &Self) -> RecordStoreResult<()> {
-        let mut parts = self.0.clone();
-        for (segment, count) in &other.0 {
-            let current = parts.entry(segment.clone()).or_default();
-            *current = current.checked_sub(*count).ok_or_else(|| {
-                RecordStoreError("raw usage segment difference exceeds signed custody range".into())
-            })?;
-        }
-        self.0 = parts;
-        Ok(())
     }
 
     pub(crate) fn take_negatives(&mut self, capacity: Option<&Self>) -> Self {

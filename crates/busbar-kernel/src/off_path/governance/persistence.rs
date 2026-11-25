@@ -13,5 +13,4 @@ pub mod ledger;
 // the dead-code escape ratchet needs no new `expect(dead_code)`: hydrate.rs (B4) names it.
 pub mod node_cells;
 pub mod prices;
-pub mod recovery;
 mod shape;

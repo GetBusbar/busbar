@@ -2538,8 +2538,6 @@ struct RequestAudit {
     /// written, after the change committed.
     generation: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     sections: Vec<String>,
-    /// Data the request's work noted for its applied rows, when the row itself names none.
-    data: Option<AuditData>,
 }
 
 fn with_context(set: impl FnOnce(&mut RequestAudit)) {
@@ -2586,12 +2584,6 @@ pub fn note_sections_changed(sections: Vec<String>) {
     with_context(|ctx| ctx.sections = sections);
 }
 
-/// Data the work of the request in flight records for finance or the operator (a recovery verdict's
-/// possibly-unbilled counts, say): its applied rows carry it when the row itself carries none.
-pub fn note_request_data(data: AuditData) {
-    with_context(|ctx| ctx.data = Some(data));
-}
-
 /// Fill what `row` leaves unset from the request in flight: its id, the caller's own id and trace id, its
 /// `Idempotency-Key` and the operation it created, whether it was admitted on `If-Match: *`, and, on an applied row only (a rejected one changed nothing), the generation and sections it changed.
 pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
@@ -2613,7 +2605,7 @@ pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
     let Some(request) = request else {
         return;
     };
-    let (key, operation, unconditional, generation, sections, data) = {
+    let (key, operation, unconditional, generation, sections) = {
         let ctx = request.context.lock().unwrap_or_else(|e| e.into_inner());
         (
             ctx.idempotency_key.clone(),
@@ -2621,7 +2613,6 @@ pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
             ctx.unconditional,
             ctx.generation.clone(),
             ctx.sections.clone(),
-            ctx.data.clone(),
         )
     };
     row.unconditional |= unconditional;
@@ -2637,9 +2628,6 @@ pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
         }
         if row.sections_changed.is_empty() {
             row.sections_changed = sections;
-        }
-        if let Some(data) = data.filter(|_| row.data == AuditData::default()) {
-            row.data = data;
         }
     }
 }

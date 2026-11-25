@@ -53,9 +53,7 @@ pub(crate) mod exact_debt;
 pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
-pub mod recovery;
 use exact_debt::{BudgetFlushRunner, ExactUsageDelta};
-pub(crate) mod raw_recovery;
 pub mod selected;
 mod unit_checkpoint_counts;
 pub mod unit_window;
@@ -1020,15 +1018,11 @@ pub struct GovState {
     /// reloads as the governor is: a reload never forgets a unit in flight.
     pub(crate) unit_windows: Arc<unit_window::UnitWindows>,
 
-    pub(crate) recovery_book: recovery::RecoveryBook,
-
     /// The one governed admission gate (SHUTDOWN-HANG F4a).
     admissions: Arc<drain::AdmissionGate>,
 
     pub(crate) correction_claims: claims::AsyncClaimSet<String>,
 
-    pub(crate) corrections:
-        std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
     ticket_operations: tickets::TicketOperations,
 
     pub(crate) budget_flush_runner: BudgetFlushRunner,
@@ -2199,69 +2193,6 @@ where
     })
 }
 
-/// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is fed to the digest in fixed
-/// stack chunks ([`DigestChunks`]), never held whole in a per-call buffer. The bytes hashed
-/// are exactly those the incremental writer produces (the same serializer and formatter, only the
-/// sink differs): a byte array is written element by element, and feeding each element to the
-/// digest as an update of its own cost more than the hashing itself (SPEED-USAGECUST).
-pub(crate) fn json_digest<T: serde::Serialize + ?Sized>(
-    tag: &[u8],
-    value: &T,
-) -> Result<[u8; 32], busbar_contract::json::Error> {
-    let mut sink = DigestChunks {
-        digest: crate::hashing::Sha256::new(),
-        chunk: [0; DIGEST_CHUNK],
-        held: 0,
-    };
-    sink.digest.update(tag);
-    busbar_contract::json::to_writer(&mut sink, value)?;
-    Ok(sink.finish())
-}
-
-/// The bytes [`DigestChunks`] gathers before one digest update.
-const DIGEST_CHUNK: usize = 512;
-
-/// A JSON sink that feeds the digest in fixed chunks held on the stack: the serializer's many
-/// small writes become one update per chunk, and no per-call heap buffer holds the whole text.
-struct DigestChunks {
-    digest: crate::hashing::Sha256,
-    chunk: [u8; DIGEST_CHUNK],
-    held: usize,
-}
-
-impl DigestChunks {
-    fn finish(mut self) -> [u8; 32] {
-        self.digest.update(&self.chunk[..self.held]);
-        self.digest.finalize()
-    }
-}
-
-impl std::io::Write for DigestChunks {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            if self.held == 0 && rest.len() >= DIGEST_CHUNK {
-                // A write at least a chunk long goes straight in: nothing is held ahead of it.
-                self.digest.update(rest);
-                break;
-            }
-            let (taken, after) = rest.split_at(rest.len().min(DIGEST_CHUNK - self.held));
-            self.chunk[self.held..self.held + taken.len()].copy_from_slice(taken);
-            self.held += taken.len();
-            rest = after;
-            if self.held == DIGEST_CHUNK {
-                self.digest.update(self.chunk);
-                self.held = 0;
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// [`rendered_error`] into the store's error type: `.map_err(store_error)`.
 pub(crate) fn store_error(error: impl std::fmt::Display) -> RecordStoreError {
     rendered_error(RecordStoreError::from, error)
@@ -2490,10 +2421,6 @@ mod budget_shard_flush_tests;
 #[cfg(test)]
 #[path = "tests/model_cell_constructor_rule.rs"]
 mod model_cell_constructor_rule;
-
-#[cfg(test)]
-#[path = "tests/metering_recovery_live_append_tests.rs"]
-mod metering_recovery_live_append_tests;
 
 #[cfg(test)]
 #[path = "tests/batch_retry_safety.rs"]

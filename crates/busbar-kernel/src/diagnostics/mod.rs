@@ -1950,7 +1950,7 @@ diagnostics! {
     STORE_COMMIT_FENCED_IN_DOUBT = 1011, Durability, Actionable, "store-commit-fenced-in-doubt", "1.6.0", false,
         "A store commit whose earlier send may have applied was fenced on retry",
         "A slotted commit lost its reply, and its retry found the writer's epoch no longer admitted (the writer was closed, which also deleted its slot rows). Whether the earlier send applied cannot be decided automatically, so the operation is held for reconciliation instead of being assumed either way.",
-        "Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (recovery adoption or shutdown) while a commit was in doubt.";
+        "Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (shutdown, or another node taking over the store writer) while a commit was in doubt.";
 
     STORE_INFLIGHT_EXHAUSTED = 1010, Durability, Actionable, "store-inflight-exhausted", "1.6.0", false,
         "Store in-flight queue exhausted: new store writes are refused until slots free up",
@@ -2144,14 +2144,14 @@ diagnostics! {
     /// Some completed spend was not in durable custody at a non-retired exit.
     SHUTDOWN_SPEND_UNPERSISTED = 9020, Boot, Actionable, "shutdown-spend-unpersisted", "1.6.0", false,
         "Completed spend not in durable custody at exit (exit 70)",
-        "At a shutdown that could not retire the writer, at least one finished request's spend (a terminal unit checkpoint, a budget cell, a metering count or a correction) was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.",
+        "At a shutdown that could not retire the writer, at least one finished request's spend was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.",
         "Restore the store, then reconcile the listed items through the audited admin correction path. Find why the drain could not persist them (store outage or latency at shutdown).";
 
-    /// Governed admission is refused while the gateway drains or the settlement backlog is at its cap.
+    /// Governed admission is refused while the gateway drains.
     GOVERNED_ADMISSION_PAUSED = 8030, Governance, Actionable, "governed-admission-paused", "1.6.0", false,
-        "Governed admission paused (draining, or finished requests await settlement)",
-        "New governed requests are refused with a 503: either the gateway is shutting down (cause=drain, reason drain, retry on another instance) or the number of finished governed requests whose spend still awaits settlement in the store reached its cap (cause=custody_full, reason durability_unavailable, Retry-After 1). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once per episode; an Info line follows when the backlog falls below 90% of the cap.",
-        "For custody_full, check the store's latency and throughput: settlement is slower than governed arrival. For drain, route traffic to another instance until this one restarts.";
+        "Governed admission paused (the gateway is draining)",
+        "New governed requests are refused with a 503 because the gateway is shutting down (cause=drain, reason drain, retry on another instance). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once, when the drain closes governed admission.",
+        "Route traffic to another instance until this one restarts.";
 
     /// Readiness reason: the process is shutting down.
     READINESS_STOPPING = 9027, Boot, Actionable, "readiness-stopping", "1.6.0", false,
@@ -2205,12 +2205,11 @@ diagnostics! {
         "Every member of every seat this generation published is suppressed by its breaker (an upstream outage the probes or traffic recorded). /healthz answers 503 \"no usable lanes\", /readyz answers 503 and GET /info readiness names this reason with the time the last usable lane went down (since_ms).",
         "Check the upstreams' availability; readiness returns once a half-open probe succeeds on any lane.";
 
-    /// The store refused a whole unit checkpoint or recovery batch; the rest of that flush uses smaller
-    /// batches.
-    UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", false,
-        "A unit checkpoint flush batch was refused whole; smaller batches were used",
-        "The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.",
-        "None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", true,
+        "A unit checkpoint flush batch was refused whole; smaller batches were used — RETIRED",
+        "RETIRED. Nothing emits this code: the unit checkpoint and recovery custody pipeline was removed before 1.6.0 shipped; a finished unit's money rides the cold-path batch beside its audit line, which splits a large tick into consecutive appends by the store's declared bound.",
+        "Nothing emits this code. See BUSBAR-2060.";
 
     /// A fleet cap bucket refuses admissions until the window ends: its stored record is pre-release, or its unit
     /// list is invalid (a unit named twice or an impossible unit name).

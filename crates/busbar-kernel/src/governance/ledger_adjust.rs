@@ -7,8 +7,6 @@ pub use busbar_contract::records::correction::ADJUST_UP_BUCKET;
 
 pub use busbar_contract::records::correction::ADJUST_DOWN_BUCKET;
 
-pub(in crate::governance) use crate::off_path::governance::ledger_correction::PendingCorrection;
-
 use crate::off_path::governance::ledger as ledger_off_path;
 
 pub(crate) use crate::off_path::governance::ledger::adjustment_slot;
@@ -374,15 +372,6 @@ impl GovState {
         &self,
         day: u64,
     ) -> RecordStoreResult<Vec<UsageAdjustment<Count>>> {
-        let unresolved = ledger_off_path::ledger_corrections_any(
-            &*self.corrections.lock().unwrap_or_else(|p| p.into_inner()),
-            |pending| pending.unresolved_day() == Some(day),
-        );
-        if unresolved {
-            return Err(RecordStoreError(
-                "usage correction outcome unresolved".into(),
-            ));
-        }
         // THE SWITCH (SW-ADMIN NEEDS-1): the frozen shared audit rows plus every node's
         // adjustment rows (a cold correction writes its audit rows as NODE_ADJUSTMENT).
         let (up, down) =

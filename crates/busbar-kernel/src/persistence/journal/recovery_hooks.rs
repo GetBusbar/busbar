@@ -8,27 +8,12 @@ use super::*;
 use busbar_contract::persistence::control;
 use busbar_kernel_wal::{Entry, QuarantineNote, RecordClass};
 
+#[cfg(test)]
 pub(crate) struct Selection {
     pub(crate) operation_id: [u8; 16],
     pub(crate) address: Address,
     pub(crate) expected: ExpectedValue,
     pub(crate) value: Secret<Vec<u8>>,
-}
-
-/// One row of a multi-row change (SHUTDOWN-HANG F3.1): the originals of this node it names and
-/// its own CAS. `value` puts the row; `None` deletes it.
-pub(crate) struct RowChange<'a> {
-    pub(crate) records: &'a [Record],
-    pub(crate) address: Address,
-    pub(crate) expected: ExpectedValue,
-    pub(crate) value: Option<Secret<Vec<u8>>>,
-}
-
-fn same_expected(expected: &ExpectedValue) -> ExpectedValue {
-    match expected {
-        ExpectedValue::Absent => ExpectedValue::Absent,
-        ExpectedValue::Exact(value) => ExpectedValue::Exact(value.clone()),
-    }
 }
 
 impl<'a> StoreJournal<'a> {
@@ -40,99 +25,6 @@ impl<'a> StoreJournal<'a> {
         let mut replay = self.replay().await?;
         replay.historical = true;
         Ok(replay)
-    }
-
-    /// The historical verifier continued from `base`, a completed proof of this
-    /// node: only the originals after it up to the currently selected head are
-    /// read, under the same rules, and its seal is extended. The first must
-    /// link to `base`'s head, so a forked or rewritten journal fails; a changed
-    /// dataset or owner, or a selected head before `base`, refuses before any
-    /// original is read. An empty unclaimed `base` is a whole replay.
-    pub(super) async fn historical_replay_after(
-        &self,
-        base: &VerifiedHead,
-    ) -> Result<Replay<'_, 'a>> {
-        let mut replay = self.historical_replay().await?;
-        if base.owner.is_none() && base.head == Head::default() {
-            return Ok(replay);
-        }
-        if base.dataset != replay.target.dataset
-            || base.node != self.node
-            || base.owner.is_none()
-            || base.owner != replay.target.owner
-            || base.head.count > replay.target.head.count
-        {
-            return Err(Error::Authority);
-        }
-        // A replay base newer than `base` (an Ephemeral cut, SEALING-FIX §3.9) is written only by
-        // this journal's owner, trusted as `H@0` is: continue from it, never from cut rows.
-        if base.head.count > replay.floor {
-            replay.observed = base.head;
-            replay.records_seal = base.records_seal;
-        }
-        Ok(replay)
-    }
-
-    /// Prove the selected-head proof `current` extends the completed proof
-    /// `prior` of this node by reading only the originals after `prior`: each
-    /// must link to the one before, and together they must reproduce
-    /// `current`'s head and original-byte seal exactly. A forked, rewritten or
-    /// damaged original after `prior` fails. Custody and admission of
-    /// `current` remain the caller's check.
-    pub(super) async fn confirm_extends(
-        &self,
-        prior: &VerifiedHead,
-        current: &VerifiedHead,
-    ) -> Result<()> {
-        if prior.dataset != current.dataset
-            || prior.node != self.node
-            || current.node != self.node
-            || prior.head.count > current.head.count
-        {
-            return Err(Error::Authority);
-        }
-        let (mut from, mut seal) = (prior.head, prior.records_seal);
-        let mut restarts = 0u32;
-        loop {
-            let replay = Replay {
-                journal: self,
-                target: VerifiedHead {
-                    dataset: current.dataset,
-                    node: current.node,
-                    head: current.head,
-                    selected: current.selected.clone(),
-                    owner: current.owner.clone(),
-                    records_seal: current.records_seal,
-                },
-                observed: from,
-                failed: false,
-                // The live owner appends contiguous originals only.
-                historical: false,
-                records_seal: seal,
-                ahead: Default::default(),
-                floor: from.count,
-                kept: Vec::new(),
-                base_tail: None,
-            };
-            match replay.read_through().await {
-                Ok(proof) if proof.records_seal == current.records_seal => return Ok(()),
-                Ok(_) => return Err(Error::Corrupt),
-                // A cut moved the base past `from` while the tail was read (SEALING-FIX §3.9): the
-                // base is written only by this owner and trusted as `H@0` is, so the tail is
-                // re-read from it.
-                Err(Error::Rebased) if restarts < super::base::WALK_RESTART_LIMIT => {
-                    restarts += 1;
-                    super::base::count_walk_restart();
-                    let base = self.base().await?.ok_or(Error::Corrupt)?;
-                    if base.head.count > current.head.count {
-                        return Err(Error::Corrupt);
-                    }
-                    (from, seal) = (base.head, base.records_seal);
-                }
-                Err(Error::Rebased) => return Err(Error::Busy),
-                Err(error) => return Err(error),
-            }
-        }
     }
 
     pub(super) fn selected_predicates(&self, proof: &VerifiedHead) -> Result<Vec<Predicate>> {
@@ -366,6 +258,7 @@ impl<'a> StoreJournal<'a> {
         Ok(false)
     }
 
+    #[cfg(test)]
     pub(super) async fn locate_verified_record(
         &self,
         proof: &VerifiedHead,
@@ -390,6 +283,7 @@ impl<'a> StoreJournal<'a> {
 
     /// One pass of [`Self::locate_verified_record`], from the replay base (SEALING-FIX §3.9): a
     /// sequence at or below the base is `Truncated`.
+    #[cfg(test)]
     async fn locate_once(&self, proof: &VerifiedHead, sequence: u64) -> Result<(u64, Record)> {
         super::count_replay();
         let base = self.base().await?;
@@ -447,6 +341,7 @@ impl<'a> StoreJournal<'a> {
     /// Lookup is scoped to a completed whole-node proof. The original ordinal
     /// and sealed identity must agree; an equivalent frame at another sequence
     /// is never accepted as evidence of this original record.
+    #[cfg(test)]
     pub(super) async fn read_verified_record(
         &self,
         proof: &VerifiedHead,
@@ -460,6 +355,7 @@ impl<'a> StoreJournal<'a> {
     /// One point read of the frame a runtime-located ordinal names (W1 step 2), checked against
     /// the expected sequence and the proven prefix. A mismatch is `Corrupt`: a wrong ordinal fails
     /// closed instead of naming another frame.
+    #[cfg(test)]
     pub(super) async fn read_verified_record_at(
         &self,
         proof: &VerifiedHead,
@@ -474,6 +370,7 @@ impl<'a> StoreJournal<'a> {
     /// `original_at` already made: a different hash is `Corrupt`, and the caller never decodes the
     /// original a second time (XRAY2 DEC; the decoding it would repeat is the same verifier over
     /// the same bytes, so it could only agree).
+    #[cfg(test)]
     pub(super) async fn read_original_at(
         &self,
         proof: &VerifiedHead,
@@ -503,6 +400,7 @@ impl<'a> StoreJournal<'a> {
     /// Recheck the exact original at an ordinal retained by a completed replay.
     /// This only confirms unchanged bytes; it grants no prefix membership or
     /// selection authority. The caller still holds its complete prefix proof.
+    #[cfg(test)]
     pub(super) async fn confirm_original_record(
         &self,
         proof: &VerifiedHead,
@@ -646,6 +544,7 @@ impl<'a> StoreJournal<'a> {
     /// `located` carries runtime-located ordinals (`RuntimeJournal::change_live`); each record must
     /// be this node's, inside the proof, and decode to its own identity. `None` locates each by
     /// replay (journal tests only).
+    #[cfg(test)]
     pub(in crate::persistence::journal) async fn change_selection_at(
         &self,
         proof: &VerifiedHead,
@@ -778,186 +677,6 @@ impl<'a> StoreJournal<'a> {
                     value: selection.value,
                 }
             }],
-            time: None,
-            result: Secret::default(),
-        })
-        .map_err(|_| Error::Invalid)?;
-        Ok(WriteResult::Submitted(permit.submit(candidate).await?))
-    }
-}
-
-impl StoreJournal<'_> {
-    /// Change several selected rows in one CAS against this node's originals (SHUTDOWN-HANG F3):
-    /// every row's originals are pinned at their `located` ordinals (row by row, in order) and
-    /// every row's expected value is a predicate, so the rows apply together or not at all. The
-    /// rows may lie in different namespaces (a recovery batch selects operations whose rows are
-    /// partitioned by operation id): one dataset is one atomicity domain over all its namespaces
-    /// (`BackendInfo::atomic_domain`). No row may lie in this journal's or the control namespace,
-    /// and no two rows share a key. One row is exactly `change_selection_at` with no guards, so a
-    /// single selection and a batch of one are the same attempt.
-    pub(in crate::persistence::journal) async fn change_rows_at(
-        &self,
-        proof: &VerifiedHead,
-        operation_id: [u8; 16],
-        rows: &[RowChange<'_>],
-        located: &[u64],
-    ) -> Result<WriteResult> {
-        if let [row] = rows {
-            return self
-                .change_selection_at(
-                    proof,
-                    row.records,
-                    Some(located),
-                    Selection {
-                        operation_id,
-                        address: row.address.clone(),
-                        expected: same_expected(&row.expected),
-                        value: row.value.clone().unwrap_or_default(),
-                    },
-                    row.value.is_none(),
-                    &[],
-                )
-                .await;
-        }
-        self.names_proof(proof)?;
-        let Some(first) = rows.first() else {
-            return Err(Error::Invalid);
-        };
-        let namespace = first.address.namespace;
-        let total = rows.iter().map(|row| row.records.len()).sum::<usize>();
-        if total == 0
-            || total > self.store.limits().scan_items
-            || located.len() != total
-            || operation_id == [0; 16]
-            || rows.iter().any(|row| {
-                row.records.is_empty()
-                    || row.address.namespace == self.namespace.0
-                    || row.address.namespace == control::NAMESPACE.0
-            })
-        {
-            return Err(Error::Invalid);
-        }
-        for (at, row) in rows.iter().enumerate() {
-            if rows[..at]
-                .iter()
-                .any(|earlier| earlier.address.key == row.address.key)
-            {
-                return Err(Error::Invalid);
-            }
-        }
-        for (record, ordinal) in rows.iter().flat_map(|row| row.records).zip(located) {
-            if *ordinal == 0 || *ordinal > proof.head.count {
-                return Err(Error::Invalid);
-            }
-            if record.node != self.node
-                || record.node_seq > proof.head.sequence
-                || decode_record(self.node, &record.body)?.identity() != record.identity()
-            {
-                return Err(Error::Corrupt);
-            }
-        }
-        let mut digest = Sha256::new();
-        digest.update(b"busbar.journal.selection-rows/1\0");
-        digest.update(self.node.to_be_bytes());
-        digest.update(proof.head.encode().expose(&crate::seal::lend()));
-        if let Some(owner) = &proof.owner {
-            digest.update(owner.expose(&crate::seal::lend()));
-        }
-        digest.update((rows.len() as u64).to_be_bytes());
-        for row in rows {
-            // A row outside the first row's namespace names its own; a one-namespace change
-            // digests exactly as before.
-            if row.address.namespace != namespace {
-                digest.update(b"namespace/1\0");
-                digest.update(row.address.namespace);
-            }
-            digest.update((row.address.key.len() as u64).to_be_bytes());
-            digest.update(&row.address.key);
-            match &row.expected {
-                ExpectedValue::Absent => digest.update([0]),
-                ExpectedValue::Exact(value) => {
-                    digest.update([1]);
-                    digest.update((value.expose(&crate::seal::lend()).len() as u64).to_be_bytes());
-                    digest.update(value.expose(&crate::seal::lend()));
-                }
-            }
-            match &row.value {
-                None => digest.update([0]),
-                Some(value) => {
-                    digest.update([1]);
-                    digest.update((value.expose(&crate::seal::lend()).len() as u64).to_be_bytes());
-                    digest.update(value.expose(&crate::seal::lend()));
-                }
-            }
-            digest.update((row.records.len() as u64).to_be_bytes());
-            for record in row.records {
-                digest.update(record.node.to_be_bytes());
-                digest.update(record.node_seq.to_be_bytes());
-                digest.update((record.body.len() as u64).to_be_bytes());
-                digest.update(&record.body);
-            }
-        }
-        let permit = match self.store.claim_logical(
-            LogicalId {
-                namespace,
-                operation: operation_id,
-            },
-            digest.finish(),
-        )? {
-            LogicalClaim::Prepare(permit) => permit,
-            LogicalClaim::Retained(id) => {
-                return Ok(WriteResult::Submitted(self.store.retry(id).await?));
-            }
-            LogicalClaim::Busy => return Ok(WriteResult::Busy),
-        };
-        let mut predicates = self.owned_predicates(proof)?;
-        predicates
-            .try_reserve_exact(total + rows.len())
-            .map_err(|_| Error::Budget)?;
-        let mut mutations = Vec::new();
-        mutations
-            .try_reserve_exact(rows.len())
-            .map_err(|_| Error::Budget)?;
-        let mut ordinals = located.iter();
-        // A checkpoint's retirement also deletes its exclusively owned terminal receipts.
-        // Each deletion carries the same checkpoint original: validate every reference above,
-        // then put its exact-byte predicate in the candidate only once.
-        let mut originals = std::collections::BTreeMap::<u64, &[u8]>::new();
-        for row in rows {
-            for record in row.records {
-                let ordinal = *ordinals.next().ok_or(Error::Invalid)?;
-                match originals.entry(ordinal) {
-                    std::collections::btree_map::Entry::Occupied(previous) => {
-                        if *previous.get() != record.body.as_slice() {
-                            return Err(Error::Corrupt);
-                        }
-                    }
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(&record.body);
-                        predicates.push(Predicate {
-                            address: self.address(b'R', ordinal),
-                            expected: ExpectedValue::Exact(Secret::new(record.body.clone())),
-                        });
-                    }
-                }
-            }
-            predicates.push(Predicate {
-                address: row.address.clone(),
-                expected: same_expected(&row.expected),
-            });
-            mutations.push(match &row.value {
-                Some(value) => Mutation::Put {
-                    address: row.address.clone(),
-                    value: value.clone(),
-                },
-                None => Mutation::Delete(row.address.clone()),
-            });
-        }
-        let candidate = PreparedCandidate::new(Candidate {
-            id: self.store.next_id()?,
-            codec: CANDIDATE_VERSION,
-            predicates,
-            mutations,
             time: None,
             result: Secret::default(),
         })
