@@ -6025,3 +6025,46 @@ async fn a_media_owned_call_ended_by_a_revocation_gives_its_place_back_once() {
     drop(ingress);
     println!("{TERMINAL_WITNESS}");
 }
+
+/// r5 (2A-sec 22:35): a revocation outranks a drain per call too. A call the drain told
+/// END_DRAINING (with the grace left) is told END_REVOKED with no time left when its key is
+/// revoked: a revoked key's call keeps no drain grace. Never the reverse: a revoked call stays
+/// revoked on a later drain pass.
+#[tokio::test]
+async fn a_drained_call_whose_key_is_revoked_is_told_revoked_with_no_time_left() {
+    let rig = Rig::new().await;
+    let (ingress, first, second) = two_calls(&rig);
+    let grace = Duration::from_secs(5);
+    let mut media = super::serving::MediaCalls::default();
+    first.binding().media_owns();
+
+    media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_DRAINING),
+        "the drain tells the held call"
+    );
+    media.revoked(&ingress, grace);
+    let ending = first.binding().ending();
+    let told = *ending.borrow();
+    assert_eq!(
+        told.map(|ending| (ending.reason, ending.remaining)),
+        Some((busbar_plugin_abi::plane::END_REVOKED, Duration::ZERO)),
+        "a drained call whose key is revoked is told revoked, with no grace left"
+    );
+    // Its held session read the drain's end and is driving its last answer within that grace, so
+    // the bound that cancels it is now, not the grace's end.
+    assert!(
+        media
+            .due()
+            .is_some_and(|due| due <= std::time::Instant::now()),
+        "a drained call whose key is revoked is cut at once, not at the drain grace's end"
+    );
+    media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_REVOKED),
+        "a revoked call is never told draining after"
+    );
+    drop((ingress, first, second));
+}
