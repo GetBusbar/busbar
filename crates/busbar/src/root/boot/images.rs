@@ -212,7 +212,9 @@ impl FileImages {
     /// (`plugin_routes::build_route_table_beside_described`), as the boot does with the seats.
     pub(crate) fn publish_scope_kinds(&self) {
         use busbar_kernel::auth::route_record::wire::AdmissionItem;
-        let mut plane_routes = Vec::new();
+        // Owned rows: each describe is an owned value dropped at the end of its iteration, so no
+        // claim may borrow its routes past it.
+        let mut plane_routes: Vec<(&str, Box<str>, u32)> = Vec::new();
         for (identity, alias) in &self.aliases {
             let Some(describe) = self
                 .images
@@ -226,10 +228,13 @@ impl FileImages {
             } else {
                 alias.as_str()
             };
-            plane_routes.extend(busbar_kernel::plugin_routes::described_plane_routes(
-                instance,
-                &describe.routes,
-            ));
+            plane_routes.extend(
+                busbar_kernel::plugin_routes::described_plane_routes(instance, &describe.routes)
+                    .into_iter()
+                    // `instance` borrows the aliases, not the describe (a claim's `instance` is
+                    // bounded by the describe's lifetime).
+                    .map(|claim| (instance, Box::from(claim.pattern), claim.methods)),
+            );
             let admissions: Vec<AdmissionItem<'_>> = describe
                 .route_admissions
                 .iter()
@@ -248,7 +253,17 @@ impl FileImages {
                 &describe.checked_kinds,
             );
         }
-        busbar_kernel::plugin_routes::publish_described_plane_routes(&plane_routes);
+        let claims: Vec<busbar_kernel::plugin_routes::PlaneRoute<'_>> = plane_routes
+            .iter()
+            .map(
+                |(instance, pattern, methods)| busbar_kernel::plugin_routes::PlaneRoute {
+                    instance,
+                    pattern,
+                    methods: *methods,
+                },
+            )
+            .collect();
+        busbar_kernel::plugin_routes::publish_described_plane_routes(&claims);
     }
 
     /// The unit family a declared usage class counts in, from the ABI unit it states
