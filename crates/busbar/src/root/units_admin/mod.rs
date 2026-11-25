@@ -1244,6 +1244,11 @@ async fn amend_rate_history_effect(
         .map(|outcome| outcome.answer)
 }
 
+/// The most `rates` rows one correction names. Every row is a distinct (lane, class) cell, and each is
+/// sealed verbatim into the signed amendment record, so the count is bounded before anything is
+/// parsed into the correction: 1024 cells is past any real rate card's correction.
+const MAX_AMEND_RATES: usize = 1024;
+
 /// `POST /ledger/amend-rate-history`: the answer, and whether the correction was appended, which
 /// [`bound::replayable`] keeps under the request's `Idempotency-Key`. A refusal (`Err`, or a journal
 /// that would not admit the record) appended nothing, so its key is released; an appended
@@ -1335,7 +1340,17 @@ async fn amend_rate_history_outcome(
     }
     let mut entries: Vec<(busbar_kernel_ledger::cost::LaneClass, u64)> = Vec::new();
     if let Some(rates) = obj.get(&"rates") {
-        for row in rates.as_array().ok_or(GovernanceError::Validation)? {
+        let rates = rates.as_array().ok_or(GovernanceError::Validation)?;
+        if rates.len() > MAX_AMEND_RATES {
+            tracing::warn!(
+                rows = rates.len(),
+                cap = MAX_AMEND_RATES,
+                "amend_rate_history refused: more `rates` rows than one correction may name"
+            );
+            return Err(GovernanceError::Validation);
+        }
+        let mut named = std::collections::BTreeSet::new();
+        for row in rates {
             let r = row.as_object().ok_or(GovernanceError::Validation)?;
             let lane = r
                 .get(&"lane")
@@ -1355,6 +1370,12 @@ async fn amend_rate_history_outcome(
                 _ => None,
             }
             .ok_or(GovernanceError::Validation)?;
+            if !named.insert((lane, class)) {
+                tracing::warn!(
+                    "amend_rate_history refused: `rates` names one (lane, class) cell twice"
+                );
+                return Err(GovernanceError::Validation);
+            }
             entries.push((
                 busbar_kernel_ledger::cost::LaneClass::new(lane, class),
                 nanos,
