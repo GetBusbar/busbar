@@ -54,6 +54,11 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("jsonrpc.rs", "result_bytes", "plugin interface"),
     ("jsonrpc.rs", "error_bytes", "plugin interface"),
     ("jsonrpc.rs", "request_bytes", "plugin interface"),
+    (
+        "jsonrpc.rs",
+        "read_response",
+        "plugin interface: busbar-plane-mcp plane-tools/src/line.rs:222",
+    ),
     ("net.rs", "dns_name_is_internal", "plugin interface"),
     ("section.rs", "POOL_MEMBER_NAME_KEY", "plugin interface"),
     ("section.rs", "POOL_MEMBER_MODEL_KEY", "plugin interface"),
@@ -68,8 +73,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
         "is_legal_header_value",
         "named in a busbar-auth-header doc comment",
     ),
-    // Built for tests that live outside this scan (core's `tests/` directories).
-    ("services.rs", "for_test", "test-support constructor"),
     // Security and caps files: cut by their own tasks (C17 T3), not this one.
     ("secret_ref.rs", "resolve_template", "C17 T3"),
     ("secret_ref.rs", "reference_for_role", "C17 T3"),
