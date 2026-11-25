@@ -1030,6 +1030,16 @@ thread_local! {
     /// generation, is refused stale (`AppHandle::admit_current`).
     pub(crate) static OVERLAP_NEXT_ADMISSION: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Test only: run once in the next admission on this thread, right after
+    /// `AdmissionGate::begin` returned and before the generation check (a test opens a
+    /// publication section there, after the admission's `begin`).
+    pub(crate) static AFTER_NEXT_BEGIN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Test only: run once inside the next publication's exclusive section on this thread, after
+    /// `torn` is raised and every process-wide effect is written, before the App is stored (a
+    /// test holds the section open there).
+    pub(crate) static INSIDE_NEXT_SECTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The name of an admission's decision as a quiet section, as a breach of it is reported.
@@ -1270,6 +1280,10 @@ impl AppHandle {
         use std::sync::atomic::Ordering;
         loop {
             let at = self.admission.begin();
+            #[cfg(test)]
+            if let Some(hook) = AFTER_NEXT_BEGIN.with(|hook| hook.borrow_mut().take()) {
+                hook();
+            }
             if self.torn.load(Ordering::SeqCst)
                 || !std::ptr::eq(Arc::as_ptr(expected), self.serving.load(Ordering::SeqCst))
             {
@@ -1477,6 +1491,10 @@ impl AppHandle {
         // publication, before the App is stored (synchronous: no caller can drop it).
         if let Some(governance) = &next.governance {
             governance.apply_fleet_cap_lists(&next.cost);
+        }
+        #[cfg(test)]
+        if let Some(hook) = INSIDE_NEXT_SECTION.with(|hook| hook.borrow_mut().take()) {
+            hook();
         }
         #[cfg(test)]
         if PANIC_BEFORE_STORE.with(|armed| armed.replace(false)) {
