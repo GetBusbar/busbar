@@ -216,7 +216,7 @@ impl NativeExport {
         let reservation = observers
             .reserve(ready.export_names())
             .expect("reserve the deployment's export observers");
-        let (startup, _workers, exports, native, selected) = crate::root::min3_boot::finish(
+        let (startup, _workers, exports, native) = crate::root::min3_boot::finish(
             ready,
             startup,
             services.kernel(),
@@ -237,9 +237,6 @@ impl NativeExport {
             )
             .expect("plan the deployment's native listeners"),
         );
-        selected
-            .install_initial(&mut app)
-            .expect("install the selected policy");
         app.secret_resolver = Arc::clone(&native.resolver);
         let epoch = app
             .config_generation
@@ -1105,9 +1102,8 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
             .await
             .unwrap();
         let live = handle.load();
-        // The native candidate carries its prepared selected policy, which the publication gate
-        // activates on a copy of it (AppHandle::swap_with_commit): the live App is that copy of
-        // THIS candidate, the same generation the write published, never the prior one.
+        // The live App is THIS candidate, the same generation the write published, never the
+        // prior one.
         assert!(!Arc::ptr_eq(&live, &prior));
         assert!(
             Arc::ptr_eq(
@@ -1119,10 +1115,6 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
                     .expect("the candidate carries its projection"),
             ),
             "the live App is the generation this write published"
-        );
-        assert!(
-            live.selected_policy.is_some(),
-            "the published copy carries the activated selected policy"
         );
         assert_eq!(live.config_version, next.config_version);
         assert_eq!(

@@ -245,6 +245,20 @@ pub struct RoleBindingCfg {
     /// (fail closed: a typo'd verb must never sit inert while the operator believes it granted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<busbar_contract::json::Value>,
+    /// BYOK-MODEL rule 3: the Caller-source member sets (`upstream_credentials: passthrough`) this role may use,
+    /// bringing its own upstream key on the carrier assembly fixed (`["*"]` = every such set). A grant of its own
+    /// kind ([`crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND`]), judged by the ordinary reach check
+    /// before any credential is read: no `allowed_<root term>` list reaches a Caller-source set by itself. Empty =
+    /// none. A name that is no such set is refused at assembly (BUSBAR-3416).
+    ///
+    /// The operator's key is `allow_caller_credential`; the field holds member-set NAMES, never credential
+    /// material, so it is named for what it holds.
+    #[serde(
+        rename = "allow_caller_credential",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub caller_credential_sets: Vec<String>,
     /// DATA-PLANE grants (W9), every plane alike, each under its plane's grant name
     /// `allowed_<root term>` (the root term as the plane declares it, never pluralised by core; it
     /// grants every kind that plane declares, its member sets among them), three-state per field:
@@ -260,7 +274,11 @@ fn plane_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    plane_grants_beside(de, "`group`, `admin_scope`, `verbs`")
+    plane_grants_beside(
+        de,
+        "`group`, `admin_scope`, `verbs`, `allow_caller_credential`",
+        None,
+    )
 }
 
 /// A mint ceiling's plane grants: the keys beyond its named fields (see [`plane_grants_beside`]).
@@ -270,16 +288,22 @@ fn ceiling_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    plane_grants_beside(de, "`max_ttl`, `binding_modes`")
+    plane_grants_beside(
+        de,
+        "`max_ttl`, `binding_modes`, `allow_caller_credential`",
+        Some(ALLOW_CALLER_CREDENTIAL),
+    )
 }
 
 /// The plane grants (`allowed_<root term>`, each a list of names) among the keys a struct leaves
 /// beyond its named fields `own`. Any other key is refused, naming `own`, as `deny_unknown_fields`
 /// refused it: a typo'd key must fail the parse, never sit inert. A grant field written `null`
 /// states no list, exactly as the field left out does (the three-state a typed optional field read).
+/// `also`: one more grant key, held in the same map (a mint ceiling's `allow_caller_credential`).
 fn plane_grants_beside<'de, D>(
     de: D,
     own: &str,
+    also: Option<&str>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -288,7 +312,7 @@ where
     let raw = std::collections::BTreeMap::<String, busbar_contract::json::Value>::deserialize(de)?;
     let mut grants = std::collections::BTreeMap::new();
     for (field, value) in raw {
-        if !crate::governance::is_plane_grant_field(&field) {
+        if !crate::governance::is_plane_grant_field(&field) && also != Some(field.as_str()) {
             return Err(D::Error::custom(format!(
                 "unknown field `{field}`, expected one of {own}, or a plane grant \
                  `allowed_<root term>`"
@@ -312,6 +336,9 @@ where
 }
 
 pub const ALL_ADMIN_VERBS: &str = "*";
+
+/// BYOK-MODEL rule 3: the role-binding key that grants the Caller-source member sets it names (`["*"]` = every one).
+pub const ALLOW_CALLER_CREDENTIAL: &str = "allow_caller_credential";
 
 pub const UNGOVERNED_ROLE: &str = "*";
 
@@ -346,7 +373,7 @@ impl RoleBindingCfg {
     /// else exactly the scopes its fields name (`Some([])` = none). A field naming no loaded plane's
     /// grant names no scope here; validation refuses it (`config_validate`).
     pub fn scope_grant(&self) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-        (!self.plane_grants.is_empty()).then(|| {
+        (!self.plane_grants.is_empty() || !self.caller_credential_sets.is_empty()).then(|| {
             self.plane_grants
                 .iter()
                 .filter_map(|(field, names)| {
@@ -362,6 +389,12 @@ impl RoleBindingCfg {
                             })
                     })
                 })
+                .chain(self.caller_credential_sets.iter().map(|value| {
+                    busbar_contract::records::ScopeRef {
+                        kind: crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND.into(),
+                        value: value.clone(),
+                    }
+                }))
                 .collect()
         })
     }
@@ -449,7 +482,10 @@ pub struct MintCeilingCfg {
     /// The plane grants this role may mint against, each under its plane's grant name
     /// `allowed_<root term>` exactly as a role binding writes it ([`RoleBindingCfg::plane_grants`]).
     /// Whether a loaded plane declares that root term is validation's to say (`config_validate`).
-    /// Empty on every 1.5.5 ceiling, and then serialized as nothing.
+    /// Beside them, `allow_caller_credential` (the role binding's own word, held in this map): the
+    /// Caller-source member sets this role may mint the caller-credential grant of. A ceiling that
+    /// does not state it allows none of that grant (BYOK K3). Empty on every 1.5.5 ceiling, and then
+    /// serialized as nothing.
     #[serde(flatten, deserialize_with = "ceiling_grant_fields")]
     pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
 }

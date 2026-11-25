@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **Money is written by one batch per node per flush interval; the ledger recovery routes are gone.**
+  1.6.0 Changed: every finished unit's spend and metering are accrued in memory and committed by the node's own batch once per `advanced.usage_flush_interval_ms` (a crash loses at most that interval, or the interval plus the stall limit, the larger of 2 s and three intervals, while the store cannot commit; past the stall limit money-bearing requests are refused `503 durability_unavailable` with `BUSBAR-2060` logged once per stall); a graceful stop commits one final batch and exits 0 when it applied and the writer retired, 75 when it applied but the writer did not retire, 70 when it did not apply. 1.6.0 Removed: `POST /api/v1/admin/ledger/recovery/list` and `POST /api/v1/admin/ledger/recovery/resolve` and their audit actions `recovery_list` and `recovery_resolve`: no ledger operation is left undecided, so there is nothing to list or resolve. A store holding custody written by a pre-release 1.6.0 build refuses the boot (`BUSBAR-9029`). See [the admin API](docs/admin-api.md#ledger-views-no-retained-operation-recovery).
+
 - **Busbar does not back up or restore the Store.** 1.6.0 Removed: `POST /api/v1/admin/store-restore`, which only ever refused, is gone (it answers `404` like any unknown path); back up and restore the Store with your database's own tools, and Busbar detects a restored Store at start (see [backup and restore](docs/operations.md#backup-and-restore)).
 
 - **A request's credential lines are paid for before any token is decoded.**
@@ -536,6 +539,7 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
 Each of these is an owner-accepted difference from 1.5.5: additive, or strictly better, and a
 1.5.5 client or operator keeps working unchanged.
 
+- **A 401 for a refused or missing upstream credential carries no `Retry-After`.** 1.6.0 Changed: when a request's walk ends because a member's credential was refused or absent (the operator's configured key as well as a caller's own passthrough key), the 401 the client gets carries no `Retry-After`, whatever cooldown the walk held: a retry meets the same refusal until the credential changes. A walk that ends for any other reason keeps its `Retry-After`.
 - **The SigV4 auth plugin signs the request it sends.** 1.6.0 Changed: the SigV4 auth plugin signs the real method, query string and content type of each outbound request it signs; a POST of `application/json` with no query string signs byte-for-byte as 1.5.5 did.
   1.5.5 only ever signed that one shape. The query is canonicalised as SigV4 requires, and a repeated
   header name is comma-merged as the AWS spec says (owner-approved 2026-10-21).

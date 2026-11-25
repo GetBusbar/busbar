@@ -554,3 +554,24 @@ fn the_private_reach_remedy_states_that_only_a_web_url_may_leave_its_default_por
         "docs/errors/1.6/BUSBAR-3164.md drifted"
     );
 }
+
+/// RC3 (designer 2A-sec 19:43): the two caller-key refusals are runtime 401s, filed Auth in the auth range
+/// (key refused BUSBAR-4073, key absent BUSBAR-4074: byok-resit, g4 holds 4070/4071 on dev c1eac6b932); their
+/// config-range numbers 3187 and 3190 stay in the catalogue retired, never reused.
+#[test]
+fn the_caller_key_refusals_are_filed_auth_and_their_config_numbers_are_retired() {
+    assert_eq!(
+        (CALLER_KEY_REFUSED.code, CALLER_KEY_REFUSED.class),
+        (4073, Class::Auth)
+    );
+    assert_eq!(
+        (CALLER_KEY_ABSENT.code, CALLER_KEY_ABSENT.class),
+        (4074, Class::Auth)
+    );
+    for old in [3187, 3190] {
+        assert!(
+            Catalogue::NEUTRAL.by_code(old).is_some_and(|d| d.retired),
+            "BUSBAR-{old} stays catalogued, retired"
+        );
+    }
+}

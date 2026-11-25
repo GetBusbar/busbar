@@ -3,9 +3,8 @@
 
 //! `governance::state` off-path code (see `crate::off_path::governance`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::DerefMut;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
@@ -14,8 +13,7 @@ use busbar_contract::records::{LaneTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
-    BudgetCell, BudgetEra, LaneCell, MeterCounts, RecordStoreError, RecordStoreResult, UsageDelta,
-    VirtualKey,
+    BudgetCell, BudgetEra, LaneCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
 };
 
 /// `mod`: a ledger row's stored name, rendered once per durable row write, read or correction.
@@ -133,9 +131,6 @@ pub(crate) fn mod_issue_credential(
 
 /// `mod`: a cell's dead lane rows (no count, no baseline) dropped, in the periodic shard sweep.
 pub(crate) fn mod_prune_dead_lanes(cell: &mut BudgetCell) {
-    if cell.correction.is_some() {
-        return;
-    }
     cell.lanes.retain(|m| {
         crate::governance::has_units(&m.cur)
             || crate::governance::has_units(&m.flushed)
@@ -229,19 +224,25 @@ impl crate::governance::GovState {
     }
 }
 
-/// `state`: an operator's group delete reclaims the clean cells only that group owned.
-pub(crate) fn state_reclaim_group_cells<G>(shards: impl Iterator<Item = G>, group: &str) -> usize
+/// `state`: an operator's group delete reclaims the clean cells only that group owned, except a
+/// cell `leased(bucket, window)` names: a fleet lease of its window measures it.
+pub(crate) fn state_reclaim_group_cells<G>(
+    shards: impl Iterator<Item = G>,
+    group: &str,
+    leased: impl Fn(&str, u64) -> bool,
+) -> usize
 where
     G: DerefMut<Target = foldhash::HashMap<Text, BudgetCell>>,
 {
     let mut dropped = 0usize;
     for mut shard in shards {
         let before = shard.len();
-        shard.retain(|_, cell| {
+        shard.retain(|bucket, cell| {
             if cell.dirty
                 || cell.flushing != 0
-                || cell.correction.is_some()
+                || !cell.live.idle()
                 || !cell.group_owners.contains(group)
+                || leased(bucket, cell.window_start)
             {
                 return true;
             }
@@ -285,16 +286,14 @@ pub(crate) fn state_sweep_budget_shard(
     let max_window = 31 * crate::governance::SECS_PER_DAY;
     map.retain(|id, c| {
         if c.window_start != 0 {
-            return c.correction.is_some()
-                || c.fee_obligations != 0
+            return !c.live.idle()
                 || c.dirty
                 || c.flushing != 0
                 || c.window_start.saturating_add(max_window) > now;
         }
 
-        c.correction.is_some()
-            || c.fee_obligations != 0
-            || cost.bucket_enforces_a_cap(id)
+        cost.bucket_enforces_a_cap(id)
+            || !c.live.idle()
             || c.dirty
             || c.flushing != 0
             || c.last_touch.saturating_add(max_window) > now
@@ -305,19 +304,6 @@ pub(crate) fn state_sweep_budget_shard(
     }
 }
 
-/// `state`: shutdown custody inspection: whether any pending metering cell still holds a count.
-pub(crate) fn state_metering_nonzero<K>(
-    shards: &[Mutex<foldhash::HashMap<K, MeterCounts>>],
-) -> bool {
-    shards.iter().any(|shard| {
-        shard
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .any(|counts| !counts.is_zero())
-    })
-}
-
 impl crate::governance::GovState {
     /// Inspect retained domain custody after request admission has stopped and
     /// the final drivers have returned. This is an owner-state observation, not
@@ -325,83 +311,28 @@ impl crate::governance::GovState {
     /// Off the request path: its callers are the shutdown drain and exit checks
     /// (`root::shutdown`), the upgrade candidate at boot (`root::boot_app`) and tests.
     pub fn has_unsettled_persistence(&self) -> bool {
-        if self.budget_flush_runner.is_running()
-            || !self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || !self
-                .deleting_budget_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
+        if !self
+            .deleting_budget_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
         {
             return true;
         }
+        // THE SWITCH (E4, one-way): a dirty cell, a rolled window or a pending
+        // metering count is not governance's unsettled persistence: its counts left in a money
+        // tail when they were applied, and the node's final batch answers whether they committed
+        // (root `shutdown::incomplete`). Judged here they would fail every graceful stop, since
+        // nothing writes the shared cells any more.
         for index in 0..crate::governance::GOV_SHARDS {
             let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| {
-                cell.dirty
-                    || cell.flushing != 0
-                    || cell.correction.is_some()
-                    || !cell.rolled.is_empty()
-                    || !cell.rolled_eras.is_empty()
-            }) {
+            if map.values().any(|cell| cell.flushing != 0) {
                 return true;
             }
         }
-        let metering = &self.pending_metering;
-        if metering.flush_runner.is_running()
-            || !metering
-                .flight
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || state_metering_nonzero(&metering.shards[..])
-        {
-            return true;
-        }
-        // Each retained correction is judged on a copy taken under the lock, so the judgement
-        // (which takes the correction's own locks) runs without it.
-        let corrections: Vec<_> = self
-            .corrections
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        corrections
-            .iter()
-            .any(|correction| correction.has_unsettled_persistence())
-            || self.has_unsettled_recovery()
-            || self.has_unsettled_unit_checkpoints()
-            || self.has_unsettled_ticket_operations()
+        // No correction custody after D4: a correction is one deduped candidate (C1).
+        self.has_unsettled_ticket_operations()
     }
-}
-
-/// `state`: the budget flush's second walk over the selected shards. `visit` captures one dirty
-/// cell's flights into the list and answers whether the cell is left dirty; a shard holding a
-/// cell left dirty is handed to `reflag` while its lock is held.
-pub(crate) fn state_flush_walk<G, T>(
-    shards: impl Iterator<Item = (usize, G)>,
-    mut visit: impl FnMut(&Text, &mut BudgetCell, &mut Vec<T>) -> bool,
-    mut reflag: impl FnMut(usize),
-) -> Vec<T>
-where
-    G: DerefMut<Target = foldhash::HashMap<Text, BudgetCell>>,
-{
-    let mut flights = Vec::new();
-    for (index, mut map) in shards {
-        let mut left_dirty = false;
-        for (id, cell) in map.iter_mut() {
-            left_dirty |= visit(id, cell, &mut flights);
-        }
-        if left_dirty {
-            reflag(index);
-        }
-    }
-    flights
 }
 
 /// `state`: a bucket's cell rebuilt from its durable rows (hydration, recovery, corrections and
@@ -553,67 +484,6 @@ fn state_durable_segments(
         );
     }
     Ok(cells)
-}
-
-/// `sharded`: the budget flush tick swaps every shard's flag to clean and answers the flagged
-/// shards as a mask (bit `i` = shard `i`).
-pub(crate) fn sharded_take_flags<'a>(flags: impl Iterator<Item = &'a AtomicBool>) -> u64 {
-    flags.enumerate().fold(0u64, |mask, (index, flag)| {
-        if flag.swap(false, Ordering::AcqRel) {
-            mask | (1u64 << index)
-        } else {
-            mask
-        }
-    })
-}
-
-/// `metering_flush`: open one flush tick: the keys of the writes the flight still retains from an
-/// earlier tick, and whether the flight was empty, in which case `capture` fills it now (`true`).
-/// Off the request path: once per background metering flush tick (and the final flush).
-pub(crate) fn metering_flush_open<K, T>(
-    flight: &Mutex<VecDeque<T>>,
-    key: impl Fn(&T) -> &K,
-    capture: impl FnOnce(&mut VecDeque<T>),
-) -> (foldhash::HashSet<K>, bool)
-where
-    K: Clone + Eq + std::hash::Hash,
-{
-    let mut flight = flight.lock().unwrap_or_else(|p| p.into_inner());
-    let retained: foldhash::HashSet<K> = flight.iter().map(key).cloned().collect();
-    let captured = flight.is_empty();
-    if captured {
-        capture(&mut flight);
-    }
-    (retained, captured)
-}
-
-/// `metering_flush`: the flush tick moves every pending cell whose key the flight does not retain
-/// into the flight, shard by shard.
-pub(crate) fn metering_flush_take_unretained<K, V, T>(
-    shards: &[Mutex<foldhash::HashMap<K, V>>],
-    retained: &foldhash::HashSet<K>,
-    flight: &mut VecDeque<T>,
-    mut make: impl FnMut((K, V)) -> Option<T>,
-) where
-    K: Eq + std::hash::Hash,
-{
-    for shard in shards {
-        let mut map = shard.lock().unwrap_or_else(|p| p.into_inner());
-        let kept: Vec<(K, V)> = retained
-            .iter()
-            .filter_map(|key| map.remove_entry(key))
-            .collect();
-        flight.extend(map.drain().filter_map(&mut make));
-        map.extend(kept);
-    }
-}
-
-/// `metering_flush`: the fresh pending cells a failed shutdown flush leaves behind.
-pub(crate) fn metering_flush_fresh_cells<K, V>(shards: &[Mutex<foldhash::HashMap<K, V>>]) -> usize {
-    shards
-        .iter()
-        .map(|shard| shard.lock().unwrap_or_else(|p| p.into_inner()).len())
-        .sum()
 }
 
 /// `identity_runtime`: re-read the identity snapshot and swap it into the key caches in ticket
@@ -834,7 +704,7 @@ pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
 }
 
 impl crate::governance::PendingMetering {
-    /// Metering cells pending in the shards plus writes in flight: a count only, for the
+    /// Metering cells pending in the shards: a count only, for the
     /// shutdown drain's progress line (SHUTDOWN-HANG F4 "Progress"). Never on the request path.
     #[must_use]
     pub fn pending_cells(&self) -> usize {
@@ -842,6 +712,6 @@ impl crate::governance::PendingMetering {
         for shard in self.shards.iter() {
             len += shard.lock().unwrap_or_else(|e| e.into_inner()).len();
         }
-        len + self.flight.lock().unwrap_or_else(|p| p.into_inner()).len()
+        len
     }
 }

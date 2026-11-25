@@ -37,12 +37,6 @@ const SEALED: &[Sealed] = &[
         owner: "crates/busbar-kernel/src/inbound/derived.rs",
         why: "a unit's plane admission: only `Derived::admission` resolves it",
     },
-    Sealed {
-        name: "verified",
-        self_ty: Some("CallerCredential"),
-        owner: "crates/busbar-kernel/src/auth/caller_credential.rs",
-        why: "the caller credential buffer: only `verified_caller_credential` builds it",
-    },
 ];
 
 /// Derivations with exactly one production call site (method name, why the one site is the

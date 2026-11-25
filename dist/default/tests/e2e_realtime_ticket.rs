@@ -230,7 +230,8 @@ fn authorizations(head: &str) -> Vec<String> {
 const CUT_WITHIN: Duration = Duration::from_secs(10);
 
 /// Place a call presenting `ticket` with `caller`'s offer and read its whole answer (status and
-/// body, by its `content-length`), keeping the connection open: the browser stays on the call.
+/// body, by its framing: chunked or its `content-length`), keeping the connection open: the
+/// browser stays on the call.
 fn place_held(node: &Node, ticket: &str, caller: &Caller) -> (u16, String, TcpStream) {
     let offer = caller.offer();
     let mut stream = TcpStream::connect(("127.0.0.1", node.data)).expect("connect to the node");
@@ -255,29 +256,42 @@ fn place_held(node: &Node, ticket: &str, caller: &Caller) -> (u16, String, TcpSt
         assert!(n > 0, "the node closed before answering the call");
         raw.extend_from_slice(&chunk[..n]);
     };
-    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or(0);
+    // The body by its framing: on a kept connection the node answers a held call chunked;
+    // otherwise by its `content-length` (none: empty).
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+    let chunked = head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim() == "transfer-encoding" && value.contains("chunked")
+        })
+    });
     let length = head
         .lines()
         .find_map(|line| {
             let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case("content-length")
+            (name.trim() == "content-length")
                 .then(|| value.trim().parse::<usize>().ok())
                 .flatten()
         })
         .unwrap_or(0);
-    while raw.len() < head_end + length {
+    let whole = |raw: &[u8]| {
+        if chunked {
+            e2e_support::dechunk(&raw[head_end..]).is_ok()
+        } else {
+            raw.len() >= head_end + length
+        }
+    };
+    while !whole(&raw) {
         let n = stream.read(&mut chunk).expect("the call's answer body");
         assert!(n > 0, "the node closed inside the call's answer");
         raw.extend_from_slice(&chunk[..n]);
     }
-    let body = String::from_utf8_lossy(&raw[head_end..head_end + length]).into_owned();
-    (status, body, stream)
+    let end = if chunked {
+        raw.len()
+    } else {
+        head_end + length
+    };
+    let answer = e2e_support::Reply::parse(&raw[..end]);
+    (answer.status, answer.text(), stream)
 }
 
 /// The key's sealed record of a placed call: the one billed the session fee.
@@ -398,5 +412,59 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
             .count(),
         1,
         "the cut call sealed once"
+    );
+}
+
+// ---- MEDIA-OWNED: a held call is not its connection's other requests' -------------------------
+
+/// Whether the node's log holds a `media_session_closed` row whose reason is `word`.
+fn closed_as(log: &str, word: &str) -> bool {
+    log.lines().any(|line| {
+        line.contains("media_session_closed")
+            && (line.contains(&format!("reason=\"{word}\""))
+                || line.contains(&format!("reason={word}")))
+    })
+}
+
+/// r1 (2A-sec REALTIME-CALLS-CORE): a call whose life is its media session's is not cut by what
+/// befalls another request on its connection. A sibling request on the same kept connection whose
+/// body never comes passes its deadline (the request deadline, 30 s): the connection is stopped
+/// for it, and the held call goes on (its caller driven the whole time), never closed as a client
+/// gone.
+#[test]
+fn a_sibling_requests_deadline_on_the_same_connection_never_cuts_a_held_call() {
+    let provider = provider();
+    let node = boot("ticket-sibling", &provider);
+    let ticket = mint_ticket(&node);
+    let mut caller = Caller::new(CHANNEL);
+    let (status, answer, mut line) = place_held(&node, &ticket, &caller);
+    assert_eq!(status, 201, "the call is placed; log:\n{}", node.log());
+    caller.answer(&answer);
+    assert!(
+        caller.connect(WAIT),
+        "the call's media never connected; log:\n{}",
+        node.log()
+    );
+    assert!(
+        e2e_support::wait_until(WAIT, || provider.posts(CALLS) >= 1),
+        "the call never reached the provider; log:\n{}",
+        node.log()
+    );
+
+    // The sibling: a head on the same connection whose body never comes.
+    let sibling = format!(
+        "POST {CALLS} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/sdp\r\n\
+         Content-Length: 64\r\n\r\n",
+        node.data
+    );
+    line.write_all(sibling.as_bytes())
+        .expect("send the sibling's head");
+    // Past the sibling's deadline, the caller driven all along.
+    let _ = caller.run_until(Duration::from_secs(36), || false);
+
+    let log = node.log();
+    assert!(
+        !closed_as(&log, "client_gone"),
+        "a sibling request's deadline cut the held call; log:\n{log}"
     );
 }

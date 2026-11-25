@@ -120,7 +120,10 @@ fn key_table_is_bounded_and_never_evicts_a_throttled_key_first() {
         t.reserve(ip("\x310.0.0.1"), &policy, false, T0).unwrap();
     }
     let mut refused = 0;
-    for i in 0..(MAX_TRACKED as u32 + 10) {
+    // Enough newcomers that more than the shared bucket's submission budget arrive past the bound
+    // (MAX_TRACKED - 2 own buckets beside 10.0.0.1 and the shared one's place).
+    let past_bound = policy.source.submissions_per_minute + 10;
+    for i in 0..(MAX_TRACKED as u32 + past_bound) {
         let a = std::net::Ipv4Addr::from(0x0b00_0000 + i);
         match t.reserve(IpAddr::V4(a), &policy, false, T0 + 1) {
             Ok(ticket) => t.refund(&ticket),

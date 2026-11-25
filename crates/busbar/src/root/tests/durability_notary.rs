@@ -7,7 +7,7 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::JsonValueTrait as _;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_kernel_audit::{
@@ -33,12 +33,7 @@ async fn generated_delegated_key_stamps_only_after_boot_certificate_confirmation
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED)
         .into_grants(LiveSigner::Delegated(Box::new(delegated)))
         .unwrap();
-    let signers = signer::spawn(
-        NotaryCap::new(notary),
-        BootstrapSigner::new(bootstrap),
-        Arc::new(OnceLock::new()),
-    )
-    .unwrap();
+    let signers = signer::spawn(NotaryCap::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
     let (journal, feed, start) = {
         let held = book.lock().unwrap();
         (held.journal.clone(), held.head.clone(), held.notary_start())
@@ -133,12 +128,7 @@ fn notary_over_signer(
     live: LiveSigner,
 ) -> NotaryTask {
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED).into_grants(live).unwrap();
-    let signers = signer::spawn(
-        NotaryCap::new(notary),
-        BootstrapSigner::new(bootstrap),
-        Arc::new(OnceLock::new()),
-    )
-    .unwrap();
+    let signers = signer::spawn(NotaryCap::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
     let (journal, feed, start) = {
         let held = book.lock().unwrap();
         (
@@ -340,7 +330,6 @@ fn the_book_holds_no_signing_capability() {
             history_budget,
             page_index,
             resumed,
-            audit_hints,
             head,
             boot_records,
         } = book;
@@ -355,7 +344,6 @@ fn the_book_holds_no_signing_capability() {
         no_signer(history_budget);
         no_signer(page_index);
         no_signer(resumed);
-        no_signer(audit_hints);
         no_signer(head);
         no_signer(boot_records);
     }
@@ -654,12 +642,7 @@ async fn clean_stop_stamps_a_final_page() {
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED)
         .into_grants(LiveSigner::SameAsBootstrap)
         .unwrap();
-    let signers = signer::spawn(
-        NotaryCap::new(notary),
-        BootstrapSigner::new(bootstrap),
-        Arc::new(OnceLock::new()),
-    )
-    .unwrap();
+    let signers = signer::spawn(NotaryCap::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
     let (journal, feed) = {
         let held = book.lock().unwrap();
         (held.journal.clone(), Arc::clone(&held.head))
@@ -766,12 +749,7 @@ async fn certificate_only_prefix_is_the_retained_audit_tail() {
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED)
         .into_grants(LiveSigner::SameAsBootstrap)
         .unwrap();
-    let signers = signer::spawn(
-        NotaryCap::new(notary),
-        BootstrapSigner::new(bootstrap),
-        Arc::new(OnceLock::new()),
-    )
-    .unwrap();
+    let signers = signer::spawn(NotaryCap::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
     let key = LocalSigner::from_seed(&[0x73; 32]).unwrap();
     let certificate = signers
         .boot

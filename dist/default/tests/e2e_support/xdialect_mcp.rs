@@ -2055,8 +2055,20 @@ impl Matrix {
                             == Some(text.as_str())
                 });
                 if !carried {
+                    // Each request as it reached the member (method and target, and the JSON-RPC
+                    // method its body names): where the plane's exchanges landed on the far end.
+                    let reached: Vec<String> = received
+                        .iter()
+                        .map(|seen| {
+                            let named = seen
+                                .message()
+                                .and_then(|m| m["method"].as_str().map(str::to_owned))
+                                .unwrap_or_default();
+                            format!("{} {} {named}", seen.method, seen.target)
+                        })
+                        .collect();
                     faults.push(format!(
-                        "check 2: the member {} received no tools/call of {TOOL} carrying `{text}` ({} request(s) reached it)",
+                        "check 2: the member {} received no tools/call of {TOOL} carrying `{text}` ({} request(s) reached it: {reached:?})",
                         member.server,
                         received.len()
                     ));

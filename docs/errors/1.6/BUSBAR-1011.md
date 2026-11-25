@@ -12,7 +12,7 @@ A slotted commit lost its reply, and its retry found the writer's epoch no longe
 
 ## How to fix it
 
-Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (recovery adoption or shutdown) while a commit was in doubt.
+Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (shutdown, or another node taking over the store writer) while a commit was in doubt.
 
 ---
 

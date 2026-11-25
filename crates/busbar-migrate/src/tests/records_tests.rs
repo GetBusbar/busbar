@@ -842,7 +842,7 @@ fn audit_rows_keep_their_hashes_and_breaks_are_counted() {
     );
 }
 
-const MANIFEST_NS: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
+const MANIFEST_NS: NamespaceId = busbar_contract::persistence::witness::FORMAT_NAMESPACE;
 const DATA_NS: NamespaceId = NamespaceId(*b"test.records.v1\0");
 
 fn manifest_bytes(format: u32, tail: u32) -> Vec<u8> {
@@ -904,6 +904,15 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
     assert_eq!(evolve_once(&mem), Ok(Some(0)));
     assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
     assert_eq!(mem.scans.get(), 0);
+    // The switch's assertion, kept on the one step: the manifest-only step is audited once.
+    assert_eq!(
+        *mem.audit.borrow(),
+        vec![Audit::RecordsEvolved {
+            from: 1,
+            to: 2,
+            rows: 0
+        }]
+    );
     for i in 0..3 {
         assert_eq!(
             mem.rows

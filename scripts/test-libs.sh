@@ -57,6 +57,12 @@ test_lib() { # test_lib <name> <variable> <repository>
   package=$(jq -er '.package' <<<"$pin") || return 1
   image=$(jq -er '.image' <<<"$pin") || return 1
   sdk=$(jq -er '.sdk | select(test("^[0-9a-f]{40}$"))' "$pins") || return 1
+  # A row re-pinned onto a later engine interface than the vector's cohort (an interface move's fan-out, each
+  # plugin rebuilt on the moved engine commit) states that commit as its own `sdk`; it is checked exactly as
+  # the cohort is, and every other row keeps the vector's cohort.
+  if jq -e 'has("sdk")' <<<"$pin" >/dev/null; then
+    sdk=$(jq -er '.sdk | select(test("^[0-9a-f]{40}$"))' <<<"$pin") || { echo "test-libs: $repo states an sdk that is not a full commit"; return 1; }
+  fi
   source=${TEST_LIBS_SRC:-$root/target/test-libs/src}/$repo
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/$name
   if [ "$(git -C "$source" rev-parse -q --verify HEAD 2>/dev/null)" != "$revision" ]; then
@@ -98,8 +104,9 @@ test_lib() { # test_lib <name> <variable> <repository>
 # the same crate. A crate this tree's workspace does not carry is a failure (return 1), never an unpatched row.
 test_lib_contract_patches() {
   local root=$1 lock=$2 members manifest crates crate dir url
-  # name and directory of every crate of this tree, workspace member or its own lock root (busbar-crypto-backend)
-  members=$(for manifest in "$root"/crates/*/Cargo.toml; do
+  # name and directory of every crate of this tree, workspace member, its own lock root (busbar-crypto-backend) or
+  # a crate carried in-tree under third_party/ (dimpl, which plugin locks reach from this tree by git)
+  members=$(for manifest in "$root"/crates/*/Cargo.toml "$root"/third_party/*/Cargo.toml; do
     awk -v dir="${manifest%/Cargo.toml}" '/^\[/ { on = ($0 == "[package]") } on && $1 == "name" && $2 == "=" { gsub(/"/, "", $3); print $3, dir; exit }' "$manifest"
   done)
   crates=$(awk '/^\[\[package\]\]/ { name = "" } /^name = / { name = $3; gsub(/"/, "", name) }

@@ -586,27 +586,49 @@ pub(crate) fn door_answer() -> AdminAnswer {
     answer
 }
 
-/// The 1.5 admin credential header 1.6.0 retired (UD-17): never an admin carrier, and still withheld
-/// from every forwarded request (`plane_driver::port`), since an old client may send its secret in it.
-pub(crate) const RETIRED_ADMIN_HEADER: &str = "x-admin-token";
+/// The header the operator credential was presented in before 1.6.0 retired it (UD-17), as the
+/// distribution states it in packaging (`[package.metadata.busbar.operator-auth] retired_header`,
+/// generated into `OPERATOR_RETIRED_HEADER` by `src/linked_gen.rs`): never an admin carrier, and
+/// stated a client credential field by the root before any configuration is read
+/// (`min3_auth::state_client_credentials`), since an old client may send its secret in it. `None`
+/// when the build states none: such a build does not start (`state_client_credentials` refuses it).
+pub(crate) fn retired_header() -> Option<&'static str> {
+    crate::OPERATOR_RETIRED_HEADER
+}
 
-/// The one sentence a request presenting only [`RETIRED_ADMIN_HEADER`] is answered with: the retired
-/// header named from that one constant, never spelled twice.
+/// The one sentence a request presenting only the [`retired_header`] is answered with: the retired
+/// header named from the one stated value, never spelled here.
 pub(crate) fn retired_header_message() -> String {
+    retired_header_message_for(retired_header().unwrap_or_default())
+}
+
+/// The one sentence a request presenting only the retired `header` is answered with.
+pub(crate) fn retired_header_message_for(header: &str) -> String {
     format!(
-        "the {RETIRED_ADMIN_HEADER} header is no longer accepted, send the token as `Authorization: Bearer <token>`"
+        "the {header} header is no longer accepted, send the token as `Authorization: Bearer <token>`"
     )
 }
 
-/// Whether a request head carries [`RETIRED_ADMIN_HEADER`] and no Authorization credential (a
+/// Whether a request head carries the [`retired_header`] and no Authorization credential (a
 /// non-empty `Authorization` value, the bearer token once its scheme is taken off). A request
 /// carrying both is judged on Authorization alone.
 pub(crate) fn presents_retired_header_only<'h>(
     headers: impl IntoIterator<Item = (&'h str, &'h [u8])>,
 ) -> bool {
+    presents_retired_header_only_in(retired_header(), headers)
+}
+
+/// [`presents_retired_header_only`] against the `stated` retired header: never, when none is stated.
+pub(crate) fn presents_retired_header_only_in<'h>(
+    stated: Option<&str>,
+    headers: impl IntoIterator<Item = (&'h str, &'h [u8])>,
+) -> bool {
+    let Some(stated) = stated else {
+        return false;
+    };
     let (mut retired, mut credential) = (false, false);
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case(RETIRED_ADMIN_HEADER) {
+        if name.eq_ignore_ascii_case(stated) {
             retired = true;
         } else if name.eq_ignore_ascii_case("authorization") {
             credential |= std::str::from_utf8(value).is_ok_and(|value| {
@@ -638,14 +660,15 @@ pub(crate) fn retired_header_answer() -> AdminAnswer {
 /// the retired header was presented on `path`: its name only, never its value.
 fn note_retired_header(path: &str, at_ms: u64) {
     use busbar_contract::json;
+    let header = retired_header().unwrap_or_default();
     let path = path.split('?').next().unwrap_or("");
     tracing::warn!(
         path,
-        header = RETIRED_ADMIN_HEADER,
+        header,
         "an admin request presented the retired header and no Authorization credential; refused \
          401 (send the token as Authorization: Bearer)"
     );
-    let data = json::json!({ "header": RETIRED_ADMIN_HEADER });
+    let data = json::json!({ "header": header });
     busbar_kernel::audit_ring::AUDIT.record_row_at(
         busbar_kernel::audit::auditlog::AuditRowInput {
             action: RETIRED_HEADER_ACTION.to_string(),

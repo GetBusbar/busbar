@@ -796,6 +796,69 @@ fn the_login_client_moves_from_browser_login_into_settings() {
     );
 }
 
+/// v40654 (busbar `an_issuer_only_1_5_5_hosted_login_document_boots_whole_with_its_login_unserved`):
+/// an issuer-only 1.5.5 hosted login (no `authorization_endpoint` among its flow `settings`) whose
+/// `browser_login.client_secret` names a file at a path longer than the emitter's 80-column fold is
+/// written by the patch writer with every authored byte of `settings` kept and the moved secret
+/// reference on the flow mapping's one line. The facade's emitter folds such a string into a `>-`
+/// block scalar, which a flow mapping cannot hold; the writer refused VERIFY at
+/// `identity-providers.corp.settings.client_secret.file`.
+#[test]
+fn an_issuer_only_hosted_login_with_a_long_secret_path_is_written_keeping_its_text() {
+    let secret = format!(
+        "/var/lib/busbar/{}/oidc-client-secret",
+        "deployment-".repeat(8)
+    );
+    assert!(secret.len() > 80, "the path is past the emitter's fold");
+    let settings = "{ issuer: \"https://idp.example\", audience: corp-client, token_endpoint: \
+                    \"https://idp.example/token\", jwks_url: \"https://idp.example/jwks\" }";
+    let source = format!(
+        "public_url: \"https://busbar.example.com\"\n\
+         identity-providers:\n  \
+           corp:\n    \
+             module: idp-ref\n    \
+             settings: {settings}\n    \
+             browser_login: {{ client_id: corp-client, client_secret: {{ file: \"{secret}\" }} }}\n\
+         auth:\n  \
+           chain: [keys]\n  \
+           signing_key: {{ file: /var/lib/busbar/signing.key }}\n"
+    );
+    let before: Value = yaml::from_str(&source).expect("fixture parses");
+    let (after, _) = passes(&source, &facts()).expect("the passes accept it");
+    let corp = after.at("identity-providers").at("corp");
+    assert_eq!(
+        corp.at("settings").at("client_secret").at("file").as_str(),
+        Some(secret.as_str())
+    );
+    let written = crate::patch::rewrite(&source, &before, &after, "config.yaml")
+        .unwrap_or_else(|refusal| panic!("the patch writer keeps the authored text: {refusal}"));
+    let reread: Value = yaml::from_str(&written).expect("the written document parses");
+    assert!(yaml::same_tree(&reread, &after), "{written}");
+    let line = written
+        .lines()
+        .find(|line| line.trim_start().starts_with("settings:"))
+        .unwrap_or_else(|| panic!("settings stays one flow line: {written}"));
+    for entry in [
+        "issuer: \"https://idp.example\"",
+        "audience: corp-client",
+        "token_endpoint: \"https://idp.example/token\"",
+        "jwks_url: \"https://idp.example/jwks\"",
+    ] {
+        assert!(
+            line.contains(entry),
+            "the authored settings entry `{entry}` is kept byte for byte: {line}"
+        );
+    }
+    assert!(
+        line.contains("client_secret: {file: ") && line.contains(&secret),
+        "the moved secret reference is on the flow line: {line}"
+    );
+    assert!(
+        written.contains("  signing_key: { file: /var/lib/busbar/signing.key }\n"),
+        "an untouched line is copied: {written}"
+    );
+}
+
 /// The same value already under `settings` is kept; a different one is refused, naming the key and
 /// never either value.
 #[test]
@@ -823,6 +886,172 @@ fn a_login_client_that_differs_from_settings_is_refused() {
     assert!(
         !err.contains("NEW_ONE") && !err.contains("OLD_ONE"),
         "{err}"
+    );
+}
+
+/// BYOK-MODEL rule 3 (red): 1.5.5's open front door written `auth.chain: []` (its BYOK recipe with
+/// `upstream_credentials: passthrough`) upgrades to `auth.chain: [anonymous]`, and the anonymous
+/// binding the upgrade writes carries the caller-credential grant (`allow_caller_credential: ["*"]`)
+/// beside the 1.5.5 reach, with one BUSBAR-8014 line. Idempotent over its own output.
+#[test]
+fn a_1_5_5_empty_chain_upgrades_to_anonymous_carrying_the_caller_credential_grant() {
+    let (after, report) = passes(
+        "auth:\n  chain: []\npools:\n  fast: { upstream_credentials: passthrough, members: [] }\n",
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
+    let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
+    assert_eq!(
+        binding.at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL),
+        &value("['*']"),
+        "the open relay's binding carries the grant: {binding:?}"
+    );
+    assert!(
+        report.iter().any(|line| line.starts_with("BUSBAR-8014")),
+        "{report:?}"
+    );
+    let (again, report) = passes(&yaml::to_string(&after).unwrap(), &facts()).unwrap();
+    assert!(yaml::same_tree(&again, &after));
+    assert!(report.is_empty(), "{report:?}");
+}
+
+/// Control: a chain naming any member is the operator's and is kept as written, with no grant.
+#[test]
+fn a_1_5_5_chain_naming_a_member_gains_no_caller_credential_grant() {
+    let (after, _) = passes(
+        "identity-providers:\n  corp: { module: header, settings: {} }\nauth:\n  chain: [corp]\n",
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(after.at("auth").at("chain"), &value("[corp]"));
+    assert!(after
+        .at("auth")
+        .at("role_bindings")
+        .at("corp")
+        .at("*")
+        .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL)
+        .is_null());
+}
+
+/// B3 (BYOK-MODEL, designer 2A-sec 15:40; the 15:02 ruling): every 1.5.5 spelling of the empty chain
+/// (no `auth:` block, a bare `chain:`, `chain: []`) is the same open relay and upgrades by ONE
+/// predicate to `chain: [anonymous]`, and the migrator writes `allow_caller_credential: ["*"]` ONLY
+/// when the config has a passthrough member (a config with none gains no grant: a set added later
+/// would be open to anonymous callers with no decision by the operator).
+#[test]
+fn every_1_5_5_empty_chain_spelling_upgrades_alike_and_the_grant_follows_a_passthrough_member() {
+    let spellings = [
+        ("no auth block", ""),
+        ("bare chain", "auth:\n  chain:\n"),
+        ("empty chain", "auth:\n  chain: []\n"),
+    ];
+    let members = [
+        (true, "pools:\n  fast: { upstream_credentials: passthrough, members: [] }\n"),
+        (
+            true,
+            "pools:\n  upstream_credentials: passthrough\n  fast: { members: [] }\n",
+        ),
+        (false, "pools:\n  fast: { members: [] }\n"),
+        (
+            false,
+            "pools:\n  upstream_credentials: passthrough\n  fast: { upstream_credentials: own, members: [] }\n",
+        ),
+    ];
+    for (spelling, auth) in spellings {
+        for (passthrough, pools) in members {
+            let (after, report) = passes(&format!("{auth}{pools}"), &facts()).unwrap();
+            let case = format!("{spelling}, passthrough member {passthrough}");
+            assert_eq!(
+                after.at("auth").at("chain"),
+                &value("[anonymous]"),
+                "{case}"
+            );
+            let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
+            assert_eq!(
+                binding.at("allowed_pools"),
+                &value("['*']"),
+                "{case}: the 1.5.5 reach is kept: {binding:?}"
+            );
+            let grant = binding.at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL);
+            if passthrough {
+                assert_eq!(grant, &value("['*']"), "{case}: {binding:?}");
+            } else {
+                assert!(
+                    grant.is_null(),
+                    "{case}: no passthrough member, no grant: {binding:?}"
+                );
+            }
+            assert_eq!(
+                report
+                    .iter()
+                    .filter(|line| line.starts_with("BUSBAR-8014"))
+                    .count(),
+                1,
+                "{case}: {report:?}"
+            );
+        }
+    }
+}
+
+/// U1, U2, U4 (designer 2A-sec 15:58): an `auth:` block with no `chain:` key (the admin-token-only 1.5.5 config)
+/// is the same open relay, upgraded by the ONE predicate: with a passthrough member its binding carries the grant,
+/// without one it does not; either way exactly ONE BUSBAR-8014 line, which names the passthrough forwarding and
+/// the grant only when it wrote the grant.
+#[test]
+fn an_admin_token_only_1_5_5_config_gets_the_grant_only_with_a_passthrough_member() {
+    for (passthrough, pools) in [
+        (
+            true,
+            "pools:\n  fast: { upstream_credentials: passthrough, members: [] }\n",
+        ),
+        (false, "pools:\n  fast: { members: [] }\n"),
+    ] {
+        let (after, report) =
+            passes(&format!("auth:\n  admin_auth: [corp]\n{pools}"), &facts()).unwrap();
+        assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
+        let grant = after
+            .at("auth")
+            .at("role_bindings")
+            .at("anonymous")
+            .at("*")
+            .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL);
+        let lines: Vec<&String> = report
+            .iter()
+            .filter(|line| line.starts_with("BUSBAR-8014"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{report:?}");
+        if passthrough {
+            assert_eq!(grant, &value("['*']"), "{after:?}");
+            assert!(lines[0].contains("allow_caller_credential"), "{}", lines[0]);
+        } else {
+            assert!(
+                grant.is_null(),
+                "no passthrough member, no grant: {after:?}"
+            );
+            assert!(
+                !lines[0].contains("allow_caller_credential"),
+                "{}",
+                lines[0]
+            );
+        }
+    }
+}
+
+/// U3 (designer 2A-sec 15:58): the all-pools default `passthrough` overridden by every real pool is no passthrough
+/// member, whatever other mapping the `pools:` block holds: only a 1.5.5 pool (a mapping stating `members`, not a
+/// section knob) is read, so no grant is written.
+#[test]
+fn a_passthrough_default_every_pool_overrides_is_no_passthrough_member() {
+    let read = |pools: &str| -> Value { yaml::from_str(pools).unwrap() };
+    assert!(!has_passthrough_member(&read(
+        "pools:\n  upstream_credentials: passthrough\n  fast: { upstream_credentials: own, members: [] }\n  stray: { weight: 1 }\n"
+    )));
+    assert!(
+        has_passthrough_member(&read(
+            "pools:\n  upstream_credentials: passthrough\n  fast: { members: [] }\n"
+        )),
+        "control: a pool inheriting the default"
     );
 }
 
@@ -914,5 +1143,45 @@ fn a_hosted_login_keeps_its_public_url_and_its_browser_login() {
     assert!(
         after.get("public_url").is_none(),
         "no public_url is invented for a document 1.5.5 itself refused"
+    );
+}
+
+/// Designer 1A review 21:51 r3: a TTL write unit the migrator leaves unpriced (its write rate is
+/// not an exact rate) is a price-required class a present card leaves unpriced, which boot refuses
+/// (BUSBAR-3118, INTERFACE-MOVE row 10): the report line names that refusal.
+#[test]
+fn a_write_rate_that_is_not_exact_leaves_its_units_unpriced_and_names_the_boot_refusal() {
+    let facts = Facts {
+        open_units: WRITE_TIER_UNITS
+            .iter()
+            .map(|unit| (*unit).to_owned())
+            .collect(),
+        ..facts()
+    };
+    let (after, report) = passes(
+        "rate_card:\n  claude: {input_utok: 3, cache_write_utok: 0.0000001}\n",
+        &facts,
+    )
+    .unwrap();
+    for unit in WRITE_TIER_UNITS {
+        assert!(
+            after
+                .at("rate_card")
+                .at("claude")
+                .get("units")
+                .and_then(|units| units.get(unit))
+                .is_none(),
+            "{unit} is left unpriced, never guessed: {after:?}"
+        );
+    }
+    let line = report
+        .iter()
+        .find(|line| line.contains("left unpriced"))
+        .unwrap_or_else(|| panic!("the unpriced units are reported: {report:?}"));
+    assert_eq!(
+        line,
+        "rate_card.claude.units: cache_write_30m, cache_write_12h left unpriced: cache_write_utok \
+         is not an exact rate; boot refuses this rate card (BUSBAR-3118, a price-required class \
+         left unpriced) until each is priced",
     );
 }

@@ -51,6 +51,18 @@ pub(crate) struct RateCard {
     pub(crate) per_request_fee: i64,
 }
 
+impl RateCard {
+    /// The card of a deployment that configures no model ([`Deployment::bare`]): no lane (a rate
+    /// entry is keyed by a model defined under `pools.models`, or config apply refuses it) and no
+    /// flat fee, so the deployment writes no llm block at all.
+    pub(crate) fn unpriced() -> Self {
+        Self {
+            lanes: busbar_contract::json::json!({}),
+            per_request_fee: 0,
+        }
+    }
+}
+
 /// What a test deploys on the fixture beyond its Store and plugin policy, which the fixture
 /// stages itself.
 pub(crate) struct Deployment {
@@ -425,8 +437,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
     // terminal book is funded from it before any plane, book or listener exists, and the
     // listener admits under it, as at boot. The node is the process's own (`plane_node::node`):
-    // every GovState the root builds hands its fee captures to it (`fee_debt_owner`), and the
-    // native dial charges its account; this process boots this one deployment ([`in_own_process`]).
+    // the native dial charges its account; this process boots this one deployment ([`in_own_process`]).
     let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
     let node = root::plane_node::node();
     node.rebind_terminal_storage(&budget);
@@ -515,7 +526,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     let reservation = observers
         .reserve(serving.export_names())
         .expect("reserve the fixture's export observers");
-    let (startup, mut workers, exports, native, selected) = root::min3_boot::finish(
+    let (startup, mut workers, exports, native) = root::min3_boot::finish(
         serving,
         startup,
         services.kernel(),
@@ -535,9 +546,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     )
     .expect("compose the fixture's export projections");
     let mut app = Arc::unwrap_or_clone(app);
-    selected
-        .install_initial(&mut app)
-        .expect("install the selected policy");
     app.secret_resolver = Arc::clone(&native.resolver);
     // `/stats` and the admin member-set rows read the served path through the breakers these
     // seats record into (D5008), as the boot does.
@@ -641,11 +649,8 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     });
     busbar_kernel::boot::start_planes(&handle).expect("start the fixture's planes");
     if let Some(audit) = &book.audit {
-        let floor = governance.as_ref().map(|gov| {
-            let gov = Arc::downgrade(gov);
-            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-                as root::durability::notary::FloorHints
-        });
+        // As at boot: no custody floor (unit custody is gone, main.rs).
+        let floor: Option<root::durability::notary::FloorHints> = None;
         audit.start_notary(
             deploy.audit.seal_every,
             Arc::clone(&drain_clock),
@@ -890,21 +895,19 @@ pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 /// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
 /// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
 /// its own classes states the rest free through this call. The classes are read from the image,
-/// never listed here; a class the test priced keeps its rate.
+/// never listed here (the one shared list, `native_admin::declared_lane_classes`, which the admin
+/// fixture's `RateEntryCfg` form reads too); a class the test priced keeps its rate.
 pub(crate) fn the_rest_free(
     mut units: busbar_contract::json::Value,
 ) -> busbar_contract::json::Value {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
-    let planes = root::migrate::declared_units(None)
-        .expect("the linked plane images describe the classes they bill");
-    let llm = planes
-        .iter()
-        .find(|plane| plane.instance == LLM_INSTANCE)
-        .expect("the llm plane image is linked");
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
-    for class in llm.priced_classes() {
+    for class in crate::distribution::rig::native_admin::declared_lane_classes()
+        .iter()
+        .map(String::as_str)
+    {
         if !entry.contains_key(&class) {
             entry.insert(&class, busbar_contract::json::json!(0));
         }
@@ -1247,7 +1250,6 @@ pub(crate) async fn charged(
         .governance
         .as_ref()
         .expect("the App governs its money on the application Store");
-    governance.flush_budgets().await;
     let usage = governance
         .derived_bucket_usage_async(
             &app.cost,

@@ -696,8 +696,10 @@ accept backlog. A connection accepted past the cap is closed without a byte, cou
 `busbar_listener_cap_refusals_total`, logged as a warning (the listener, the peer and the cap), and
 the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted connection
 starts the sequence over). v1.5.5 had no connection cap on `listen` (it held 10,000 idle keep-alive
-connections): it bounded requests only (`limits.max_inbound_concurrent`, 8192, excess shed with
-503), which 1.6.0 keeps.
+connections): it bounded requests only (`limits.max_inbound_concurrent`, 8192 data requests in
+flight, excess shed with 503), which 1.6.0 keeps: the key counts data requests in flight, and the
+admin listener keeps up to 32 more (one per 16 data places, at least 1) so an operator is still
+served while data is full.
 
 
 ---
@@ -820,7 +822,7 @@ auth:
 | `signing_keys_verify_only` | list of secret references | none | At most 2 older delegate-signing keys, each parsed like `signing_key`. A delegated credential (`bbd_...`) verifies against `signing_key` plus these; minting uses `signing_key` only. Refused at load when a key equals `signing_key`, when more than 2 are listed, or when `signing_key` is absent. Used for rotation (see [Rotating the signing key](#rotating-the-signing-key-with-delegated-credentials)). |
 | `chain` | list of provider NAMES | **yes** | none | The ordered DATA-PLANE authentication chain: the **sole** authority over whether a data-plane request needs a credential (the admin token never gates the data plane; see the axis note below). Each entry is a bare NAME: a built-in (`keys`, or `anonymous` for callers presenting no credential) or a key of the top-level `identity-providers:` map. A name that is neither is a **hard startup error** (fail-closed: never a silently-skipped identity provider). An empty chain, or a config with no `auth:` block, is refused at boot: an open relay is written explicitly as `chain: [anonymous]`, granted under `role_bindings.anonymous`. When the chain names `keys`, a **usable admin mint path** must exist (an `admin-tokens` provider with its `settings`, or an admin provider granting `full`). Otherwise no virtual key could ever be minted and the data plane would reject every request, so it is a **hard startup error**. A configured auth plugin that cannot be loaded (missing/untrusted tarball, wrong kind, `plugins.enabled: false`, or an ABI failure) is likewise a **hard startup error**. |
 | `admin_auth` | list of provider NAMES | no | `[admin-tokens, keys]` | The chain gating `/api/v1/admin/*`, same bare-name references as `chain`. The `admin-tokens` provider carries the operator credential as the SHA-256 of the admin token in its `settings` (`settings: { sha256: "<64 lower-case hex>" }`). `[]` is refused at boot: there is no open admin posture. |
-| `role_bindings` | map | no | `{}` | Role policy, NESTED BY PROVIDER NAME: `role_bindings.<provider>.<role> -> { allowed_pools?, group?, admin_scope?, verbs? }`. Keying by NAME (not by the backing plugin's own name) is what lets two named providers share one module and still hold independent grants. See below. |
+| `role_bindings` | map | no | `{}` | Role policy, NESTED BY PROVIDER NAME: `role_bindings.<provider>.<role> -> { allowed_pools?, group?, admin_scope?, verbs?, allow_caller_credential? }`. Keying by NAME (not by the backing plugin's own name) is what lets two named providers share one module and still hold independent grants. See below. |
 | `key_ttl` | duration string | no | `90d` | The lifetime of a key minted by the self-serve token exchange (`POST /auth/token`): the key expires `key_ttl` after it is minted. Read at every apply/reload. |
 | `require_if_match` | bool | no | `false` | When `true`, a guarded config mutation through the admin API that carries no `If-Match` header is refused `428` (`precondition_required` / `if_match_required`, RFC 6585). Absent or `false` accepts a missing `If-Match`. `auth.policy.require_if_match` is not a key: it is refused as an unknown field. |
 | `one_time_tokens.max_unused_per_key` | integer | no | `256` | The most unused one-time tokens one issuer key may hold on one node (tokens a plane mints for a served principal, until each is used or expires). A mint past it is refused before any token is written: the plane is answered rate-limited (`R_RATE_LIMITED`). Always applied; at least `1` and at most `one_time_tokens.max_unused_per_node`, else the config is refused at load. Takes effect at the next apply or reload (a reload starts a fresh count). The former `max_outstanding_tickets_per_key` (under `auth.policy`) and `auth.tickets` are not keys: they are refused, and the `auth.tickets` refusal names these keys. |
@@ -928,6 +930,7 @@ still hold independent grants.
 |---|---|
 | `allowed_pools` | DATA-PLANE grant: pools this role may target. See the grant rule below: `["*"]` = every pool, `[]` = none, a list = those pools. |
 | `allowed_<root term>` | PLANE grant: the names of a plane's items this role may use. The key is `allowed_` plus the plane's root term exactly as the plane declares it, never with an `s` appended: `allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`. Any other spelling (`allowed_streamss`, `allowed_mcp_servers`, `allowed_tool`) is refused. A list = those items, `["*"]` = every item of that kind, `[]` = none. The plane's own documentation names its kinds. |
+| `allow_caller_credential` | 1.6.0. The CALLER-CREDENTIAL grant (BYOK): the member sets whose members are `upstream_credentials: passthrough` this role may use, bringing its own provider key; `["*"]` = every such set. A passthrough member set is reached by this grant ONLY (no `allowed_<root term>` list reaches it), judged by the ordinary reach check before any credential is read, so a keys- or plugin-verified principal with the grant is admitted, limited, attributed and audited as itself. The caller presents its key on the ONE carrier assembly fixed for the member: the first head field the provider's protocol declares for it (its plane's `D_PROTOCOL_CALLER_CARRIER`, in preference order) that no reader of the seat's gate reads: no position of the data chain (a cookie carrier takes the field `cookie`; a position whose image declares no carrier may read anything, so no passthrough member is admitted beside it), nor the `keys` member's carriers, nor `authorization` when `auth.signing_key` opens core's ticket verifier (which reads it). On an open relay (`chain: [anonymous]`) nothing reads `authorization`, so a protocol declaring it carries the caller's key there (the 1.5.5 recipe); `--validate` prints it. A plane may not declare `cookie`, `proxy-authorization` or the admin token carrier as such a field, nor the grant kind `caller_credential` as its own (BUSBAR-3186). A credential the chain consumed is never sent upstream: a passthrough member whose every declared carrier the chain reads is refused (BUSBAR-3414), as is one whose protocol declares none (BUSBAR-3413), a member set mixing passthrough members with other sources or providers (BUSBAR-3415), a passthrough set whose `on_exhausted` fallback leads to a set that is not a passthrough set of the same provider and carrier, or another set whose fallback leads into a passthrough set (BUSBAR-3184), and a name here that is no passthrough member set, or any grant in a configuration resolved with no admitted plane (BUSBAR-3416). `["*"]` is the list's only entry or absent. Absent = none. A virtual key states the same grant under the same word on `POST /keys` and `PATCH /keys/{id}` (a name that is no passthrough member set of the running configuration is a `400`, BUSBAR-3188); `auth.policy.mint_ceilings.<role>.allow_caller_credential` caps what a minter holding that role may mint of it. A ceiling caps grants only once it states a grant field: naming `allow_caller_credential` in a role's ceiling makes that ceiling cap EVERY grant (a kind it does not name is then capped at none), and a ceiling that states other grant fields but not this one caps it at none. A minter holding `key.create` under no ceiling, or under one that states no grant field, may mint this grant, as it may any plane grant: the grant lends only the caller's OWN provider key. A grant naming a set that is later deleted grants nothing; a set created again under that name is reached by it again, as a plane grant's names are. Busbar cannot tell a key-level `429` from a provider-wide one, so a `429` on a passthrough member is read as the caller's and its breaker records nothing: a set of passthrough members never backs off on `429`. The 1.5.5 upgrade writes `["*"]` on the `anonymous` binding it writes for a `chain: []` open relay (BUSBAR-8014 at every boot). Pricing: a passthrough unit is metered and limited as any other and priced as configured (the operator's rate), pending a product ruling. |
 | `group` | The `groups:` bucket this role's principals charge through. Absent = no group (authed + unlimited). With several bound groups the first in role order wins. |
 | `admin_scope` | The admin authority this role grants: `read-only` \| `full` (see [admin-api.md](admin-api.md#authentication--scopes)). Absent = none. A principal holds the highest scope its bound roles grant, then the asserting provider's `max_admin_scope` ceiling caps it (a `read-only` ceiling, which is the default and the recommended posture for an external IdP, reduces a `full` grant to `read-only`). Omitting `admin_scope` here is how a role gets no admin authority at all. |
 | *the role `"*"`* | 1.6.0. Binds the principals 1.5.5 admitted with no grant: a principal that asserts no roles, and, when the provider's table binds no other role, every principal the provider identifies. It grants what its fields state, like any role. A principal whose roles a named binding grants is judged by those alone; one asserting only roles the table does not name is still refused. 1.6.0 refuses a signed-in principal no binding grants (401), so the 1.6.0 upgrade writes `"*": { allowed_pools: ["*"] }` (every pool, no budget) for each data-plane provider whose users 1.5.5 admitted that way, with a warning: it keeps 1.5.5's access and is yours to tighten or remove. Every migrated key and binding keeps `allowed_pools` as it had it, or gets `["*"]` when it had none (see the grant rule below). |
@@ -1379,7 +1382,7 @@ with a pool's own value differently, by TYPE:
 | Reserved key | Type | Combine rule |
 |---|---|---|
 | `pools.hooks` | LIST | **ADDITIVE**: a pool fires `pools.hooks` ∪ its own `hooks:`. Deduped by name: a hook named in BOTH lists fires exactly ONCE, at its first position. |
-| `pools.upstream_credentials` | SCALAR (`own` \| `passthrough`) | **OVERRIDE**: a pool's own `upstream_credentials:` replaces the all-pools default outright. `own` (the default) sends the configured provider credential upstream; `passthrough` forwards the caller's own. Under an auth chain that verifies the caller's identity through an auth plugin (OIDC, LDAP, a trusted header), that is the caller's identity token: passthrough sends it to the upstream, and `--validate` warns. This is where the retired `auth.upstream_credentials` went: whose credential reaches the provider is a ROUTING property. |
+| `pools.upstream_credentials` | SCALAR (`own` \| `passthrough`) | **OVERRIDE**: a pool's own `upstream_credentials:` replaces the all-pools default outright. `own` (the default) sends the configured provider credential upstream; `passthrough` sends the caller's own provider key, read from the one carrier assembly fixed for the member (see `allow_caller_credential` under `auth.role_bindings`). A credential the auth chain consumed (an identity token, a virtual key) is never sent: configuration that would need it is refused (BUSBAR-3414). This is where the retired `auth.upstream_credentials` went: whose credential reaches the provider is a ROUTING property. |
 
 **Semantics:**
 
@@ -1884,7 +1887,7 @@ for them. A plane that declares no member-set path has no member sets.
 | `gates` | The ordered list of gating hooks on a pool. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tier` | A pool member's tier, written in a member object (`{name, tier}`). |
 | `repeatable` | The operations a pool may perform twice. |
-| `work` | Bounds on asynchronous work handles: `max_live` and `retain_s`. Busbar's, never part of the plane's settings. |
+| `work` | Bounds on asynchronous work handles: `max_live` and `retain_s`. Busbar's, never part of the plane's settings. `max_live` is fleet-wide for runs: each node counts its own live runs plus the other nodes' live runs its last money tick read, so the fleet can exceed it by at most the runs the other nodes open within one tick interval (`advanced.usage_flush_interval_ms`); a node that has just started writes no run before its first tick has counted the other nodes' runs and its own earlier ones, and refuses a create that count finds past the bound. A run is closed with its usage unread 10 minutes after its ceiling (the opening time plus the lifetime its plane stated), never at it; a final read after that close bills nothing and is counted and logged (BUSBAR-8035) with its bill for a correction. |
 | `timeout` | A registration's wall-clock bound on one attempt to reach it. |
 | `rate_card` | The plane's rate card, one lane per entry. See [Per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). |
 | `fees` | The plane's `per_request` and `per_session` fees. |
@@ -2314,15 +2317,13 @@ pending restart). Before 1.6.0 they were `advanced.trusted_proxies` and `advance
 
 ### `shutdown`
 
-The shutdown drain budget (20 s, starting when listener draining begins) and the cap on finished governed requests
-awaiting settlement (20,000) are fixed engine constants, not configuration. A quarter of the drain
+The shutdown drain budget (20 s, starting when listener draining begins) is a fixed engine
+constant, not configuration. A quarter of the drain
 is a reserve: requests are cut at three quarters, then spend is settled, the audit tail sealed, the
 journal flushed and the writer retired inside the reserve. A second signal ends the drain at once.
 The exit is `0` when the writer retired, `75` when the writer did not retire but every completed
 request's spend is durable, and `70` when some completed spend is not durable (listed on stderr as
-evidence). Any requests still running at exit are listed on stderr as `open_at_exit`. At the
-pending cap, a new governed request is refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
-(`busbar_unit_checkpoints_terminal`); running requests never count.
+evidence). Any requests still running at exit are listed on stderr as `open_at_exit`.
 
 `shutdown.deregister_delay` is the readiness propagation allowance before that drain: when the
 engine is told to stop, it first reports itself not ready (`/readyz`) for this long, so a load
@@ -2548,7 +2549,7 @@ This setting does not decide how money is recorded. Spend and request counts fol
 `advanced.usage_flush_interval_ms` below in both modes. On a normal shutdown the flusher makes one
 last flush when shutdown begins.
 
-**When the flusher cannot commit** (store down, disk full) for longer than 2 seconds, new
+**When the flusher cannot commit** (store down, disk full) for longer than the stall limit (the larger of 2 seconds and three flush intervals), new
 billable requests are refused with the "durability unavailable" refusal, and `BUSBAR-2060` is
 logged once. Service resumes by itself after the next good commit. See
 [operations.md](operations.md#audit-flusher-stall).
@@ -2573,8 +2574,9 @@ widens the loss window.
 
 **What can be lost:** on a crash (kill -9, power loss) up to this many milliseconds of accrued
 spend and request counts while the store commits. While it cannot commit, billable requests are
-refused only once the flusher has been unable to commit for 2 seconds, so a crash during such a
-stall can lose up to this interval plus 2 seconds of answered requests' spend, request counts and
+refused only once the flusher has been unable to commit for the stall limit, the larger of
+2 seconds and three times this interval (`BUSBAR-2060`), so a crash during such a stall can lose
+up to this interval plus the stall limit of answered requests' spend, request counts and
 audit lines, and those of requests admitted before the refusal began that finish after
 it. A graceful shutdown flushes fully. The code refuses values above
 946,080,000,000 ms (30 years). The shortest interval is 1 ms: the writer waits on the runtime's

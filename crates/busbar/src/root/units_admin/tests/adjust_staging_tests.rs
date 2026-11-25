@@ -10,7 +10,6 @@ use busbar_contract::persistence::{
 use busbar_contract::records::{MeteringDelta, VirtualKey};
 use busbar_contract::Count;
 use busbar_kernel::cost::{CostBasis, RawRateEra};
-use busbar_kernel::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
 use busbar_kernel::governance::{Adjustment, GovState};
 use busbar_kernel::persistence::facade::CoreStore;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,22 +17,6 @@ use std::sync::{Mutex, RwLock};
 
 type RequestUnit = super::super::super::AdminRequest;
 type Replay = super::super::super::bound::ReplayStore;
-
-#[derive(Default)]
-struct Journal(Mutex<Vec<RecoveryEvent>>);
-#[async_trait::async_trait]
-impl RecoverySink for Journal {
-    async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
-        let mut events = self.0.lock().unwrap();
-        if !events.contains(event) {
-            events.push(event.clone());
-        }
-        Ok(())
-    }
-    async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadPoint {
@@ -130,7 +113,6 @@ struct Fixture {
     store: Arc<CoreStore>,
     faults: Arc<FaultStore>,
     active: Arc<RwLock<Arc<GovState>>>,
-    journal: Arc<Journal>,
     cost: Arc<CostBasis>,
     adjuster: UsageAdjuster,
     replay: Replay,
@@ -156,8 +138,6 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
-        let journal = Arc::new(Journal::default());
-        gov.attach_recovery_sink(journal.clone()).await.unwrap();
         let key = VirtualKey {
             id: "exact-staging-key".into(),
             generation_hash: "exact-staging-generation".into(),
@@ -175,6 +155,9 @@ impl Fixture {
         let cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
         let now = busbar_kernel::store::now();
         let era = busbar_kernel::rate_apply::effective_from_at(now * 1000);
+        // THE COLD COMMIT (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by
+        // FX-B8): the served count's tail is committed by a fresh node's real money writer.
+        let mut node = crate::cold_commit::ColdNode::open(&store, 1).await;
         gov.record_usage_served_in_era(
             &cost,
             &key,
@@ -185,7 +168,10 @@ impl Fixture {
             now,
             RawRateEra::legacy(era),
         );
-        gov.flush_budgets().await;
+        assert!(
+            node.commit().await > 0,
+            "the served count left in a money tail"
+        );
         store
             .ledger()
             .add_metering(&MeteringDelta {
@@ -206,7 +192,6 @@ impl Fixture {
             .unwrap();
         // Setup writes are settled before the fault boundary is armed.
         faults.submissions.store(0, Ordering::SeqCst);
-        journal.0.lock().unwrap().clear();
         let active = Arc::new(RwLock::new(gov));
         let calls = Arc::new(AtomicUsize::new(0));
         let adjuster: UsageAdjuster = {
@@ -249,7 +234,6 @@ impl Fixture {
             store,
             faults,
             active,
-            journal,
             cost,
             adjuster,
             replay,
@@ -289,13 +273,14 @@ impl Fixture {
         .await
         .unwrap()
     }
+    /// The key's count through the one reader (frozen shared base + every node's rows + every
+    /// correction row): the shared row has no writer since the switch.
     async fn count(&self) -> Count {
-        let stored = self
-            .store
-            .ledger()
-            .get_usage("exact-staging-key", 0)
-            .await
-            .unwrap();
+        let stored =
+            busbar_kernel::governance::batch::bucket_totals(&self.store, "exact-staging-key", 0)
+                .await
+                .unwrap()
+                .plain;
         let lane = stored.lanes.iter().find(|row| row.lane == "lane").unwrap();
         assert_eq!(lane.scale, 6);
         Count::from_stored(lane.usage_units["search_units"], lane.scale).unwrap()
@@ -307,18 +292,10 @@ impl Fixture {
                 .unwrap(),
         );
         restarted
-            .attach_recovery_sink(self.journal.clone())
-            .await
-            .unwrap();
-        restarted
-            .hydrate_budgets_async(&self.cost, self.now)
+            .hydrate_node_budgets(&self.cost, 9_001, self.now)
             .await
             .unwrap();
         *self.active.write().unwrap() = restarted;
-    }
-    async fn assert_clear(&self) {
-        let active = self.active.read().unwrap().clone();
-        assert!(active.recovery().list(None, 10).await.unwrap().is_empty());
     }
 }
 
@@ -353,7 +330,6 @@ async fn wide_count_applies_replays_restarts_and_restores_exactly() {
         assert_eq!(fixture.count().await, Count::ONE);
         fixture.restart().await;
         assert_eq!(fixture.count().await, Count::ONE);
-        fixture.assert_clear().await;
     }
 }
 
@@ -389,8 +365,6 @@ async fn signed_minimum_and_result_overflow_refuse_before_effect() {
             fixture.store.ledger().list_metering(day).await.unwrap(),
             metered
         );
-        assert!(fixture.journal.0.lock().unwrap().is_empty());
-        fixture.assert_clear().await;
     }
 }
 
@@ -414,14 +388,11 @@ async fn exhausted_gross_adjustment_counter_is_known_not_applied_without_reserva
         "applied",
     );
     assert_eq!(fixture.count().await, Count::ONE);
-    let events_before = fixture.journal.0.lock().unwrap().clone();
     let bounded = fixture.unit("exhausted-gross", "2");
     let first = fixture.ask(&bounded).await;
     assert_effect(&first, 503, "not_applied");
     assert_eq!(fixture.ask(&bounded).await.body, first.body);
     assert_eq!(fixture.count().await, Count::ONE);
-    assert_eq!(*fixture.journal.0.lock().unwrap(), events_before);
-    fixture.assert_clear().await;
     // A representable new action still works; no private candidate became a reservation.
     assert_effect(
         &fixture.ask(&fixture.unit("small", "0.000001")).await,
@@ -495,8 +466,6 @@ async fn preparation_reads_and_unavailability_refuse_without_submission_and_repl
             fixture.store.ledger().list_metering(day).await.unwrap(),
             metered
         );
-        assert!(fixture.journal.0.lock().unwrap().is_empty());
-        fixture.assert_clear().await;
         fixture.faults.unavailable.store(false, Ordering::SeqCst);
         assert_effect(
             &fixture.ask(&fixture.unit("fresh-action", "0.000001")).await,
@@ -508,43 +477,4 @@ async fn preparation_reads_and_unavailability_refuse_without_submission_and_repl
             Count::ONE.checked_add(Count::EPSILON).unwrap()
         );
     }
-}
-
-#[tokio::test]
-async fn committed_correction_lost_reply_stays_unknown_and_replay_does_not_resubmit() {
-    let fixture = Fixture::new().await;
-    fixture.faults.lose_reply.store(true, Ordering::SeqCst);
-    let unit = fixture.unit("lost-committed-reply", "0.000001");
-    let first = fixture.ask(&unit).await;
-    assert_eq!(first.status, 409);
-    let receipt: json::Value = json::parse_value(&first.body).unwrap();
-    assert_eq!(receipt["effect"], "unknown");
-    assert_eq!(receipt["recovery"], "reconcile_ledger_recovery");
-    assert_eq!(
-        fixture.count().await,
-        Count::ONE.checked_add(Count::EPSILON).unwrap()
-    );
-    assert_eq!(fixture.faults.submissions.load(Ordering::SeqCst), 1);
-    assert!(!fixture.journal.0.lock().unwrap().is_empty());
-    let active = fixture.active.read().unwrap().clone();
-    assert!(!active.recovery().list(None, 10).await.unwrap().is_empty());
-    assert_eq!(fixture.ask(&unit).await.body, first.body);
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(fixture.faults.submissions.load(Ordering::SeqCst), 1);
-
-    // A new action must reconcile existing custody before checking its own backend availability.
-    // Losing that reconciliation reply is still unknown, even while backend reads are unavailable.
-    fixture.faults.unavailable.store(true, Ordering::SeqCst);
-    fixture.faults.lose_reply.store(true, Ordering::SeqCst);
-    let blocked = fixture
-        .ask(&fixture.unit("new-action-during-custody", "0.000001"))
-        .await;
-    let blocked_receipt: json::Value = json::parse_value(&blocked.body).unwrap();
-    assert_eq!(blocked.status, 409);
-    assert_eq!(blocked_receipt["effect"], "unknown");
-    assert_eq!(fixture.faults.submissions.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        fixture.count().await,
-        Count::ONE.checked_add(Count::EPSILON).unwrap()
-    );
 }

@@ -366,6 +366,17 @@ struct Admitted {
     ticket_record: Option<Vec<u8>>,
 }
 
+/// What a route of this rig withholds from its plane: what its seat's gate consumes, once each
+/// (BYOK-MODEL B4/B5 as ruled, `native_data::gate_consumed`). `authorization` (the `keys`
+/// member's carrier), `cookie` (the `cors-stub` responder declares no carrier, so its position is
+/// taken to read `authorization` and `cookie`: fail closed), and the proof-of-possession field when
+/// this build links an issuer owner. Nothing else of the request.
+fn withheld_by_the_gate() -> Vec<Box<str>> {
+    let mut consumed: Vec<Box<str>> = vec!["authorization".into(), "cookie".into()];
+    consumed.extend(busbar_kernel::issuer::seam::proof_field().map(Box::<str>::from));
+    consumed
+}
+
 /// The listener's assembly over one App: the data mounts and the slot, as the plan assembles them,
 /// installed on a candidate of `base`.
 fn assemble(
@@ -865,7 +876,7 @@ impl Rig {
 /// OWED-095 G:129 (SECURITY-OWED row 28). At the native listener a key the Store minted resolves
 /// to itself; a revoked key is refused with the one 401; rotation admits the replacement and
 /// retires the old token; a revocation that lands between verification and the publication gate
-/// is refused at the gate; and the credential's carrier is withheld from the plane, alone.
+/// is refused at the gate; and what the gate consumes is withheld from the plane, alone.
 #[tokio::test]
 async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier_custody() {
     let rig = Rig::new().await;
@@ -876,8 +887,8 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
     assert_eq!(admitted.key, key.id, "the minted key resolves to itself");
     assert_eq!(
         admitted.withheld,
-        vec![Box::<str>::from("authorization")],
-        "the credential's carrier, and only it, is withheld from the plane"
+        withheld_by_the_gate(),
+        "what the gate consumes, and only it, is withheld from the plane"
     );
 
     rig.gov
@@ -1215,12 +1226,12 @@ async fn actual_inbound_foreign_binding_and_session_custody() {
         "an authorization never joins another arrival"
     );
 
-    // Auth withholds its credential's carrier, and nothing else of the request.
+    // Auth withholds what its gate consumes (the cookie too: B4/B5), nothing else of the request.
     let mut fields = bearer(&token);
     fields.push(("x-trace".into(), b"keep".to_vec()));
     fields.push(("cookie".into(), b"keep".to_vec()));
     let admitted = rig.admitted(7, KEYED, fields).await;
-    assert_eq!(admitted.withheld, vec![Box::<str>::from("authorization")]);
+    assert_eq!(admitted.withheld, withheld_by_the_gate());
 }
 
 /// BA-F-9 (moved from the retired door router, `misc_router_door`): a plane's exact claim under
@@ -1256,7 +1267,7 @@ async fn a_planes_exact_claim_under_the_api_root_is_admitted_at_its_own_bar() {
 }
 
 /// BA-F-9 (moved from the retired door router, `misc_router_door`): the credential the native
-/// chain consumed on a plane's route is withheld from the plane, alone.
+/// chain consumed on a plane's route (what its gate consumes) is withheld from the plane, alone.
 #[tokio::test]
 async fn a_http_plane_receives_no_consumed_credential() {
     let rig = Rig::new().await;
@@ -1267,8 +1278,8 @@ async fn a_http_plane_receives_no_consumed_credential() {
     assert_eq!(admitted.key, key.id);
     assert_eq!(
         admitted.withheld,
-        vec![Box::<str>::from("authorization")],
-        "the consumed credential's carrier, and only it, is withheld from the plane"
+        withheld_by_the_gate(),
+        "what the gate consumes, and only it, is withheld from the plane"
     );
 }
 
@@ -2467,16 +2478,14 @@ impl Installer {
             .audit
             .as_ref()
             .expect("the application Store's money book carries its audit services");
-        let gov = Arc::downgrade(&rig.gov);
-        let floor = Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-            as crate::root::durability::notary::FloorHints;
         assert!(
             audit.start_notary(
                 busbar_kernel::config::sections::DEFAULT_AUDIT_SEAL_EVERY_MS,
                 busbar_kernel::governance::drain::DrainClock::new(
                     busbar_kernel::governance::drain::DRAIN_TIMEOUT,
                 ),
-                Some(floor),
+                // As at boot: no custody floor (unit custody is gone, main.rs).
+                None,
                 Arc::clone(&book.durability),
             ),
             "the audit notary starts on the money book"
@@ -4145,8 +4154,24 @@ async fn installed_unit(
     Arc<busbar_kernel::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
     Arc<busbar_kernel::auth::native_data::NativeDataPending>,
 ) {
+    installed_unit_on(rig, installer, &rig.connection, token, stream).await
+}
+
+/// [`installed_unit`], arriving on `connection` (one whose ingress the case builds itself).
+async fn installed_unit_on(
+    rig: &Rig,
+    installer: &Installer,
+    connection: &PhysicalConnection,
+    token: &str,
+    stream: u64,
+) -> (
+    crate::root::plane_node::NativeNodeHandle,
+    Arc<busbar_kernel::inbound::native::StreamOwner>,
+    Arc<busbar_kernel::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
+    Arc<busbar_kernel::auth::native_data::NativeDataPending>,
+) {
     let (mut request, owner) = Rig::arrive_classed(
-        &rig.connection,
+        connection,
         &rig.budget,
         AdmissionClass::Data,
         stream,
@@ -5734,4 +5759,321 @@ async fn a_snapshot_that_cannot_be_paid_for_is_not_an_unpaid_credential_head() {
         "a snapshot's capacity failure is not counted as an unpaid credential head"
     );
     drop(held);
+}
+
+// ----------------------------------------------------------------------------------------------
+// MEDIA-OWNED (REALTIME-CALLS-CORE, 2A-sec r4): a call whose life is its media session's outlives
+// its connection's stop (`serving::stop_slots`), so a revocation or a drain ends it explicitly
+// (`serving::MediaCalls`). Per slot it is told or cancelled, never skipped: a request that becomes
+// media-owned after the connection's calls were ended (a sibling's answer checked during the drain;
+// or between the revocation's end and the connection's stop) is ended too, and while calls are held
+// a revocation is still waited on after a drain.
+
+/// Two requests on a connection of their own (streams 1 and 3), its ingress holding both as its
+/// supervisor holds them, and the requests (alive, so neither is cancelled by its drop).
+fn two_calls(
+    rig: &Rig,
+) -> (
+    NativeIngress,
+    CompletingPhysicalRequest,
+    CompletingPhysicalRequest,
+) {
+    let connection = rig.connect();
+    let (first, first_owner) = Rig::arrive_classed(
+        &connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        KEYED,
+        Vec::new(),
+    );
+    let (second, second_owner) = Rig::arrive_classed(
+        &connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        KEYED,
+        Vec::new(),
+    );
+    let mut ingress = NativeIngress::new(
+        connection,
+        Arc::clone(&rig.budget),
+        AdmissionClass::Data,
+        1024,
+        None,
+        None,
+    );
+    for (stream, owner) in [(1, first_owner), (3, second_owner)] {
+        ingress.slots.push(InputSlot {
+            stream,
+            deadline: None,
+            body_started: tokio::time::Instant::now(),
+            body_deadline: Instant::now() + Duration::from_secs(5),
+            pending: None,
+            body: None,
+            owner: Arc::new(owner),
+            node: None,
+            carrier_reported: false,
+            refused: None,
+            answered_at_head: false,
+        });
+    }
+    (ingress, first, second)
+}
+
+/// The end core told `request`'s call (its plane's END_* word), if it was told one.
+fn told_end(request: &CompletingPhysicalRequest) -> Option<u32> {
+    let ending = request.binding().ending();
+    let told = *ending.borrow();
+    told.map(|ending| ending.reason)
+}
+
+/// Whether `request` was cancelled.
+fn cancelled_call(request: &CompletingPhysicalRequest) -> bool {
+    matches!(
+        request.binding().check_live(),
+        Err(busbar_kernel::inbound::native::ArrivalRefusal::Cancelled)
+    )
+}
+
+/// r4, the revocation: the second call's answer is checked (it becomes media-owned) after the
+/// revocation told the connection's calls and before the connection's stop, which then spares it.
+/// It is still ended as revoked (or cancelled) on the supervisor's next pass: a revoked key keeps
+/// no call.
+#[tokio::test]
+async fn a_call_media_owned_after_its_connections_revocation_is_ended_too() {
+    let rig = Rig::new().await;
+    let (ingress, first, second) = two_calls(&rig);
+    let grace = Duration::from_secs(5);
+    let mut media = super::serving::MediaCalls::default();
+    first.binding().media_owns();
+
+    media.revoked(&ingress, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_REVOKED),
+        "the call media-owned at the revocation is told it is revoked"
+    );
+    second.binding().media_owns();
+    super::serving::stop_slots(&ingress);
+    media.pass(&ingress, false, grace);
+    assert!(
+        told_end(&second) == Some(busbar_plugin_abi::plane::END_REVOKED) || cancelled_call(&second),
+        "a call media-owned after the revocation was neither told nor cancelled: it outlives its \
+         revoked key (told {:?})",
+        told_end(&second)
+    );
+    drop((ingress, first, second));
+}
+
+/// r4, the drain: the drain told the connection's one media-owned call; a sibling's answer is
+/// checked during the drain, and that call is ended as draining too. While the calls are held, the
+/// connection still waits on a revocation (a revoked key ends them), once.
+#[tokio::test]
+async fn a_call_media_owned_during_a_drain_is_ended_too_and_a_revocation_still_ends_it() {
+    let rig = Rig::new().await;
+    let (ingress, first, second) = two_calls(&rig);
+    let grace = Duration::from_secs(5);
+    let mut media = super::serving::MediaCalls::default();
+    first.binding().media_owns();
+
+    media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_DRAINING),
+        "the drain tells the held call"
+    );
+    second.binding().media_owns();
+    let watched = media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&second),
+        Some(busbar_plugin_abi::plane::END_DRAINING),
+        "a call media-owned during the drain is ended as draining too"
+    );
+    assert!(
+        watched,
+        "while its media-owned calls are held, the connection still waits on a revocation"
+    );
+    media.revoked(&ingress, grace);
+    assert!(
+        !media.pass(&ingress, true, grace),
+        "the revocation is handled once: it is not waited on again"
+    );
+    drop((ingress, first, second));
+}
+
+// ----------------------------------------------------------------------------------------------
+// MEDIA-OWNED, ITS PLACE (1A REALTIME-CALLS-CORE m1, the place half): a call whose life is its
+// media session's outlives its connection's stop, so its admission place and its book entry are
+// held for that life; when the call ends they are back where they started, once. Acceptance (1A
+// 22:12): places_in_use and native_pending return to their start.
+
+/// One installed, media-owned call on a connection of its own, its session running until its unit
+/// is cut: the connection's ingress holding its slot, its settlement, its session's cut, its
+/// stream owner and its request's binding.
+async fn media_owned_call(
+    rig: &Rig,
+    installer: &Installer,
+    token: &str,
+) -> (
+    NativeIngress,
+    super::data::DataSettlement,
+    tokio_util::sync::CancellationToken,
+    Arc<busbar_kernel::inbound::native::StreamOwner>,
+    Arc<busbar_kernel::inbound::native::RequestBinding>,
+) {
+    let connection = rig.connect();
+    let (handle, owner, ordinary, pending) =
+        installed_unit_on(rig, installer, &connection, token, 1).await;
+    let binding = Arc::clone(pending.binding());
+    // Its answer was checked: the call's life is its media session's.
+    pending.media_owns();
+    assert!(owner.media_owned(), "the call is media-owned");
+    let (cut, work) = session_until_cut();
+    let settlement = super::data::DataSettlement::after_head(
+        pending,
+        installer.billing.clone(),
+        Some(work),
+        cut.clone(),
+        handle,
+        ordinary,
+        Arc::clone(&owner),
+    );
+    let mut ingress = NativeIngress::new(
+        connection,
+        Arc::clone(&rig.budget),
+        AdmissionClass::Data,
+        1024,
+        None,
+        None,
+    );
+    ingress.slots.push(InputSlot {
+        stream: 1,
+        deadline: None,
+        body_started: tokio::time::Instant::now(),
+        body_deadline: Instant::now() + Duration::from_secs(5),
+        pending: None,
+        body: None,
+        owner: Arc::clone(&owner),
+        node: settlement.native_node_handle(),
+        carrier_reported: false,
+        refused: None,
+        answered_at_head: false,
+    });
+    (ingress, settlement, cut, owner, binding)
+}
+
+/// A media-owned call outlives its connection's stop (its caller closed the line, or a sibling's
+/// deadline stopped the connection): its place and entry are held while it lives. It then ends (its
+/// session's own end), its slot is retired: places_in_use and native_pending are back at their
+/// start, its unit settled once.
+#[tokio::test]
+async fn a_media_owned_call_that_ends_after_its_connection_stopped_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-media-owned-stopped").await;
+    let places = rig.budget.places_in_use();
+    let (mut ingress, settlement, cut, owner, binding) =
+        media_owned_call(&rig, &installer, &token).await;
+
+    super::serving::stop_slots(&ingress);
+    assert!(
+        !matches!(
+            binding.check_live(),
+            Err(busbar_kernel::inbound::native::ArrivalRefusal::Cancelled)
+        ),
+        "the connection's stop spares a media-owned call"
+    );
+    held_by_its_carrier(&rig, &installer, places).await;
+
+    cut.cancel();
+    drop(settlement);
+    ingress
+        .retire(&owner)
+        .expect("the supervisor retires the ended call's slot");
+    back_at_start(&rig, &installer, places).await;
+    drop(ingress);
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// A media-owned call ended by a revocation (told END_REVOKED, r3/r4) ends with that: its place and
+/// entry are back at their start once its slot is retired, its unit settled once.
+#[tokio::test]
+async fn a_media_owned_call_ended_by_a_revocation_gives_its_place_back_once() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("place-media-owned-revoked").await;
+    let places = rig.budget.places_in_use();
+    let (mut ingress, settlement, cut, owner, binding) =
+        media_owned_call(&rig, &installer, &token).await;
+
+    let mut media = super::serving::MediaCalls::default();
+    media.revoked(&ingress, Duration::from_secs(5));
+    let ending = binding.ending();
+    let told = *ending.borrow();
+    assert_eq!(
+        told.map(|ending| ending.reason),
+        Some(busbar_plugin_abi::plane::END_REVOKED),
+        "the revocation tells the call it is revoked"
+    );
+    held_by_its_carrier(&rig, &installer, places).await;
+
+    // Its held session reads that end and finishes.
+    cut.cancel();
+    drop(settlement);
+    ingress
+        .retire(&owner)
+        .expect("the supervisor retires the ended call's slot");
+    back_at_start(&rig, &installer, places).await;
+    drop(ingress);
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// r5 (2A-sec 22:35): a revocation outranks a drain per call too. A call the drain told
+/// END_DRAINING (with the grace left) is told END_REVOKED with no time left when its key is
+/// revoked: a revoked key's call keeps no drain grace. Never the reverse: a revoked call stays
+/// revoked on a later drain pass.
+#[tokio::test]
+async fn a_drained_call_whose_key_is_revoked_is_told_revoked_with_no_time_left() {
+    let rig = Rig::new().await;
+    let (ingress, first, second) = two_calls(&rig);
+    let grace = Duration::from_secs(5);
+    let mut media = super::serving::MediaCalls::default();
+    first.binding().media_owns();
+
+    media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_DRAINING),
+        "the drain tells the held call"
+    );
+    media.revoked(&ingress, grace);
+    let ending = first.binding().ending();
+    let told = *ending.borrow();
+    assert_eq!(
+        told.map(|ending| (ending.reason, ending.remaining)),
+        Some((busbar_plugin_abi::plane::END_REVOKED, Duration::ZERO)),
+        "a drained call whose key is revoked is told revoked, with no grace left"
+    );
+    // Its held session read the drain's end and is driving its last answer within that grace, so
+    // the bound that cancels it is now, not the grace's end.
+    assert!(
+        media
+            .due()
+            .is_some_and(|due| due <= std::time::Instant::now()),
+        "a drained call whose key is revoked is cut at once, not at the drain grace's end"
+    );
+    media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_REVOKED),
+        "a revoked call is never told draining after"
+    );
+    drop((ingress, first, second));
 }

@@ -53,7 +53,7 @@ pub fn validate_groups(
     validate_groups_in(groups, &|_, name| member_set_exists(name), errors);
 }
 
-/// Judge the group tree: selected-rule shapes, bucket identities, every scoped limit's member set
+/// Judge the group tree: bucket identities, every scoped limit's member set
 /// and `downgrade_to` (`scope_exists(kind, name)`: whether a plane declaring scope kind `kind`
 /// holds a member set `name`), parents and cycles.
 pub fn validate_groups_in(
@@ -63,35 +63,8 @@ pub fn validate_groups_in(
 ) {
     let mut identities: BTreeMap<String, (&str, &str, Option<&ScopeRef>)> = BTreeMap::new();
     for (name, group) in groups {
-        for (field, limits) in std::iter::once(("limits", group.limits.as_slice())).chain(
-            group
-                .child_default
-                .iter()
-                .map(|template| ("child_default.limits", template.limits.as_slice())),
-        ) {
-            let mut selected_ids = std::collections::BTreeSet::new();
-            for limit in limits {
-                if let Some(selected) = &limit.selected {
-                    if !valid_selected_identifier(name) {
-                        errors.push(coded::config_group_invalid(format!("groups.{name}.{field}: selected-resource group identity must be 1..=128 UTF-8 bytes without controls")).into());
-                    }
-                    if !selected_ids.insert(selected.id()) {
-                        errors.push(
-                            coded::config_group_invalid(format!(
-                                "groups.{name}.{field}: duplicate selected rule id `{}`",
-                                selected.id()
-                            ))
-                            .into(),
-                        );
-                    }
-                    if !limit.valid_selected_shape() {
-                        errors.push(coded::config_group_invalid(format!("groups.{name}.{field}: invalid selected-resource limit combination")).into());
-                    }
-                }
-            }
-        }
         for limit in &group.limits {
-            if limit.metric == LimitMetric::Concurrent || limit.selected.is_some() {
+            if limit.metric == LimitMetric::Concurrent {
                 continue;
             }
             let Some(window) = limit.per else { continue };
@@ -430,8 +403,6 @@ pub struct LimitCfg {
     /// What this BUDGET limit running dry does to a live session or stream unit: absent = cut it
     /// at the checkpoint (the default), `finish` = let it finish ([`OnExhaustion`]).
     pub on_exhaustion: Option<OnExhaustion>,
-    /// Process-local per-key selected-resource policy, separate from monetary buckets.
-    pub selected: Option<SelectedLimitCfg>,
     /// For a `budget` limit, the unit of the one list (`governance::units`) it counts, as the
     /// registry states the name: `{ budget: N, of: <unit>, per: <window> }` is a hard budget of N
     /// of that unit. `None` (the key absent) is money (each count at its price), exactly as
@@ -439,60 +410,10 @@ pub struct LimitCfg {
     pub of: Option<&'static str>,
 }
 
-/// The configured identity of a selected-resource rule. Construction validates the wire grammar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SelectedLimitCfg {
-    id: Box<str>,
-    instance: Box<str>,
-    resource: Box<str>,
-}
-
+/// Whether `value` is a well-formed resource identifier: 1..=128 UTF-8 bytes without controls (the
+/// rule of a route resource's `resource` name).
 pub fn valid_selected_identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
-}
-
-impl SelectedLimitCfg {
-    fn parse(id: String, selector: String) -> Result<Self, &'static str> {
-        let Some((instance, resource)) = selector.split_once('/') else {
-            return Err("upstream_resource must name instance/resource");
-        };
-        if !valid_selected_identifier(&id)
-            || !valid_selected_identifier(instance)
-            || !valid_selected_identifier(resource)
-        {
-            return Err("selected rule id, instance and resource must each be 1..=128 UTF-8 bytes without controls");
-        }
-        Ok(Self {
-            id: id.into(),
-            instance: instance.into(),
-            resource: resource.into(),
-        })
-    }
-
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-    pub fn instance(&self) -> &str {
-        &self.instance
-    }
-    pub fn resource(&self) -> &str {
-        &self.resource
-    }
-    pub fn selector(&self) -> String {
-        format!("{}/{}", self.instance, self.resource)
-    }
-}
-
-impl LimitCfg {
-    pub(crate) fn valid_selected_shape(&self) -> bool {
-        self.selected.is_some()
-            && matches!(self.metric, LimitMetric::Requests | LimitMetric::Unit(_))
-            && self.per == Some(LimitWindow::Minute)
-            && self.scope.is_none()
-            && self.on_exhaust.is_none()
-            && self.downgrade_to.is_none()
-            && self.on_exhaustion.is_none()
-    }
 }
 
 /// The budget-exhaustion behavior a limit may declare (see [`LimitCfg::on_exhaust`]).
@@ -606,15 +527,21 @@ impl Serialize for OnExhaustion {
 /// [`limit_keys`], not here) every declared scope kind ([`scope_kinds`]), then the rest.
 /// `on_exhaustion` (1.6.0) is accepted but not listed: BOOT-P29 keeps it out of the refusal
 /// (CHANGELOG [1.6.0]).
-const LIMIT_KEYS: &[&str] = &[
-    PER_KEY,
-    "on_exhaust",
-    "downgrade_to",
-    "id",
-    "upstream_resource",
-    "per_key",
-    "enforcement",
-];
+const LIMIT_KEYS: &[&str] = &[PER_KEY, "on_exhaust", "downgrade_to"];
+
+/// The keys of the selected-resource rate rule (`id`, `upstream_resource`, `per_key`,
+/// `enforcement: process`), a 1.6.0 pre-release grammar no loadable plane could ever enforce. It
+/// was never released: each key is refused by name at read ([`retired_selected_key`]), never
+/// accepted and ignored, and stays reserved so no declared unit takes its name.
+const RETIRED_SELECTED_KEYS: &[&str] = &["id", "upstream_resource", "per_key", "enforcement"];
+
+/// The refusal of a key of the retired selected-resource rate rule, naming the key.
+fn retired_selected_key<E: de::Error>(key: &str) -> E {
+    E::custom(format!(
+        "`{key}` is not accepted: selected-resource rate rules were never released; remove the \
+         `{key}` key from the limit"
+    ))
+}
 
 /// Whether `key` is one of a limit map's settings: such a key keeps its meaning and is never read
 /// as a metric, whatever name a plane declared.
@@ -622,6 +549,7 @@ fn is_setting_key(key: &str) -> bool {
     key == "on_exhaustion"
         || key == OF_KEY
         || LIMIT_KEYS.contains(&key)
+        || RETIRED_SELECTED_KEYS.contains(&key)
         || scope_kinds().contains(&key)
 }
 
@@ -753,10 +681,6 @@ impl<'de> Deserialize<'de> for LimitCfg {
                 let mut on_exhaust: Option<OnExhaust> = None;
                 let mut downgrade_to: Option<String> = None;
                 let mut on_exhaustion: Option<OnExhaustion> = None;
-                let mut id: Option<String> = None;
-                let mut resource: Option<String> = None;
-                let mut per_key: Option<bool> = None;
-                let mut enforcement: Option<String> = None;
                 let mut of: Option<String> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -776,10 +700,9 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         "on_exhaust" => once(&mut map, &mut on_exhaust, "on_exhaust")?,
                         "downgrade_to" => once(&mut map, &mut downgrade_to, "downgrade_to")?,
                         "on_exhaustion" => once(&mut map, &mut on_exhaustion, "on_exhaustion")?,
-                        "id" => once(&mut map, &mut id, "id")?,
-                        "upstream_resource" => once(&mut map, &mut resource, "upstream_resource")?,
-                        "per_key" => once(&mut map, &mut per_key, "per_key")?,
-                        "enforcement" => once(&mut map, &mut enforcement, "enforcement")?,
+                        retired if RETIRED_SELECTED_KEYS.contains(&retired) => {
+                            return Err(retired_selected_key(retired));
+                        }
                         OF_KEY => once(&mut map, &mut of, OF_KEY)?,
                         other => {
                             let Some(kind) = kinds.iter().copied().find(|k| *k == other) else {
@@ -832,32 +755,6 @@ impl<'de> Deserialize<'de> for LimitCfg {
                             .ok_or_else(|| unknown_unit::<A::Error>(&name))?,
                     ),
                 };
-
-                if id.is_some() || resource.is_some() || per_key.is_some() || enforcement.is_some()
-                {
-                    let (Some(id), Some(resource), Some(true), Some("process")) =
-                        (id, resource, per_key, enforcement.as_deref())
-                    else {
-                        return Err(de::Error::custom("selected-resource limits require id, upstream_resource, per_key: true and enforcement: process together"));
-                    };
-                    let selected =
-                        SelectedLimitCfg::parse(id, resource).map_err(de::Error::custom)?;
-                    let row = LimitCfg {
-                        metric,
-                        amount,
-                        per,
-                        scope,
-                        on_exhaust,
-                        downgrade_to,
-                        on_exhaustion,
-                        selected: Some(selected),
-                        of,
-                    };
-                    if !row.valid_selected_shape() {
-                        return Err(de::Error::custom(format!("selected-resource limits require requests or a unit per minute and forbid {kind_word}, on_exhaust and downgrade_to")));
-                    }
-                    return Ok(row);
-                }
 
                 if metric == LimitMetric::Concurrent && scope.is_some() {
                     return Err(de::Error::custom(format!(
@@ -918,7 +815,6 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         on_exhaust: None,
                         downgrade_to: None,
                         on_exhaustion: None,
-                        selected: None,
                         of: None,
                     }),
                     (_, None) => Err(de::Error::custom(format!(
@@ -934,7 +830,6 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         on_exhaust,
                         downgrade_to,
                         on_exhaustion,
-                        selected: None,
                         of,
                     }),
                 }
@@ -958,8 +853,7 @@ impl Serialize for LimitCfg {
             + usize::from(self.scope.is_some())
             + usize::from(self.on_exhaust.is_some())
             + usize::from(self.downgrade_to.is_some())
-            + usize::from(self.on_exhaustion.is_some())
-            + 4 * usize::from(self.selected.is_some());
+            + usize::from(self.on_exhaustion.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry(self.metric.as_str(), &self.amount)?;
         if let Some(unit) = self.of {
@@ -980,12 +874,6 @@ impl Serialize for LimitCfg {
         }
         if let Some(on_exhaustion) = self.on_exhaustion {
             map.serialize_entry("on_exhaustion", &on_exhaustion)?;
-        }
-        if let Some(selected) = &self.selected {
-            map.serialize_entry("id", selected.id())?;
-            map.serialize_entry("upstream_resource", &selected.selector())?;
-            map.serialize_entry("per_key", &true)?;
-            map.serialize_entry("enforcement", "process")?;
         }
         map.end()
     }

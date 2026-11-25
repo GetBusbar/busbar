@@ -36,6 +36,7 @@ fn role(group: Option<&str>, names: &[&str]) -> RoleBindingCfg {
                 names.iter().map(|name| String::from(*name)).collect(),
             )])
         },
+        caller_credential_sets: Vec::new(),
     }
 }
 
@@ -283,6 +284,7 @@ fn a_kind_declared_after_first_use_is_granted_from_then_on() {
                     format!("allowed_{LATE_TERM}"),
                     vec![String::from("chat")],
                 )]),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]));
@@ -396,6 +398,7 @@ fn a_registered_plane_publication_judges_the_next_admission_by_the_planes_it_pub
                     format!("allowed_{PLANE_TERM}"),
                     vec![String::from("chat")],
                 )]),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]));

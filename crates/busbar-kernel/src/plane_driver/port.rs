@@ -102,6 +102,10 @@ struct ServeEffects<'a> {
     /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
     /// issued for a member of the route's walk kind admitted it.
     issued_member: Option<Box<str>>,
+    /// The request's admitted head as it arrived, borrowed for the walk (BYOK-MODEL rule 5): nothing is captured
+    /// of it here; only a walk of a Caller-source member set copies its carrier lines out, once, into wiped bytes
+    /// (`PortEgress::far_end_bound`). A line or a recovery poll has none.
+    http: Option<&'a HttpIn>,
 }
 
 impl ServeEffects<'_> {
@@ -1242,52 +1246,6 @@ pub(crate) fn port_refused<K: super::port_session::Calls + ?Sized>(
     (refusal, items)
 }
 
-/// Preserve the current authority's refusal vocabulary at the original route renderer.
-fn selected_refusal(
-    route: u32,
-    failure: &super::port_egress::SelectedFailure,
-    refusals: &dyn RefusalMap,
-) -> (ClientRefusal, bool) {
-    use super::port_egress::SelectedFailure;
-    use crate::governance::selected_policy::SelectedPolicyRefusal;
-    use busbar_contract::caps::ReasonCode;
-    use busbar_plugin_abi::fail::refused::{R_NO_ROUTE, R_POLICY, R_RATE_LIMITED};
-
-    match failure {
-        SelectedFailure::Quota => return (refusals.for_core(route, R_RATE_LIMITED), false),
-        SelectedFailure::NoSend
-        | SelectedFailure::Policy(SelectedPolicyRefusal::StalePolicyTarget) => {
-            return (refusals.for_core(route, R_NO_ROUTE), false);
-        }
-        SelectedFailure::Policy(SelectedPolicyRefusal::CurrentAuthority(reason)) => {
-            if let Some(code) = reason.auth_code() {
-                return (refusals.for_auth(route, code), false);
-            }
-        }
-        SelectedFailure::Policy(SelectedPolicyRefusal::CurrentGroup(
-            ReasonCode::ScopeDenied | ReasonCode::GroupFrozen,
-        )) => return (refusals.for_core(route, R_POLICY), false),
-        _ => {}
-    }
-    (
-        refusals.for_port(
-            route,
-            &PortError::Failed {
-                code: if matches!(failure, SelectedFailure::Backend) {
-                    busbar_plugin_abi::fail::failed::F_UNAVAILABLE
-                } else {
-                    busbar_plugin_abi::fail::failed::F_INTERNAL
-                },
-                text: "".into(),
-                retry_after_s: None,
-                backend_status: None,
-                error: None,
-            },
-        ),
-        true,
-    )
-}
-
 /// Ties a request builder's two borrowed inputs to the one lifetime of the [`PlaneIn`] it returns (a closure
 /// with elided reference parameters would give each its own, and the result borrows both).
 fn one_lifetime<'a, F>(build: F) -> F
@@ -1335,6 +1293,8 @@ impl Seated<'_> {
             line_key: None,
             // A line carries no bearer: no issued credential admits it.
             issued_member: None,
+            // A line or a recovery poll is no admitted head: no Caller-source member is given a key.
+            http: None,
         }
     }
 
@@ -1783,37 +1743,32 @@ pub struct HttpIn {
     withheld: Option<Arc<[Box<str>]>>,
 }
 
-/// The head fields core withholds whatever is admitted: the generic three (`authorization`, `proxy-authorization`,
-/// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
-/// `keys` reader (a vendor key header: its configured `issued::KeyCarriers`), the vendor key fields a
-/// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (the list's last field). Core names no proof of possession here: the field one travels in is the issuer
-/// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
-/// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
-/// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
-/// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
-/// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
-/// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
-/// never through the plane.
-pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "api-key",
-    "x-goog-api-key",
-    "x-amz-security-token",
-    "x-admin-token",
-];
+/// The head fields core withholds by a list of its own: the generic three (`authorization`, `proxy-authorization`,
+/// `cookie`). Core names no other: the fields a client of the distribution presents a credential in beyond these
+/// are its packaging data, stated once by the composition root before any configuration is read, in every build
+/// whatever planes it links (`busbar_contract::conn::codes::state_credential_fields`), and withheld beside these
+/// ([`is_withheld_by_core`]); so is the field the issuer owner carries a proof of possession in
+/// ([`crate::issuer::seam::proof_field`]), when a build links one. Every carrier an admitted instance declares
+/// ([`declare_carriers`]: the `keys` reader's configured `issued::KeyCarriers`, an auth instance's `D_CARRIER`
+/// fields) is withheld beside them: declarations only add. A plane is never lent one of them, whatever the route's
+/// chain read (an anonymous chain reads none): the plane builds every upstream request from what it is lent, so a
+/// credential the client presented to Busbar never reaches an upstream through it. The upstream gets the credential
+/// core seals for it; a caller's own credential reaches an upstream only through a Caller source
+/// (`upstream_credentials: passthrough`), read at its one resolution point from the carrier assembly fixed
+/// (`caller_source::AdmittedHead`), never through the plane.
+pub const CLIENT_CREDENTIAL_FIELDS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
 
-/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`] or the
-/// field the issuer owner carries a proof of possession in ([`crate::issuer::seam::proof_field`]; a proof binds
-/// the caller's credential, so it is the caller's too). A build that links no owner reads no proof, so names none.
+/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`], one of
+/// the client credential fields the distribution stated (`conn::codes::is_stated_credential_field`, decided once
+/// at assembly), or the field the issuer owner carries a proof of possession in
+/// ([`crate::issuer::seam::proof_field`]; a proof binds the caller's credential, so it is the caller's too). A build
+/// that links no owner reads no proof, so names none.
 #[must_use]
 pub fn is_withheld_by_core(name: &str) -> bool {
     CLIENT_CREDENTIAL_FIELDS
         .iter()
         .any(|field| field.eq_ignore_ascii_case(name))
+        || busbar_contract::conn::codes::is_stated_credential_field(name)
         || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
 }
 
@@ -2030,6 +1985,21 @@ impl HttpIn {
                 field(name, value);
             }
         });
+    }
+
+    /// BYOK-MODEL rule 5 (designer 2A-sec P1): what a walk of a Caller-source member set holds of this head: for
+    /// each of its route's carriers `fields` (lowercase), the line the gate's grammar reads, copied once, here,
+    /// into wiped bytes ([`crate::auth_bindings::caller_source::AdmittedHead`]); nothing else is copied. Core's
+    /// own read for the one resolution point; never lent to a plane (each declared caller carrier is withheld
+    /// from [`Self::each_header`]).
+    pub(crate) fn caller_head(
+        &self,
+        fields: &[Box<str>],
+        unit: crate::auth_bindings::caller_source::CallerUnit,
+    ) -> crate::auth_bindings::caller_source::AdmittedHead {
+        crate::auth_bindings::caller_source::AdmittedHead::capture(fields, unit, |keep| {
+            self.each_field(|name, value| keep(name, value));
+        })
     }
 
     /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
@@ -2390,6 +2360,7 @@ async fn serve_session(
         summary,
         line_key: None,
         issued_member,
+        http: Some(&http),
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -2640,6 +2611,7 @@ async fn drive_session(
             effects,
             books,
             carrier: session.as_ref(),
+            head: effects.http,
         };
         match upstream {
             Some(upstream) => {
@@ -2689,14 +2661,6 @@ async fn drive_session(
             Ok(Served::Refused(Refused {
                 items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 failed: false,
-                decision: refusal,
-            }))
-        }
-        Err(SessionError::SelectedRefused(error)) => {
-            let (refusal, failed) = selected_refusal(req.route, &error.0, refusals);
-            Ok(Served::Refused(Refused {
-                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
-                failed,
                 decision: refusal,
             }))
         }
@@ -2809,8 +2773,6 @@ fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
         Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
             ("refused", Some(Reason::Refused(refusal.code)))
         }
-        // Its code is the refusal core renders for it (`selected_refusal`).
-        Err(SessionError::SelectedRefused(_)) => ("refused", None),
         Err(SessionError::Port(PortError::Refused { code, .. })) => {
             ("refused", Some(Reason::Refused(*code)))
         }
@@ -2953,6 +2915,14 @@ mod strip_declared_carriers;
 #[cfg(test)]
 #[path = "tests/begin_lent_carriers.rs"]
 mod begin_lent_carriers;
+
+#[cfg(test)]
+#[path = "tests/core_names_no_vendor_carrier.rs"]
+mod core_names_no_vendor_carrier;
+
+#[cfg(test)]
+#[path = "tests/distribution_credentials.rs"]
+pub(crate) mod distribution_credentials;
 
 /// THE KERNEL'S `forward` SPAN (docs/observability.md, the request path's spans): every admitted
 /// session the driver dispatches opens one, carrying its `request_id`, beneath the arrival's entry

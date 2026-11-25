@@ -3,9 +3,10 @@
 
 //! Cold, explicit principal continuity. No identity inference, aliases, or historical rewrites.
 //!
-//! This facility requires deployment-wide sender AND backend quiescence. A process restart or
-//! readback cannot establish that fact. Each apply process consumes a fresh attestation; after
-//! any uncertain write, a new attestation is required before a later process may resume.
+//! This facility requires deployment-wide sender AND backend quiescence. After the switch apply
+//! CHECKS the fleet is stopped (no other node's lease is live in the node registry,
+//! [`node_leases`]); each apply process still consumes a fresh attestation; after any uncertain
+//! write, a new attestation is required before a later process may resume.
 //!
 //! `governance::principal_transition` off-path code (see `crate::off_path::governance`): the whole
 //! facility runs only at boot (the native receipt guards and first-start baseline) or from the
@@ -158,7 +159,255 @@ pub struct Carry {
     pub destination: String,
     pub window: u64,
     pub period: String,
+    /// The source address's TOTAL as THE ONE READER reads it ([`ReaderRows`]), written to the
+    /// destination as its frozen base.
     pub raw: UsageLedger,
+}
+
+/// THE ONE READER's view of a carried address (SW-PT, money doctor ruling on SW-ADMIN OPEN-2).
+/// Every carried address is a bucket's plain row or its dated (`era_bucket`) row. After the flip
+/// either one is the frozen shared base PLUS every node's usage rows PLUS every correction row,
+/// read as one observation by `batch::bucket_totals` (the reader hydrate and the cold read use).
+/// The transition reads, carries and checks that TOTAL, and writes it to the destination as its
+/// frozen base (`put_usage`). It never copies a node or correction row under another principal.
+/// The source's node and correction rows are left in place, the way its shared row always was,
+/// so the source still reads its preimage. On a store holding only shared rows the total is the
+/// shared row byte for byte (the facade adds nothing when no node row exists).
+///
+/// A source segment that reads below zero (a correction larger than its spend) is carried as the
+/// one reader reads it, CLAMPED to 0: the destination then counts MORE than the signed sum, never
+/// less, so a transition never loosens a limit. The deficit stays with the source's rows (they are
+/// left in place); the destination reads none.
+struct ReaderRows(BTreeMap<String, String>);
+
+impl ReaderRows {
+    /// Every dated address of `buckets`, mapped back to its plain bucket.
+    fn of<'a>(buckets: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(
+            buckets
+                .into_iter()
+                .map(|bucket| (crate::governance::era_bucket(bucket), bucket.to_owned()))
+                .collect(),
+        )
+    }
+
+    /// The addresses `carry` names (both ends).
+    fn of_carry<'a>(carry: impl IntoIterator<Item = &'a Carry>) -> Self {
+        Self::of(
+            carry
+                .into_iter()
+                .flat_map(|c| [c.source.as_str(), c.destination.as_str()]),
+        )
+    }
+
+    /// `address`'s total at `window` and whether its bucket-window read with no deficit (a
+    /// segment below zero reads as 0 in the one clamp; its deficit is returned beside it).
+    async fn read(
+        &self,
+        core: &Arc<CoreStore>,
+        address: &str,
+        window: u64,
+    ) -> Result<(UsageLedger, bool), String> {
+        let (bucket, dated) = match self.0.get(address) {
+            Some(plain) => (plain.as_str(), true),
+            None => (address, false),
+        };
+        let totals = crate::governance::batch::bucket_totals(core, bucket, window)
+            .await
+            .map_err(|e| error_text(&e))?;
+        let clean = totals.deficits.is_empty();
+        Ok((if dated { totals.dated } else { totals.plain }, clean))
+    }
+
+    /// `address`'s total at `window`, as the one reader reads it.
+    async fn total(
+        &self,
+        core: &Arc<CoreStore>,
+        address: &str,
+        window: u64,
+    ) -> Result<UsageLedger, String> {
+        Ok(self.read(core, address, window).await?.0)
+    }
+
+    /// Whether `address` holds nothing at `window`: a zero total and no deficit, so no node or
+    /// correction row hides under a zero shared row.
+    async fn vacant(
+        &self,
+        core: &Arc<CoreStore>,
+        address: &str,
+        window: u64,
+    ) -> Result<bool, String> {
+        let (total, clean) = self.read(core, address, window).await?;
+        Ok(clean && total == UsageLedger::default())
+    }
+}
+
+/// THE SWITCH (designer 1A-switch: freeze bar 1, SW-BRICK CHANGE, and SW-PT CHANGE 1): ONE fact,
+/// ONE function. "Another node's lease is live (unexpired) in the boot identity's node registry"
+/// is read here and nowhere else, by BOTH steps that are exact only with the fleet stopped: the
+/// one-way record-format step (`crates/busbar/src/root/boot.rs`, through
+/// [`node_leases_before_admission`]) and [`apply`] (through [`node_leases`]).
+///
+/// The registry is the boot identity's host-private records (`persistence/boot_identity.rs`:
+/// instance `busbar.boot`, schema `busbar.node.v1`). Its lease rows are a host lease
+/// `lease:<host>` and one writer lease per process `writer:<epoch><writer>`, each `LeaseRow` =
+/// holder (16 bytes) ‖ `expires_ms` (8, big-endian), stamped on the store's clock. A running node
+/// renews its rows every few seconds; a clean stop writes 0 on its host lease and leaves its writer
+/// lease to lapse [`crate::persistence::boot_identity::LEASE_TTL_MS`] after its last renewal. A row
+/// is LIVE while its `expires_ms` is later than the store's clock read AFTER the scan (a row live at
+/// the scan stays refused; a row seen lapsed that a node renews afterwards changes, and fails the
+/// exact predicate a guarded step carries). Neither caller holds a node of its own (the format step
+/// runs before any node is taken; the transition CLI never takes one), so every live lease is
+/// another node's. A row that does not decode refuses (never "no live node").
+pub struct NodeLeases {
+    /// The live lease rows' registry keys (`lease:<host>`, `writer:<hex>`), in key order.
+    pub live: Vec<String>,
+    /// Every lease row observed, as an exact predicate on its raw address and bytes: a step that
+    /// must not race a node commits under all of them, so a node that renews in between fails it.
+    pub observed: Vec<busbar_contract::persistence::Predicate>,
+}
+
+impl NodeLeases {
+    /// The refusal of `step` while another node's lease is live, `None` when none is.
+    #[must_use]
+    pub fn refusal(&self, step: &str) -> Option<String> {
+        (!self.live.is_empty()).then(|| {
+            format!(
+                "{step} refused: another node's lease is live in this store's node registry ({}); \
+                 stop every node of the older build first (a stopped node's lease lapses within \
+                 {} s), then retry; nothing was written",
+                self.live.join(", "),
+                crate::persistence::boot_identity::LEASE_TTL_MS / 1_000
+            )
+        })
+    }
+
+    /// [`NodeLeases::observed`], copied: the exact predicates a guarded commit carries (freeze bars
+    /// 1 + 3, LEASE). A node that renews or takes any lease row observed between the read and that
+    /// commit fails it, so the commit never applies beside a node that was not stopped.
+    #[must_use]
+    pub fn predicates(&self) -> Vec<busbar_contract::persistence::Predicate> {
+        use busbar_contract::persistence::{ExpectedValue, Predicate};
+        self.observed
+            .iter()
+            .map(|predicate| Predicate {
+                address: predicate.address.clone(),
+                expected: match &predicate.expected {
+                    ExpectedValue::Absent => ExpectedValue::Absent,
+                    ExpectedValue::Exact(value) => ExpectedValue::Exact(value.clone()),
+                },
+            })
+            .collect()
+    }
+
+    /// Whether `later` (a second read of the same registry) observed exactly the rows this read
+    /// did: the same lease rows, byte for byte, none new and none gone. A node that started (even
+    /// on a host never seen, whose rows no exact predicate can name in advance), renewed, or
+    /// started and stopped between the two reads makes them differ (LEASE).
+    #[must_use]
+    pub fn same_rows(&self, later: &NodeLeases) -> bool {
+        use busbar_contract::persistence::ExpectedValue;
+        let seal = crate::seal::lend();
+        self.observed.len() == later.observed.len()
+            && self
+                .observed
+                .iter()
+                .zip(&later.observed)
+                .all(|(before, after)| {
+                    before.address == after.address
+                        && match (&before.expected, &after.expected) {
+                            (ExpectedValue::Absent, ExpectedValue::Absent) => true,
+                            (ExpectedValue::Exact(a), ExpectedValue::Exact(b)) => {
+                                a.expose(&seal) == b.expose(&seal)
+                            }
+                            _ => false,
+                        }
+                })
+    }
+}
+
+/// [`NodeLeases`] of the store `core` is attached to: one generation-checked scan of the node
+/// registry, then the store's clock.
+///
+/// # Errors
+/// The scan or the clock failed, the registry changed between pages, or a lease row does not
+/// decode: refused, never read as "no live node".
+pub async fn node_leases(core: &Arc<CoreStore>) -> Result<NodeLeases, String> {
+    use crate::persistence::boot_identity::{INSTANCE, NODE_SCHEMA};
+    use crate::persistence::scoped::{migration_address, store_now, ScopedStore};
+    let registry = ScopedStore::host_private(core.clone(), INSTANCE, [NODE_SCHEMA])
+        .map_err(|e| format!("node registry: {e:?}"))?;
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    let mut generation = None;
+    loop {
+        let page = registry
+            .page(NODE_SCHEMA, b"", cursor.as_ref())
+            .await
+            .map_err(|e| format!("node registry scan: {e:?}"))?;
+        if generation.is_some_and(|seen| seen != page.generation) {
+            return Err("node registry scan: the registry changed between pages".into());
+        }
+        generation = Some(page.generation);
+        rows.extend(
+            page.rows
+                .into_iter()
+                .filter(|(key, _)| key.starts_with(b"lease:") || key.starts_with(b"writer:")),
+        );
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    let now_ms = store_now(core)
+        .await
+        .map_err(|e| format!("node registry clock: {e:?}"))?
+        .checked_mul(1_000)
+        .ok_or("node registry clock overflow")?;
+    let mut leases = NodeLeases {
+        live: Vec::new(),
+        observed: Vec::with_capacity(rows.len()),
+    };
+    for (key, value) in rows {
+        let bytes = value.expose(&crate::seal::lend());
+        if bytes.len() != 24 {
+            return Err(format!(
+                "node registry: lease row {} does not decode",
+                String::from_utf8_lossy(&key)
+            ));
+        }
+        let mut expires = [0u8; 8];
+        expires.copy_from_slice(&bytes[16..]);
+        if u64::from_be_bytes(expires) > now_ms {
+            leases.live.push(match key.strip_prefix(b"writer:") {
+                Some(writer) => format!("writer:{}", hex::encode(writer)),
+                None => String::from_utf8_lossy(&key).into_owned(),
+            });
+        }
+        leases
+            .observed
+            .push(busbar_contract::persistence::Predicate {
+                address: migration_address(true, INSTANCE, NODE_SCHEMA, &key)
+                    .map_err(|e| format!("node registry address: {e:?}"))?,
+                expected: busbar_contract::persistence::ExpectedValue::Exact(value),
+            });
+    }
+    Ok(leases)
+}
+
+/// [`node_leases`] of a store NOT YET ADMITTED (the record-format step's check, before it opens):
+/// read through a read-only attachment that holds no writer authority and cannot write. `limits`
+/// are the admission's read budgets.
+///
+/// # Errors
+/// As [`node_leases`]; also an attachment the backend's identity refuses.
+pub async fn node_leases_before_admission(
+    backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    limits: crate::persistence::facade::Limits,
+) -> Result<NodeLeases, String> {
+    let store = CoreStore::read_only(backend, limits)
+        .map_err(|e| format!("node registry attachment: {e:?}"))?;
+    node_leases(&Arc::new(store)).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,6 +460,9 @@ pub struct ColdAttestation {
     pub version: u32,
     pub epoch: String,
     pub plan_sha256: String,
+    /// The three quiescence flags are kept in the document (an attestation file stays valid and
+    /// reauthorization still reads them); [`apply`] no longer relies on them: it CHECKS that no
+    /// other node's lease is live ([`node_leases`]).
     pub sender_quiesced: bool,
     pub backend_quiesced: bool,
     pub recovery_and_corrections_settled: bool,
@@ -737,23 +989,17 @@ pub async fn prepare(
         .map_err(|e| error_text(&e))?;
     denylist_before.sort();
     let mut carry = Vec::new();
-    for (source, destination, window, period) in
-        addresses(&specification, &groups, specification.cutover)?
-    {
-        if core
-            .ledger()
-            .get_usage(&destination, window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != UsageLedger::default()
-        {
+    let cells = addresses(&specification, &groups, specification.cutover)?;
+    let reader = ReaderRows::of(
+        cells
+            .iter()
+            .flat_map(|(source, destination, _, _)| [source.as_str(), destination.as_str()]),
+    );
+    for (source, destination, window, period) in cells {
+        if !reader.vacant(&core, &destination, window).await? {
             return Err("destination usage is occupied; merging is forbidden".into());
         }
-        let raw = core
-            .ledger()
-            .get_usage(&source, window)
-            .await
-            .map_err(|e| error_text(&e))?;
+        let raw = reader.total(&core, &source, window).await?;
         carry.push(Carry {
             source,
             destination,
@@ -1488,8 +1734,20 @@ fn operation(plan_sha256: &str, phase: &str) -> DerivedOp {
 async fn transaction(
     core: &CoreStore,
     op: DerivedOp,
+    request: Request,
+    binding: Option<&WitnessBinding>,
+) -> Result<(), String> {
+    transaction_guarded(core, op, request, binding, Vec::new()).await
+}
+
+/// [`transaction`], also carrying `fleet` (exact native predicates on rows outside the transition's
+/// own records: [`NodeLeases::predicates`]) beside the request's own (LEASE, freeze bars 1 + 3).
+async fn transaction_guarded(
+    core: &CoreStore,
+    op: DerivedOp,
     mut request: Request,
     binding: Option<&WitnessBinding>,
+    fleet: Vec<busbar_contract::persistence::Predicate>,
 ) -> Result<(), String> {
     use crate::persistence::host_records::{HostRecords, Outcome};
     use busbar_contract::persistence::{
@@ -1501,7 +1759,7 @@ async fn transaction(
     request.encode_held().map_err(|e| error_text(&e))?;
     let owner = HostRecords::host_private(core, NATIVE_INSTANCE, [SCHEMA.as_str()])
         .map_err(|e| format!("principal transaction owner: {e:?}"))?;
-    let predicates = std::mem::take(&mut request.predicates)
+    let mut predicates = std::mem::take(&mut request.predicates)
         .into_iter()
         .map(|predicate| {
             let bytes = match &predicate.expected {
@@ -1528,6 +1786,8 @@ async fn transaction(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let guarded = !fleet.is_empty();
+    predicates.extend(fleet);
     let mutations = std::mem::take(&mut request.mutations)
         .into_iter()
         .map(|mutation| match mutation {
@@ -1546,6 +1806,12 @@ async fn transaction(
         .map_err(|e| format!("principal transition transaction: {e:?}"))?
     {
         Outcome::Applied => Ok(()),
+        Outcome::ConditionConflict if guarded => Err(
+            "principal transition conditional state changed (its own records, or a node lease row \
+             the fleet check observed: a node renewed or started after the check; stop every node \
+             and retry with a new attestation)"
+                .into(),
+        ),
         Outcome::ConditionConflict => Err("principal transition conditional state changed".into()),
         other => Err(format!(
             "principal transition transaction unresolved or refused ({other:?}); keep senders stopped and retain the exact transition evidence"
@@ -1606,22 +1872,13 @@ async fn inspect(
     {
         return Err("revocation inventory changed".into());
     }
+    let reader = ReaderRows::of_carry(&plan.carry);
     for c in &plan.carry {
-        if core
-            .ledger()
-            .get_usage(&c.source, c.window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != c.raw
-        {
+        if reader.total(&core, &c.source, c.window).await? != c.raw {
             return Err("source usage preimage changed".into());
         }
-        let actual = core
-            .ledger()
-            .get_usage(&c.destination, c.window)
-            .await
-            .map_err(|e| error_text(&e))?;
-        if actual != UsageLedger::default() && !(allow_after && actual == c.raw) {
+        let (actual, clean) = reader.read(&core, &c.destination, c.window).await?;
+        if !clean || (actual != UsageLedger::default() && !(allow_after && actual == c.raw)) {
             return Err("destination usage preimage changed".into());
         }
     }
@@ -1688,22 +1945,13 @@ async fn inspect_extra(
     carry: &[Carry],
     complete: bool,
 ) -> Result<(), String> {
+    let reader = ReaderRows::of_carry(carry);
     for cell in carry {
-        if core
-            .ledger()
-            .get_usage(&cell.source, cell.window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != cell.raw
-        {
+        if reader.total(&core, &cell.source, cell.window).await? != cell.raw {
             return Err("rollover source usage preimage changed".into());
         }
-        let actual = core
-            .ledger()
-            .get_usage(&cell.destination, cell.window)
-            .await
-            .map_err(|e| error_text(&e))?;
-        if actual != cell.raw && (complete || actual != UsageLedger::default()) {
+        let (actual, clean) = reader.read(&core, &cell.destination, cell.window).await?;
+        if !clean || (actual != cell.raw && (complete || actual != UsageLedger::default())) {
             return Err("rollover destination usage preimage changed".into());
         }
     }
@@ -1727,13 +1975,24 @@ pub async fn apply(
         || epoch.len() != 16
         || epoch.iter().all(|b| *b == 0)
         || attestation.plan_sha256 != plan_sha256
-        || !attestation.sender_quiesced
-        || !attestation.backend_quiesced
-        || !attestation.recovery_and_corrections_settled
         || attestation.actor.trim().is_empty()
         || attestation.reason.trim().is_empty()
     {
         return Err("explicit fresh sender/backend quiescence attestation required".into());
+    }
+    // THE SWITCH (designer 1A-switch, SW-PT CHANGE 1): the transition is exact only with the
+    // fleet stopped (spend unsaved in a node's memory is in no row). That is CHECKED here, by the
+    // one function the record-format step's refusal uses, in place of the three attested flags
+    // (`sender_quiesced`, `backend_quiesced`, `recovery_and_corrections_settled`: still parsed,
+    // no longer what apply relies on). Refused before anything is written.
+    // LEASE (freeze bars 1 + 3): the check is a READ; its observed lease rows are exact
+    // predicates of the commit that installs the pending fence and of the one that completes the
+    // transition, so a node that renews or takes a lease after this read fails them. The absolute
+    // puts between the two run under the fence; a node that wrote a lease row meanwhile fails the
+    // completion and the transition stays fenced (resume with a new attestation re-checks).
+    let leases = node_leases(&core).await?;
+    if let Some(refusal) = leases.refusal("principal transition apply") {
+        return Err(refusal);
     }
     let rows = native_receipt_snapshot(&core).await?;
     let previous = read_head(&rows)?;
@@ -1750,9 +2009,13 @@ pub async fn apply(
     } else {
         Vec::new()
     };
-    for (source, destination, window, period) in
-        addresses(&plan.specification, &plan.groups_before, now)?
-    {
+    let cells = addresses(&plan.specification, &plan.groups_before, now)?;
+    let reader = ReaderRows::of(
+        cells
+            .iter()
+            .flat_map(|(source, destination, _, _)| [source.as_str(), destination.as_str()]),
+    );
+    for (source, destination, window, period) in cells {
         if plan
             .carry
             .iter()
@@ -1761,20 +2024,10 @@ pub async fn apply(
         {
             continue;
         }
-        if core
-            .ledger()
-            .get_usage(&destination, window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != UsageLedger::default()
-        {
+        if !reader.vacant(&core, &destination, window).await? {
             return Err("rollover destination is occupied; implicit merging is forbidden".into());
         }
-        let raw = core
-            .ledger()
-            .get_usage(&source, window)
-            .await
-            .map_err(|e| error_text(&e))?;
+        let raw = reader.total(&core, &source, window).await?;
         extra.push(Carry {
             source,
             destination,
@@ -1864,7 +2117,7 @@ pub async fn apply(
         ),
     });
     let op = operation(&plan_sha256, &format!("begin:{}", attestation.epoch));
-    transaction(
+    transaction_guarded(
         &core,
         op,
         Request {
@@ -1892,6 +2145,7 @@ pub async fn apply(
             },
         },
         plan.specification.witness_binding.as_ref(),
+        leases.predicates(),
     )
     .await?;
     // Existing vk revocations retain their IDs; an explicitly mapped direct-principal denial is
@@ -1913,6 +2167,10 @@ pub async fn apply(
         }
     }
     // All mutations are absolute. Unknown replies leave the durable pending fence in place.
+    // The carried total lands as the destination's FROZEN BASE (its shared row): `check` proved
+    // the destination vacant through the one reader (no node or correction row), so the base is
+    // its whole total. Exactly once by this receipt: an absolute put under the pending fence of
+    // `plan_sha256`, re-put to the same value on resume, never an addend.
     for c in plan.carry.iter().chain(extra.iter()) {
         let current = core
             .ledger()
@@ -1954,8 +2212,19 @@ pub async fn apply(
         complete: true,
         ..head
     };
+    // LEASE: the registry read again; it must read exactly as at the check (no node renewed, took
+    // a lease, or started, even on a host never seen), and the completion carries those rows.
+    let later = node_leases(&core).await?;
+    if !leases.same_rows(&later) {
+        return Err(
+            "the node registry changed while the transition ran (a node renewed or started after \
+             the fleet check); the transition remains fenced: stop every node, then resume the \
+             SAME plan with a new attestation"
+                .into(),
+        );
+    }
     let op = operation(&plan_sha256, &format!("complete:{}", digest(&complete)?));
-    transaction(
+    transaction_guarded(
         &core,
         op,
         Request {
@@ -1973,6 +2242,7 @@ pub async fn apply(
             }],
         },
         plan.specification.witness_binding.as_ref(),
+        later.predicates(),
     )
     .await
 }
@@ -2004,14 +2274,9 @@ async fn verify_poststate(
     if carried_denials(plan).iter().any(|id| !denied.contains(id)) {
         return Err("incomplete principal denial transition".into());
     }
+    let reader = ReaderRows::of_carry(&plan.carry);
     for c in &plan.carry {
-        if core
-            .ledger()
-            .get_usage(&c.destination, c.window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != c.raw
-        {
+        if reader.total(&core, &c.destination, c.window).await? != c.raw {
             return Err("incomplete usage carry".into());
         }
     }

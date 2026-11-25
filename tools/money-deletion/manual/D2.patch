@@ -1,0 +1,1999 @@
+diff --git a/ci/owed/LEDGER.tsv b/ci/owed/LEDGER.tsv
+index c0216dbe896d3cb43be71216ab0cab62722b8cdf..76819ae476333c1812e8c417fbb8076a9b2c00e0 100644
+--- a/ci/owed/LEDGER.tsv
++++ b/ci/owed/LEDGER.tsv
+@@ -67,7 +67,7 @@ F-2	finding	open-units shutdown report has no native producer	product-code	crate
+ F-3	finding	hyper keeps an unwiped copy of the request	product-code	busbar-default freed_memory_holds_no_credential + freed_memory_holds_no_credential_h2 (pipeline 27849)	PROVEN (CI red-proof, pipeline 27849: PASS x2)	-
+ F-4	finding	the secret-crossing canary was removed	new-test	= S-R39: dist/default/tests/abi_crossings.rs under feature crossing-witness (job 88322, pipeline 31087)	PROVEN (CI crossing-witness job 88322, pipeline 31087: PASS)	-
+ F-5	finding	the OIDC private-address test was deleted	new-test	= S-R23: dist/default tests/oidc_private_address.rs a_private_idp_is_refused_at_the_native_open_under_the_owner_default + a_metadata_idp_is_refused_whatever_the_posture (pipeline 31558, root-tests jobs 91710-91713)	PROVEN (CI pipeline 31558, root-tests jobs 91710-91713: PASS)	-
+-F-6	finding	recovery replay charges once (governance/unit_checkpoint.rs:800)	existing	busbar-kernel governance::unit_checkpoint::book_tests::a_replayed_unit_is_counted_once_across_flush_passes_and_its_settlement (pipeline 27747)	PROVEN (CI red-proof, pipeline 27747: PASS)	-
++F-6	finding	recovery replay charges once (governance/unit_checkpoint.rs:800)	existing	busbar-kernel governance::batch::tests::ported_exactly_once::a_replayed_unit_is_counted_once_across_flush_passes_and_its_settlement (the port parity.tsv names for book_tests:674, deleted at DEL6 D2; original proof pipeline 27747)	PROVEN (CI red-proof, pipeline 27747: PASS; re-pointed to its port at DEL6 D2)	-
+ F-7	finding	BUSBAR-2060: flush_cores drops a line the journal refuses mid-pull	product-code	crates/busbar root::durability::core_audit::tests::a_line_the_journal_refused_mid_pull_is_kept_and_its_waiter_released_only_by_its_commit (pipeline 27849)	PROVEN (CI red-proof, pipeline 27849: PASS)	-
+ F-8	finding	a full journal closes the connection silently	product-code	money side: money_gate_tests.rs unit_open_is_refused_while_the_journal_cannot_record_money; money_flag_tests.rs a_stalled_flusher_refuses_money_on_the_one_flag_but_never_its_own_staging (on the F-7 line); answer side: crates/busbar src/tests/native_full_journal.rs a_full_journal_answers_durability_unavailable_and_keeps_the_connection_open (one episode warning, same socket answered again; fixture fixed by GAP-OWED-FIXTURE-SECTIONS 1c4fcfb5e9, red-proof job 76007, pipeline 28200: PASS)	PROVEN (CI red-proof job 76007, pipeline 28200: PASS)	-
+ F-9	finding	two aws-lc memory-safety bugs unreported	owner act	text: /Users/matthew/Developer/tmp/done/design/proof/AWS-LC-REPORTS.txt (not in any repository)	PREPARED, nothing posted	the owner runs the two reproducers under ASan and submits through the AWS programme
+diff --git a/ci/owed/cut/RESIDUE.tsv b/ci/owed/cut/RESIDUE.tsv
+index 24717b1b9e71f914a3ccbddc91af467471b77db6..961c7937506694ef0baf1e7b862133cfe354de4f 100644
+--- a/ci/owed/cut/RESIDUE.tsv
++++ b/ci/owed/cut/RESIDUE.tsv
+@@ -207,7 +207,6 @@
+ 1	crates/busbar-kernel/src/host_measurement/tests.rs
+ 1	crates/busbar-kernel/src/host_chains.rs
+ 1	crates/busbar-kernel/src/guest.rs
+-1	crates/busbar-kernel/src/governance/unit_checkpoint/book.rs
+ 1	crates/busbar-kernel/src/export/tests/snapshot_crossings.rs
+ 1	crates/busbar-kernel/src/config/tests/prepass_tests.rs
+ 1	crates/busbar-kernel/src/config/measurement_rates.rs
+diff --git a/crates/busbar-kernel/src/governance/drain.rs b/crates/busbar-kernel/src/governance/drain.rs
+index ab1c008036f75080e7244e1848f5d0b214502ab3..52af0abd1b2663733935c24b3c97ae6ada69c0c3 100644
+--- a/crates/busbar-kernel/src/governance/drain.rs
++++ b/crates/busbar-kernel/src/governance/drain.rs
+@@ -169,109 +169,45 @@ impl DrainClock {
+ 
+ const CLOSED: u64 = 1 << 63;
+ 
+-/// The terminal backlog of governed admission, shared by the unit checkpoint book (which counts
+-/// its `ended` entries, changed only under its lock) and the admission gate (which caps it): the
+-/// count, its cap and the Unix ms the count reached the cap (0 while below it).
++/// The terminal backlog of governed admission: finished units awaiting settlement. Nothing caps
++/// it (UNWIRE SW-E1) and nothing counts into it since the unit checkpoint book is gone (DEL6 D2);
++/// the drain's progress line still reads it.
++#[derive(Default)]
+ pub(crate) struct Backlog {
+     count: AtomicU64,
+-    cap: AtomicU64,
+-    full_ms: AtomicU64,
+-    /// The earliest arrival (Unix seconds) of a unit in the backlog at the last flush pass, 0 for
+-    /// none: the backlog age gauge.
+-    oldest_arrival: AtomicU64,
+-}
+-
+-impl Default for Backlog {
+-    fn default() -> Self {
+-        Self {
+-            count: AtomicU64::new(0),
+-            cap: AtomicU64::new(MAX_PENDING_CHECKPOINTS),
+-            full_ms: AtomicU64::new(0),
+-            oldest_arrival: AtomicU64::new(0),
+-        }
+-    }
+ }
+ 
+ impl Backlog {
+-    /// The flush pass's walk of the book names the earliest arrival still in the backlog.
+-    pub(crate) fn note_oldest_arrival(&self, arrived: Option<u64>) {
+-        self.oldest_arrival
+-            .store(arrived.unwrap_or(0), Ordering::Relaxed);
+-    }
+-
+-    /// Seconds since the oldest unit still awaiting settlement arrived, as of the last flush
+-    /// pass; 0 while the backlog is empty.
+-    pub(crate) fn oldest_age_secs(&self, now_secs: u64) -> u64 {
+-        let arrived = self.oldest_arrival.load(Ordering::Relaxed);
+-        if self.count() == 0 || arrived == 0 {
+-            return 0;
+-        }
+-        now_secs.saturating_sub(arrived)
+-    }
+-
+-    /// One more finished unit awaits settlement; reaching the cap fixes when the backlog filled.
+-    pub(crate) fn rise(&self) {
+-        let count = self.count.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+-        if count >= self.cap.load(Ordering::Relaxed) {
+-            let _first = self.full_ms.compare_exchange(
+-                0,
+-                crate::store::now_ms().max(1),
+-                Ordering::Relaxed,
+-                Ordering::Relaxed,
+-            );
+-        }
+-    }
+-
+-    /// One finished unit settled; falling below the cap clears when the backlog filled.
+-    pub(crate) fn fall(&self) {
+-        let count = self.count.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+-        if count < self.cap.load(Ordering::Relaxed) && self.full_ms.load(Ordering::Relaxed) != 0 {
+-            self.full_ms.store(0, Ordering::Relaxed);
+-        }
+-    }
+-
+     pub(crate) fn count(&self) -> u64 {
+         self.count.load(Ordering::Relaxed)
+     }
+ 
+-    /// Test seam: a backlog of `count`, its full edge judged as a rise to it would judge it.
++    /// Test seam: a backlog of `count`.
+     #[cfg(test)]
+     pub(crate) fn set(&self, count: u64) {
+         self.count.store(count, Ordering::Relaxed);
+-        let full = count >= self.cap.load(Ordering::Relaxed);
+-        let since = if full {
+-            crate::store::now_ms().max(1)
+-        } else {
+-            0
+-        };
+-        self.full_ms.store(since, Ordering::Relaxed);
+     }
+ }
+ 
+ /// One governed admission gate: a live-admission count that only falls after the unit's terminal
+-/// checkpoint is staged, a closed bit set at C1, and a cap on the terminal backlog (finished
+-/// units not yet settled). Every `AdmitGrant` passes through `enter`.
++/// is transferred, a closed bit set at C1, and the terminal backlog (finished units not yet
++/// settled) it reports. Every `AdmitGrant` passes through `enter`.
+ pub struct AdmissionGate {
+     /// Bit 63 = closed; bits 0..=62 = live governed admissions.
+     word: AtomicU64,
+-    /// The unit checkpoint book's terminal backlog and its cap.
++    /// The terminal backlog.
+     backlog: Arc<Backlog>,
+     /// The Unix ms the gate closed for the drain, 0 while open.
+     closed_ms: AtomicU64,
+-    // A per-gate synchronous observer makes terminal-before-release ordering deterministic.
+-    #[cfg(test)]
+-    release_observer: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+ }
+ 
+ impl AdmissionGate {
+-    /// A gate whose terminal backlog is the unit checkpoint book's own mirror.
++    /// A gate over `backlog`.
+     pub(crate) fn over(backlog: Arc<Backlog>) -> Self {
+         Self {
+             word: AtomicU64::new(0),
+             backlog,
+             closed_ms: AtomicU64::new(0),
+-            #[cfg(test)]
+-            release_observer: std::sync::Mutex::new(None),
+         }
+     }
+ }
+@@ -282,13 +218,6 @@ pub struct GateHold(Arc<AdmissionGate>);
+ impl Drop for GateHold {
+     fn drop(&mut self) {
+         self.0.word.fetch_sub(1, Ordering::Release);
+-        #[cfg(test)]
+-        {
+-            let observer = self.0.release_observer.lock().unwrap().take();
+-            if let Some(observer) = observer {
+-                observer();
+-            }
+-        }
+     }
+ }
+ 
+@@ -299,9 +228,8 @@ impl std::fmt::Debug for GateHold {
+ }
+ 
+ impl AdmissionGate {
+-
+-    /// The closed bit first (a closing instance says "retry elsewhere"), then the cap, then the
+-    /// count, which a `close` between the two checks still refuses.
++    /// The closed bit first (a closing instance says "retry elsewhere"), then the count, which a
++    /// `close` between the two checks still refuses.
+     #[expect(
+         clippy::result_large_err,
+         reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+@@ -334,20 +262,17 @@ impl AdmissionGate {
+                 crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
+                 cause = "drain",
+                 backlog = self.terminal(),
+-                cap = self.cap(),
+                 "governed admission closed: the gateway is shutting down"
+             );
+         }
+     }
+ 
+-    /// When governed admission paused: the drain close, else the backlog reaching its cap.
+-    /// `None` while governed admission is open.
++    /// When governed admission paused: the drain close. `None` while governed admission is open
++    /// (no backlog cap pauses it: UNWIRE SW-E1, DEL6 D2).
+     #[must_use]
+     pub fn paused_since_ms(&self) -> Option<u64> {
+-        if self.is_closed() {
+-            return Some(self.closed_ms.load(Ordering::Acquire));
+-        }
+-        Some(self.backlog.full_ms.load(Ordering::Relaxed)).filter(|since| *since != 0)
++        self.is_closed()
++            .then(|| self.closed_ms.load(Ordering::Acquire))
+     }
+ 
+     #[must_use]
+@@ -364,19 +289,6 @@ impl AdmissionGate {
+     pub fn terminal(&self) -> u64 {
+         self.backlog.count()
+     }
+-
+-    /// Seconds since the oldest unit in the terminal backlog arrived, as of the last settlement
+-    /// pass; 0 while the backlog is empty.
+-    #[must_use]
+-    pub fn terminal_oldest_age_secs(&self, now_secs: u64) -> u64 {
+-        self.backlog.oldest_age_secs(now_secs)
+-    }
+-
+-    #[must_use]
+-    pub fn cap(&self) -> u64 {
+-        self.backlog.cap.load(Ordering::Relaxed)
+-    }
+-
+ }
+ 
+ /// A non-retired exit with completed spend not in durable custody (`unpersisted` or `in_doubt`
+diff --git a/crates/busbar-kernel/src/governance/mod.rs b/crates/busbar-kernel/src/governance/mod.rs
+index f47a22d8d378247cf228d4c7173aa5c8df1f3934..650869b58c029ae433e008bfd73ec0a86cc6cf4f 100644
+--- a/crates/busbar-kernel/src/governance/mod.rs
++++ b/crates/busbar-kernel/src/governance/mod.rs
+@@ -62,7 +62,6 @@ pub mod unit_checkpoint;
+ mod unit_checkpoint_counts;
+ pub mod unit_window;
+ pub mod units;
+-pub use crate::off_path::governance::unit_checkpoint_store;
+ 
+ use crate::diagnostics::{
+     diag_debug, diag_warn, GOVERNANCE_KEY_RESERVED_NAMESPACE_COLLISION, LIMIT_WINDOW_UNRECOGNIZED,
+@@ -859,8 +858,6 @@ pub enum LimitBlocked {
+     MissingGroup(Text),
+     /// The gateway is shutting down: governed admission closed at the drain's request cut.
+     Draining,
+-    /// The terminal backlog (finished units awaiting settlement) reached its cap.
+-    CustodyFull { backlog: u64, cap: u64 },
+ }
+ 
+ /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's
+@@ -956,17 +953,6 @@ impl AdmitGrant {
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+     }
+ 
+-    /// SETTLED (design d): the unit of work's hold on capped windows is given back. Called only
+-    /// where the admission's last counts were just posted, inside the budget shard guards that
+-    /// posted them (the hold table's lock rule), so no admission reads a window with the hold
+-    /// gone and the counts not yet there. A grant holding nothing gives nothing back.
+-    pub(crate) fn give_back_units(&self) {
+-        let hold = self.unit_hold().take();
+-        if let Some(hold) = hold {
+-            hold.release();
+-        }
+-    }
+-
+     /// Whether the grant holds part of a capped window.
+     #[cfg(test)]
+     #[must_use]
+@@ -1061,8 +1047,6 @@ pub struct GovState {
+ 
+     pub(crate) recovery_book: recovery::RecoveryBook,
+ 
+-    pub(crate) unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
+-
+     /// The one governed admission gate (SHUTDOWN-HANG F4a).
+     admissions: Arc<drain::AdmissionGate>,
+ 
+@@ -2545,7 +2529,6 @@ mod unit_reserve_tests;
+ #[path = "tests/unit_total_tests.rs"]
+ mod unit_total_tests;
+ 
+-
+ #[cfg(test)]
+ #[path = "tests/budget_shard_flush_tests.rs"]
+ mod budget_shard_flush_tests;
+diff --git a/crates/busbar-kernel/src/governance/state.rs b/crates/busbar-kernel/src/governance/state.rs
+index 479d9441f6ef4de67b62d1f0f7b6332a8b68192b..c670f2e5b59b43e94477a846b4476978809b8384 100644
+--- a/crates/busbar-kernel/src/governance/state.rs
++++ b/crates/busbar-kernel/src/governance/state.rs
+@@ -201,7 +201,6 @@ impl GovState {
+                 &s.secret_bytes(),
+             ))
+         });
+-        let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
+         // UNWIRE: the gate counts no custody backlog (SW-E1: the only durability gate is the
+         // flusher stall and the outbox bound), so it is built over a backlog of its own.
+         let admissions = Arc::new(super::drain::AdmissionGate::over(Arc::default()));
+@@ -225,7 +224,6 @@ impl GovState {
+             storeless: false,
+             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+             pending_metering: PendingMetering::new(),
+-            unit_checkpoints,
+             admissions,
+             money_view: money_view::MoneyView::default(),
+             caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer {
+@@ -2012,7 +2010,7 @@ impl GovState {
+     /// hold), taken in ascending order as admission takes them: no admission reads a window with
+     /// the hold gone and the counts not yet there. The caller posted every count first. The
+     /// admission's last unit normally gave the hold back in the step that posted its counts
+-    /// (`AdmitGrant::give_back_units`); this gives back what is left when the admission's last
++    /// (under the shard guards that posted them); this gives back what is left when the admission's last
+     /// participant ends without having done so. A grant holding nothing takes no guard. A chain
+     /// that no longer resolves gives the hold back unguarded: its counts were posted to the key's
+     /// own bucket, never to a held window.
+diff --git a/crates/busbar-kernel/src/governance/tests/drain_tests.rs b/crates/busbar-kernel/src/governance/tests/drain_tests.rs
+index bacd5fe3b50bc203fd822bdd1bc95d9b16e269f7..78357ab6e159e7506b75400b3442d68e5f09ea01 100644
+--- a/crates/busbar-kernel/src/governance/tests/drain_tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/drain_tests.rs
+@@ -46,33 +46,12 @@ fn a_closed_gate_refuses_with_drain_and_never_rises() {
+ #[test]
+ fn a_closed_gate_says_drain_even_with_a_full_backlog() {
+     let (gate, _) = gate(10);
+-    gate.set_cap(5);
+     gate.close();
+     assert!(matches!(gate.enter(), Err(LimitBlocked::Draining)));
+ }
+ 
+ #[test]
+-fn the_terminal_backlog_cap_refuses_and_clears() {
+-    let (gate, terminal) = gate(0);
+-    gate.set_cap(3);
+-    terminal.set(3);
+-    match gate.enter() {
+-        Err(LimitBlocked::CustodyFull { backlog, cap }) => assert_eq!((backlog, cap), (3, 3)),
+-        other => panic!("expected CustodyFull, got {other:?}"),
+-    }
+-    assert_eq!(gate.live(), 0, "a refusal leaks no count");
+-    terminal.set(2);
+-    let hold = gate.enter().expect("below the cap admits");
+-    assert_eq!(gate.live(), 1);
+-    drop(hold);
+-}
+-
+-#[test]
+-fn the_cap_is_at_least_one() {
+-    let (gate, _) = gate(0);
+-    gate.set_cap(0);
+-    assert_eq!(gate.cap(), 1);
+-    assert_eq!(MAX_PENDING_CHECKPOINTS, 20_000);
++fn the_drain_budget_is_twenty_seconds() {
+     assert_eq!(DRAIN_TIMEOUT, Duration::from_secs(20));
+ }
+ 
+@@ -275,84 +254,3 @@ async fn a_refusal_after_the_hold_leaks_no_live_count() {
+     );
+     assert_eq!(gov.admissions().live(), 0, "a limit refusal leaks no count");
+ }
+-
+-/// Counts `busbar_admission_denied_total{gate="custody_full"}` increments; nothing else.
+-#[derive(Default)]
+-struct CustodyFullCount(Arc<std::sync::atomic::AtomicU64>);
+-impl metrics::Recorder for CustodyFullCount {
+-    fn describe_counter(
+-        &self,
+-        _: metrics::KeyName,
+-        _: Option<metrics::Unit>,
+-        _: metrics::SharedString,
+-    ) {
+-    }
+-    fn describe_gauge(
+-        &self,
+-        _: metrics::KeyName,
+-        _: Option<metrics::Unit>,
+-        _: metrics::SharedString,
+-    ) {
+-    }
+-    fn describe_histogram(
+-        &self,
+-        _: metrics::KeyName,
+-        _: Option<metrics::Unit>,
+-        _: metrics::SharedString,
+-    ) {
+-    }
+-    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+-        let custody_full = key.name() == crate::snapshot::ADMISSION_DENIED_TOTAL
+-            && key
+-                .labels()
+-                .any(|label| label.key() == "gate" && label.value() == CUSTODY_FULL_GATE);
+-        if custody_full {
+-            metrics::Counter::from_arc(Arc::clone(&self.0))
+-        } else {
+-            metrics::Counter::noop()
+-        }
+-    }
+-    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+-        metrics::Gauge::noop()
+-    }
+-    fn register_histogram(
+-        &self,
+-        _: &metrics::Key,
+-        _: &metrics::Metadata<'_>,
+-    ) -> metrics::Histogram {
+-        metrics::Histogram::noop()
+-    }
+-}
+-
+-/// WHO: governed admissions refused because the terminal backlog is at its cap.
+-/// DOES: (SETTLE-THROUGHPUT, designer ruling on the 20,000 cap) every refusal at the cap, not only
+-/// the episode's first, is counted as `busbar_admission_denied_total{gate="custody_full"}`; an
+-/// admission below the cap and a drain refusal are not.
+-/// WHY: the cap is a load ceiling until settlement keeps up; it must be visible and alertable per
+-/// refusal, under its own reason, not only as one log line per episode.
+-#[test]
+-fn every_refusal_at_the_custody_cap_is_counted_under_its_own_gate() {
+-    let (gate, terminal) = gate(0);
+-    gate.set_cap(3);
+-    let counted = CustodyFullCount::default();
+-    metrics::with_local_recorder(&counted, || {
+-        terminal.set(3);
+-        for _ in 0..3 {
+-            assert!(matches!(
+-                gate.enter(),
+-                Err(LimitBlocked::CustodyFull { .. })
+-            ));
+-        }
+-        terminal.set(2);
+-        drop(gate.enter().expect("below the cap admits"));
+-        gate.close();
+-        terminal.set(3);
+-        assert!(matches!(gate.enter(), Err(LimitBlocked::Draining)));
+-    });
+-    assert_eq!(
+-        counted.0.load(std::sync::atomic::Ordering::Relaxed),
+-        3,
+-        "three refusals at the cap, each counted; the admission and the drain refusal are not"
+-    );
+-}
+-
+diff --git a/crates/busbar-kernel/src/governance/tests/limits_tests.rs b/crates/busbar-kernel/src/governance/tests/limits_tests.rs
+index c497f9b90879866af2fbb0a0f481b7cd635144ac..e532791f8f0cd72f65fcd285e225b584ddf38689 100644
+--- a/crates/busbar-kernel/src/governance/tests/limits_tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/limits_tests.rs
+@@ -1680,7 +1680,6 @@ mod ledger_correction_cases;
+ #[path = "large_flush_cases.rs"]
+ mod large_flush_cases;
+ 
+-
+ fn minute_fee_model() -> CostBasis {
+     model_with_card(
+         &[(
+diff --git a/crates/busbar-kernel/src/governance/tests/tests.rs b/crates/busbar-kernel/src/governance/tests/tests.rs
+index d7016cb9fc5779658feb540369dbc614cffc05f2..b4d9a2652ca0568560bef9eb14352eddcfac3cd2 100644
+--- a/crates/busbar-kernel/src/governance/tests/tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/tests.rs
+@@ -6750,8 +6750,17 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
+     let cost = card_cost(A04C_CARD_LANE, 500_000);
+     let at = 1_700_000_000u64;
+     let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
+-    gov.apply_unit_checkpoint_live(&exhausted_unit(&key, grant.charge().raw_era(), at, 1))
+-        .expect("an exhausted unit's checkpoint applies");
++    let unit = exhausted_unit(&key, grant.charge().raw_era(), at, 1);
++    gov.accrue_count_targets_then(
++        &unit.targets,
++        &unit.lane,
++        unit.budget_era(),
++        &unit.units,
++        unit.arrived,
++        || Ok(()),
++        || {},
++    )
++    .expect("an exhausted unit's terminal counts apply");
+ 
+     let usage = gov
+         .viewed_bucket_usage_async(&cost, &key.id, crate::governance::WINDOW_TOTAL, true, at)
+@@ -6784,23 +6793,15 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
+     ));
+ }
+ 
++/// An exhausted unit's terminal touches its admitted cell (and an open correction's branch) and
++/// adds no lane row. Its custody assertions went with the unit checkpoint book (DEL6 D2).
+ #[tokio::test]
+-async fn exhausted_terminal_checkpoint_records_custody() {
++async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
+     for (id, correction_open) in [(1u8, false), (2u8, true)] {
+         let store = crate::real_store::core().await;
+         let gov = GovState::new_with_core(store.clone().core(), None, None)
+             .await
+             .unwrap();
+-        gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
+-            .await
+-            .unwrap();
+-        let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+-        fixture
+-            .audit
+-            .refuse_sign
+-            .store(true, std::sync::atomic::Ordering::SeqCst);
+-        let sink = fixture.sink;
+-        gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
+         let key = sample_key(&format!("vk_a04c_terminal_{id}"), "a04c-terminal");
+         store.identity().put_key(&key).await.unwrap();
+         let cost = card_cost(A04C_CARD_LANE, 500_000);
+@@ -6818,10 +6819,16 @@ async fn exhausted_terminal_checkpoint_records_custody() {
+             }));
+         }
+         let snapshot = exhausted_unit(&key, grant.charge().raw_era(), at + 1, id);
+-        assert!(
+-            gov.finish_unit_checkpoint(snapshot.clone()),
+-            "durable unit custody owns the exhausted unit"
+-        );
++        gov.accrue_count_targets_then(
++            &snapshot.targets,
++            &snapshot.lane,
++            snapshot.budget_era(),
++            &snapshot.units,
++            snapshot.arrived,
++            || Ok(()),
++            || {},
++        )
++        .expect("the exhausted unit's terminal applies");
+ 
+         let cell = gov
+             .budget
+@@ -6836,20 +6843,6 @@ async fn exhausted_terminal_checkpoint_records_custody() {
+             let branch = cell.correction.as_ref().expect("correction stays open");
+             assert!(branch.accepted.lanes.iter().all(|m| !m.lane.is_empty()));
+         }
+-        assert!(gov.unit_checkpoint_pending(&snapshot.id));
+-        assert!(
+-            !gov.unresolved_unit_target(&key.id, 0),
+-            "terminal hot accounting succeeded, so custody is not marked recovered"
+-        );
+-        assert!(gov.flush_unit_checkpoints().await.is_err());
+-        assert!(gov.unit_checkpoint_pending(&snapshot.id));
+-        assert!(fixture
+-            .audit
+-            .attempted
+-            .lock()
+-            .unwrap()
+-            .iter()
+-            .any(|held| held.id == snapshot.id && held.ended));
+     }
+ }
+ 
+diff --git a/crates/busbar-kernel/src/governance/tests/unit_reserve_tests.rs b/crates/busbar-kernel/src/governance/tests/unit_reserve_tests.rs
+index 7cefa8fa3b831c4d3dd025387d5c95643c5ccb68..0b34af0aa3f1ec0b429f8173557d4fa56eb095ef 100644
+--- a/crates/busbar-kernel/src/governance/tests/unit_reserve_tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/unit_reserve_tests.rs
+@@ -16,7 +16,6 @@ use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
+ 
+ use crate::config::groups::{GroupCfg, LimitCfg};
+ use crate::cost::CostBasis;
+-use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
+ use crate::governance::unit_window::CellKey;
+ use crate::governance::units::{install_unit_sums, UnitSum};
+ use crate::governance::{budget_window, whole_count, GovState, LimitBlocked, VirtualKey};
+@@ -481,4 +480,3 @@ async fn reserve_settle_refund_and_retry_racing_never_pass_the_cap_nor_charge_tw
+     );
+     assert_eq!(g.unit_windows.live_cells(), 0);
+ }
+-
+diff --git a/crates/busbar-kernel/src/governance/unit_checkpoint.rs b/crates/busbar-kernel/src/governance/unit_checkpoint.rs
+index 6adf4b105a4eca8541fe0582144a38f3d630a1fc..208d6cbeb3e39b20b4b1a9de7e5c14972b4fc6e9 100644
+--- a/crates/busbar-kernel/src/governance/unit_checkpoint.rs
++++ b/crates/busbar-kernel/src/governance/unit_checkpoint.rs
+@@ -1,24 +1,21 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+-//! Running unit custody. Reports replace a hot snapshot; only the existing usage flush tick
+-//! writes it. A terminal snapshot owns exact raw operation identities until their durable ACKs.
++//! A unit's checkpoint snapshot, its targets and its stored form. The custody book that staged,
++//! flushed and replayed these snapshots is deleted (DEL6 D2); the host measurement still bills a
++//! measured unit from its snapshot (`accrue_measured_terminal`).
+ 
+ use std::collections::BTreeMap;
+-use std::sync::{Arc, OnceLock};
++use std::sync::Arc;
+ 
+ use busbar_contract::Count;
+ use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+ use serde::{Deserialize, Serialize};
+ 
+ use super::recovery::RecoveryEvent;
+-use super::unit_checkpoint_store::StoreUnitCheckpoints;
+-use super::{GovState, RecordStoreError, RecordStoreResult};
+-use crate::persistence::journal::runtime::Carried;
++use super::RecordStoreResult;
+ 
+ pub mod partitions;
+-pub use ordinary_completion::OrdinaryTerminalCompletion;
+-pub(crate) use ordinary_completion::OrdinaryTerminalReservation;
+ 
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -205,15 +202,6 @@ impl UnitCheckpoint {
+         }
+     }
+ 
+-    /// Ordinary reports replace quantities. The original admission owns their billing facts.
+-    fn continue_ordinary(&mut self, previous: &Self) -> Option<u64> {
+-        self.arrived = previous.arrived;
+-        self.budget_by_arrival_day = previous.budget_by_arrival_day;
+-        self.era_at = previous.era_at;
+-        self.era_entry = previous.era_entry;
+-        previous.revision.checked_add(1)
+-    }
+-
+     pub fn era(&self) -> RawRateEra {
+         RawRateEra {
+             effective_from: self.era_at,
+@@ -221,32 +209,3 @@ impl UnitCheckpoint {
+         }
+     }
+ }
+-
+-/// One terminal unit's removal in a flush batch (SHUTDOWN-HANG F3.1). Not serialised: the hint is
+-/// RAM-only evidence from the root's seal, and `UnitCheckpoint` is unchanged.
+-pub struct UnitRemoval<'a> {
+-    pub snapshot: &'a UnitCheckpoint,
+-    /// The unit's live audit line as this process sealed it (F1a), when the root noted it.
+-    pub audit: Option<Carried>,
+-}
+-
+-
+-pub use book::UnitAuditMiss;
+-#[cfg(test)]
+-pub(crate) use book::UnitCustody;
+-use book::{Pending, PendingBook};
+-
+-/// A checkpoint refusal: its message is a fixed word of the program, so nothing is allocated.
+-pub(crate) fn error(message: &'static str) -> RecordStoreError {
+-    RecordStoreError::fixed(message)
+-}
+-
+-impl GovState {
+-
+-}
+-
+-#[cfg(test)]
+-impl GovState {
+-
+-}
+-
+diff --git a/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs b/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs
+index 4a738762f56fa123b48c95004553300522bee099..862c918407f827b61725b886565d4ae6aeb0861a 100644
+--- a/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs
++++ b/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs
+@@ -1,27 +1,13 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+-//! Transfer a terminal unit into exact raw recovery custody, without an ordinary second bill.
++//! A unit's counts accrued to its budget targets: the ordinary accrual and the host
++//! measurement's terminal (its cells and its metering row).
+ 
+-use super::recovery::{RecoveryEvent, RecoveryState};
+ use super::unit_checkpoint::UnitCheckpoint;
+ use super::*;
+ 
+-fn initial(child: super::recovery::RecoveryChild) -> RecoveryEvent {
+-    RecoveryEvent {
+-        operation_id: child.operation_id,
+-        revision: 0,
+-        previous_event: None,
+-        kind: child.kind,
+-        body_fingerprint: child.body_fingerprint,
+-        state: RecoveryState::Intent,
+-        first_sent_at_ms: child.first_sent_at_ms,
+-        payload: child.payload,
+-    }
+-}
+-
+ impl GovState {
+-
+     /// Accrues the targets like [`Self::accrue_lanes_targets`] for one lane, then `after_publish` once every cell is published, while
+     /// every target's shard guard is still held: a settled unit of work gives back its hold there
+     /// (`unit_window`'s lock rule). Not run when the accrual is refused: nothing was posted.
+@@ -289,7 +275,7 @@ impl GovState {
+ }
+ 
+ /// A HOST MEASUREMENT'S METERING ROW, filed as the old path's terminal transfer filed it
+-/// (`GovState::unit_terminal_events`, the `measurement` arm): the measured principal (the user's
++/// (the deleted custody transfer's `measurement` arm): the measured principal (the user's
+ /// key, or the system identity of a system measurement, never a user's), the arrival's metering
+ /// day, the dedicated measurement lane kept whole with no provider (it never merges with a member
+ /// or plane lane), the era's start and its pricing version, the admission's group; no request
+diff --git a/crates/busbar-kernel/src/host_measurement/tests.rs b/crates/busbar-kernel/src/host_measurement/tests.rs
+index bb2e3b4f081a64d3694696436e490775448efb24..a050fed96def71ce0cdde5b798bd368e464d9ac2 100644
+--- a/crates/busbar-kernel/src/host_measurement/tests.rs
++++ b/crates/busbar-kernel/src/host_measurement/tests.rs
+@@ -1,33 +1,5 @@
+ // SPDX-License-Identifier: Apache-2.0
+ use super::*;
+-use busbar_contract::kinds::codes::KindCode;
+-
+-#[async_trait::async_trait]
+-impl crate::governance::recovery::RecoverySink for UnusedRecovery {
+-    async fn persist(
+-        &self,
+-        _: &crate::governance::recovery::RecoveryEvent,
+-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
+-        panic!(
+-            "these bounded staging tests do not settle raw recovery; actual Store tests cover it"
+-        )
+-    }
+-    async fn replay(
+-        &self,
+-    ) -> Result<
+-        Vec<crate::governance::recovery::RecoveryEvent>,
+-        crate::governance::recovery::RecoveryError,
+-    > {
+-        Ok(Vec::new())
+-    }
+-}
+-fn binding(seal: &KernelSeal) -> MeasurementBinding {
+-    MeasurementBinding {
+-        caller: Caller::issue(seal, "stand-in".into(), KindCode::Hook),
+-        statement_digest: [3; 32],
+-        classes: vec!["work".into(), "items".into()],
+-    }
+-}
+ 
+ /// A measurement checkpoint's evidence as every build since measurements arrived wrote it, read
+ /// back through the store's own JSON reader. A request-origin one carries numbers (`unit`, each
+diff --git a/crates/busbar-kernel/src/ingress/mod.rs b/crates/busbar-kernel/src/ingress/mod.rs
+index d4d7fabf924a7c168b6e7e9bca04691bac36fb81..d4fdbc8585e5154ef800fc7bb0de2d10e4da353e 100644
+--- a/crates/busbar-kernel/src/ingress/mod.rs
++++ b/crates/busbar-kernel/src/ingress/mod.rs
+@@ -144,11 +144,6 @@ impl std::fmt::Display for RefusalText<'_> {
+             LimitBlocked::Draining => {
+                 f.write_str("gateway is shutting down; retry on another instance")
+             }
+-            LimitBlocked::CustodyFull { backlog, cap } => write!(
+-                f,
+-                "usage custody is at capacity ({backlog} of {cap} finished requests await \
+-                     settlement in the store); retry shortly"
+-            ),
+         }
+     }
+ }
+@@ -202,11 +197,6 @@ pub fn limit_refusal(
+             busbar_contract::protocol::KIND_OVERLOADED,
+             None,
+         ),
+-        LimitBlocked::CustodyFull { .. } => (
+-            StatusCode::SERVICE_UNAVAILABLE,
+-            busbar_contract::protocol::KIND_OVERLOADED,
+-            Some(1),
+-        ),
+     };
+     let message = crate::cold::host::ingress_refusal_text(&RefusalText(blocked));
+     (status, kind, message, retry_after)
+diff --git a/crates/busbar-kernel/src/off_path/governance/mod.rs b/crates/busbar-kernel/src/off_path/governance/mod.rs
+index 38a22ac2aa134f38149082d20ae362ab84da0569..e42fa43aa6b71dc884f45159a72fca825140c88b 100644
+--- a/crates/busbar-kernel/src/off_path/governance/mod.rs
++++ b/crates/busbar-kernel/src/off_path/governance/mod.rs
+@@ -23,5 +23,4 @@ pub(crate) mod self_serve;
+ pub(crate) mod state;
+ #[cfg(any(test, feature = "test-support"))]
+ pub(crate) mod test_recorders;
+-pub(crate) mod unit_checkpoint;
+ pub mod units;
+diff --git a/crates/busbar-kernel/src/off_path/governance/persistence/custody_leftover_tests.rs b/crates/busbar-kernel/src/off_path/governance/persistence/custody_leftover_tests.rs
+index d1956f5fc4c63c02ac2b5421937d59d2a49d6c76..6e0d7fe2df3caba424e85eec9460ed1584028e4c 100644
+--- a/crates/busbar-kernel/src/off_path/governance/persistence/custody_leftover_tests.rs
++++ b/crates/busbar-kernel/src/off_path/governance/persistence/custody_leftover_tests.rs
+@@ -49,8 +49,8 @@ async fn node(core: &Arc<CoreStore>, host: &str) -> u64 {
+ 
+ /// A pending unit checkpoint head of `node`, at the pre-release writer's address.
+ fn checkpoint_at(node: u64, id: [u8; 16]) -> Address {
+-    let mut key =
+-        crate::off_path::governance::runtime::unit_checkpoint_store_prefix(&UNIT_FAMILY.0, node);
++    // The pre-release writer's key: the family, the node, the checkpoint id (as the scan reads it).
++    let mut key = [&UNIT_FAMILY.0[..], &node.to_be_bytes()[..]].concat();
+     key.extend_from_slice(&id);
+     Address {
+         namespace: partition::namespace(UNIT_FAMILY, &[&node.to_be_bytes()]).0,
+diff --git a/crates/busbar-kernel/src/off_path/governance/persistence/ledger_tests.rs b/crates/busbar-kernel/src/off_path/governance/persistence/ledger_tests.rs
+index 78f08e10cd296d15f78ab0e4f3cb3ac7ba9d5bf8..7df321c3da2fa7f76d254c051b650d5e3652ac7a 100644
+--- a/crates/busbar-kernel/src/off_path/governance/persistence/ledger_tests.rs
++++ b/crates/busbar-kernel/src/off_path/governance/persistence/ledger_tests.rs
+@@ -1073,10 +1073,7 @@ fn nothing_deletes_a_ledger_row_the_not_landed_rule_reads() {
+     }
+     assert_eq!(
+         named,
+-        [
+-            "busbar-kernel/src/off_path/governance/unit_checkpoint.rs",
+-            "busbar-kernel/src/persistence/observations.rs",
+-        ],
++        ["busbar-kernel/src/persistence/observations.rs",],
+         "a new reader or writer of the ledger's namespaces must be judged against the rule"
+     );
+     let observations = &sources
+diff --git a/crates/busbar-kernel/src/off_path/governance/unit_checkpoint.rs b/crates/busbar-kernel/src/off_path/governance/unit_checkpoint.rs
+deleted file mode 100644
+index dd5fdd6b395b80b779c3468bff1c180d96117683..0000000000000000000000000000000000000000
+--- a/crates/busbar-kernel/src/off_path/governance/unit_checkpoint.rs
++++ /dev/null
+@@ -1,47 +0,0 @@
+-// SPDX-License-Identifier: Apache-2.0
+-// Copyright (C) 2026 Busbar Inc and contributors
+-
+-//! `governance::unit_checkpoint` off-path code (see `crate::off_path::governance`): the background
+-//! flusher's batch (persist, terminal selection, raw recovery drive, recovered-target reload,
+-//! removal) and the book's flush-order and exit walks. None of it runs per request: its callers
+-//! are `flush_unit_checkpoints_until` (the budget flusher's tick, drain, shutdown, boot attach and
+-//! the upgrade candidate) and the non-retired exit's custody classification. The sink's boot
+-//! attach stays beside the sink slot it fills (`governance::unit_checkpoint`), where the frozen
+-//! late-binding seam (W3.11) is counted.
+-
+-use std::collections::BTreeMap;
+-
+-use crate::governance::recovery::{RecoveryEvent, RecoveryState};
+-use crate::governance::unit_checkpoint::book::{Pending, PendingGuard};
+-#[cfg(test)]
+-use crate::governance::unit_checkpoint::UnitCustody;
+-use crate::governance::unit_checkpoint::{error, UnitCheckpoint, UnitRemoval};
+-use crate::governance::{
+-    era_bucket, rendered_error, BudgetCell, GovState, RecordStoreError, RecordStoreResult,
+-};
+-
+-impl GovState {
+-
+-}
+-
+-impl PendingGuard<'_> {
+-    /// Every entry's custody facts at exit: id, ended, persisted revision, staged revision,
+-    /// principal and group. A cold walk: only `unit_checkpoint_states`, for a non-retired exit's
+-    /// classification and the drain report.
+-    #[cfg(test)]
+-    pub(crate) fn custody_states(&self) -> Vec<UnitCustody> {
+-        self.inner
+-            .entries
+-            .iter()
+-            .map(|(id, e): (&[u8; 16], &Pending)| UnitCustody {
+-                id: *id,
+-                ended: e.snapshot().ended,
+-                persisted: e.persisted(),
+-                revision: e.snapshot().revision,
+-                principal: e.snapshot().principal.clone(),
+-                group: e.snapshot().group.clone(),
+-            })
+-            .collect()
+-    }
+-}
+-
+diff --git a/crates/busbar-kernel/src/persistence/tests/journal_cut_tests.rs b/crates/busbar-kernel/src/persistence/tests/journal_cut_tests.rs
+index 2089d3c19ba94b840d602b58253a970e523fa48b..2172a4ef017ab7169e7d2f6ad56da34799a8dc47 100644
+--- a/crates/busbar-kernel/src/persistence/tests/journal_cut_tests.rs
++++ b/crates/busbar-kernel/src/persistence/tests/journal_cut_tests.rs
+@@ -552,4 +552,3 @@ async fn a_parked_cut_never_blocks_a_confirm() {
+     backend.release_cut.notify_one();
+     assert!(matches!(cutting.await.unwrap(), CutProgress::Cut { .. }));
+ }
+-
+diff --git a/crates/busbar-kernel/src/plane_driver/money.rs b/crates/busbar-kernel/src/plane_driver/money.rs
+index 4dbd93d6b4e323ea66510e0a6436b7886448e1f3..822348e03372658bcdf4b77dc3a204e1af1de663 100644
+--- a/crates/busbar-kernel/src/plane_driver/money.rs
++++ b/crates/busbar-kernel/src/plane_driver/money.rs
+@@ -1432,66 +1432,6 @@ impl PlaneMoney {
+         self.post.checkpoint_decoded(key, class);
+     }
+ 
+-    fn checkpoint_snapshot(
+-        &self,
+-        key: UnitKey,
+-        open: &Open,
+-        counts: &[(u32, busbar_contract::Count)],
+-        metered: bool,
+-    ) -> Option<crate::governance::unit_checkpoint::UnitCheckpoint> {
+-        use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
+-        let m = &open.money;
+-        let mut units = BTreeMap::<String, busbar_contract::Count>::new();
+-        for (class, count) in counts {
+-            if m.fee.is_fee(*class) {
+-                continue;
+-            }
+-            let name = m.classes.get(*class as usize)?;
+-            let previous = units.entry(name.clone()).or_default();
+-            *previous = previous.checked_add(*count).ok()?;
+-        }
+-        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+-        let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
+-            Ok(chain) => chain
+-                .iter()
+-                .filter(|bucket| bucket.applies_to(plane, member_set))
+-                .map(|bucket| UnitTarget {
+-                    bucket: bucket.bucket_id.to_string(),
+-                    window: crate::governance::budget_window(bucket.window, m.arrived),
+-                    group: bucket.group_name.map(str::to_string),
+-                })
+-                .collect(),
+-            Err(_) => vec![UnitTarget {
+-                bucket: m.key.id.clone(),
+-                window: 0,
+-                group: None,
+-            }],
+-        };
+-        let era = m.charge.raw_era();
+-        Some(UnitCheckpoint {
+-            id: open.checkpoint_id,
+-            revision: 0,
+-            unit: key.get(),
+-            principal: m.key.id.clone(),
+-            group: m.key.group.clone().unwrap_or_default(),
+-            arrived: m.arrived,
+-            lane: String::from(m.lane.as_str()),
+-            provider: open.provider.clone(),
+-            era_at: era.effective_from,
+-            era_entry: era.entry_id.map(|entry| entry.0),
+-            budget_by_arrival_day: true,
+-            units,
+-            targets,
+-            metered,
+-            ended: false,
+-            terminal: None,
+-            measurement: None,
+-            unread: None,
+-            audit: captured_facts(self.post.as_ref(), key)
+-                .or_else(|| open.checkpoint_audit.clone()),
+-        })
+-    }
+-
+     /// Post the unit's counts. `settling`: the admission's grant when this unit is its last fee
+     /// participant ([`Open::settling_grant`]); its hold on capped windows is then given back
+     /// after the counts are published, under the same shard guards (design d).
+diff --git a/crates/busbar-kernel/src/plane_driver/money/native_admission.rs b/crates/busbar-kernel/src/plane_driver/money/native_admission.rs
+index 034fe74f7fbe7fc99b2c17ea1fe52991b0b02df1..d6a30f22be81009dd4ddce94e9b34261dbcc0f4c 100644
+--- a/crates/busbar-kernel/src/plane_driver/money/native_admission.rs
++++ b/crates/busbar-kernel/src/plane_driver/money/native_admission.rs
+@@ -17,7 +17,6 @@ pub enum NativeAdmissionError {
+     Parent(ReasonCode),
+     Declaration,
+     StorageCapacity,
+-    Custody(busbar_contract::records::RecordStoreError),
+ }
+ 
+ impl From<ReasonCode> for NativeAdmissionError {
+diff --git a/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs b/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
+index c3bc433c7a43e1e8c82ad4fe53b653a87ca58ddf..7d7d4acaf06906297eacb5bc6c1b9128e738a70e 100644
+--- a/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
++++ b/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
+@@ -4,7 +4,6 @@
+ //! The original funded ordinary terminal slot survives startup rollback and caller loss.
+ 
+ use super::{locked, FeeAccount, NativeAdmissionError, PlaneMoney, UnitEnd, UnitMoney, UsageFold};
+-use crate::governance::unit_checkpoint::{OrdinaryTerminalCompletion, OrdinaryTerminalReservation};
+ use crate::plane_driver::request_admission::{AdmittedRequest, CommittingRequest};
+ use busbar_contract::storage::StorageCredit;
+ use std::alloc::Layout;
+@@ -24,15 +23,12 @@ pub(super) struct OrdinaryState {
+     // transfer still reach it.
+     pub(super) fee: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
+     pub(super) intent: Option<UnitEnd>,
+-    reservation: OrdinaryTerminalReservation,
+     terminal: Option<OrdinaryTerminalOwner>,
+ }
+ 
+-/// What confirms the single transfer.
++/// What confirms the single transfer (the custody checkpoint's acknowledgement is deleted, DEL6 D2).
+ enum TerminalReceipt {
+-    /// Today's: the custody checkpoint's R acknowledgement (`finish_ordinary_checkpoint`).
+-    Custody(OrdinaryTerminalCompletion),
+-    /// M10 SW-A1 cold path (dark until SW): set once the batch that holds the unit's money tail is
++    /// M10 SW-A1 cold path: set once the batch that holds the unit's money tail is
+     /// COMMITTED (M10-SW-Q1 option 1); the transfer alone confirms nothing.
+     Cold { committed: bool },
+ }
+@@ -55,8 +51,6 @@ impl NativeOrdinaryTerminalSlot {
+         let credit = source
+             .try_reserve(Layout::new::<Self>().size())
+             .map_err(|_| NativeAdmissionError::StorageCapacity)?;
+-        let reservation =
+-            OrdinaryTerminalReservation::reserve(source).map_err(NativeAdmissionError::Custody)?;
+         Ok(Arc::new(Self {
+             context: context.clone(),
+             source: source.clone(),
+@@ -64,7 +58,6 @@ impl NativeOrdinaryTerminalSlot {
+                 request: None,
+                 intent: None,
+                 fee: None,
+-                reservation,
+                 terminal: None,
+             }),
+             _credit: credit,
+@@ -117,108 +110,17 @@ impl NativeOrdinaryTerminalSlot {
+         Ok(())
+     }
+ 
+-    /// The same original checkpoint receipt; fee-debt Applied remains a separate requirement.
+-    pub fn checkpoint_confirmed(&self, money: &PlaneMoney) -> Result<bool, NativeAdmissionError> {
+-        let state = locked(&self.state);
+-        match &state.terminal {
+-            Some(owner) => match &owner.receipt {
+-                TerminalReceipt::Custody(completion) => completion
+-                    .is_confirmed(&money.gov)
+-                    .map_err(NativeAdmissionError::Custody),
+-                TerminalReceipt::Cold { committed } => Ok(*committed),
+-            },
+-            None => Ok(false),
+-        }
++    /// The original terminal's receipt: the commit of the batch holding its money tail (the
++    /// custody checkpoint's acknowledgement is deleted, DEL6 D2); fee-debt Applied remains a
++    /// separate requirement.
++    pub fn checkpoint_confirmed(&self, _money: &PlaneMoney) -> Result<bool, NativeAdmissionError> {
++        Ok(self.tail_committed())
+     }
+ }
+ 
+ impl PlaneMoney {
+-    /// Transfer only the elected original intent. The Node keeps its slot installed while
+-    /// lending this call; no Node lock is held across legacy EndPost checkpoint facts.
+-    pub fn drive_ordinary_terminal(
+-        &self,
+-        slot: &Arc<NativeOrdinaryTerminalSlot>,
+-    ) -> Result<bool, NativeAdmissionError> {
+-        let mut state = locked(&slot.state);
+-        if state.terminal.is_some() {
+-            return Ok(true);
+-        }
+-        let Some(end) = state.intent else {
+-            return Ok(false);
+-        };
+-        let request = state
+-            .request
+-            .as_ref()
+-            .ok_or(NativeAdmissionError::NotLive)?;
+-        let key = request.unit();
+-        // M10 dark seam: what this transfer applies is the unit's tail (off until SW).
+-        let tail = crate::governance::batch::seam::unit_end(key.get());
+-        let mut all = self.shard(key);
+-        let open = all.get_mut(&key).ok_or(NativeAdmissionError::NotLive)?;
+-        let grant = open.grant.as_ref().ok_or(NativeAdmissionError::NotLive)?;
+-        if !request.matches_money_identity(&self.book, &open.identity, grant)
+-            || !request.matches_governance(&self.gov)
+-            || !open
+-                .ordinary_terminal
+-                .as_ref()
+-                .is_some_and(|original| Arc::ptr_eq(original, slot))
+-        {
+-            return Err(NativeAdmissionError::NotLive);
+-        }
+-        let usage = open.usage_fold();
+-        let mut snapshot = self
+-            .checkpoint_snapshot(
+-                key,
+-                open,
+-                usage.counts(),
+-                (200..=299).contains(&end.caller_status),
+-            )
+-            .ok_or(NativeAdmissionError::Declaration)?;
+-        snapshot.unread = open
+-            .unread
+-            .map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
+-        // The original's last participant (no child left) gives the admission's hold on capped
+-        // windows back in the step that publishes its counts, under the same shard guards
+-        // (design d). The money shard stays locked, so no child can join meanwhile.
+-        let settling = open.settling_grant().cloned();
+-        let completion = self
+-            .gov
+-            .finish_ordinary_checkpoint(snapshot, &state.reservation, || {
+-                if let Some(grant) = &settling {
+-                    grant.give_back_units();
+-                }
+-            })
+-            .map_err(NativeAdmissionError::Custody)?;
+-        let refundable = open.money.fee.refunds(end.caller_status, &open.last);
+-        // Preserve original report and fee observer before removing Open. The observer is not
+-        // another participant and cannot hold children open or issue another refund.
+-        state.terminal = Some(OrdinaryTerminalOwner {
+-            receipt: TerminalReceipt::Custody(completion),
+-            money: open.money.clone(),
+-            usage,
+-            provider: open.provider.take(),
+-            fee: open.fee.account.clone(),
+-            fee_owner: open.fee.owner,
+-        });
+-        let mut removed = all
+-            .remove(&key)
+-            .expect("verified original Open under shard lock");
+-        removed.fee.refundable = refundable;
+-        drop(all);
+-        drop(state);
+-        if removed.releases_request(end) {
+-            self.gov.release_request_observed(
+-                &removed.money.charge,
+-                removed.fee.account.observer.as_deref(),
+-            );
+-        }
+-        drop(removed);
+-        drop(tail);
+-        Ok(true)
+-    }
+-
+-    /// M10 SW-A1, THE COLD-PATH TERMINAL of a native ordinary unit. DARK: nothing calls it until
+-    /// the flip, which calls it in place of [`Self::drive_ordinary_terminal`]. It transfers the
++    /// M10 SW-A1, THE COLD-PATH TERMINAL of a native ordinary unit, taken since the flip (the
++    /// custody terminal it replaced is deleted, DEL6 D2). It transfers the
+     /// same elected intent under the same identity checks and locks (slot, then money shard), but
+     /// puts nothing into custody: today's bill facts are applied inline (the usage fold posted to
+     /// the admission's chain in its rate era, the settling grant's hold given back in the step
+@@ -377,8 +279,7 @@ impl PlaneMoney {
+ 
+ impl NativeOrdinaryTerminalSlot {
+     /// M10 SW-A3: whether the batch holding this unit's money tail is COMMITTED: the cold-path
+-    /// retirement join (M10-SW-Q1 option 1). False before the transfer and for today's custody
+-    /// transfer, whose receipt is the checkpoint's acknowledgement instead.
++    /// retirement join (M10-SW-Q1 option 1). False before the transfer.
+     pub fn tail_committed(&self) -> bool {
+         let state = locked(&self.state);
+         matches!(
+@@ -388,8 +289,7 @@ impl NativeOrdinaryTerminalSlot {
+     }
+ 
+     /// M10 SW-A1: the core flusher's mark, once the batch holding this unit's tail committed.
+-    /// `false`: there is no cold receipt to commit (no transfer yet, or today's custody transfer).
+-    /// DARK: nothing marks a receipt until the flip.
++    /// `false`: there is no receipt to commit (no transfer yet).
+     pub fn mark_tail_committed(&self) -> bool {
+         let mut state = locked(&self.state);
+         match state.terminal.as_mut().map(|owner| &mut owner.receipt) {
+diff --git a/crates/busbar-kernel/src/plane_driver/tests/checkpoint_change_tests.rs b/crates/busbar-kernel/src/plane_driver/tests/checkpoint_change_tests.rs
+index a6491cf1913b5772ea85a94b434286b191c0d91b..2b3e4f6a4e32bcfb1bcdc05b518275beb8702834 100644
+--- a/crates/busbar-kernel/src/plane_driver/tests/checkpoint_change_tests.rs
++++ b/crates/busbar-kernel/src/plane_driver/tests/checkpoint_change_tests.rs
+@@ -1,17 +1,14 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+-//! SP-M2: a unit's running checkpoint is staged only when its counts (or its checkpoint facts)
+-//! change; an unchanged piece still asks the shared budget whether the stream must be cut.
++//! SP-M2: an unchanged piece still asks the shared budget whether the stream must be cut.
+ 
+ use busbar_contract::caps::OriginKind;
+ use busbar_contract::measurement::UNITS_REPORTED;
+ use busbar_contract::records::VirtualKey;
+-use busbar_contract::stage_probe::{Derive, Scope};
+ 
+ use super::*;
+ use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+-use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
+ 
+ use crate::registry::Generation;
+ 
+@@ -103,17 +100,6 @@ impl EndPost for Quiet {
+     fn post(&self, _: &UnitCtx, _: Ended) {}
+ }
+ 
+-struct Recovery;
+-#[async_trait::async_trait]
+-impl RecoverySink for Recovery {
+-    async fn persist(&self, _: &RecoveryEvent) -> Result<(), RecoveryError> {
+-        Ok(())
+-    }
+-    async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
+-        Ok(Vec::new())
+-    }
+-}
+-
+ async fn governor() -> Arc<GovState> {
+     Arc::new(
+         GovState::new_with_core(crate::real_store::core().await, None, None)
+@@ -122,53 +108,11 @@ async fn governor() -> Arc<GovState> {
+     )
+ }
+ 
++/// A one-cent budget shared by two units: the second unit's settlement drains it, and the first
++/// unit's next unchanged piece is still cut mid-session. (The staged-on-change half of this test,
++/// `checkpoint_staged_on_change_only`, went with the running unit checkpoint custody: DEL6 D2.)
+ #[tokio::test]
+-async fn checkpoint_staged_on_change_only() {
+-    // A 100-frame session over three turns, under running unit custody.
+-    let gov = governor().await;
+-    gov.attach_recovery_sink(Arc::new(Recovery))
+-        .await
+-        .expect("usage recovery attaches");
+-    gov.attach_unit_checkpoint_sink(
+-        crate::governance::unit_checkpoint_store::fixture::sink().await,
+-    )
+-    .await
+-    .expect("running unit custody attaches");
+-    let cost = card_cost(None);
+-    let money = PlaneMoney::new(gov, Arc::new(Quiet));
+-    money.open(UnitKey::new(1), unit(&cost));
+-    assert_eq!(money.session_opened(&ctx(1)), Ok(()));
+-
+-    let scope = Scope::open();
+-    for frame in 0..100u32 {
+-        let counted = match frame {
+-            0..=32 => 30,
+-            33..=65 => 75,
+-            _ => 120,
+-        };
+-        assert_eq!(
+-            money.checkpoint(&ctx(1), &reported(counted)),
+-            Checkpoint::Continue,
+-            "frame {frame}"
+-        );
+-    }
+-    assert_eq!(
+-        scope.count(Derive::CheckpointStage),
+-        3,
+-        "one staged checkpoint per turn whose counts moved"
+-    );
+-    money.session_ended(&ctx(1));
+-    assert_eq!(
+-        scope.count(Derive::CheckpointStage),
+-        4,
+-        "the session's end still records its terminal state"
+-    );
+-    money.settle_end(UnitKey::new(1), 200);
+-    assert_eq!(money.open_units(), 0);
+-    drop(scope);
+-
+-    // A one-cent budget shared by two units: the second unit's settlement drains it, and the
+-    // first unit's next unchanged piece is still cut mid-session.
++async fn an_unchanged_piece_is_still_cut_once_another_unit_drains_the_shared_budget() {
+     let cost = card_cost(Some(1));
+     let money = PlaneMoney::new(governor().await, Arc::new(Quiet));
+     money.open(UnitKey::new(1), unit(&cost));
+diff --git a/crates/busbar-kernel/src/plane_driver/tests/money_tests.rs b/crates/busbar-kernel/src/plane_driver/tests/money_tests.rs
+index 51e97b43acb1ef7ec014e0a14f1ef46ca2c173d8..3c682669b8f7891890c2142cfdb5e8134df338cb 100644
+--- a/crates/busbar-kernel/src/plane_driver/tests/money_tests.rs
++++ b/crates/busbar-kernel/src/plane_driver/tests/money_tests.rs
+@@ -2623,44 +2623,11 @@ async fn exact_store_range_checks_estimates_separately_from_reported_counts() {
+     );
+ }
+ 
+-#[async_trait::async_trait]
+-impl crate::governance::recovery::RecoverySink for HeldRecovery {
+-    async fn persist(
+-        &self,
+-        event: &crate::governance::recovery::RecoveryEvent,
+-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
+-        let mut held = self.0.lock().unwrap();
+-        if !held.contains(event) {
+-            held.push(event.clone());
+-        }
+-        Ok(())
+-    }
+-    async fn replay(
+-        &self,
+-    ) -> Result<
+-        Vec<crate::governance::recovery::RecoveryEvent>,
+-        crate::governance::recovery::RecoveryError,
+-    > {
+-        Ok(self.0.lock().unwrap().clone())
+-    }
+-}
+-
+ /// UPG-H2: a pool 503 ends the unit before any member binds its lane. Its terminal checkpoint
+ /// (lane `""`, plane fee units only) must leave the key and its group priced, not LaneUnpriced.
+ #[tokio::test]
+ async fn a_laneless_failed_unit_checkpoint_leaves_the_key_and_group_priced() {
+     let r = rig_with(Some(1_000), 5, plane_fees()).await;
+-    r.gov
+-        .attach_recovery_sink(Arc::new(HeldRecovery::default()))
+-        .await
+-        .unwrap();
+-    r.gov
+-        .attach_unit_checkpoint_sink(
+-            crate::governance::unit_checkpoint_store::fixture::sink().await,
+-        )
+-        .await
+-        .unwrap();
+-    assert!(r.gov.unit_checkpoints_enabled());
+     let unit = UnitKey::new(2);
+     let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
+     r.money.open_admitted(
+diff --git a/crates/busbar-kernel/src/plane_driver/tests/native_ordinary_cold_tests.rs b/crates/busbar-kernel/src/plane_driver/tests/native_ordinary_cold_tests.rs
+index 28f2c49496245e396fe72da38a8382261686d5dd..bb9e32ea5e19b1a3f9e62e9507473b5acc5056a2 100644
+--- a/crates/busbar-kernel/src/plane_driver/tests/native_ordinary_cold_tests.rs
++++ b/crates/busbar-kernel/src/plane_driver/tests/native_ordinary_cold_tests.rs
+@@ -2,34 +2,17 @@
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+ //! M10 SW-A1: THE COLD-PATH NATIVE ORDINARY TERMINAL (`PlaneMoney::drive_ordinary_terminal_cold`,
+-//! dark until the flip, which calls it in place of `drive_ordinary_terminal`). For every terminal
+-//! disposition the same scripted unit is driven twice over its own fresh GovState: once through
+-//! today's custody transfer (`finish_ordinary_checkpoint`), once through the cold terminal, with
+-//! the dark seam's capture on. The cold terminal emits EXACTLY ONE tail, the unit end's, and it
+-//! moves exactly what today's checkpoint commits: the same budget cells today's transfer applies
+-//! (its counts, the released request, the refunded fee) and the same metering rows today's signed
+-//! terminal checkpoint carries into custody. The cold transfer puts nothing into custody, and its
+-//! receipt is the batch's commit (M10-SW-Q1 option 1), never the transfer itself.
++//! the only native ordinary terminal since the flip; the custody transfer it was once compared
++//! with is deleted, DEL6 D2). For every terminal disposition the same scripted unit is driven over
++//! its own fresh GovState with the seam's capture on. The cold terminal emits EXACTLY ONE tail, the
++//! unit end's, carrying the usage-unread mark; it puts nothing into custody, and its receipt is the
++//! batch's commit (M10-SW-Q1 option 1), never the transfer itself.
+ 
+ use super::*;
+ use crate::governance::batch::seam::{self, Built, TailEvent};
+-use crate::governance::batch::{CellKey, MeterDelta, MoneyTail};
+-use crate::governance::recovery::RecoveryKind;
+-use crate::governance::MeterIdentity;
+ use crate::plane_driver::MoneySeam;
+ use busbar_contract::caps::ReasonCode;
+-use busbar_contract::count::Count;
+ use busbar_contract::measurement::{UnitCount, UNITS_REPORTED_MICROS};
+-use std::collections::BTreeMap;
+-
+-/// Which terminal drives the unit.
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-enum Drive {
+-    /// Today's custody transfer (`drive_ordinary_terminal`).
+-    Today,
+-    /// The cold-path terminal (`drive_ordinary_terminal_cold`).
+-    Cold,
+-}
+ 
+ /// One terminal disposition of a native ordinary unit.
+ #[derive(Clone, Copy, Debug)]
+@@ -155,13 +138,6 @@ async fn classed_rig(unit: u64) -> OrdinaryRig {
+             .await
+             .unwrap(),
+     );
+-    gov.attach_recovery_sink(Arc::new(KeptRecovery::default()))
+-        .await
+-        .unwrap();
+-    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+-    gov.attach_unit_checkpoint_sink(fixture.sink).await.unwrap();
+-    let sink = fixture.audit;
+-    assert!(gov.unit_checkpoints_enabled());
+     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
+     let process = crate::limits::process_admission::ProcessAdmission::new(0);
+     let lease = process
+@@ -183,7 +159,6 @@ async fn classed_rig(unit: u64) -> OrdinaryRig {
+     OrdinaryRig {
+         money,
+         gov,
+-        sink,
+         admitted,
+         slot,
+         _invocation: (ctx, owner),
+@@ -191,8 +166,9 @@ async fn classed_rig(unit: u64) -> OrdinaryRig {
+     }
+ }
+ 
+-/// Drive `d` on a fresh rig through `drive`; the tails the seam built during the transfer.
+-async fn driven(unit: u64, d: Disposition, drive: Drive) -> (OrdinaryRig, Vec<Built>) {
++/// Drive `d` on a fresh rig through the cold terminal; the tails the seam built during the
++/// transfer.
++async fn driven(unit: u64, d: Disposition) -> (OrdinaryRig, Vec<Built>) {
+     let rig = classed_rig(unit).await;
+     let ctx = unit_ctx(&rig);
+     if d.report {
+@@ -208,13 +184,10 @@ async fn driven(unit: u64, d: Disposition, drive: Drive) -> (OrdinaryRig, Vec<Bu
+     }
+     rig.slot.request_terminal(&rig.admitted, d.end).unwrap();
+     let capture = seam::capture();
+-    let moved = match drive {
+-        Drive::Today => rig.money.drive_ordinary_terminal(&rig.slot),
+-        Drive::Cold => rig.money.drive_ordinary_terminal_cold(&rig.slot),
+-    };
++    let moved = rig.money.drive_ordinary_terminal_cold(&rig.slot);
+     assert!(
+         matches!(moved, Ok(true)),
+-        "{}: {drive:?} transferred: {moved:?}",
++        "{}: transferred: {moved:?}",
+         d.name
+     );
+     let built = capture.take();
+@@ -222,85 +195,11 @@ async fn driven(unit: u64, d: Disposition, drive: Drive) -> (OrdinaryRig, Vec<Bu
+     (rig, built)
+ }
+ 
+-fn cells(tail: &MoneyTail) -> BTreeMap<CellKey, i128> {
+-    tail.cells().map(|(key, n)| (key.clone(), *n)).collect()
+-}
+-
+-fn meters(tail: &MoneyTail) -> BTreeMap<MeterIdentity, MeterDelta> {
+-    tail.meters()
+-        .map(|(identity, delta)| (identity.clone(), delta.clone()))
+-        .collect()
+-}
+-
+-/// The cells of every tail `built` holds, summed (each must have been built).
+-fn summed_cells(built: &[Built], name: &str) -> BTreeMap<CellKey, i128> {
+-    let mut out: BTreeMap<CellKey, i128> = BTreeMap::new();
+-    for one in built {
+-        let tail = one
+-            .tail
+-            .as_ref()
+-            .unwrap_or_else(|error| panic!("{name}: today's tail refused: {error}"));
+-        for (key, n) in tail.cells() {
+-            *out.entry(key.clone()).or_default() += *n;
+-        }
+-    }
+-    out.retain(|_, n| *n != 0);
+-    out
+-}
+-
+-/// The metering rows today's signed terminal checkpoint carries into custody, as tail rows.
+-async fn committed_meters(rig: &OrdinaryRig, name: &str) -> BTreeMap<MeterIdentity, MeterDelta> {
+-    rig.gov.flush_unit_checkpoints().await.unwrap();
+-    let snapshot = rig
+-        .sink
+-        .attempted
+-        .lock()
+-        .unwrap()
+-        .iter()
+-        .rev()
+-        .find(|snapshot| snapshot.ended)
+-        .cloned()
+-        .unwrap_or_else(|| panic!("{name}: today's terminal checkpoint was never signed"));
+-    let mut out: BTreeMap<MeterIdentity, MeterDelta> = BTreeMap::new();
+-    for event in rig.gov.unit_terminal_events(&snapshot).unwrap() {
+-        if event.kind != RecoveryKind::Metering {
+-            continue;
+-        }
+-        for row in GovState::legacy_metering_values(&event).unwrap() {
+-            let identity = MeterIdentity {
+-                common: (
+-                    row.key_id.clone(),
+-                    row.bucket,
+-                    row.lane.clone(),
+-                    row.provider.clone(),
+-                    row.priced_from_ms,
+-                    row.key_group_at_use.clone(),
+-                    row.pricing_version.clone(),
+-                ),
+-                role: row.pricing.as_ref().map(|pricing| pricing.identity()),
+-            };
+-            let held = out.entry(identity).or_default();
+-            held.requests += row.requests;
+-            for (class, stored) in &row.usage_units {
+-                let n = Count::from_stored(*stored, row.scale).unwrap();
+-                let sum = held.usage_units.entry(class.clone()).or_insert(Count::ZERO);
+-                *sum = sum.checked_add(n).unwrap();
+-            }
+-        }
+-    }
+-    for held in out.values_mut() {
+-        held.usage_units.retain(|_, n| !n.is_zero());
+-    }
+-    out.retain(|_, held| !held.is_zero());
+-    out
+-}
+-
+ #[tokio::test]
+-async fn the_cold_ordinary_terminal_emits_one_tail_equal_to_what_today_s_checkpoint_commits() {
++async fn the_cold_ordinary_terminal_emits_one_unit_end_tail_per_disposition() {
+     for (at, d) in dispositions().into_iter().enumerate() {
+         let unit = 300 + u64::try_from(at).unwrap();
+-        let (today, today_built) = driven(unit, d, Drive::Today).await;
+-        let (cold, cold_built) = driven(unit, d, Drive::Cold).await;
++        let (cold, cold_built) = driven(unit, d).await;
+ 
+         // Exactly one tail: the unit end's.
+         assert_eq!(cold_built.len(), 1, "{}: one tail: {cold_built:?}", d.name);
+@@ -308,26 +207,12 @@ async fn the_cold_ordinary_terminal_emits_one_tail_equal_to_what_today_s_checkpo
+         assert_eq!(event, TailEvent::UnitEnd { unit }, "{}", d.name);
+         let tail = tail.unwrap_or_else(|error| panic!("{}: cold tail refused: {error}", d.name));
+ 
+-        // The cells: what today's transfer applied (counts, released request, refunded fee).
+-        assert_eq!(
+-            cells(&tail),
+-            summed_cells(&today_built, d.name),
+-            "{}: the cold tail's cells are today's",
+-            d.name
+-        );
+-        // THE SWITCH (designer SWA condition 1): the usage-unread mark rides the tail exactly as
+-        // today's checkpoint carries it (`UnitCheckpoint.unread`, set by `money.unread` above).
++        // THE SWITCH (designer SWA condition 1): the usage-unread mark rides the tail (set by
++        // `money.unread` above).
+         assert_eq!(
+             tail.unread(),
+             d.unread.then_some(ReasonCode::Unpriced.as_str()),
+-            "{}: the cold tail carries today's usage-unread mark",
+-            d.name
+-        );
+-        // The metering rows: what today's signed terminal checkpoint commits.
+-        assert_eq!(
+-            meters(&tail),
+-            committed_meters(&today, d.name).await,
+-            "{}: the cold tail's meters are today's checkpoint's",
++            "{}: the cold tail carries the usage-unread mark",
+             d.name
+         );
+ 
+@@ -344,30 +229,15 @@ async fn the_cold_ordinary_terminal_emits_one_tail_equal_to_what_today_s_checkpo
+             d.name
+         );
+         drop(again);
+-
+-        // Nothing went into custody: no terminal checkpoint was signed for the cold unit.
+-        cold.gov.flush_unit_checkpoints().await.unwrap();
+-        assert!(
+-            !cold
+-                .sink
+-                .attempted
+-                .lock()
+-                .unwrap()
+-                .iter()
+-                .any(|snapshot| snapshot.ended),
+-            "{}: the cold transfer staged a terminal checkpoint",
+-            d.name
+-        );
+     }
+ }
+ 
+ /// M10-SW-Q1 option 1: the cold receipt is the COMMIT of the batch holding the unit's tail. The
+-/// transfer alone confirms nothing; only the commit does, once; today's custody receipt is never
+-/// a cold commit.
++/// transfer alone confirms nothing; only the commit does.
+ #[tokio::test]
+ async fn the_cold_ordinary_receipt_is_the_batch_commit_not_the_transfer() {
+     let d = disposition("answered 2xx", 200, false, false);
+-    let (cold, _) = driven(320, d, Drive::Cold).await;
++    let (cold, _) = driven(320, d).await;
+     assert!(!cold.slot.tail_committed(), "the transfer is not a commit");
+     assert!(
+         !cold.slot.checkpoint_confirmed(&cold.money).unwrap(),
+@@ -377,17 +247,6 @@ async fn the_cold_ordinary_receipt_is_the_batch_commit_not_the_transfer() {
+     assert!(cold.slot.tail_committed());
+     assert!(cold.slot.checkpoint_confirmed(&cold.money).unwrap());
+ 
+-    let (today, _) = driven(321, d, Drive::Today).await;
+-    assert!(
+-        !today.slot.mark_tail_committed(),
+-        "a custody transfer has no cold receipt to commit"
+-    );
+-    assert!(!today.slot.tail_committed());
+-    assert!(
+-        !today.slot.checkpoint_confirmed(&today.money).unwrap(),
+-        "a cold commit stood in for today's custody acknowledgement"
+-    );
+-
+     // Before any transfer there is no receipt at all.
+     let fresh = classed_rig(322).await;
+     assert!(!fresh.slot.mark_tail_committed());
+@@ -451,7 +310,7 @@ async fn the_cold_terminal_nets_the_admission_fee_into_its_one_end_tail() {
+ #[tokio::test]
+ async fn after_request_end_the_cold_slot_holds_no_admission_place_while_its_tail_waits() {
+     for d in dispositions() {
+-        let (cold, _) = driven(340, d, Drive::Cold).await;
++        let (cold, _) = driven(340, d).await;
+         assert!(
+             !cold.slot.tail_committed(),
+             "{}: the tail is not committed",
+diff --git a/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs b/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs
+index e3f1ef5bf4a54957e9ef49d2dd08f1ce10d38c23..ec5dc3ba39aed24388426dbbdcd762f374de7a9c 100644
+--- a/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs
++++ b/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs
+@@ -250,39 +250,16 @@ async fn native_ordinary_startup_rollback_retains_the_original_open() {
+     );
+ }
+ 
+-#[async_trait::async_trait]
+-impl crate::governance::recovery::RecoverySink for KeptRecovery {
+-    async fn persist(
+-        &self,
+-        event: &crate::governance::recovery::RecoveryEvent,
+-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
+-        let mut held = self.0.lock().unwrap();
+-        if !held.contains(event) {
+-            held.push(event.clone());
+-        }
+-        Ok(())
+-    }
+-    async fn replay(
+-        &self,
+-    ) -> Result<
+-        Vec<crate::governance::recovery::RecoveryEvent>,
+-        crate::governance::recovery::RecoveryError,
+-    > {
+-        Ok(self.0.lock().unwrap().clone())
+-    }
+-}
+-
+ struct OrdinaryRig {
+     money: Arc<crate::plane_driver::PlaneMoney>,
+     gov: Arc<GovState>,
+-    sink: Arc<crate::governance::unit_checkpoint_store::fixture::Audit>,
+     admitted: AdmittedRequest,
+     slot: Arc<crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
+     _invocation: (InvocationContext, NativeInvocationAdmission),
+     _lease: crate::limits::process_admission::RequestLease,
+ }
+ 
+-/// One actual native ordinary admission owned by its funded slot, over durable unit custody.
++/// One actual native ordinary admission owned by its funded slot.
+ async fn ordinary_rig(unit: u64) -> OrdinaryRig {
+     ordinary_rig_owned(unit, None).await
+ }
+@@ -329,13 +306,6 @@ async fn ordinary_rig_owned(
+         Some(owner) => gov.with_fee_debt_owner(owner),
+         None => gov,
+     });
+-    gov.attach_recovery_sink(Arc::new(KeptRecovery::default()))
+-        .await
+-        .unwrap();
+-    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+-    gov.attach_unit_checkpoint_sink(fixture.sink).await.unwrap();
+-    let sink = fixture.audit;
+-    assert!(gov.unit_checkpoints_enabled());
+     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
+     let process = crate::limits::process_admission::ProcessAdmission::new(0);
+     let lease = process
+@@ -357,7 +327,6 @@ async fn ordinary_rig_owned(
+     OrdinaryRig {
+         money,
+         gov,
+-        sink,
+         admitted,
+         slot,
+         _invocation: (ctx, owner),
+@@ -412,7 +381,7 @@ async fn native_ordinary_refusal_releases_only_an_undialled_request() {
+                 },
+             )
+             .unwrap();
+-        assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
++        assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
+         assert_eq!(count().await.unwrap().requests, u64::from(dialled));
+     }
+ }
+@@ -428,17 +397,24 @@ async fn native_ordinary_terminal_carries_the_first_unread_reason() {
+     rig.slot
+         .request_terminal(&rig.admitted, ended(502))
+         .unwrap();
+-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+-    rig.gov.flush_unit_checkpoints().await.unwrap();
+-    let signed = rig.sink.attempted.lock().unwrap();
+-    let mut terminal = signed.iter().filter(|snapshot| snapshot.ended);
+-    let snapshot = terminal.next().unwrap();
+-    assert_eq!(
+-        snapshot.unread.as_deref(),
+-        Some(ReasonCode::Unpriced.as_str())
+-    );
+-    assert!(snapshot.units.is_empty());
++    // The terminal's ONE tail (the unit end's) carries the first reason and no usage; a second
++    // drive transfers nothing more (DEL6 D2: the tail replaces the signed custody checkpoint).
++    let capture = crate::governance::batch::seam::capture();
++    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
++    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
++    let built = capture.take();
++    drop(capture);
++    let mut terminal = built.iter();
++    let tail = terminal
++        .next()
++        .unwrap()
++        .tail
++        .as_ref()
++        .unwrap_or_else(|error| panic!("the terminal tail refused: {error}"));
++    assert_eq!(tail.unread(), Some(ReasonCode::Unpriced.as_str()));
++    assert!(tail
++        .meters()
++        .all(|(_, delta)| delta.usage_units.values().all(|n| n.is_zero())));
+     assert!(terminal.next().is_none());
+ }
+ 
+@@ -478,10 +454,10 @@ async fn ordinary_finish_and_rollback_elect_one_original_transfer() {
+     rig.slot
+         .request_terminal(&rig.admitted, ended(200))
+         .unwrap();
+-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
++    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
+     assert_eq!(rig.money.open_units(), 0);
+     assert!(
+-        rig.money.drive_ordinary_terminal(&rig.slot).unwrap(),
++        rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap(),
+         "a later drive observes the retained transfer"
+     );
+     assert!(
+@@ -490,12 +466,10 @@ async fn ordinary_finish_and_rollback_elect_one_original_transfer() {
+             .unwrap(),
+         "the boolean path cannot settle a second time"
+     );
+-    rig.gov.flush_unit_checkpoints().await.unwrap();
++    // One receipt: the commit of the batch holding the one transfer's tail confirms it.
++    assert!(!rig.slot.checkpoint_confirmed(&rig.money).unwrap());
++    assert!(rig.slot.mark_tail_committed());
+     assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
+-    assert_eq!(
+-        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
+-        1
+-    );
+ }
+ 
+ /// The boolean settlement refuses a slot-owned Open instead of destroying it before receipt.
+@@ -508,22 +482,22 @@ async fn slot_owned_open_refuses_boolean_settlement() {
+         .is_err());
+     rig.money.settle_end_as(rig.admitted.unit(), ended(200));
+     assert_eq!(rig.money.open_units(), 1);
+-    assert!(!rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
++    assert!(!rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
+ }
+ 
+-/// Shutdown: dropping waiters and the money owner without a flush never confirms the receipt;
+-/// the original pending checkpoint entry remains for drain.
++/// Shutdown: dropping waiters and the money owner before the batch holding the tail commits never
++/// confirms the receipt.
+ #[tokio::test]
+ async fn forced_teardown_cannot_confirm_an_ordinary_receipt() {
+     let rig = ordinary_rig(54).await;
+     rig.slot
+         .request_terminal(&rig.admitted, ended(200))
+         .unwrap();
+-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
++    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
+     assert!(!rig.slot.checkpoint_confirmed(&rig.money).unwrap());
+-    assert_eq!(
+-        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
+-        0
++    assert!(
++        !rig.slot.tail_committed(),
++        "no batch committed the tail: the receipt stays unconfirmed"
+     );
+ }
+ 
+diff --git a/crates/busbar-kernel/src/snapshot/catalogue.rs b/crates/busbar-kernel/src/snapshot/catalogue.rs
+index c9dadee386f6efe321c386d85c266cc01d333b69..aed8ed4eca501abca9f5109d6b00d33dbb8248a2 100644
+--- a/crates/busbar-kernel/src/snapshot/catalogue.rs
++++ b/crates/busbar-kernel/src/snapshot/catalogue.rs
+@@ -443,20 +443,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
+         "Per-{set} requests currently parked in the on_exhausted queue bounded wait (scrape-time)",
+     ),
+     // Governance and durability.
+-    row(
+-        UNIT_CHECKPOINTS_TERMINAL,
+-        Gauge,
+-        &[],
+-        Some(Unit::Count),
+-        "Finished governed units whose spend awaits settlement in the store (the admission gate's terminal backlog, capped at 20,000) (scrape-time)",
+-    ),
+-    row(
+-        UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS,
+-        Gauge,
+-        &[],
+-        Some(Unit::Seconds),
+-        "Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last settlement pass (0 when none waits) (scrape-time)",
+-    ),
+     row(
+         GOVERNED_ADMISSIONS_LIVE,
+         Gauge,
+diff --git a/crates/busbar-kernel/src/snapshot/mod.rs b/crates/busbar-kernel/src/snapshot/mod.rs
+index fd8578022b495442b1fbcc26d495167396cbd29b..74767ac3942d5593124ac8ca190c0efbe70a1c2f 100644
+--- a/crates/busbar-kernel/src/snapshot/mod.rs
++++ b/crates/busbar-kernel/src/snapshot/mod.rs
+@@ -297,15 +297,6 @@ pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_
+ pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
+ pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";
+ 
+-/// Finished governed units whose spend still awaits settlement in the store (the admission gate's
+-/// terminal backlog, SHUTDOWN-HANG F4a); `governance::drain::MAX_PENDING_CHECKPOINTS` caps it.
+-pub const UNIT_CHECKPOINTS_TERMINAL: &str = "busbar_unit_checkpoints_terminal";
+-
+-/// Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last
+-/// settlement pass; 0 while the backlog is empty (SETTLE-THROUGHPUT).
+-pub const UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS: &str =
+-    "busbar_unit_checkpoints_terminal_oldest_age_seconds";
+-
+ /// Governed admissions alive (an admission grant not yet released after its unit's terminal
+ /// checkpoint was staged; SHUTDOWN-HANG F4a).
+ pub const GOVERNED_ADMISSIONS_LIVE: &str = "busbar_governed_admissions_live";
+diff --git a/crates/busbar-kernel/src/snapshot/money.rs b/crates/busbar-kernel/src/snapshot/money.rs
+index eb1585344821a8715c087d65588acc2d852f5008..2f0762955b2efbc5da5e71ede13332c6a7855827 100644
+--- a/crates/busbar-kernel/src/snapshot/money.rs
++++ b/crates/busbar-kernel/src/snapshot/money.rs
+@@ -3,8 +3,7 @@
+ 
+ use super::{
+     BUCKET_BUDGET_REMAINING_CENTS, BUCKET_SPEND_CENTS, BUCKET_UNITS, GOVERNED_ADMISSIONS_LIVE,
+-    KEY_SPEND_CENTS, KEY_UNITS_TOTAL, UNIT_CHECKPOINTS_TERMINAL,
+-    UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS,
++    KEY_SPEND_CENTS, KEY_UNITS_TOTAL,
+ };
+ use crate::diagnostics::{
+     diag_debug, diag_warn, METRICS_KEY_GAUGE_LIMIT_EXCEEDED,
+@@ -95,11 +94,6 @@ pub(super) async fn refresh_governance_gauges(
+     let member_label = crate::telemetry::MetricWords::of_fallback().member;
+     // The admission gate first: in memory, so a store outage below never hides it.
+     let gate = gov.admissions();
+-    set_gauge(metrics::gauge!(UNIT_CHECKPOINTS_TERMINAL), gate.terminal());
+-    set_gauge(
+-        metrics::gauge!(UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS),
+-        gate.terminal_oldest_age_secs(now),
+-    );
+     set_gauge(metrics::gauge!(GOVERNED_ADMISSIONS_LIVE), gate.live());
+     let keys = match gov.all_keys_async().await {
+         Ok(ks) => ks,
+diff --git a/crates/busbar-kernel/src/tests/metric_catalogue_tests.rs b/crates/busbar-kernel/src/tests/metric_catalogue_tests.rs
+index 145f60f05f9fc3b2f9bb128b02202c2d6be8c042..b5bd4aa56921103e53ed0cabe7ae4727edfbe360 100644
+--- a/crates/busbar-kernel/src/tests/metric_catalogue_tests.rs
++++ b/crates/busbar-kernel/src/tests/metric_catalogue_tests.rs
+@@ -118,8 +118,6 @@ busbar_telemetry_request_capture_refusals_total counter [reason] - -\n\
+ busbar_telemetry_request_cells gauge [state] - -\n\
+ busbar_telemetry_request_reserved_bytes gauge [] bytes -\n\
+ busbar_translations_total counter [from,to] - plane_carried\n\
+-busbar_unit_checkpoints_terminal gauge [] count -\n\
+-busbar_unit_checkpoints_terminal_oldest_age_seconds gauge [] seconds -\n\
+ busbar_unit_refusals_total counter [instance,reason] - -\n\
+ busbar_upstream_attempts_total counter [lane,pool] - plane_carried\n\
+ busbar_upstream_failures_total counter [disposition,lane,pool] - plane_carried\n\
+diff --git a/crates/busbar-kernel/src/tests/metrics_tests.rs b/crates/busbar-kernel/src/tests/metrics_tests.rs
+index 0cd3efb3d54a82303162a93c28815aea19d01793..139876bf7583784bf8b71aaec927d73fea37b2ed 100644
+--- a/crates/busbar-kernel/src/tests/metrics_tests.rs
++++ b/crates/busbar-kernel/src/tests/metrics_tests.rs
+@@ -1385,7 +1385,7 @@ async fn scrape_reads_once_per_key() {
+     assert_eq!(spends, KEYS, "every key still gets its spend gauge");
+ }
+ 
+-/// SHUTDOWN-HANG F4a: the admission gate's two counts are scrape-time gauges, read from memory
++/// SHUTDOWN-HANG F4a: the admission gate's live count is a scrape-time gauge, read from memory
+ /// before any store read, so a held governed admission shows as one live admission.
+ #[tokio::test]
+ async fn the_admission_gate_counts_are_gauges() {
+@@ -1415,11 +1415,6 @@ async fn the_admission_gate_counts_are_gauges() {
+         Some("1"),
+         "got:\n{out:?}"
+     );
+-    assert_eq!(
+-        value(UNIT_CHECKPOINTS_TERMINAL).as_deref(),
+-        Some("0"),
+-        "got:\n{out:?}"
+-    );
+     drop(held);
+ }
+ 
+diff --git a/crates/busbar-kernel/tests/arch/lints.json b/crates/busbar-kernel/tests/arch/lints.json
+index f38e7fbdbab5dba67c45e58deebb5d7b4906e3f2..1287c303e54b419064ab935c452363f21232f460 100644
+--- a/crates/busbar-kernel/tests/arch/lints.json
++++ b/crates/busbar-kernel/tests/arch/lints.json
+@@ -93,7 +93,6 @@
+   "a4_late_binding": {
+     "crates/busbar-kernel/src/admin/seam.rs": {"once_dyn": 1, "by": "W3.11 (judgement: once W3.7 folds admin in, the slot names its concrete type)"},
+     "crates/busbar-kernel/src/governance/recovery.rs": {"once_dyn": 1, "attach": 1, "by": "W3.11"},
+-    "crates/busbar-kernel/src/governance/unit_checkpoint.rs": {"attach": 1, "by": "W3.11"},
+     "crates/busbar-kernel/src/plane_driver/money/observations.rs": {"attach": 1, "by": "W6.6 (judgement: a domain re-bind of a unit's observation scope, not a seam; the unit rewrite folds it)"},
+     "crates/busbar-kernel/src/state.rs": {"attach": 1, "by": "W3.11"}
+   },
+diff --git a/crates/busbar/src/root/port_mount.rs b/crates/busbar/src/root/port_mount.rs
+index d37f23bccc227a4eee9e10111802dc48a41dfee6..953856ae3299ce0a7f2eb287968ed9422f144756 100644
+--- a/crates/busbar/src/root/port_mount.rs
++++ b/crates/busbar/src/root/port_mount.rs
+@@ -625,9 +625,6 @@ pub(crate) fn blocked_client(
+         LimitBlocked::Disabled(_) => ReasonCode::GroupFrozen,
+         LimitBlocked::MissingGroup(_) => ReasonCode::ScopeDenied,
+         LimitBlocked::Draining => ReasonCode::Drain,
+-        // docs/errors BUSBAR-8030: a refusal at the custody cap is `durability_unavailable` (the
+-        // spend of finished requests is not yet durable), never a session budget.
+-        LimitBlocked::CustodyFull { .. } => ReasonCode::DurabilityUnavailable,
+     };
+     (
+         super::native_refusals::client(reason, status.as_u16(), message),
+diff --git a/crates/busbar/src/root/tests/listener_native_auth.rs b/crates/busbar/src/root/tests/listener_native_auth.rs
+index ff1075afeace76e3e6c89f3608f9675460fc6960..3fe9080df1db27a930d179b0857151dfb1555ad8 100644
+--- a/crates/busbar/src/root/tests/listener_native_auth.rs
++++ b/crates/busbar/src/root/tests/listener_native_auth.rs
+@@ -2467,16 +2467,14 @@ impl Installer {
+             .audit
+             .as_ref()
+             .expect("the application Store's money book carries its audit services");
+-        let gov = Arc::downgrade(&rig.gov);
+-        let floor = Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
+-            as crate::root::durability::notary::FloorHints;
+         assert!(
+             audit.start_notary(
+                 busbar_kernel::config::sections::DEFAULT_AUDIT_SEAL_EVERY_MS,
+                 busbar_kernel::governance::drain::DrainClock::new(
+                     busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+                 ),
+-                Some(floor),
++                // As at boot: no custody floor (unit custody is gone, main.rs).
++                None,
+                 Arc::clone(&book.durability),
+             ),
+             "the audit notary starts on the money book"
+diff --git a/crates/busbar/src/tests/native_admin_fixture.rs b/crates/busbar/src/tests/native_admin_fixture.rs
+index 22bbb7fcf6ec44bf2911ac5ae5eba0b73659ab41..639730909bdddd49d2fe74af0adc15fde13dc143 100644
+--- a/crates/busbar/src/tests/native_admin_fixture.rs
++++ b/crates/busbar/src/tests/native_admin_fixture.rs
+@@ -1410,12 +1410,8 @@ impl Prepared {
+             .as_ref()
+             .and_then(|book| Some((book.audit.as_ref()?, book)))
+         {
+-            let governance = handle.load().governance.clone();
+-            let floor = governance.as_ref().map(|gov| {
+-                let gov = Arc::downgrade(gov);
+-                Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
+-                    as crate::root::durability::notary::FloorHints
+-            });
++            // As at boot: no custody floor (unit custody is gone, main.rs).
++            let floor: Option<crate::root::durability::notary::FloorHints> = None;
+             audit.start_notary(
+                 resolution.deploy.audit.seal_every,
+                 Arc::clone(&drain_clock),
+diff --git a/crates/busbar/src/tests/native_listener_fixture.rs b/crates/busbar/src/tests/native_listener_fixture.rs
+index bdc5810a56c7be776edf93aa619bc4f388ac4156..7bf6bdf7b7c0857839d59e76ad3aaf7a89dc5388 100644
+--- a/crates/busbar/src/tests/native_listener_fixture.rs
++++ b/crates/busbar/src/tests/native_listener_fixture.rs
+@@ -623,11 +623,8 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
+     });
+     busbar_kernel::boot::start_planes(&handle).expect("start the fixture's planes");
+     if let Some(audit) = &book.audit {
+-        let floor = governance.as_ref().map(|gov| {
+-            let gov = Arc::downgrade(gov);
+-            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
+-                as root::durability::notary::FloorHints
+-        });
++        // As at boot: no custody floor (unit custody is gone, main.rs).
++        let floor: Option<root::durability::notary::FloorHints> = None;
+         audit.start_notary(
+             deploy.audit.seal_every,
+             Arc::clone(&drain_clock),
+diff --git a/crates/busbar/src/tests/native_retained_memory.rs b/crates/busbar/src/tests/native_retained_memory.rs
+index f399cc44b54a28d76b1cc97b4a2dbe8704a3c1a5..4b0d95491a8ed7706531c0cd9e049886a9319566 100644
+--- a/crates/busbar/src/tests/native_retained_memory.rs
++++ b/crates/busbar/src/tests/native_retained_memory.rs
+@@ -177,11 +177,11 @@ async fn serve(
+ }
+ 
+ /// Drive the node until every unit it served is retired and the money book has nothing
+-/// unsettled (bounded by [`SETTLE`]): the budget flusher's unit checkpoint pass and the node's
+-/// retirement pulse, run here as well as on their own ticks, so the reading measures what a
+-/// settled node keeps, not the settlement backlog. Then the live heap bytes, and what the node
++/// unsettled (bounded by [`SETTLE`]): the node's retirement pulse, run here as well as on its own
++/// tick, so the reading measures what a settled node keeps, not the settlement backlog (the unit
++/// checkpoint pass is gone with unit custody, DEL6 D2). Then the live heap bytes, and what the node
+ /// still held (units installed, the retirement joins they lack, money units open, the journal's
+-/// unflushed records, whether the money book reports anything unsettled, the last flush error).
++/// unflushed records, whether the money book reports anything unsettled).
+ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
+     let governance = fixture
+         .app
+@@ -190,21 +190,17 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
+         .clone()
+         .expect("the App governs its money on the application Store");
+     let started = std::time::Instant::now();
+-    let mut flushed = None;
+     let mut cursor = None;
+-    // The heap each step left behind over the loop: the unit checkpoint pass, the retirement pulse.
+-    let (mut by_flush, mut by_drive) = (0i128, 0i128);
++    // The heap the retirement pulse left behind over the loop.
++    let mut by_drive = 0i128;
+     let settled = tokio::time::timeout(SETTLE, async {
+         while fixture.node.native_pending() != 0
+             || fixture.node.terminal_pending() != 0
+             || governance.has_unsettled_persistence()
+         {
+             let at = live_heap();
+-            flushed = governance.flush_unit_checkpoints().await.err();
+-            let flushed_at = live_heap();
+             fixture.node.drive_native(&mut cursor).await;
+-            by_flush += flushed_at - at;
+-            by_drive += live_heap() - flushed_at;
++            by_drive += live_heap() - at;
+             tokio::time::sleep(Duration::from_millis(20)).await;
+         }
+     })
+@@ -213,9 +209,8 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
+     let pool = busbar_plugin_abi::host_side::BufQueues::global();
+     let held = format!(
+         "settled: {settled} in {:?}, installed {}, terminal {}, open {}, journal {}, \
+-         unsettled {}, last flush error {flushed:?}, live tasks {}, upstream {} accepted {} \
+-         open\n    heap left by the checkpoint pass {by_flush} B, by the retirement pulse \
+-         {by_drive} B\n    pool misses {} drops {}, journal next seq {}",
++         unsettled {}, live tasks {}, upstream {} accepted {} open\n    heap left by the \
++         retirement pulse {by_drive} B\n    pool misses {} drops {}, journal next seq {}",
+         started.elapsed(),
+         fixture.node.native_pending(),
+         fixture.node.terminal_pending(),
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 2c8e2583d71ba22a5f7f5b90a483fb4fa4d40651..d3c04586c564b86d6c00d6c47f232205049a7ee5 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -2217,15 +2217,13 @@ pending restart). Before 1.6.0 they were `advanced.trusted_proxies` and `advance
+ 
+ ### `shutdown`
+ 
+-The shutdown drain budget (20 s, starting when listener draining begins) and the cap on finished governed requests
+-awaiting settlement (20,000) are fixed engine constants, not configuration. A quarter of the drain
++The shutdown drain budget (20 s, starting when listener draining begins) is a fixed engine
++constant, not configuration. A quarter of the drain
+ is a reserve: requests are cut at three quarters, then spend is settled, the audit tail sealed, the
+ journal flushed and the writer retired inside the reserve. A second signal ends the drain at once.
+ The exit is `0` when the writer retired, `75` when the writer did not retire but every completed
+ request's spend is durable, and `70` when some completed spend is not durable (listed on stderr as
+-evidence). Any requests still running at exit are listed on stderr as `open_at_exit`. At the
+-pending cap, a new governed request is refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
+-(`busbar_unit_checkpoints_terminal`); running requests never count.
++evidence). Any requests still running at exit are listed on stderr as `open_at_exit`.
+ 
+ `shutdown.deregister_delay` is the readiness propagation allowance before that drain: when the
+ engine is told to stop, it first reports itself not ready (`/readyz`) for this long, so a load
+diff --git a/docs/observability.md b/docs/observability.md
+index aa75c515c0b0bf699fbe32bc2d6ef995e8cfdf10..ff2e85b7b4c6770292c3c66547ccb0bf1a48e12d 100644
+--- a/docs/observability.md
++++ b/docs/observability.md
+@@ -143,8 +143,6 @@ deliberate, and it is the signal an operator most often has nothing else to see.
+ | `busbar_lane_recovery_hint_ms` | gauge | `pool`, `lane` | Honest lower bound (ms) on when an unavailable lane could next serve, from the same `recovery_hint_ms` that feeds `Retry-After`: breaker `until` for an Open lane, the at-capacity floor (2000ms) for a saturated one. `0` when available or the reason has no self-recovery (dead/budget). Side-effect-free. |
+ | `busbar_lane_available_permits` | gauge | `pool`, `lane` | Free concurrency permits for a bounded lane (`0` = saturated), the independent capacity axis. Unbounded lanes emit no sample. Side-effect-free. |
+ | `busbar_member_set_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Side-effect-free. |
+-| `busbar_unit_checkpoints_terminal` | gauge | none | Finished governed requests whose spend still awaits settlement in the store (the admission gate's terminal backlog). New governed admission is refused with `503 durability_unavailable` while it is at its fixed cap of 20,000. A value that keeps rising means the store is not keeping up. Side-effect-free. |
+-| `busbar_unit_checkpoints_terminal_oldest_age_seconds` | gauge | none | Seconds since the oldest finished governed request still awaiting settlement arrived, as of the last settlement pass; `0` while none waits. A value that keeps rising means settlement is falling behind arrival even before the cap is reached. Each refusal at the cap is counted as `busbar_admission_denied_total{gate="custody_full"}`. Side-effect-free. |
+ | `busbar_governed_admissions_live` | gauge | none | Governed admissions alive: each is released only after its unit's terminal checkpoint is staged, so a shutdown drain waits for this to reach `0`. Side-effect-free. |
+ | `busbar_route_policy_selections_total` | counter | `pool`, `policy` | Requests where a routing policy produced a usable ranked order. Only incremented on a successful `Order` outcome; abstains and on-error fallbacks are not counted. |
+ | `busbar_route_policy_rejections_total` | counter | `pool`, `policy`, `status` | Requests deliberately rejected by a routing hook's `reject` verb (a 4xx to the caller, no upstream dispatched). A guardrail saying no, not a failure. |
+@@ -259,8 +257,6 @@ operator-chosen and not listed.
+ | `busbar_telemetry_request_cells` | gauge | `state` | none | Request telemetry store cells, by state (reserved or observed) |
+ | `busbar_telemetry_request_reserved_bytes` | gauge | none | bytes | Bytes reserved by the request telemetry store |
+ | `busbar_translations_total` | counter | `from`, `to` | none | Cross-protocol translations, by source and target protocol |
+-| `busbar_unit_checkpoints_terminal` | gauge | none | count | Finished governed units whose spend awaits settlement in the store (the admission gate's terminal backlog, capped at 20,000) (scrape-time) |
+-| `busbar_unit_checkpoints_terminal_oldest_age_seconds` | gauge | none | seconds | Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last settlement pass (0 when none waits) (scrape-time) |
+ | `busbar_unit_refusals_total` | counter | `reason`, `instance` | none | Units that did not complete, by closed reason and plane instance |
+ | `busbar_upstream_attempts_total` | counter | `pool`, `lane` | none | Upstream call attempts, by pool and lane |
+ | `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | none | Upstream failures, by pool, lane, and breaker disposition |

@@ -80,27 +80,10 @@ pub(crate) fn forward_refused(error: super::request_admission::AdmissionError) -
 pub struct AdmittedUnit {
     pub request: AdmittedRequest,
     pub unit: Unit,
-    pub selected: Option<super::NativeRequestMoney>,
     rollback: Mutex<Option<super::AdmissionRollback>>,
 }
 
 impl AdmittedUnit {
-    pub fn selected(
-        unit: Unit,
-        money: super::NativeRequestMoney,
-        rollback: super::AdmissionRollback,
-    ) -> Result<Self, super::NativeAdmissionError> {
-        let request = money.request().clone();
-        if unit.ctx.key != request.unit() || !rollback.accepts(&request) {
-            return Err(super::NativeAdmissionError::Declaration);
-        }
-        Ok(Self {
-            request,
-            unit,
-            selected: Some(money),
-            rollback: Mutex::new(Some(rollback)),
-        })
-    }
     /// Keep exact money rollback armed until the same Task has accepted all admission proofs.
     pub fn ordinary(
         request: AdmittedRequest,
@@ -113,26 +96,14 @@ impl AdmittedUnit {
         Ok(Self {
             request,
             unit,
-            selected: None,
             rollback: Mutex::new(Some(rollback)),
         })
     }
 }
 
-enum Commit {
-    Ordinary(
-        Box<dyn FnOnce(RequestMemberSetReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send>,
-    ),
-    Selected(
-        Box<
-            dyn FnOnce(
-                    RequestMemberSetReceipt,
-                    RequestDeclaration,
-                ) -> Result<AdmittedUnit, ClientRefusal>
-                + Send,
-        >,
-    ),
-}
+/// The request's one monetary callback, unrun.
+type Commit =
+    Box<dyn FnOnce(RequestMemberSetReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send>;
 
 /// A request whose walk is resolved and whose money has not been asked
 /// ([`Pending::resolve_walk`]): the resolved walk's receipt and the monetary callback, unrun.
@@ -163,7 +134,6 @@ pub struct Pending {
     journal: Option<Arc<dyn super::HookJournal>>,
     channel_budget: Option<crate::channels::budget::UnitBudget>,
     route: Option<super::route_identity::OriginalPlaneRoute>,
-    current_rates: Option<crate::state::SelectedRateAdmission>,
 }
 
 impl Pending {
@@ -179,37 +149,11 @@ impl Pending {
             context: allocation.context().clone(),
             routes,
             allocation: Mutex::new(Some(allocation)),
-            commit: Mutex::new(Some(Commit::Ordinary(Box::new(commit)))),
+            commit: Mutex::new(Some(Box::new(commit))),
             admitted: OnceLock::new(),
             journal,
             channel_budget: None,
             route: None,
-            current_rates: None,
-        }
-    }
-
-    /// The selected initial binder must install its actual native checkpoint before phase commit.
-    pub fn new_selected(
-        allocation: RequestAllocation,
-        routes: Arc<RequestRoutes>,
-        journal: Option<Arc<dyn super::HookJournal>>,
-        commit: impl FnOnce(
-                RequestMemberSetReceipt,
-                RequestDeclaration,
-            ) -> Result<AdmittedUnit, ClientRefusal>
-            + Send
-            + 'static,
-    ) -> Self {
-        Self {
-            context: allocation.context().clone(),
-            routes,
-            allocation: Mutex::new(Some(allocation)),
-            commit: Mutex::new(Some(Commit::Selected(Box::new(commit)))),
-            admitted: OnceLock::new(),
-            journal,
-            channel_budget: None,
-            route: None,
-            current_rates: None,
         }
     }
 
@@ -230,13 +174,6 @@ impl Pending {
     pub fn original_route(&self) -> Option<&super::route_identity::OriginalPlaneRoute> {
         self.route.as_ref()
     }
-    pub fn with_current_rates(mut self, rates: crate::state::SelectedRateAdmission) -> Self {
-        self.current_rates = Some(rates);
-        self
-    }
-    pub(crate) fn current_rates(&self) -> Option<&crate::state::SelectedRateAdmission> {
-        self.current_rates.as_ref()
-    }
     pub fn journal(&self) -> Option<Arc<dyn super::HookJournal>> {
         self.journal.clone()
     }
@@ -254,13 +191,9 @@ impl Pending {
         })
     }
     /// The member that served an ordinary unit: its counts are priced, ledgered and metered under
-    /// `lane` with `provider`. A selected unit files each attempt under its own partition.
+    /// `lane` with `provider`.
     pub(crate) fn served(&self, lane: &str, provider: &str) {
-        if let Some(admitted) = self
-            .admitted
-            .get()
-            .filter(|admitted| admitted.selected.is_none())
-        {
+        if let Some(admitted) = self.admitted.get() {
             admitted
                 .unit
                 .money
@@ -324,15 +257,6 @@ impl Pending {
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the admission was already taken"))?;
-        let selected_required = declaration.selected();
-        if selected_required && declaration.original_route().is_none() {
-            return Err(unresolved("a selected declaration names no original route"));
-        }
-        if declaration.selected() && matches!(&commit, Commit::Ordinary(_)) {
-            return Err(unresolved(
-                "a selected declaration on an ordinary admission",
-            ));
-        }
         let allocation = self
             .allocation
             .lock()
@@ -403,25 +327,11 @@ impl Pending {
         if !declaration.context().same_unit(&self.context) || !declaration.context().is_live() {
             return Err(SessionError::NotDriven);
         }
-        let selected_required = declaration.selected();
         let walk_selected = receipt.walk_key().is_some();
-        let admitted = match commit {
-            Commit::Ordinary(commit) => commit(receipt),
-            Commit::Selected(commit) => commit(receipt, declaration),
-        }
-        .map_err(SessionError::AdmissionRefused)?;
+        let admitted = commit(receipt).map_err(SessionError::AdmissionRefused)?;
         if !admitted.request.context().same_unit(&self.context)
             || admitted.unit.ctx.key != admitted.request.unit()
             || !admitted.request.is_live()
-            || (selected_required && admitted.selected.is_none())
-            || admitted.selected.as_ref().is_some_and(|money| {
-                !money
-                    .request()
-                    .context()
-                    .same_unit(admitted.request.context())
-                    || !money.request().is_live()
-                    || money.request().unit() != admitted.request.unit()
-            })
         {
             return Err(SessionError::NotDriven);
         }
@@ -449,16 +359,6 @@ impl Pending {
     }
 }
 
-impl Pending {
-    /// The ordinary (not selected) unit's books, when the request was admitted.
-    fn ordinary_books(&self) -> Option<UnitBooks<'_>> {
-        self.admitted
-            .get()
-            .filter(|admitted| admitted.selected.is_none())
-            .and_then(|_| self.books())
-    }
-}
-
 impl Books for Pending {
     fn ended(&self, ending: super::usage::Ending, usage: &super::usage::SessionUsage) {
         self.closed(ending, usage, None);
@@ -469,11 +369,7 @@ impl Books for Pending {
         usage: &super::usage::SessionUsage,
         taken: Option<super::Checkpoint>,
     ) {
-        if let Some(money) = self.admitted.get().and_then(|unit| unit.selected.as_ref()) {
-            if let Err(error) = money.work_ended(ending) {
-                tracing::warn!(?error, "selected work ending remains in original custody");
-            }
-        } else if let Some(books) = self.books() {
+        if let Some(books) = self.books() {
             books.closed(ending, usage, taken);
         }
         if let Some(admitted) = self.admitted.get() {
@@ -481,24 +377,20 @@ impl Books for Pending {
         }
     }
     fn running(&self, usage: &super::usage::SessionUsage) -> Option<super::Checkpoint> {
-        self.ordinary_books()?.running(usage)
+        self.books()?.running(usage)
     }
     fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
-        if let Some(books) = self.ordinary_books() {
+        if let Some(books) = self.books() {
             books.refused(why, usage);
-        } else if why == super::usage::UsageInvalid::Class {
-            if let Some(books) = self.books() {
-                books.undeclared(usage);
-            }
         }
     }
     fn dialled(&self) {
-        if let Some(books) = self.ordinary_books() {
+        if let Some(books) = self.books() {
             books.dialled();
         }
     }
     fn live(&self) {
-        if let Some(books) = self.ordinary_books() {
+        if let Some(books) = self.books() {
             books.live();
         }
     }

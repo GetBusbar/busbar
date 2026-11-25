@@ -206,7 +206,6 @@
 1	crates/busbar-kernel/src/host_measurement/tests.rs
 1	crates/busbar-kernel/src/host_chains.rs
 1	crates/busbar-kernel/src/guest.rs
-1	crates/busbar-kernel/src/governance/unit_checkpoint/book.rs
 1	crates/busbar-kernel/src/export/tests/snapshot_crossings.rs
 1	crates/busbar-kernel/src/config/tests/prepass_tests.rs
 1	crates/busbar-kernel/src/config/measurement_rates.rs

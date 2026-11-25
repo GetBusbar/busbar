@@ -262,7 +262,19 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             .expect("the actual enforcement book admits the posting");
         gov.record_usage_served(&cost, &key, "", &lane, Some(PROVIDER), &units, now);
     }
-    gov.flush_budgets().await;
+    // THE COLD PATH (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by FX-B8):
+    // the served node's money flusher commits the handed tails; wait for a tick after them, then
+    // read through the one reader (the shared row has no writer since the switch).
+    let handed = busbar_kernel::governance::batch::seam::generation();
+    let mut attempts = 0;
+    while busbar_kernel::governance::batch::seam::committed_before() <= handed {
+        attempts += 1;
+        assert!(
+            attempts < 200,
+            "the served node's money flusher commits the handed tails"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let group_bucket = &cost
         .group_named(GROUP)
         .expect("the actual day group")
@@ -278,11 +290,10 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             busbar_kernel::governance::budget_window(busbar_kernel::governance::WINDOW_DAY, now),
         ),
     ] {
-        let ledger = store
-            .ledger()
-            .get_usage(bucket_id, window)
+        let ledger = busbar_kernel::governance::batch::bucket_totals(&store, bucket_id, window)
             .await
-            .expect("the actual raw usage flush persists");
+            .expect("the actual raw usage commit persists")
+            .plain;
         assert_eq!(ledger.requests, 2);
         assert_eq!(ledger.billable_requests, 2);
         assert_eq!(
@@ -302,7 +313,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     let admin = view["total"]["spend_micros"]
         .as_i64()
         .expect("the usage figure");
-    gov.hydrate_budgets_async(&cost, now)
+    gov.hydrate_node_budgets(&cost, 9_001, now)
         .await
         .expect("the key ledger hydrates");
 

@@ -77,15 +77,6 @@ pub(crate) fn route_policy_status_label(status: u16) -> String {
     format!("{status}")
 }
 
-// --- plane_driver::money ---
-
-/// `plane_driver::money::native_admission`: a refused selected startup transfer, as the text the
-/// response confirmation reports.
-#[cold]
-pub(crate) fn selected_startup_refusal(error: &impl std::fmt::Debug) -> String {
-    format!("selected startup terminal transfer refused: {error:?}")
-}
-
 // --- plane_driver::port_auth, plane_driver::port_serve ---
 
 /// `plane_driver::port_auth::plain_refusal`: core's own rendering of a refusal (the status, its

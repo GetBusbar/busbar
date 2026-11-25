@@ -19,9 +19,7 @@ use crate::store::now_ms as wall_ms;
 #[path = "admitted_view.rs"]
 pub(super) mod admitted_view;
 
-use crate::diagnostics::{
-    diag_debug, diag_error, diag_warn, ACCRUAL_GROUP_MISSING, BUDGET_FLUSH_PARTIAL_FAILURE,
-};
+use crate::diagnostics::{diag_debug, ACCRUAL_GROUP_MISSING};
 
 #[path = "native_runtime.rs"]
 pub(super) mod native_runtime;
@@ -203,10 +201,9 @@ impl GovState {
             install_cursor_keys(keys.as_ref());
         }
         let at_rest = keys.as_ref().map(|k| Arc::new(at_rest_keys_of(k)));
-        let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
-        let admissions = Arc::new(super::drain::AdmissionGate::over(
-            unit_checkpoints.terminal_counter(),
-        ));
+        // UNWIRE: the gate counts no custody backlog (SW-E1: the only durability gate is the
+        // flusher stall and the outbox bound), so it is built over a backlog of its own.
+        let admissions = Arc::new(super::drain::AdmissionGate::over(Arc::default()));
         Ok(Self {
             observation_claims: claims::AsyncClaimSet::new(),
             observation_view: RwLock::default(),
@@ -216,19 +213,12 @@ impl GovState {
             concurrent: RwLock::default(),
             budget: Sharded::new(),
             fleet: Default::default(),
-            selected_rates: Arc::new(super::selected_resource::SelectedRates::new()),
             unit_windows: super::unit_window::UnitWindows::new(),
-            recovery_book: recovery::RecoveryBook::default(),
             correction_claims: claims::AsyncClaimSet::new(),
-            corrections: std::sync::Mutex::default(),
             ticket_operations: tickets::TicketOperations::default(),
-            budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-            budget_flush_runner: BudgetFlushRunner::default(),
-            fee_debt: super::fee_debt::FeeDebtProducer::default(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
-            unit_checkpoints,
             admissions,
             money_view: money_view::MoneyView::default(),
             caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer {
@@ -570,9 +560,6 @@ impl GovState {
         if units.values().any(|n| n.is_negative()) {
             return Err(CountError::Negative);
         }
-        // M10 dark seam: the counts and their metering are ONE tail (the open unit end's, else
-        // one of their own; off until SW).
-        let _tail = super::batch::seam::grouped();
 
         let (set_plane, set) = split_plane_lane(member_set);
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
@@ -638,247 +625,6 @@ impl GovState {
             version: era.entry_id,
         };
         self.pending_metering.try_accrue_units_ref(key, usage_units)
-    }
-
-    /// M10 B2b, A HELD SESSION'S NEGATIVE REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED
-    /// option 1; the doctor's ruling allows a signed accrual here and NEVER for an ordinary unit):
-    /// `returned` (every class negative) is what the session's end bills BELOW what its running
-    /// reports already published, taken back from exactly where they published it: the same chain,
-    /// member set and lane as [`Self::record_counts_served_on`], the admission's cohort, the arrival
-    /// window (`now` is the session's arrival, so a window that rolled since keeps the return under
-    /// its own window), and the same metering row. It only returns what the same session published
-    /// there, so the committed sum cannot go below zero. In memory a cell NEVER goes below zero: a
-    /// return the cell no longer holds (a correction took it, the cell was released) is clamped,
-    /// counted ([`super::batch::build::session_clamped_total`]) and logged, and the tail carries
-    /// only what was returned. A rolled window's return is parked under that window, bounded by
-    /// the session's own published count there (as a parked refund is).
-    pub(crate) fn record_session_returned(
-        &self,
-        cost: &crate::cost::CostBasis,
-        key: &VirtualKey,
-        chain: Option<&crate::cost::ChainPlan>,
-        member_set: &str,
-        lane: &str,
-        provider: Option<&str>,
-        returned: &BTreeMap<String, Count>,
-        now: u64,
-        era: RawRateEra,
-    ) -> Result<(), CountError> {
-        if returned.values().any(|n| !n.is_negative()) {
-            return Err(CountError::Malformed);
-        }
-        if returned.is_empty() {
-            return Ok(());
-        }
-        // M10 dark seam: the cells and the metering row given back are ONE tail (the open unit
-        // end's; off until SW).
-        let _tail = super::batch::seam::grouped();
-        let (set_plane, set) = split_plane_lane(member_set);
-        let mut targets: ChainScratch<ChainTarget<'_>> = ChainScratch::new();
-        match cost.chain_carried(key, chain) {
-            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to(set_plane, set)).map(
-                |b| ChainTarget {
-                    bucket: b.bucket_id,
-                    window: budget_window(b.window, now),
-                    group: b.group_name,
-                },
-            )),
-            Err(missing) => {
-                diag_debug!(ACCRUAL_GROUP_MISSING, key = %key.id, group = missing,
-                    "group missing at a session's return; returned to the key bucket only");
-                targets.push(ChainTarget {
-                    bucket: &key.id,
-                    window: 0,
-                    group: None,
-                });
-            }
-        }
-        let cohort = BudgetEra::at(era, now);
-        for target in &targets {
-            self.return_session_bucket(target.bucket, target.window, lane, cohort, returned)?;
-        }
-        self.meter_session_returned(key, lane, provider, returned, era, now)
-    }
-
-    /// One bucket of [`Self::record_session_returned`], under its shard lock.
-    fn return_session_bucket(
-        &self,
-        bucket_id: &str,
-        window: u64,
-        lane: &str,
-        cohort: BudgetEra,
-        returned: &BTreeMap<String, Count>,
-    ) -> Result<(), CountError> {
-        let mut map = self.budget.write(bucket_id);
-        // Micro-units actually given back per class (negative), for the tail.
-        let mut applied: BTreeMap<&str, i128> = BTreeMap::new();
-        let mut clamped = 0usize;
-        match map.get_mut(bucket_id) {
-            Some(cell) if cell.window_start == window => {
-                let row = cell
-                    .lanes
-                    .iter()
-                    .find(|m| &*m.lane == lane && m.cohort() == cohort);
-                for (class, n) in returned {
-                    let want = n.micros().checked_neg().ok_or(CountError::Overflow)?;
-                    let held = row
-                        .and_then(|m| m.cur.get(class))
-                        .map_or(0, |held| held.micros().max(0));
-                    let take = want.min(held);
-                    if take < want {
-                        clamped += 1;
-                    }
-                    if take > 0 {
-                        applied.insert(class.as_str(), -take);
-                    }
-                }
-                if !applied.is_empty() {
-                    cell.mutate(|cell| {
-                        let Some(row) = (cell.lanes.iter_mut())
-                            .find(|m| &*m.lane == lane && m.cohort() == cohort)
-                        else {
-                            return;
-                        };
-                        for (class, change) in &applied {
-                            if let Some(slot) = row.cur.get_mut(*class) {
-                                // Never below zero, on the branch's copy too.
-                                let take =
-                                    change.checked_neg().unwrap_or(0).min(slot.micros().max(0));
-                                if let Ok(left) = slot.checked_sub(Count::from_micros(take)) {
-                                    *slot = left;
-                                }
-                            }
-                        }
-                        cell.dirty = true;
-                    });
-                }
-            }
-            Some(cell) if cell.window_start > window => {
-                // The window rolled since the session published: what it published there was
-                // moved under that window (or already written), so the return parks under it.
-                let mut plain = super::exact_debt::ExactUsageDelta::default();
-                let mut dated = (cohort != BudgetEra::from(0))
-                    .then(super::exact_debt::ExactUsageDelta::default);
-                let dated_lane = dated.is_some().then(|| cohort_lane(cohort, lane));
-                for (class, n) in returned {
-                    plain.checked_unit(lane, class, n.micros())?;
-                    if let (Some(dated), Some(name)) = (dated.as_mut(), dated_lane.as_deref()) {
-                        dated.checked_unit(name, class, n.micros())?;
-                    }
-                    applied.insert(class.as_str(), n.micros());
-                }
-                cell.park(window, plain);
-                if let Some(dated) = dated {
-                    cell.park_eras(window, dated);
-                }
-                cell.mutate(|cell| cell.dirty = true);
-            }
-            // Released, or still on an older window than the arrival: nothing the session
-            // published is held here.
-            _ => clamped = returned.len(),
-        }
-        drop(map);
-        if clamped > 0 {
-            for _ in 0..clamped {
-                super::batch::build::count_session_clamped();
-            }
-            tracing::warn!(
-                bucket = bucket_id,
-                window,
-                classes = clamped,
-                reason = super::batch::build::SESSION_CLAMP_REASON,
-                "a held session's negative remainder was clamped at zero: the cell no longer held what it published"
-            );
-        }
-        if super::batch::seam::building() && !applied.is_empty() {
-            super::batch::seam::add(|tail| {
-                super::batch::build::session_returned(
-                    tail, bucket_id, window, lane, cohort, &applied,
-                )
-            });
-        }
-        Ok(())
-    }
-
-    /// The metering row of [`Self::record_session_returned`]: the identity
-    /// [`Self::meter_classes`] files the session's classes under, given the negative classes
-    /// (`MeterCounts::try_merge_session_units`). The pending row nets only what it still holds
-    /// (today's flusher refuses a negative class); a row that nets to nothing is dropped.
-    fn meter_session_returned(
-        &self,
-        key: &VirtualKey,
-        lane: &str,
-        provider: Option<&str>,
-        returned: &BTreeMap<String, Count>,
-        era: RawRateEra,
-        now: u64,
-    ) -> Result<(), CountError> {
-        let (plane, subject) = busbar_kernel_ledger::cost::split_plane_lane(lane);
-        let (metered_lane, provider) = metering_columns(lane, plane, subject, provider);
-        let identity = super::batch::build::meter_identity(MeterKeyRef {
-            key_id: &key.id,
-            bucket: metering_bucket(now),
-            lane: metered_lane,
-            provider,
-            priced_from_ms: era.effective_from,
-            key_group_at_use: key.group.as_deref().unwrap_or(""),
-            version: era.entry_id,
-        });
-        let mut map = self
-            .pending_metering
-            .shard_for(&key.id)
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        // Today's flusher refuses a negative class (`metering_flush::metering_chunk`), so the
-        // pending row only nets what it still holds: never below zero. What it cannot net (the
-        // running rows were already written) is counted with the clamps; the tail below still
-        // returns all of it (the cold path's committed rows hold what it returns).
-        let mut netted: BTreeMap<String, Count> = BTreeMap::new();
-        let mut clamped = 0usize;
-        let row = map.get_mut(&identity);
-        for (class, n) in returned {
-            let want = Count::ZERO.checked_sub(*n)?;
-            let held = row
-                .as_ref()
-                .and_then(|row| row.usage_units.get(class))
-                .map_or(Count::ZERO, |held| (*held).max(Count::ZERO));
-            let take = want.min(held);
-            if take < want {
-                clamped += 1;
-            }
-            if !take.is_zero() {
-                netted.insert(class.clone(), Count::ZERO.checked_sub(take)?);
-            }
-        }
-        if let Some(row) = row {
-            if !netted.is_empty() {
-                row.try_merge_session_units(&netted)?;
-                if row.is_zero() {
-                    map.remove(&identity);
-                }
-            }
-        }
-        drop(map);
-        if clamped > 0 {
-            for _ in 0..clamped {
-                super::batch::build::count_session_clamped();
-            }
-            tracing::warn!(
-                key = %key.id,
-                classes = clamped,
-                reason = super::batch::build::SESSION_CLAMP_REASON,
-                "a held session's negative remainder found its metering row already written: the pending row stays at zero"
-            );
-        }
-        if super::batch::seam::building() {
-            let delta = super::batch::MeterDelta {
-                pricing: None,
-                requests: 0,
-                usage_units: returned.clone(),
-            };
-            super::batch::seam::add(|tail| tail.add_session_meter(identity, delta));
-        }
-        Ok(())
     }
 
     pub fn record_lane_counts_in_era(
@@ -1074,12 +820,16 @@ impl GovState {
         self.pending_metering.totals()
     }
 
-    pub async fn flush_metering(&self) -> usize {
-        self.flush_metering_deduped(false).await
-    }
-
-    pub async fn flush_metering_final(&self) -> usize {
-        self.flush_metering_deduped(true).await
+    /// THE SWITCH (C3): let go of the pending metering counts (a memory mirror only: their money
+    /// left in tails when accrued). Nothing is written.
+    pub fn release_tailed_metering(&self) -> usize {
+        let mut released = 0usize;
+        for shard in self.pending_metering.shards.iter() {
+            let mut shard = shard.lock().unwrap_or_else(|p| p.into_inner());
+            released = released.saturating_add(shard.len());
+            shard.clear();
+        }
+        released
     }
 
     pub fn rate_headroom(
@@ -1234,10 +984,14 @@ impl GovState {
     }
 
     pub fn reclaim_group_cells(&self, group: &str) -> usize {
-        // Runs only when an operator deletes a group (control plane).
+        // Runs only when an operator deletes a group (control plane). A cell this node's fleet
+        // lease of its window measures stays (FX-SWEEP, FX-FLEET2's residual): dropped and made
+        // again it would read zero, and the lease would let the node spend its grant twice in one
+        // window. Lock order as admission's: the shard lock, then the leases.
         let dropped = crate::off_path::governance::state::state_reclaim_group_cells(
             self.budget.write_all(),
             group,
+            |bucket, window| self.fleet.holds_lease(bucket, window),
         );
 
         self.concurrent
@@ -1245,40 +999,6 @@ impl GovState {
             .unwrap_or_else(|p| p.into_inner())
             .remove(group);
         dropped
-    }
-
-    pub async fn hydrate_budgets_async(
-        &self,
-        cost: &crate::cost::CostBasis,
-        now: u64,
-    ) -> RecordStoreResult<()> {
-        let keys = self.core_store()?.identity().list_keys().await?;
-        let buckets = crate::off_path::governance::state::state_hydration_buckets(&keys, cost);
-        for (bucket_id, period, group) in buckets {
-            let window = budget_window(period, now);
-            let mut cell = self.stored_cell_async(&bucket_id, window).await?;
-            self.observation_total_async(&bucket_id, window).await?;
-            if cell.requests == 0 && cell.lanes.is_empty() {
-                continue;
-            }
-
-            cell.last_touch = now;
-            let mut cells = self.budget.write(&bucket_id);
-            if let Some(group) = group {
-                cell.group_owners.insert(group);
-            }
-            if let Some(previous) = cells.get(bucket_id.as_str()) {
-                if previous.correction.is_some() || previous.dirty || previous.flushing != 0 {
-                    return Err(RecordStoreError(
-                        "budget hydration has unresolved raw usage custody".into(),
-                    ));
-                }
-                cell.group_owners
-                    .extend(previous.group_owners.iter().cloned());
-            }
-            crate::governance::sharded::put(&mut cells, &bucket_id, cell);
-        }
-        Ok(())
     }
 
     #[cfg(test)]
@@ -1743,7 +1463,7 @@ impl GovState {
         member_set: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, None, None, true, &[])
+        self.admit_checked(cost, key, member_set, now, None, true, &[])
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1756,7 +1476,7 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, true, &[])
+        self.admit_checked(cost, key, member_set, now, chain, true, &[])
     }
 
     /// [`Self::try_admit_planned`] for a unit of work that states its estimates before the call:
@@ -1777,7 +1497,7 @@ impl GovState {
         chain: Option<&crate::cost::ChainPlan>,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, true, estimates)
+        self.admit_checked(cost, key, member_set, now, chain, true, estimates)
     }
 
     /// [`Self::try_admit_estimated`]; `money` false admits a counted unit
@@ -1793,7 +1513,7 @@ impl GovState {
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, money, estimates)
+        self.admit_checked(cost, key, member_set, now, chain, money, estimates)
     }
 
     /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
@@ -1809,72 +1529,7 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, None, false, &[])
-    }
-
-    /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
-    /// original bucket leg before any mutation, then receives each charge marker under the same
-    /// shard lock as that charge. Target refusal leaves the admission gate closed.
-    #[cfg(test)]
-    pub(crate) fn try_admit_observed(
-        &self,
-        cost: &crate::cost::CostBasis,
-        key: &VirtualKey,
-        member_set: &str,
-        now: u64,
-        chain: Option<&crate::cost::ChainPlan>,
-        observer: &super::fee_debt::FeeDebtObserver,
-    ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        self.try_admit_observed_as(cost, key, member_set, now, chain, observer, true, &[])
-    }
-
-    /// [`Self::try_admit_observed`]; `money` false admits a counted unit
-    /// ([`Self::try_admit_counted`]): no budget is judged. `estimates`: the unit of work's
-    /// expected count per class, reserved as [`Self::try_admit_estimated`] reserves them (empty
-    /// = none, which admits exactly as before).
-    pub(crate) fn try_admit_observed_as(
-        &self,
-        cost: &crate::cost::CostBasis,
-        key: &VirtualKey,
-        member_set: &str,
-        now: u64,
-        chain: Option<&crate::cost::ChainPlan>,
-        observer: &super::fee_debt::FeeDebtObserver,
-        money: bool,
-        estimates: &[(&str, Count)],
-    ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        let (plane, set) = split_plane_lane(member_set);
-        let resolved = cost
-            .chain_carried(key, chain)
-            .map_err(crate::cold::governance::state::state_missing_group)
-            .map_err(super::fee_debt::ObservedAdmission::Blocked)?;
-        // The observer may walk the applicable buckets more than once; `prepare` takes a
-        // cloneable iterator, which the carried chain's own iterator is not.
-        // Each leg is named by the cost scheme's shared name for its bucket; the key's own bucket
-        // by the key's id, made shared text once, here.
-        let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
-        for bucket in resolved.iter() {
-            if bucket.applies_to(plane, set) {
-                applicable.push(match bucket.bucket_text {
-                    Some(name) => name.clone(),
-                    None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
-                });
-            }
-        }
-        observer
-            .prepare(self, applicable.iter().cloned())
-            .map_err(super::fee_debt::ObservedAdmission::Observer)?;
-        self.admit_checked(
-            cost,
-            key,
-            member_set,
-            now,
-            chain,
-            Some(observer),
-            money,
-            estimates,
-        )
-        .map_err(super::fee_debt::ObservedAdmission::Blocked)
+        self.admit_checked(cost, key, member_set, now, chain, false, &[])
     }
 
     /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
@@ -1888,7 +1543,6 @@ impl GovState {
         member_set: &str,
         now: u64,
         carried: Option<&crate::cost::ChainPlan>,
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
@@ -1904,17 +1558,6 @@ impl GovState {
         let mut buckets: ChainScratch<&crate::cost::ChainBucket<'_>> = ChainScratch::new();
         buckets.extend(chain.iter().filter(|b| b.applies_to(plane, set)));
         let groups = cost.groups();
-
-        // A recovered unit may have sent only part of its raw custody. Admit against exact
-        // hydrated rows only after that custody settles and its targets have been refreshed.
-        for bucket in &buckets {
-            let window = budget_window(bucket.window, now);
-            if self.unresolved_unit_target(bucket.bucket_id, window) {
-                return Err(bucket_refusal(bucket, "budget", None, None, None));
-            }
-        }
-        #[cfg(test)]
-        admit_pause::reached();
 
         for &gi in chain.group_indices() {
             if !groups[gi].enabled {
@@ -1998,12 +1641,7 @@ impl GovState {
             if let (Some(lane), Some(cell)) =
                 (plane_fee, current.filter(|c| c.window_start >= window))
             {
-                if cell.check_accrual(lane, one).is_err()
-                    || cell
-                        .correction
-                        .as_deref()
-                        .is_some_and(|branch| branch.accepted.check_accrual(lane, one).is_err())
-                {
+                if cell.check_accrual(lane, one).is_err() {
                     return Err(bucket_refusal(bucket, "budget", None, None, None));
                 }
             }
@@ -2092,21 +1730,6 @@ impl GovState {
             }
         }
 
-        // The marks were read above before any guard. A terminal checkpoint that failed to apply
-        // since then left its counts out of the cells and marked its targets before its unit's
-        // hold could go back (by `settle_unit_hold` under these guards, or by the grant's drop
-        // under the hold table's lock, which the reservation above took after it). So a window
-        // judged here without that hold carries the mark: read again, still under every guard
-        // and before anything is charged. A refusal drops the grant, and its hold with it.
-        for bucket in &buckets {
-            let window = budget_window(bucket.window, now);
-            if self.unresolved_unit_target(bucket.bucket_id, window) {
-                drop(guards);
-                drop(grant);
-                return Err(bucket_refusal(bucket, "budget", None, None, None));
-            }
-        }
-
         let era = BudgetEra::at(crate::rate_apply::era_at(wall_ms()), now);
 
         grant.charge.era = era;
@@ -2162,20 +1785,22 @@ impl GovState {
                     cell.billable_requests = cell.billable_requests.saturating_add(1);
                     cell.fee_eras.charge(era);
                 }
-                cell.dirty = true;
+                cell.mark_dirty();
                 cell.last_touch = now;
             });
-            if let Some(observer) = observer {
-                Self::fee_marker(&self.fee_debt, observer, bi, bucket.bucket_id, cell, true);
-            }
+            // THE SWITCH: the charge is in no tail until the unit ends; the cell stays while this
+            // admission lives (`LiveAdmissions`).
+            cell.live.enter();
+            grant.live_cells.push(std::sync::Arc::clone(&cell.live));
 
             let reached = (name, cell.window_start);
             grant.charge.cells.push(reached);
         }
-        // M10 dark seam (designer ruling M10-RT-FINDINGS B): the charge is in memory only here.
-        // The grant carries it by value; its end (`AdmitGrant::drop`, when the admission's last
-        // unit finishes) reports it into that unit's ONE end tail, netted with every refund and
-        // release, so a crash before the end never bills it.
+        // M10 net at end (designer ruling M10-RT-FINDINGS B): the charge is in memory only here,
+        // so no tail is sealed before the unit finishes (a crash before the end bills nothing).
+        // The grant carries it by value; `AdmitGrant::end_charge_in_tail` reports it ONCE, inside
+        // the end of the admission's last unit (netted there with every refund and release), or
+        // the grant's drop does when no end reported it.
         Ok(grant)
     }
 
@@ -2241,26 +1866,6 @@ impl GovState {
                 return Err(unit_budget_refusal(bucket, unit, now));
             }
         }
-        // FAIL CLOSED, as admission: a window a terminal checkpoint failed to apply to is short of
-        // that unit's counts, so no hold grows on it. Read under the guards judged under; a hold
-        // kept or shrunk cannot pass a cap and is resized as before. Refused, the hold stands.
-        {
-            let held = grant.unit_hold();
-            for (at, leg) in legs.iter().enumerate() {
-                let mut asked = Ok(Count::ZERO);
-                for same in legs.iter().filter(|same| same.cell == leg.cell) {
-                    asked = asked.and_then(|sum: Count| sum.checked_add(same.estimate));
-                }
-                let holding = held
-                    .as_ref()
-                    .map_or(Count::ZERO, |hold| hold.held(&leg.cell));
-                let grows = !matches!(asked, Ok(asked) if asked <= holding);
-                let (bi, _) = named[at];
-                if grows && self.unresolved_unit_target(buckets[bi].bucket_id, leg.cell.window) {
-                    return Err(bucket_refusal(buckets[bi], "budget", None, None, None));
-                }
-            }
-        }
         let mut held = grant.unit_hold();
         // Taken out and put back under the grant's lock: no one sees the grant without its hold.
         let resized = match held.take() {
@@ -2288,7 +1893,7 @@ impl GovState {
     /// hold), taken in ascending order as admission takes them: no admission reads a window with
     /// the hold gone and the counts not yet there. The caller posted every count first. The
     /// admission's last unit normally gave the hold back in the step that posted its counts
-    /// (`AdmitGrant::give_back_units`); this gives back what is left when the admission's last
+    /// (under the shard guards that posted them); this gives back what is left when the admission's last
     /// participant ends without having done so. A grant holding nothing takes no guard. A chain
     /// that no longer resolves gives the hold back unguarded: its counts were posted to the key's
     /// own bucket, never to a held window.
@@ -2457,17 +2062,7 @@ impl GovState {
             else {
                 continue;
             };
-            let derived = cell
-                .spend(cost, true)
-                .and_then(Money::minor_i64)
-                .and_then(|before| match &cell.correction {
-                    Some(branch) => branch
-                        .accepted
-                        .spend(cost, true)
-                        .and_then(Money::minor_i64)
-                        .map(|after| before.max(after)),
-                    None => Ok(before),
-                });
+            let derived = cell.spend(cost, true).and_then(Money::minor_i64);
             // A spend that cannot be derived refuses, as it does at admission.
             if derived.map_or(true, |spent| spent >= cap) {
                 return Some(bucket_refusal(
@@ -2482,49 +2077,20 @@ impl GovState {
         None
     }
 
+    /// The refund mutations of `charge`'s cells, each with its money tail.
     pub fn refund_charge(&self, charge: &FeeCharge) {
-        self.refund_charge_observed(charge, None);
-    }
-
-    /// The actual refund mutations; each publishes its original marker under the same lock.
-    pub(crate) fn refund_charge_observed(
-        &self,
-        charge: &FeeCharge,
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
-    ) {
         // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
         // off until SW).
         let _tail = super::batch::seam::grouped();
         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
-        for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
+        for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
-                if let Some(observer) = observer {
-                    observer.unresolved();
-                }
+                release_without_cell(bucket_id);
                 continue;
             };
-            if let Some(observer) = observer {
-                let charged = observer.charged_leg(leg);
-                if charged
-                    .as_ref()
-                    .is_none_or(|(bucket, paid_window, incarnation)| {
-                        bucket != bucket_id
-                            || *paid_window != Some(*window)
-                            || *incarnation != cell.fee_incarnation
-                            || cell.window_start < *window
-                    })
-                {
-                    observer.unresolved();
-                    continue;
-                }
-            }
-            // M10 dark seam: the refund as applied (a clamp adds nothing; off until SW).
-            let before = if super::batch::seam::building() {
-                Some(super::batch::build::FeeLeg::of(cell, lane, charge.era))
-            } else {
-                None
-            };
+            // M10 seam: the refund as applied (a clamp adds nothing).
+            let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     refund_in_place(cell, lane, charge.era);
@@ -2534,58 +2100,39 @@ impl GovState {
                         crate::cold::governance::state::state_refund_debt(lane, charge.era);
                     cell.park_eras(*window, dated);
                     cell.park(*window, plain);
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
             });
-            if let Some(before) = before {
-                let after = super::batch::build::FeeLeg::of(cell, lane, charge.era);
-                let (bucket, window, start) = (bucket_id.as_str(), *window, cell.window_start);
-                super::batch::seam::add(|tail| {
-                    if start == window {
-                        super::batch::build::refunded(
-                            tail, bucket, window, lane, charge.era, before, after,
-                        )
-                    } else if start > window {
-                        super::batch::build::refund_parked(tail, bucket, window, lane, charge.era)
-                    } else {
-                        Ok(())
-                    }
-                });
-            }
-            Self::fee_refund_marker(observer, bucket_id, *window, cell);
+            let after = super::batch::build::FeeLeg::of(cell, lane, charge.era);
+            let (bucket, at, start) = (bucket_id.as_str(), *window, cell.window_start);
+            super::batch::seam::add(|tail| {
+                if start == at {
+                    super::batch::build::refunded(tail, bucket, at, lane, charge.era, before, after)
+                } else if start > at {
+                    super::batch::build::refund_parked(tail, bucket, at, lane, charge.era)
+                } else {
+                    Ok(())
+                }
+            });
         }
     }
 
     pub fn release_request(&self, charge: &FeeCharge) {
-        self.release_request_observed(charge, None);
-    }
-
-    pub(crate) fn release_request_observed(
-        &self,
-        charge: &FeeCharge,
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
-    ) {
         // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
         // off until SW).
         let _tail = super::batch::seam::grouped();
         for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
-                if let Some(observer) = observer {
-                    observer.unresolved();
-                }
+                release_without_cell(bucket_id);
                 continue; // swept: nothing in memory holds the count any more
             };
-            // M10 dark seam: the release as applied (a zero count adds nothing; off until SW).
-            let before = if super::batch::seam::building() {
-                Some(super::batch::build::FeeLeg::of(cell, None, charge.era))
-            } else {
-                None
-            };
+            // M10 seam: the release as applied (a zero count adds nothing).
+            let before = super::batch::build::FeeLeg::of(cell, None, charge.era);
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     cell.requests = cell.requests.saturating_sub(1);
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 } else if cell.window_start > *window {
                     cell.park(
                         *window,
@@ -2595,110 +2142,19 @@ impl GovState {
                             lanes: Vec::new(),
                         },
                     );
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
             });
-            if let Some(before) = before {
-                let after = super::batch::build::FeeLeg::of(cell, None, charge.era);
-                let (bucket, window, start) = (bucket_id.as_str(), *window, cell.window_start);
-                if start >= window {
-                    super::batch::seam::add(|tail| {
-                        super::batch::build::released(
-                            tail,
-                            bucket,
-                            window,
-                            before,
-                            after,
-                            start > window,
-                        )
-                    });
-                }
+            let after = super::batch::build::FeeLeg::of(cell, None, charge.era);
+            let (bucket, at, start) = (bucket_id.as_str(), *window, cell.window_start);
+            if start >= at {
+                super::batch::seam::add(|tail| {
+                    super::batch::build::released(tail, bucket, at, before, after, start > at)
+                });
             }
-            Self::fee_refund_marker(observer, bucket_id, *window, cell);
         }
     }
 
-    /// Publish one original marker for an observed mutation, under the caller's shard lock.
-    /// The incarnation is minted here for the actual installed cell; the sequence is checked.
-    /// Correction mirroring receives the same fields through `mutate`, so one logical mutation
-    /// publishes exactly one marker.
-    fn fee_marker(
-        producer: &super::fee_debt::FeeDebtProducer,
-        observer: &super::fee_debt::FeeDebtObserver,
-        leg: usize,
-        bucket: &str,
-        cell: &mut BudgetCell,
-        obligate: bool,
-    ) {
-        let incarnation = match cell.fee_incarnation {
-            0 => producer.next_incarnation(),
-            held => Some(held),
-        };
-        let sequence = cell.fee_sequence.checked_add(1);
-        let obligations = if obligate {
-            cell.fee_obligations.checked_add(1)
-        } else {
-            Some(cell.fee_obligations)
-        };
-        let (Some(incarnation), Some(sequence), Some(obligations)) =
-            (incarnation, sequence, obligations)
-        else {
-            observer.unresolved();
-            return;
-        };
-        cell.mutate(|cell| {
-            cell.fee_incarnation = incarnation;
-            cell.fee_sequence = sequence;
-            cell.fee_obligations = obligations;
-        });
-        observer.mark(leg, bucket, incarnation, cell.window_start, sequence);
-    }
-
-    /// A refund or release marker on the exact original (bucket, window) target. A cell that is
-    /// no longer the charged incarnation, or a target this observer never charged, is unresolved.
-    fn fee_refund_marker(
-        observer: Option<&super::fee_debt::FeeDebtObserver>,
-        bucket: &str,
-        window: u64,
-        cell: &mut BudgetCell,
-    ) {
-        let Some(observer) = observer else {
-            return;
-        };
-        let Some(leg) = observer.leg(bucket, window) else {
-            observer.unresolved();
-            return;
-        };
-        let Some(sequence) = cell.fee_sequence.checked_add(1) else {
-            observer.unresolved();
-            return;
-        };
-        let incarnation = cell.fee_incarnation;
-        if incarnation == 0 {
-            observer.unresolved();
-            return;
-        }
-        cell.mutate(|cell| cell.fee_sequence = sequence);
-        // The marker keeps the original target window even when the debt parked as rolled.
-        observer.mark(leg, bucket, incarnation, window, sequence);
-    }
-
-    /// Release one observer target's eviction obligation on the exact original cell.
-    pub(crate) fn release_fee_obligation(&self, bucket: &str, incarnation: u64) {
-        let mut map = self.budget.write(bucket);
-        let Some(cell) = map.get_mut(bucket) else {
-            return;
-        };
-        if cell.fee_incarnation != incarnation {
-            return;
-        }
-        let obligations = cell.fee_obligations.saturating_sub(1);
-        cell.mutate(|cell| cell.fee_obligations = obligations);
-    }
-
-    /// This GovState with its trusted native fee-debt observer owner (the Node book), held
-    /// weakly. Given by value while the state is built, before it is shared, so every capture
-    /// it ever offers has the owner; there is no later bind.
     #[must_use]
     /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
     pub fn names_no_store(mut self) -> Self {
@@ -2709,14 +2165,6 @@ impl GovState {
     /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
     pub fn is_storeless(&self) -> bool {
         self.storeless
-    }
-
-    pub fn with_fee_debt_owner(
-        mut self,
-        owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,
-    ) -> Self {
-        self.fee_debt.association = Some(owner);
-        self
     }
 
     pub fn refund_fee_unit(
@@ -2739,9 +2187,6 @@ impl GovState {
         fee_unit: &str,
         era: Option<RawRateEra>,
     ) {
-        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
-        // off until SW).
-        let _tail = super::batch::seam::grouped();
         // The plane's fee lane is the qualified member set's own leading `"<plane>\u{1f}"`,
         // borrowed.
         let Some(fee_lane) = fee_lane_of(member_set) else {
@@ -2749,6 +2194,9 @@ impl GovState {
         };
         let (plane, set) = split_plane_lane(member_set);
         let lane = (fee_lane, fee_unit);
+        // M10 seam (FEEREF): every leg's change is ONE tail (the open unit end's, else one of its
+        // own), as `refund_charge` does; a clamp on every leg hands nothing.
+        let _tail = super::batch::seam::grouped();
         let Ok(chain) = cost.chain_for(key) else {
             self.refund_bucket(&key.id, super::WINDOW_TOTAL, now, lane, era);
             return;
@@ -2770,86 +2218,54 @@ impl GovState {
         let day = metering_bucket(now);
         let window = budget_window(budget_period, now);
         let mut map = self.budget.write(bucket_id);
-        if let Some(cell) = map.get_mut(bucket_id) {
-            // M10 dark seam: the unit taken back as applied, per cohort (a clamp adds nothing;
-            // off until SW).
-            let before = super::batch::seam::building()
-                .then(|| super::batch::build::UnitLeg::of(cell, window, lane, unit));
+        let Some(cell) = map.get_mut(bucket_id) else {
+            return;
+        };
+        // M10 seam (FEEREF), EXACTLY ONCE AND FAIL-CLOSED: what this refund takes back is read
+        // first, under the shard lock; a clamp (nothing left in the cohort, or nothing parked
+        // under the rolled window) moves nothing and reports nothing. Otherwise the tail takes the
+        // one unit back FIRST and the cell moves only once it did: a tail that cannot carry the
+        // refund (refused, or already refused) leaves the cell as it was, so this node never
+        // gives back headroom whose row no other node will ever see.
+        let Some(taken) = fee_unit_refund_of(cell, window, day, (lane, unit), era) else {
+            return;
+        };
+        super::batch::seam::add(|tail| {
+            // One unit back on the cohort's segment at the refunded window: in place, or parked
+            // under that rolled window (the same cell key either way).
+            super::batch::build::refund_parked(
+                tail,
+                bucket_id,
+                window,
+                Some((lane, unit)),
+                taken.cohort,
+            )?;
             cell.mutate(|cell| {
-                if cell.window_start == window {
-                    let held = (cell.lanes.iter_mut())
-                        .filter(|m| {
-                            &*m.lane == lane
-                                && m.day == Some(day)
-                                && era.is_none_or(|era| m.era == era)
-                                && m.cur.get(unit).is_some_and(|n| *n >= Count::ONE)
-                        })
-                        .max_by_key(|m| m.era);
-                    if let Some(m) = held {
-                        take_one(&mut m.cur, unit);
-                    }
-                    cell.dirty = true;
-                } else if cell.window_start > window {
-                    // Without a charge witness the synchronous compatibility API can return
-                    // only a unit still represented in this window's parked balances.
-                    let plain_available = cell
-                        .rolled
-                        .iter()
-                        .filter(|(at, _)| *at == window)
-                        .flat_map(|(_, debt)| debt.lanes())
-                        .any(|row| {
-                            row.lane() == lane
-                                && row
-                                    .usage_units
-                                    .get(unit)
-                                    .is_some_and(|count| *count >= Count::ONE.micros())
-                        });
-                    if !plain_available {
-                        return;
-                    }
-                    let paid = cell
-                        .rolled_eras
-                        .iter()
-                        .filter(|(at, _)| *at == window)
-                        .flat_map(|(_, debt)| debt.lanes())
-                        .filter_map(|row| {
-                            let (tag, name) = row.lane().split_once(ERA_LANE_SEP)?;
-                            if name != lane
-                                || row.usage_units.get(unit).copied().unwrap_or_default()
-                                    < Count::ONE.micros()
-                            {
-                                return None;
-                            }
-                            let cohort = parse_cohort_tag(tag).ok()??;
-                            (cohort.day == Some(day)
-                                && era.is_none_or(|required| required == cohort.raw))
-                            .then_some(cohort)
-                        })
-                        .max();
-                    if let Some(paid) = paid {
-                        let (plain, dated) = crate::cold::governance::state::state_refund_debt(
-                            Some((lane, unit)),
-                            paid,
-                        );
-                        park_window(&mut cell.rolled, window, plain);
-                        park_window(&mut cell.rolled_eras, window, dated);
-                        cell.dirty = true;
-                    }
+                // Read again under the same lock: the one unit the tail took back.
+                if let Some(taken) = fee_unit_refund_of(cell, window, day, (lane, unit), era) {
+                    take_fee_unit(cell, window, (lane, unit), taken);
                 }
             });
-            if let Some(before) = before {
-                let after = super::batch::build::UnitLeg::of(cell, window, lane, unit);
-                super::batch::seam::add(|tail| {
-                    super::batch::build::unit_refunded(
-                        tail, bucket_id, window, lane, unit, &before, &after,
-                    )
-                });
-            }
-        }
+            Ok(())
+        });
     }
 
-    pub async fn flush_budgets(&self) -> usize {
-        self.flush_budgets_inner(false).await
+    /// THE SWITCH (C3/C4, RT F3): every cell changed only before the money writer's committed
+    /// generation (`batch::seam::committed_before`) holds nothing uncommitted: its baselines catch
+    /// up and it is clean, so the sweep and a group delete may let it go (if no admission on it is
+    /// live). A cell changed later stays dirty. Nothing is written.
+    pub fn release_tailed_budgets(&self) -> usize {
+        let committed = crate::governance::batch::seam::committed_before();
+        let mut released = 0usize;
+        for mut map in self.budget.sweep_each() {
+            for cell in map.values_mut() {
+                if cell.dirty && cell.flushing == 0 && cell.dirtied < committed {
+                    cell.acknowledge_tailed();
+                    released = released.saturating_add(1);
+                }
+            }
+        }
+        released
     }
 
     /// The budget tables' housekeeping, run on the usage writer's tick right after its flush:
@@ -2860,144 +2276,6 @@ impl GovState {
         for mut map in self.budget.sweep_each() {
             crate::off_path::governance::state::state_sweep_budget_shard(&mut map, cost, now);
         }
-    }
-
-    pub async fn flush_budgets_final(&self) -> usize {
-        self.flush_budgets_inner(true).await
-    }
-
-    async fn flush_budgets_inner(&self, shutdown: bool) -> usize {
-        let runner = match self.budget_flush_runner.enter(shutdown).await {
-            Ok(runner) => runner,
-            Err(message) => {
-                if shutdown {
-                    diag_error!(BUDGET_FLUSH_PARTIAL_FAILURE, error = message, "{message}");
-                }
-                return 0;
-            }
-        };
-        runner
-            .scope(async {
-                let _ = self.settle_ticket_operations().await;
-                let mut errors = self.retry_usage_corrections().await;
-                if self.recovery_enabled() {
-                    if let Err(error) = self.resume_raw_recovery().await {
-                        errors.push(rendered_error(std::convert::identity, error));
-                    }
-                }
-
-                let foreign_settled = self.capture_foreign_settled_snapshot().await;
-                // One flag swap per tick selects the shards written since the last tick (W6). Pass 2
-                // walks those again plus any written during the await between the passes, so a
-                // shard pass 1 selected is never dropped. Shutdown and the backstop walk them all.
-                let backstop = !shutdown && self.budget.backstop_due(crate::store::monotonic_ns());
-                let flagged = self.budget.take_flags();
-                let mask1 = if shutdown || backstop {
-                    ALL_SHARDS
-                } else {
-                    flagged
-                };
-                // The first walk keeps no flight: the flight table holds each one, and the resume
-                // below reads them from it.
-                for (index, mut map) in self.budget.write_masked(mask1) {
-                    let unflagged = backstop && flagged & (1u64 << index) == 0;
-                    for (id, cell) in map.iter_mut() {
-                        #[cfg(test)]
-                        self.budget
-                            .flush_cells_visited
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if cell.dirty {
-                            if unflagged {
-                                report_unflagged_dirty_cell(id);
-                            }
-                            self.capture_budget_flushes(
-                                id,
-                                cell,
-                                &foreign_settled,
-                                &mut errors,
-                                drop,
-                            );
-                        }
-                    }
-                }
-                let (mut flushed, retained_errors) = self.resume_budget_flushes(shutdown).await;
-                errors.extend(retained_errors);
-
-                // Include accrual that arrived while retained operations were awaiting their
-                // receipts. Capture is entirely in memory; each immutable flight owns its debt
-                // before any Store call can suspend this future.
-                let mask2 = mask1 | self.budget.take_flags();
-                // A cell still dirty (a capture refused while its flight is in flight, a
-                // retained correction, leftover deltas or rolled windows) is walked again on
-                // the next tick, not at the backstop: its shard is reflagged while its lock is
-                // held.
-                let new_flights = crate::off_path::governance::state::state_flush_walk(
-                    self.budget.write_masked(mask2),
-                    |id: &Text,
-                     cell: &mut BudgetCell,
-                     flights: &mut Vec<Arc<BudgetFlushFlight>>| {
-                        #[cfg(test)]
-                        self.budget
-                            .flush_cells_visited
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if !cell.dirty {
-                            return false;
-                        }
-                        if self.budget_bucket_deleting(id) {
-                            return true;
-                        }
-                        self.capture_budget_flushes(
-                            id,
-                            cell,
-                            &foreign_settled,
-                            &mut errors,
-                            |flight| {
-                                flights.push(flight);
-                            },
-                        );
-                        cell.mutate(|cell| {
-                            cell.dirty = cell.correction.is_some()
-                                || !ExactUsageDelta::of(cell, false).is_zero()
-                                || !ExactUsageDelta::of(cell, true).is_zero()
-                                || !cell.rolled.is_empty()
-                                || !cell.rolled_eras.is_empty();
-                        });
-                        cell.dirty
-                    },
-                    |index| self.budget.reflag(index),
-                );
-                #[cfg(test)]
-                self.assert_dirty_cells_flagged();
-                let (late_flushed, late_errors) = if shutdown {
-                    self.resume_budget_flushes(true).await
-                } else {
-                    self.resume_budget_flush_list(new_flights, false).await
-                };
-                flushed += late_flushed;
-                errors.extend(late_errors);
-                if !errors.is_empty() {
-                    let failed = errors.len();
-                    if shutdown {
-                        diag_error!(
-                            BUDGET_FLUSH_PARTIAL_FAILURE,
-                            failed,
-                            flushed,
-                            "shutdown budget flush retains unresolved raw custody: {}",
-                            Joined(&errors)
-                        );
-                    } else {
-                        diag_warn!(
-                            BUDGET_FLUSH_PARTIAL_FAILURE,
-                            failed,
-                            flushed,
-                            "budget flush retains exact operations for retry: {}",
-                            Joined(&errors)
-                        );
-                    }
-                }
-                flushed
-            })
-            .await
     }
 
     pub fn lookup_credential(
@@ -3054,9 +2332,6 @@ impl GovState {
     }
 }
 
-/// Every budget shard, as a flush mask.
-const ALL_SHARDS: u64 = u64::MAX >> (64 - GOV_SHARDS);
-
 /// The metering row's `(lane, provider)` columns for one unit on `lane` (split as `plane`,
 /// `subject`), served by `provider`. An unqualified lane is its own lane column, with its upstream
 /// provider. A plane lane served by a named provider keeps the whole lane as its lane column and
@@ -3075,38 +2350,6 @@ pub(super) fn metering_columns<'a>(
         _ if plane.is_empty() => (lane, provider.unwrap_or("")),
         Some(served) if !served.is_empty() => (lane, served),
         _ => (subject, plane),
-    }
-}
-
-/// The backstop found a dirty cell in a shard whose flag was clear: every mutable shard access
-/// sets the flag, so this is a bug. It is flushed by the same walk; tests fail, release audits once.
-fn report_unflagged_dirty_cell(bucket: &str) {
-    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if cfg!(debug_assertions) {
-        panic!("budget cell {bucket} was dirty in a shard whose flag was clear");
-    }
-    if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!(
-            audit = "budget_dirty_unflagged",
-            bucket,
-            "budget flush backstop found a dirty cell in an unflagged shard; flushed it"
-        );
-    }
-}
-
-impl GovState {
-    /// Test invariant at the end of every flush: a dirty cell always sits in a flagged shard.
-    #[cfg(test)]
-    pub(super) fn assert_dirty_cells_flagged(&self) {
-        for index in 0..GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| cell.dirty) {
-                assert!(
-                    self.budget.flagged_at(index),
-                    "shard {index} holds a dirty budget cell but its flag is clear"
-                );
-            }
-        }
     }
 }
 
@@ -3194,15 +2437,9 @@ fn fleet_block(bucket: &crate::cost::ChainBucket<'_>, metric: &'static str) -> B
     }
 }
 
-/// A unit's settled count on a bucket's live cell (`None`: no cell of the window), the larger of
-/// its own and its pending correction branch's.
+/// A unit's settled count on a bucket's live cell (`None`: no cell of the window).
 fn unit_used(live: Option<&BudgetCell>, name: &str) -> Count {
-    live.map_or(Count::ZERO, |cell| {
-        cell.correction.as_ref().map_or_else(
-            || cell.unit_total(name),
-            |branch| cell.unit_total(name).max(branch.accepted.unit_total(name)),
-        )
-    })
+    live.map_or(Count::ZERO, |cell| cell.unit_total(name))
 }
 
 /// The first of the bucket's budgets of a unit that is dry on its live cell: the unit's settled
@@ -3324,20 +2561,11 @@ fn bucket_blocked(
     let live = cell.filter(|cell| cell.window_start >= window);
     let (requests, derived) = match live {
         Some(cell) => (
-            cell.correction.as_ref().map_or(cell.requests, |branch| {
-                cell.requests.max(branch.accepted.requests)
-            }),
-            bucket.budget_cap.filter(|_| money).map_or(Ok(0), |_| {
-                let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
-                match &cell.correction {
-                    Some(branch) => branch
-                        .accepted
-                        .spend(cost, true)
-                        .and_then(Money::minor_i64)
-                        .map(|after| before.max(after)),
-                    None => Ok(before),
-                }
-            }),
+            cell.requests,
+            bucket
+                .budget_cap
+                .filter(|_| money)
+                .map_or(Ok(0), |_| cell.spend(cost, true).and_then(Money::minor_i64)),
         ),
 
         None => (0, Ok(0)),
@@ -3399,8 +2627,103 @@ fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: Budge
                 }
             }
         }
-        cell.dirty = true;
+        cell.mark_dirty();
     });
+}
+
+/// What one dated fee-unit refund takes back on one cell: one unit of the plane fee lane in
+/// `cohort`, in place in the cell's current window, or `parked` under its rolled window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FeeUnitTaken {
+    cohort: BudgetEra,
+    parked: bool,
+}
+
+/// What a dated fee-unit refund of `(lane, unit)` at `window` (UTC day `day`, rate era `era` when
+/// named) would take back on `cell`, read without moving it; `None`: a clamp (nothing left in
+/// that cohort, or nothing parked under the rolled window), which moves nothing.
+fn fee_unit_refund_of(
+    cell: &BudgetCell,
+    window: u64,
+    day: u64,
+    (lane, unit): (&str, &str),
+    era: Option<RawRateEra>,
+) -> Option<FeeUnitTaken> {
+    if cell.window_start == window {
+        return (cell.lanes.iter())
+            .filter(|m| {
+                &*m.lane == lane
+                    && m.day == Some(day)
+                    && era.is_none_or(|era| m.era == era)
+                    && m.cur.get(unit).is_some_and(|n| *n >= Count::ONE)
+            })
+            .max_by_key(|m| m.era)
+            .map(|m| FeeUnitTaken {
+                cohort: m.cohort(),
+                parked: false,
+            });
+    }
+    if cell.window_start < window {
+        return None;
+    }
+    // Without a charge witness the synchronous compatibility API can return only a unit still
+    // represented in this window's parked balances.
+    let plain_available = cell
+        .rolled
+        .iter()
+        .filter(|(at, _)| *at == window)
+        .flat_map(|(_, debt)| debt.lanes())
+        .any(|row| {
+            row.lane() == lane
+                && row
+                    .usage_units
+                    .get(unit)
+                    .is_some_and(|count| *count >= Count::ONE.micros())
+        });
+    if !plain_available {
+        return None;
+    }
+    cell.rolled_eras
+        .iter()
+        .filter(|(at, _)| *at == window)
+        .flat_map(|(_, debt)| debt.lanes())
+        .filter_map(|row| {
+            let (tag, name) = row.lane().split_once(ERA_LANE_SEP)?;
+            if name != lane
+                || row.usage_units.get(unit).copied().unwrap_or_default() < Count::ONE.micros()
+            {
+                return None;
+            }
+            let cohort = parse_cohort_tag(tag).ok()??;
+            (cohort.day == Some(day) && era.is_none_or(|required| required == cohort.raw))
+                .then_some(cohort)
+        })
+        .max()
+        .map(|cohort| FeeUnitTaken {
+            cohort,
+            parked: true,
+        })
+}
+
+/// Take back what [`fee_unit_refund_of`] answered for this cell: one unit off the cohort's lane
+/// row, or one unit parked back under the rolled `window`.
+fn take_fee_unit(
+    cell: &mut BudgetCell,
+    window: u64,
+    (lane, unit): (&str, &str),
+    taken: FeeUnitTaken,
+) {
+    if taken.parked {
+        let (plain, dated) =
+            crate::cold::governance::state::state_refund_debt(Some((lane, unit)), taken.cohort);
+        park_window(&mut cell.rolled, window, plain);
+        park_window(&mut cell.rolled_eras, window, dated);
+    } else if let Some(m) =
+        (cell.lanes.iter_mut()).find(|m| &*m.lane == lane && m.cohort() == taken.cohort)
+    {
+        take_one(&mut m.cur, unit);
+    }
+    cell.mark_dirty();
 }
 
 fn take_one(counts: &mut BTreeMap<String, Count>, unit: &str) {
@@ -3469,22 +2792,6 @@ impl super::unit_checkpoint_counts::CountTarget for ChainTarget<'_> {
     }
 }
 
-/// Flush failure messages rendered `a, b, c` straight into the log line.
-struct Joined<'a>(&'a [String]);
-
-impl std::fmt::Display for Joined<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Joined(errors) = *self;
-        for (i, error) in errors.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            f.write_str(error)?;
-        }
-        Ok(())
-    }
-}
-
 /// The at-rest keys of a config's signing keys: the signing key's, and, while a rotation is in
 /// progress, the previous key's (the first of `auth.signing_keys_verify_only`), under which rows
 /// sealed before the rotation still open until the re-wrap pass re-seals them (Designer 2A 15:08).
@@ -3507,28 +2814,6 @@ fn install_cursor_keys(keys: Option<&SigningKeys>) {
     let mut materials: Vec<&[u8]> = vec![&signer[..]];
     materials.extend(keys.verify_only.iter().map(|key| &key[..]));
     crate::audit::cursor::install_keys(&materials);
-}
-
-/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
-/// and its first shard guard, so a test lands a concurrent step exactly there.
-#[cfg(test)]
-pub(crate) mod admit_pause {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-    }
-
-    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
-    pub(crate) fn once(step: impl FnOnce() + 'static) {
-        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
-    }
-
-    pub(super) fn reached() {
-        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
-            step();
-        }
-    }
 }
 
 #[cfg(test)]
@@ -3562,3 +2847,26 @@ mod historical_fee_tests {
         assert_eq!(cell.lanes[0].cur["fee"], Count::ONE);
     }
 }
+
+/// THE SWITCH TRIPWIRE (designer 1 ruling F2): a key's cell retires only by the entry rule (no
+/// live admission, its last tail committed), so a refund or a release that finds no cell is
+/// impossible. If one happens it is coded and counted, never silent: BUSBAR-8034, site
+/// `release_without_cell`, `busbar_money_results_refused_total{site}`.
+#[cold]
+fn release_without_cell(bucket: &str) {
+    metrics::counter!(
+        crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL,
+        "site" => "release_without_cell"
+    )
+    .increment(1);
+    crate::diag_error!(
+        crate::diagnostics::MONEY_RESULT_REFUSED,
+        site = "release_without_cell",
+        bucket = %bucket,
+        "a refund or request release found no budget cell: its money was not carried"
+    );
+}
+
+#[cfg(test)]
+#[path = "tests/fleet_reclaim_cases.rs"]
+mod fleet_reclaim_cases;

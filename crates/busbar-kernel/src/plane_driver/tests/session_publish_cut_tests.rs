@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M10 B2b: THE LIVE CUT IS UNCHANGED WHEN A HELD SESSION PUBLISHES EACH RUNNING REPORT. With the
-//! dark seam building and held sessions publishing, every accepted running report moves the cells
-//! at once (so other units' limits see it); the session's own cut judges its usage against the
-//! remaining BEFORE its own published part, so it fires at the same report as today. The fixtures
-//! are the held-session cut tests' (`unit_budget_cut_tests.rs`, `money_tests.rs`), each script run
-//! once as today and once publishing.
+//! M10 B2b: THE LIVE CUT IS UNCHANGED WHEN A HELD SESSION PUBLISHES EACH RUNNING REPORT, ported
+//! onto the switch's cold path (designer 1A-switch RULING 20:29/20:50: port, not retire). Every
+//! accepted running report moves the cells at once (so other units' limits see it); the session's
+//! own cut judges its usage against the remaining BEFORE its own published part, so it fires at
+//! the same report as the old path. The fixtures are the held-session cut tests'
+//! (`unit_budget_cut_tests.rs`, `money_tests.rs`).
+//!
+//! THE OLD PATH'S HALF IS LITERAL: where the dark track ran each script a second time with no seam
+//! ("today"), the port states that run's verdicts and audit rows as literals. The switch has no
+//! seam to turn off.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use busbar_contract::caps::OriginKind;
-use busbar_contract::measurement::UNITS_REPORTED;
+use busbar_contract::count::Count;
+use busbar_contract::measurement::{UnitCount, UNITS_REPORTED};
 use busbar_contract::records::VirtualKey;
+use busbar_contract::UnitKey;
 use busbar_kernel_ledger::cost::{UnitRate, PLANE_LANE_SEP};
 
-use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::governance::batch::seam;
+use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
+use crate::governance::GovState;
+use crate::plane_driver::{Checkpoint, EndPost, FeeRefund, MoneySeam, PlaneMoney, UnitMoney};
 use crate::registry::Generation;
+use crate::teller::{Ended, UnitCtx};
 
 /// The unit-cut fixture's plane and sum (as `unit_budget_cut_tests.rs` installs them).
 const PLANE: &str = "blive-unit-cut-own";
@@ -98,7 +107,6 @@ fn money_rates(cents: u64) -> Arc<CostBasis> {
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount: cents,
@@ -182,7 +190,7 @@ impl Rig {
         );
     }
 
-    /// Open `unit` and hold it as `held` says.
+    /// Open `unit` and hold it: a live message session, or a session opened on the unit.
     fn hold(&self, unit: u64, live: bool) {
         self.open(unit);
         if live {
@@ -230,29 +238,23 @@ fn reported(widgets: u64, gadgets: u64) -> [UnitCount; 2] {
     ]
 }
 
-/// The verdicts of `script` on a fresh rig, as today (`publish` false) or publishing.
+/// The verdicts of `script` on a fresh rig holding unit 1, `settled` widgets used before it.
 async fn verdicts(
     id: &str,
     cost: Arc<CostBasis>,
     settled: u64,
     live: bool,
     script: &[(u64, u64)],
-    publish: bool,
 ) -> (Vec<Checkpoint>, Rig) {
     let r = Rig::new(id, cost).await;
     if settled != 0 {
         r.settled(settled);
     }
     r.hold(1, live);
-    let capture = publish.then(seam::capture);
-    if let Some(capture) = &capture {
-        seam::publish_sessions(capture);
-    }
     let out = script
         .iter()
         .map(|(widgets, gadgets)| r.money.checkpoint(&ctx(1), &reported(*widgets, *gadgets)))
         .collect();
-    drop(capture);
     (out, r)
 }
 
@@ -260,45 +262,38 @@ fn monthly_hard(cap: u64) -> Vec<String> {
     vec![format!("{{ budget: {cap}, of: {SUM}, per: month }}")]
 }
 
+/// The old path's verdicts for the hard-cut scripts, literal: the fourth report reaches what the
+/// budget has left and is cut.
+const CUT_AT_FOURTH: [Checkpoint; 4] = [
+    Checkpoint::Continue,
+    Checkpoint::Continue,
+    Checkpoint::Continue,
+    Checkpoint::Cut,
+];
+
 #[tokio::test]
 async fn a_held_session_on_a_hard_unit_budget_is_cut_at_the_same_report_as_today() {
     let script = [(10, 10), (20, 20), (30, 29), (30, 30)];
     for live in [false, true] {
-        let (today, today_rig) = verdicts(
-            "vk_b2b_cut_unit",
-            unit_rates(&monthly_hard(100)),
-            40,
-            live,
-            &script,
-            false,
-        )
-        .await;
+        let r = Rig::new("vk_b2b_cut_unit", unit_rates(&monthly_hard(100))).await;
+        r.settled(40);
         assert_eq!(
-            today,
-            [
-                Checkpoint::Continue,
-                Checkpoint::Continue,
-                Checkpoint::Continue,
-                Checkpoint::Cut
-            ],
-            "today (live {live}): cut at the report reaching the 60 left"
-        );
-        assert_eq!(
-            today_rig.used(),
+            r.used(),
             Count::from(40u64),
-            "today a running report moves no cell"
+            "live {live}: the settled 40 before the session"
         );
-        let (publishing, r) = verdicts(
-            "vk_b2b_cut_unit",
-            unit_rates(&monthly_hard(100)),
-            40,
-            live,
-            &script,
-            true,
-        )
-        .await;
+        r.hold(1, live);
+        let publishing: Vec<Checkpoint> = script
+            .iter()
+            .map(|(widgets, gadgets)| r.money.checkpoint(&ctx(1), &reported(*widgets, *gadgets)))
+            .collect();
         assert_eq!(
-            publishing, today,
+            publishing, CUT_AT_FOURTH,
+            "live {live}: the old path's verdicts, cut at the report reaching the 60 left"
+        );
+        assert_eq!(
+            publishing.iter().position(|v| *v == Checkpoint::Cut),
+            Some(3),
             "live {live}: the cut fires at the same report"
         );
         assert_eq!(
@@ -314,22 +309,14 @@ async fn a_held_session_on_a_hard_money_budget_is_cut_at_the_same_report_as_toda
     // One cent: 10,000 micros at one micro per widget.
     let script = [(2_000, 0), (5_000, 0), (9_999, 0), (10_000, 0)];
     for live in [false, true] {
-        let (today, _) =
-            verdicts("vk_b2b_cut_money", money_rates(1), 0, live, &script, false).await;
+        let (publishing, _) = verdicts("vk_b2b_cut_money", money_rates(1), 0, live, &script).await;
         assert_eq!(
-            today,
-            [
-                Checkpoint::Continue,
-                Checkpoint::Continue,
-                Checkpoint::Continue,
-                Checkpoint::Cut
-            ],
-            "today (live {live})"
+            publishing, CUT_AT_FOURTH,
+            "live {live}: the old path's verdicts"
         );
-        let (publishing, _) =
-            verdicts("vk_b2b_cut_money", money_rates(1), 0, live, &script, true).await;
         assert_eq!(
-            publishing, today,
+            publishing.iter().position(|v| *v == Checkpoint::Cut),
+            Some(3),
             "live {live}: the cut fires at the same report"
         );
     }
@@ -342,59 +329,44 @@ async fn a_finish_unit_budget_s_crossing_is_audited_as_today() {
         "{{ budget: 100, of: {SUM}, per: month, on_exhaustion: finish }}"
     )];
     let script = [(59, 0), (60, 20)];
-    let (today, today_rig) = verdicts(
-        "vk_b2b_finish",
-        unit_rates(&finish),
-        40,
-        false,
-        &script,
-        false,
-    )
-    .await;
-    let (publishing, r) = verdicts(
-        "vk_b2b_finish",
-        unit_rates(&finish),
-        40,
-        false,
-        &script,
-        true,
-    )
-    .await;
-    assert_eq!(publishing, today);
+    let (publishing, r) = verdicts("vk_b2b_finish", unit_rates(&finish), 40, false, &script).await;
+    assert_eq!(
+        publishing,
+        [Checkpoint::Continue, Checkpoint::Continue],
+        "the old path's verdicts: a dry finish budget never cuts"
+    );
     assert_eq!(
         *r.post.0.lock().unwrap(),
-        *today_rig.post.0.lock().unwrap(),
-        "the one crossing row, overshoot 20, as today"
+        vec![(
+            "budget_overshoot".to_string(),
+            format!("unit:1 limit:group:g@month of:{SUM} overshoot:20"),
+        )],
+        "the old path's one crossing row (80 used of the 60 left), overshoot 20"
     );
 }
 
 /// What the ruling adds: a second session on the key sees the first's published running usage
-/// (today it sees only settled usage), so the shared budget's cut can only come sooner.
+/// (the old path saw only settled usage: its second report, 30 of the 60 left, continued), so the
+/// shared budget's cut can only come sooner.
 #[tokio::test]
 async fn a_second_session_sees_the_first_session_s_published_running_usage() {
-    for publish in [false, true] {
-        let r = Rig::new("vk_b2b_two", unit_rates(&monthly_hard(100))).await;
-        r.settled(40);
-        r.hold(1, true);
-        r.hold(2, true);
-        let capture = publish.then(seam::capture);
-        if let Some(capture) = &capture {
-            seam::publish_sessions(capture);
-        }
-        assert_eq!(
-            r.money.checkpoint(&ctx(1), &reported(50, 0)),
-            Checkpoint::Continue,
-            "50 of the 60 left"
-        );
-        let second = r.money.checkpoint(&ctx(2), &reported(30, 0));
-        if publish {
-            assert_eq!(
-                second,
-                Checkpoint::Cut,
-                "10 left once the first published 50"
-            );
-        } else {
-            assert_eq!(second, Checkpoint::Continue, "today: 30 of the 60 left");
-        }
-    }
+    let r = Rig::new("vk_b2b_two", unit_rates(&monthly_hard(100))).await;
+    r.settled(40);
+    r.hold(1, true);
+    r.hold(2, true);
+    assert_eq!(
+        r.used(),
+        Count::from(40u64),
+        "the settled 40 before either session reports"
+    );
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(50, 0)),
+        Checkpoint::Continue,
+        "50 of the 60 left"
+    );
+    assert_eq!(
+        r.money.checkpoint(&ctx(2), &reported(30, 0)),
+        Checkpoint::Cut,
+        "10 left once the first published 50"
+    );
 }

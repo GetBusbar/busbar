@@ -24,15 +24,6 @@ pub(crate) fn operator_egress_audit(instance: &str, named: &str, reached: bool, 
     );
 }
 
-// --- plane_driver::port_session ---
-
-/// `plane_driver::port_session`: the resource of a degraded audit row for a usage class whose
-/// count was rounded (`unit:<unit> class:<class>`), spelled only when a count rounds.
-#[cold]
-pub(crate) fn rounded_class_resource(unit: u64, class: &str) -> Box<str> {
-    format!("unit:{unit} class:{class}").into_boxed_str()
-}
-
 // --- plane_driver::stated_audit ---
 
 /// `plane_driver::stated_audit`: the audit gate's subject of a rejected row a plane stated, its resource and

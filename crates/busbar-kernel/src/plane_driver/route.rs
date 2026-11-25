@@ -87,11 +87,10 @@ pub enum Pick {
         name: Text,
         /// The member set's configured name: the member sets' own shared name for it.
         member_set: Text,
-        /// Whether this attempt's upstream credential belongs to the caller (TGT_CALLER_OWNED:
-        /// configured passthrough, or a caller-mode binding presenting the caller's own grant;
-        /// `AuthBinding::credential_is_callers`); the plane is told on every piece from this
-        /// attempt on.
-        passthrough: bool,
+        /// Whether this attempt presents the caller's own credential (TGT_CALLER_OWNED), read from the
+        /// member's one upstream credential source (a Caller or Connection source); the plane is told on
+        /// every piece from this attempt on.
+        caller_owned: bool,
         /// The provider the member is served by (the metering row's provider): the route's own
         /// shared name.
         provider: Text,
@@ -154,6 +153,11 @@ pub struct OutboundRequest {
     /// The exchange opened its body (UP_OPEN): the head states no body length, the body is sent without
     /// its end, and only an orderly close ends it ([`busbar_contract::conn::OpenDesc::open_body`]).
     pub open_body: bool,
+    /// The exchange stated its target origin-relative (UP_ORIGIN_PATH, plane revision 2; DESIGN-RULING
+    /// XD-MCP-4): the far end resolves `target` against the member's own origin (its url's scheme and
+    /// authority), never under its url, and sends nothing for a target not of the one form. The default,
+    /// `false`, joins `target` under the member's url.
+    pub origin_path: bool,
 }
 
 /// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the member set label its
@@ -171,15 +175,6 @@ pub struct RoutedScope {
 /// THE FAR END: the kernel's egress walk and the connector stand behind it in production (member
 /// pick, breaker, allow-list, pin, auth fields, the send); a test double in tests.
 pub trait FarEnd: Sync {
-    fn send_selected<'a>(
-        &'a self,
-        token: &'a Pass<Route>,
-        request: OutboundRequest,
-        handoff: &'a mut super::port_egress::SelectedHandoff,
-    ) -> impl Future<Output = bool> + Send + 'a {
-        let _ = (token, request, handoff);
-        async { false }
-    }
     fn member<'a>(
         &'a self,
         token: &'a Pass<Route>,
@@ -327,6 +322,20 @@ pub trait FarEnd: Sync {
     fn connect_required(&self, token: &Pass<Route>) -> Option<Box<str>> {
         let _ = token;
         None
+    }
+
+    /// Whether the walk's LAST attempt was a Caller-source member refused for the caller's own key (BYOK-MODEL
+    /// rule 7): the carrier's field name, which the exhausted 401 names. `None` = it was not.
+    fn caller_carrier(&self, token: &Pass<Route>) -> Option<Box<str>> {
+        let _ = token;
+        None
+    }
+
+    /// With [`Self::caller_carrier`]: the key on that carrier was refused (by the member's outbound auth or the
+    /// upstream), not absent; the exhausted 401 states that cause. `false` = it was not (the default).
+    fn caller_key_refused(&self, token: &Pass<Route>) -> bool {
+        let _ = token;
+        false
     }
 
     fn stated(&self, token: &Pass<Route>, labels: busbar_kernel_egress::ports::StatedLabels) {

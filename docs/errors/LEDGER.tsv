@@ -335,6 +335,10 @@ BUSBAR-9029	store-prerelease-custody	1.6.0
 BUSBAR-8032	fleet-cap-bucket-refused	1.6.0
 BUSBAR-8033	ledger-total-below-zero	1.6.0
 BUSBAR-8034	money-result-refused	1.6.0
+BUSBAR-8036	money-tail-refused	1.6.0
+BUSBAR-1019	journal-group-refused	1.6.0
+BUSBAR-8037	ledger-total-read-below-zero	1.6.0
+BUSBAR-8035	run-receipt-refused	1.6.0
 BUSBAR-6020	plugin-settled-host-refused	1.6.0
 BUSBAR-7115	plane-retired-word	1.6.0
 BUSBAR-7116	plane-run-lifetime-invalid	1.6.0
@@ -354,7 +358,6 @@ BUSBAR-4063	token-exchange-replay-lost	1.6.0
 BUSBAR-7114	plane-judge-rate-limited	1.6.0
 BUSBAR-3175	config-path-claim-overlap	1.6.0
 BUSBAR-3176	config-path-unclaimable	1.6.0
-BUSBAR-1019	journal-group-refused	1.6.0
 BUSBAR-3179	config-browser-login-public-url	1.6.0
 BUSBAR-3182	config-browser-login-signing-key	1.6.0
 BUSBAR-3177	config-browser-login-no-authorize-origin	1.6.0
@@ -370,3 +373,15 @@ BUSBAR-4071	login-callback-throttled	1.6.0
 BUSBAR-4072	self-key-binding-adopted	1.6.0
 BUSBAR-3181	config-auth-carrier-proof-field	1.6.0
 BUSBAR-8040	signing-key-in-use	1.6.0
+BUSBAR-3413	config-caller-carrier-undeclared	1.6.0
+BUSBAR-3414	config-caller-carrier-consumed	1.6.0
+BUSBAR-3415	config-caller-member-set-mixed	1.6.0
+BUSBAR-3416	config-caller-grant-unknown	1.6.0
+BUSBAR-3190	caller-key-absent	1.6.0
+BUSBAR-3184	config-caller-fallback-crosses-source	1.6.0
+BUSBAR-3185	config-auth-instance-name-shared	1.6.0
+BUSBAR-3186	plane-declares-reserved-credential-word	1.6.0
+BUSBAR-3187	caller-key-refused	1.6.0
+BUSBAR-3188	key-caller-grant-unknown	1.6.0
+BUSBAR-4073	auth-caller-key-refused	1.6.0
+BUSBAR-4074	auth-caller-key-absent	1.6.0

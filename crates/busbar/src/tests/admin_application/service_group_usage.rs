@@ -47,7 +47,6 @@ impl GroupBucketRead {
 
 fn usage_group_cfg() -> GroupCfg {
     let limit = |metric, amount, per, pool: Option<&str>| LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,
@@ -190,9 +189,6 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
     let served = prepared.serve(app).await;
     served
         .edit_app(|app| {
-            // The published selected policy is compiled for the cost model being replaced; a policy
-            // bound to another cost model cannot be published, so this edit retires it with its cost.
-            app.selected_policy = None;
             app.cost = cost;
             app.groups_registry = groups;
         })
@@ -390,9 +386,6 @@ async fn get_group_usage_unknown_group_not_found() {
     let served = prepared.serve(app).await;
     served
         .edit_app(|app| {
-            // The published selected policy is compiled for the cost model being replaced; a policy
-            // bound to another cost model cannot be published, so this edit retires it with its cost.
-            app.selected_policy = None;
             app.cost = Arc::new(usage_cost(&groups));
             app.groups_registry = groups;
         })
@@ -480,9 +473,6 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
     let served = prepared.serve(app).await;
     served
         .edit_app(|app| {
-            // The published selected policy is compiled for the cost model being replaced; a policy
-            // bound to another cost model cannot be published, so this edit retires it with its cost.
-            app.selected_policy = None;
             app.cost = Arc::new(usage_cost(&groups));
             app.groups_registry = groups;
             app.governance = None;

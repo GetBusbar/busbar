@@ -44,7 +44,7 @@ fn retained_output_uses_the_same_operator_floor_as_input() {
 
 #[test]
 fn nonempty_body_alias_keeps_capacity_and_request_count() {
-    let process = ProcessAdmission::with_limits(2, 4096, 1024);
+    let process = ProcessAdmission::with_limits(1, 4096, 1024);
     let request = process.try_enter(AdmissionClass::Data).unwrap();
     let mut output = OutputBuffer::with_capacity(&request, 128).unwrap();
     output.write_all(b"retained").unwrap();

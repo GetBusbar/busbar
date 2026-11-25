@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE DARK SEAM (M10 B2): where a finished unit's [`MoneyTail`] is built, by value, from exactly
+//! THE SEAM (M10 B2): where a finished unit's [`MoneyTail`] is built, by value, from exactly
 //! what today's in-memory appliers apply.
 //!
 //! Every applier that moves a budget cell or a pending metering row (admission, settlement, a fee
@@ -10,30 +10,22 @@
 //! ([`unit_end`]: the plane driver's settle paths), which rides beside that unit's audit line; with
 //! no unit end open it is a tail of its own ([`TailEvent::Alone`]), a TAIL-ONLY outbox item.
 //!
-//! DARK: [`building`] is false in every build but the kernel's own tests until the switch (SW), so
-//! today the appliers report nothing, build nothing and touch no thread state: the pipeline is
-//! unchanged. A kernel test turns building on for its own thread (`capture`) and reads the tails
-//! the seam built; the switch replaces the capture with the core's outbox.
+//! THE SWITCH IS ONE-WAY: every applier reports and every finished tail goes to the node's sink
+//! ([`install_sink`], installed at boot before any admission); there is no old path to fall back
+//! to. A tail finished with no sink installed is refused, coded and counted ([`finish`]), never
+//! silently dropped; so is a tail an add REFUSED (it is still handed on as `Err`, and the sink
+//! carries no money of it). A kernel test reads the tails built on its own thread through a
+//! `capture`.
 //!
-//! HELD SESSIONS (M10 B2b): with [`sessions_publish`] on, every accepted running report of a held
+//! HELD SESSIONS (M10 B2b, ported onto the switch): every accepted running report of a held
 //! session publishes its delta since the session's last published total (cells, metering, and a
 //! [`TailEvent::Running`] tail-only item, opened by [`running`]), so a crash loses at most what was
-//! reported since the last flush; the session's end then publishes only the remainder.
+//! reported since the last committed tick; the session's end then publishes only the SIGNED
+//! remainder beside its line.
 
-#[cfg(test)]
-#[path = "tests/session_tests.rs"]
-mod session_tests;
-
-#[cfg(test)]
-use std::cell::Cell;
 use std::cell::RefCell;
 
 use super::tail::{MoneyTail, TailError};
-
-// B2c's event tests, declared here: the batch `mod.rs` belongs to another step.
-#[cfg(test)]
-#[path = "tests/cover_tests.rs"]
-mod cover_tests;
 
 /// Which unit event a tail is the money of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +33,10 @@ pub enum TailEvent {
     /// A unit's end (the plane driver's settle, cancel, abandon, session end or native terminal
     /// transfer): its tail rides BESIDE the unit's own audit line.
     UnitEnd { unit: u64 },
-    /// Money applied with no unit end open on this thread: an admission that ended outside any unit
-    /// end (its grant released there), a fee refunded
+    /// Money applied with no unit end open on this thread: an admission's charge, a fee refunded
     /// by an admission's last participant after its owner ended, an admission rolled back before
-    /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item.
+    /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item. One
+    /// admission's charge and its give-backs are ONE such tail ([`grouped`]), never several.
     Alone,
     /// A HELD SESSION's accepted running report (M10 B2b): the delta of its cumulative usage
     /// since the session's last published total, published to the cells at once. The session has
@@ -68,62 +60,79 @@ struct Open {
 thread_local! {
     /// The unit ends open on this thread, innermost last.
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
-    /// The tails built on this thread while building is on; `None`: off.
+    /// The tails a kernel test's capture keeps on this thread; `None`: no capture.
     static BUILT: RefCell<Option<Vec<Built>>> = const { RefCell::new(None) };
-    /// Whether this thread's held sessions publish each running report (M10 B2b); only while
-    /// building.
-    #[cfg(test)]
-    static SESSIONS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether this thread builds tails. False outside the kernel's tests until the switch: the
-/// appliers then skip every report, and nothing here runs.
+/// Where a finished tail goes: the node's tail book (root `durability::money_tails::TailBook::hand`),
+/// whose money writer commits it on the next tick.
+pub type TailSink = std::sync::Arc<dyn Fn(Built) + Send + Sync>;
+
+static SINK: std::sync::OnceLock<TailSink> = std::sync::OnceLock::new();
+
+/// Install the process's one tail sink. Installed once; a second install is refused (a tail must
+/// never be split between two books).
+pub fn install_sink(sink: TailSink) -> Result<(), &'static str> {
+    SINK.set(sink)
+        .map_err(|_| "the money tail sink is already installed")
+}
+
+/// THE MONEY GENERATION: advanced by the node's money flusher at the start of every tick, before
+/// it takes the tails handed so far. A cell change reads it (one relaxed load, no clock) and a
+/// change is committed once the committed generation passed its reading.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Every change that read a generation below this is committed (0: none yet).
+static COMMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The current money generation (a cell change's stamp).
 #[inline]
-pub fn building() -> bool {
-    #[cfg(not(test))]
-    {
-        false
-    }
-    #[cfg(test)]
-    {
-        BUILT.with(|built| built.borrow().is_some())
-    }
+#[must_use]
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Tails the seam built REFUSED (a refused add: past a bound, an overflow, a malformed row), since
-/// the process started. Never dropped silently: a refused tail is still handed on as `Err`, and
-/// this count is what the switch alarms on (it decides what a refused tail refuses).
-static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many tails the seam built refused since the process started.
-pub fn refused_tails() -> u64 {
-    REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+/// The money flusher: a new tick begins; answers the generation it closes.
+pub fn advance_generation() -> u64 {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel)
 }
 
-/// Whether a HELD SESSION publishes each accepted running report on this thread (M10 B2b): the
-/// delta since its last published total goes to the cells, the metering rows and a tail-only
-/// item at once, and its end publishes only the remainder. False outside the kernel's tests
-/// until the switch (SW turns it on with [`building`]); a kernel test turns it on for its own
-/// thread with `publish_sessions`. Off, a running report publishes nothing (B2's dark seam).
-#[inline]
-pub fn sessions_publish() -> bool {
-    #[cfg(not(test))]
-    {
-        false
-    }
-    #[cfg(test)]
-    {
-        building() && SESSIONS.with(Cell::get)
-    }
+/// The money flusher: every change stamped below `generation` is committed.
+pub fn mark_committed(generation: u64) {
+    COMMITTED.fetch_max(generation, std::sync::atomic::Ordering::AcqRel);
 }
 
+/// The watermark [`mark_committed`] last raised: a cell whose last change read a generation below
+/// it holds nothing uncommitted (the release pass and every removal judge by it; RT F3).
+#[must_use]
+pub fn committed_before() -> u64 {
+    COMMITTED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Hand one finished tail on. `kept`: an end that hands its tail on even when it nets to nothing
+/// ([`UnitEnd::kept`]); any other empty tail is dropped here (nothing applied, nothing to carry).
 fn finish(built: Built, kept: bool) {
-    if built.tail.is_err() {
-        REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Err(error) = &built.tail {
+        refused(*error);
     }
     let empty = built.tail.as_ref().is_ok_and(MoneyTail::is_empty);
     if empty && !kept {
         return;
+    }
+    if let Some(sink) = SINK.get() {
+        sink(built);
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        // No sink (a process that never booted a node): the tail has nowhere to go. Coded and
+        // counted, never silent (BUSBAR-8034, money/SWA-A4's code and counter).
+        metrics::counter!(crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL, "site" => "tail_without_sink")
+            .increment(1);
+        crate::diag_error!(
+            crate::diagnostics::MONEY_RESULT_REFUSED,
+            site = "tail_without_sink",
+            "a finished unit's money tail found no sink: its money was not carried"
+        );
     }
     BUILT.with(|held| {
         if let Some(held) = held.borrow_mut().as_mut() {
@@ -132,13 +141,34 @@ fn finish(built: Built, kept: bool) {
     });
 }
 
+/// A tail an add REFUSED (past a bound, an overflow, a malformed row): its unit's money cannot
+/// ride the cold path. Still handed on as `Err` (the sink counts it and carries nothing of it),
+/// and coded and counted HERE, once per refused tail, never silent (BUSBAR-8034, site
+/// `tail_refused`, `busbar_money_results_refused_total{site}`).
+#[cold]
+fn refused(error: TailError) {
+    metrics::counter!(crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL, "site" => "tail_refused")
+        .increment(1);
+    crate::diag_error!(
+        crate::diagnostics::MONEY_RESULT_REFUSED,
+        site = "tail_refused",
+        %error,
+        "a finished unit's money tail was refused: its money was not carried"
+    );
+}
+
 /// AN APPLIER'S REPORT: `apply` adds what was applied to the tail of the unit end open on this
 /// thread, or to a tail of its own. A refused add marks that tail refused (its unit's money can
-/// then not ride the cold path; the switch decides what that refuses). Nothing when not building.
+/// then not ride the cold path).
+///
+/// WHICH TAIL (designer 1A-SWITCH SW-NET CHANGE 3): the report rides WHICHEVER unit end (or
+/// [`grouped`] scope) is innermost on this thread, whatever unit the money is of. So an
+/// admission's charge reported by the drop of its last grant reference while ANOTHER unit's end
+/// is open (`AdmitGrant::end_charge_in_tail` from `AdmitGrant::drop`) sits in that other unit's
+/// tail: the bill is right (each cell and window is the charge's own, carried by value, and the
+/// charge latches once), only the tail that carries it is not its unit's. Nothing reads a tail's
+/// unit to price or place its money; the unit names the audit line it rides beside.
 pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
-    if !building() {
-        return;
-    }
     let alone = OPEN.with(|open| {
         let mut open = open.borrow_mut();
         match open.last_mut() {
@@ -171,47 +201,30 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
 
 /// A unit end (or a held session's running report, [`running`]) open on this thread: what the
 /// appliers report until it is dropped is that event's tail. Dropping it closes the tail.
-///
-/// NOT `Send`: the tail is collected on a thread-local stack, so it is correct only if nothing
-/// awaits between opening the guard and dropping it. The marker makes the compiler refuse a guard
-/// held across an await in a spawned (multi-thread) task.
-/// ```compile_fail
-/// fn sent<T: Send>(_: T) {}
-/// sent(busbar_kernel::governance::batch::seam::unit_end(1));
-/// ```
 #[must_use = "the unit's tail closes when this is dropped"]
 pub struct UnitEnd {
+    /// Still open: dropping it closes (and hands on) its tail. `false` once [`Self::hold`] took it.
     open: bool,
     /// Hand the tail on even when it nets to nothing ([`Self::kept`]).
     kept: bool,
-    _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl UnitEnd {
-    fn held(open: bool) -> Self {
-        Self {
-            open,
-            kept: false,
-            _not_send: std::marker::PhantomData,
-        }
-    }
-
-    /// M10 SW-A1 (R40490): this end hands its tail on when it closes EVEN IF what was applied in it
-    /// nets to nothing (a request released and its fee refunded inside the end that also reports the
-    /// admission's charge). The cold-path terminal's receipt is the commit of the batch that holds
-    /// its unit's tail (M10-SW-Q1 option 1), so an admitted unit whose money netted to zero still
-    /// needs its ONE tail: without it no batch would ever hold it and its entry could never retire.
-    /// A no-op when not building.
+    /// R40490 (M10 SW-A1, restored on the switch): this end hands its tail on when it closes EVEN
+    /// IF what was applied in it nets to nothing (a request released and its fee refunded inside
+    /// the end that also reports the admission's charge): every unit end emits its ONE tail. The
+    /// node's book commits no row for an empty tail and its unit's retirement does not wait on it
+    /// (root `durability::money_tails::TailBook::hand`).
     #[must_use = "the unit's tail closes when this is dropped"]
     pub fn kept(mut self) -> Self {
         self.kept = true;
         self
     }
 
-    /// Close this end WITHOUT handing its tail on, and give the tail back by value: an ordinary
+    /// Close this end WITHOUT handing its tail on, and give the tail back by value: an ORDINARY
     /// unit billed before it finishes (a cancel) keeps it until its settlement, which carries it
-    /// in that unit's ONE tail ([`add_held`]; designer ruling on M10 net at end). `None`: not
-    /// building, or nothing was applied.
+    /// in that unit's ONE tail ([`add_held`]; designer ruling on M10 net at end). `None`: nothing
+    /// was applied.
     pub fn hold(mut self) -> Option<Result<MoneyTail, TailError>> {
         if !self.open {
             return None;
@@ -234,40 +247,16 @@ pub fn add_held(held: Result<MoneyTail, TailError>) {
     });
 }
 
-/// Open unit `unit`'s end on this thread (a no-op when not building).
+/// Open unit `unit`'s end on this thread.
 pub fn unit_end(unit: u64) -> UnitEnd {
-    open_event(TailEvent::UnitEnd { unit })
+    open(TailEvent::UnitEnd { unit })
 }
 
-/// Open held session `unit`'s running report on this thread (a no-op when not building): what
-/// the appliers report until the guard drops is that report's TAIL-ONLY tail
-/// ([`TailEvent::Running`]). Nothing applied, nothing built (no empty item).
+/// Open held session `unit`'s running report on this thread: what the appliers report until the
+/// guard drops is that report's TAIL-ONLY tail ([`TailEvent::Running`]). Nothing applied, nothing
+/// handed (no empty item).
 pub fn running(unit: u64) -> UnitEnd {
-    open_event(TailEvent::Running { unit })
-}
-
-fn open_event(event: TailEvent) -> UnitEnd {
-    if building() {
-        open(event)
-    } else {
-        UnitEnd::held(false)
-    }
-}
-
-/// Unit `unit`'s money, applied where its end may already be open on this thread (a host
-/// measurement's hand-off): JOINS that end's tail when the innermost open end is this unit's, else
-/// opens one (a no-op when not building).
-pub fn within_unit(unit: u64) -> UnitEnd {
-    if !building() {
-        return UnitEnd::held(false);
-    }
-    let event = TailEvent::UnitEnd { unit };
-    let joined = OPEN.with(|held| held.borrow().last().is_some_and(|top| top.event == event));
-    if joined {
-        // The open end collects it; this guard closes nothing.
-        return UnitEnd::held(false);
-    }
-    open(event)
+    open(TailEvent::Running { unit })
 }
 
 fn open(event: TailEvent) -> UnitEnd {
@@ -277,31 +266,10 @@ fn open(event: TailEvent) -> UnitEnd {
             tail: Ok(MoneyTail::new()),
         });
     });
-    UnitEnd::held(true)
-}
-
-/// Money applied with no unit end of its own (a rolled-back admission, system work): everything
-/// reported until the guard drops is ONE tail-only item, however many appliers report (a no-op
-/// when not building).
-pub fn tail_only() -> UnitEnd {
-    if building() {
-        open(TailEvent::Alone)
-    } else {
-        UnitEnd::held(false)
+    UnitEnd {
+        open: true,
+        kept: false,
     }
-}
-
-/// ONE applier call that reports several times (a refund or release over each charged cell, an
-/// accrual and its metering): the reports join the tail open on this thread, or, with none open,
-/// form ONE tail-only item together instead of one per report (a no-op when not building).
-pub fn grouped() -> UnitEnd {
-    if !building() {
-        return UnitEnd::held(false);
-    }
-    if OPEN.with(|held| !held.borrow().is_empty()) {
-        return UnitEnd::held(false);
-    }
-    open(TailEvent::Alone)
 }
 
 impl Drop for UnitEnd {
@@ -322,24 +290,63 @@ impl Drop for UnitEnd {
     }
 }
 
-/// A KERNEL TEST'S CAPTURE: building is on for this thread while it lives.
+/// ONE ADMISSION, ONE TAIL (designer 1A-SWITCH SW-NET BLOCKER): an admission's charge and every
+/// give-back of it (the fee refund, the released request) must leave in ONE tail, always: tails
+/// handed apart may be committed apart, and a crash between them keeps a charge whose give-back
+/// never committed (an over-bill). A drop that reports them opens this scope around them. With a
+/// unit end (or another scope) open on this thread it opens nothing: the reports ride that tail.
+/// With none open, what is reported until it is dropped is ONE [`TailEvent::Alone`] tail, handed
+/// when it is dropped; a charge netted by its give-backs leaves it empty, and nothing is handed.
+#[must_use = "the admission's one tail closes when this is dropped"]
+pub struct Grouped {
+    opened: bool,
+}
+
+/// Open one admission's tail scope on this thread ([`Grouped`]).
+pub fn grouped() -> Grouped {
+    let opened = OPEN.with(|held| {
+        let mut held = held.borrow_mut();
+        if held.is_empty() {
+            held.push(Open {
+                event: TailEvent::Alone,
+                tail: Ok(MoneyTail::new()),
+            });
+            true
+        } else {
+            false
+        }
+    });
+    Grouped { opened }
+}
+
+impl Drop for Grouped {
+    fn drop(&mut self) {
+        if !self.opened {
+            return;
+        }
+        let closed = OPEN.with(|held| held.borrow_mut().pop());
+        if let Some(closed) = closed {
+            finish(
+                Built {
+                    event: closed.event,
+                    tail: closed.tail,
+                },
+                false,
+            );
+        }
+    }
+}
+
+/// A KERNEL TEST'S CAPTURE: the tails finished on this thread while it lives are kept for the test
+/// to take (a kernel test boots no node, so no sink is installed).
 #[cfg(test)]
 pub(crate) struct Capture(());
 
-/// Turn building on for this thread (kernel tests only).
+/// Start keeping this thread's finished tails (kernel tests only).
 #[cfg(test)]
 pub(crate) fn capture() -> Capture {
     BUILT.with(|built| *built.borrow_mut() = Some(Vec::new()));
     Capture(())
-}
-
-/// Turn on, for this thread and while `capture` lives, the held sessions' publishing of each
-/// running report ([`sessions_publish`]; kernel tests only). B2's capture alone keeps today's
-/// running reports publishing nothing.
-#[cfg(test)]
-pub(crate) fn publish_sessions(capture: &Capture) {
-    let _ = capture;
-    SESSIONS.with(|on| on.set(true));
 }
 
 #[cfg(test)]
@@ -357,6 +364,5 @@ impl Drop for Capture {
     fn drop(&mut self) {
         BUILT.with(|built| *built.borrow_mut() = None);
         OPEN.with(|open| open.borrow_mut().clear());
-        SESSIONS.with(|on| on.set(false));
     }
 }

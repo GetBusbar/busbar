@@ -31,6 +31,7 @@ fn binding(group: &str, name: &str) -> RoleBindingCfg {
         admin_scope: None,
         verbs: None,
         plane_grants: BTreeMap::from([(format!("allowed_{TERM}"), vec![String::from(name)])]),
+        caller_credential_sets: Vec::new(),
     }
 }
 

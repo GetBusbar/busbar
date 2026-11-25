@@ -146,6 +146,9 @@ async fn adjustment_unknown_effect_remains_in_custody_without_reapplying() {
         );
         let doc: json::Value = json::parse_value(&answer.body).unwrap();
         assert_eq!(doc["effect"], "unknown");
+        // The ledger recovery route is deleted (SWITCH D1): an unknown effect is reconciled by
+        // reading the target's usage, never by a route that no longer exists.
+        assert_eq!(doc["recovery"], "read_usage");
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

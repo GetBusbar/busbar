@@ -454,10 +454,18 @@ impl Writer<'_> {
         self.text.get(start..end)
     }
 
-    /// The facade emitter's text for one scalar, on one line.
+    /// The facade emitter's text for one scalar, on one line. The emitter writes a string longer
+    /// than its fold width (80 columns: a long secret file path) or one holding a newline as a
+    /// block scalar (`>-`, `|`), which spans lines and cannot stand in a flow collection or at a
+    /// scalar's span; such a string is written double-quoted on one line instead ([`double_quoted`]).
     fn scalar_text(&self, value: &Value, path: &[String]) -> Result<String, Refusal> {
         let text = yaml::to_string(value).map_err(|_| self.fail(path))?;
         let text = text.trim_end_matches('\n');
+        if text.contains('\n') {
+            if let Value::Text(string) = value {
+                return Ok(double_quoted(string));
+            }
+        }
         if text.contains('\n') || text.is_empty() {
             return Err(self.fail(path));
         }
@@ -851,6 +859,38 @@ impl Writer<'_> {
         );
         Ok(out)
     }
+}
+
+/// `text` as a YAML double-quoted scalar on one line: `\` and `"` escaped, a line break, tab or
+/// carriage return by its short escape, and any other control character, the byte order mark and
+/// the Unicode line and paragraph separators by `\uXXXX` (all are in the Basic Multilingual Plane).
+/// Proof one re-reads the written document, so a string this does not round-trip is refused there.
+fn double_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() || matches!(c, '\u{feff}' | '\u{2028}' | '\u{2029}') => {
+                let code = u32::from(c);
+                out.push_str("\\u");
+                for shift in [12, 8, 4, 0] {
+                    out.push(
+                        char::from_digit((code >> shift) & 0xF, 16)
+                            .unwrap_or('0')
+                            .to_ascii_uppercase(),
+                    );
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The byte offset just past the flow collection that opens at `start` (`{` or `[`), skipping

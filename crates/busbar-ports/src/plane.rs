@@ -131,6 +131,10 @@ pub enum PlaneOut<'o> {
     ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho<'o>),
     UpMethod(&'o str),
     UpPath(&'o str),
+    /// UP_ORIGIN_PATH (plane revision 2, DESIGN-RULING XD-MCP-4): the UpPath right before it is origin-relative,
+    /// resolved against the member's own origin, never under its url. The loader hands it on only right after
+    /// an UpPath of the one form (`busbar_plugin_abi::plane::origin_path_ok`).
+    UpOriginPath,
     UpScope(&'o str),
     UpBody(&'o [u8]),
     UpMsg {
@@ -500,6 +504,22 @@ pub struct MemberSetAnswer {
 pub struct ProtocolCallerCarrier {
     pub protocol: Box<str>,
     pub carrier: crate::auth::DeclaredCarrier,
+}
+
+/// THE ONE rule of what a caller carrier may be (D_PROTOCOL_CALLER_CARRIER; designer 2A-sec-B TC3): a head field with no
+/// proof flag; on `authorization` with the `Bearer` scheme stated, spelled as kinds/plane.rs D_PROTOCOL_CALLER_CARRIER
+/// spells it (the move's row-15 text; core's carrier parser reads that field's bearer
+/// token), on any other field with no scheme (it reads the whole value). The plugin loader refuses a describe
+/// stating any other carrier, and assembly reads the same answer: the fact is judged once, never two ways.
+#[must_use]
+pub fn caller_carrier_readable(carrier: &crate::auth::DeclaredCarrier) -> bool {
+    let bearer_field = carrier.field.eq_ignore_ascii_case("authorization");
+    carrier.place == crate::auth::CarrierPlace::Header
+        && !carrier.proof
+        && match carrier.scheme.as_deref() {
+            Some(scheme) => bearer_field && scheme == "Bearer",
+            None => !bearer_field,
+        }
 }
 
 pub trait PlanePort: Send + Sync + 'static {

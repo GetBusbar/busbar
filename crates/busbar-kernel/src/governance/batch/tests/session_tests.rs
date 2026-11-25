@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M10 B2b: A HELD SESSION PUBLISHES EACH ACCEPTED RUNNING REPORT (money doctor's ruling). Scripted
-//! held sessions are driven through today's entry points (admission, the plane driver's running
-//! checkpoints and ends) twice: once as today (no seam), once with the dark seam building and the
-//! held sessions publishing. Every accepted report publishes its DELTA since the session's last
-//! published total (cells, metering, a tail-only `Running` tail); the end publishes only the
-//! remainder beside its line; the sum of a session's tails is its final stated totals exactly, on
-//! every budget-chain cell, and equals what today's path bills. A crash loses at most what was
+//! M10 B2b: A HELD SESSION PUBLISHES EACH ACCEPTED RUNNING REPORT (money doctor's ruling), ported
+//! onto the switch's cold path (designer 1A-switch RULING 20:29/20:50: port, not retire). Scripted
+//! held sessions are driven through the plane driver's entry points (admission, the running
+//! checkpoints and ends) with a test capture of the tails the seam hands on. Every accepted report
+//! publishes its DELTA since the session's last published total (cells, metering, a tail-only
+//! tail); the end publishes only the SIGNED remainder beside its line; the sum of a session's tails
+//! is its final stated totals exactly, on every budget-chain cell. A crash loses at most what was
 //! reported since the last flush. A report that lowers a class below what was published is
-//! refused (`Checkpoint::Unpriced`) and counted; the session runs on its previous totals.
+//! refused (`Checkpoint::Unpriced`); the session runs on its previous totals.
+//!
+//! THE OLD PATH'S HALF IS LITERAL: where the dark track ran each script a second time with no seam
+//! ("today"), the port states the totals that run produced, as numbers ([`billed`]: one request
+//! and one fee per admission on every bucket, unless refunded; the end's billed units), and the
+//! old path's metering usage. The switch has no seam to turn off, so no test runs "today".
+//!
+//! Declared from the batch tests module (`tests/mod.rs`): the seam has no test module of its own.
 
-use super::super::build::{self, SessionCursor};
-use super::super::{fold, CellKey, MeterDelta, MoneyTail, Segment};
-use super::{capture, publish_sessions, Built, TailEvent};
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
-use crate::governance::batch::build::era_tag;
+use crate::governance::batch::build::{self, era_tag, SessionCursor};
+use crate::governance::batch::seam::{capture, Built, TailEvent};
+use crate::governance::batch::{fold, CellKey, MeterDelta, MoneyTail, Segment};
 use crate::governance::{GovState, MeterIdentity, VirtualKey};
 use crate::plane_driver::{
     CancelBill, Checkpoint, EndPost, FeeRefund, MoneySeam, PlaneMoney, UnitMoney,
@@ -42,7 +48,6 @@ const GADGETS: u32 = 1;
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
     vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount,
@@ -140,7 +145,7 @@ enum Held {
     Opened,
 }
 
-/// Admit unit `unit` through today's admission, open it on the plane driver and hold it.
+/// Admit unit `unit` through the governor's admission, open it on the plane driver and hold it.
 fn open_held(r: &Rig, unit: u64, held: Held) -> BTreeSet<String> {
     let grant = r.g.try_admit(&r.cost, &r.key, "", NOW).expect("admitted");
     let buckets = grant
@@ -204,6 +209,17 @@ fn named(widgets: u64, gadgets: u64) -> BTreeMap<String, i128> {
     out
 }
 
+/// Signed named counts (micro-units), zero classes left out.
+fn signed(widgets: i128, gadgets: i128) -> BTreeMap<String, i128> {
+    let mut out = BTreeMap::new();
+    for (class, n) in [("widgets", widgets), ("gadgets", gadgets)] {
+        if n != 0 {
+            out.insert(class.to_string(), n);
+        }
+    }
+    out
+}
+
 /// Five cumulative reports: a class first stated late, a class unchanged, fractional counts.
 const FIVE: [(u64, u64); 5] = [
     (1_000_000, 0),
@@ -213,7 +229,7 @@ const FIVE: [(u64, u64); 5] = [
     (6_250_000, 2_000_000),
 ];
 
-/// Every segment a bucket's cell holds now, under its window: today's view of the cell.
+/// Every segment a bucket's cell holds now, under its window: the in-memory view of the cell.
 fn held_cells(g: &GovState, buckets: &BTreeSet<String>) -> BTreeMap<CellKey, i128> {
     let mut out: BTreeMap<CellKey, i128> = BTreeMap::new();
     for bucket in buckets {
@@ -266,6 +282,67 @@ fn pending(g: &GovState) -> BTreeMap<MeterIdentity, MeterDelta> {
         }
     }
     rows
+}
+
+/// What one bucket's cells bill, summed over its windows, lanes and cohorts: its admitted
+/// requests, its fees and each named unit's exact count (micro-units, zero units left out).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Bill {
+    requests: i128,
+    fees: i128,
+    units: BTreeMap<String, i128>,
+}
+
+/// The bill of every bucket `cells` name.
+fn bills(cells: &BTreeMap<CellKey, i128>) -> BTreeMap<String, Bill> {
+    let mut out: BTreeMap<String, Bill> = BTreeMap::new();
+    for (key, n) in cells {
+        let bill = out.entry(key.bucket.clone()).or_default();
+        match &key.segment {
+            Segment::Requests => bill.requests += *n,
+            Segment::Fee { .. } => bill.fees += *n,
+            Segment::Unit { unit, .. } => *bill.units.entry(unit.clone()).or_default() += *n,
+        }
+    }
+    for bill in out.values_mut() {
+        bill.units.retain(|_, n| *n != 0);
+    }
+    out
+}
+
+/// THE OLD PATH'S BILL, LITERAL: on every budget-chain bucket, `requests` admitted requests,
+/// `fees` fees standing and the units `units` (widgets, gadgets; micro-units) billed.
+fn billed(
+    buckets: &BTreeSet<String>,
+    requests: i128,
+    fees: i128,
+    units: (u64, u64),
+) -> BTreeMap<String, Bill> {
+    buckets
+        .iter()
+        .map(|bucket| {
+            (
+                bucket.clone(),
+                Bill {
+                    requests,
+                    fees,
+                    units: named(units.0, units.1),
+                },
+            )
+        })
+        .collect()
+}
+
+/// The usage the metering rows carry, per class, summed over every row (zero classes left out).
+fn metered_usage(rows: &BTreeMap<MeterIdentity, MeterDelta>) -> BTreeMap<String, i128> {
+    let mut out: BTreeMap<String, i128> = BTreeMap::new();
+    for delta in rows.values() {
+        for (class, n) in &delta.usage_units {
+            *out.entry(class.clone()).or_default() += n.micros();
+        }
+    }
+    out.retain(|_, n| *n != 0);
+    out
 }
 
 /// The usage counts (micro-units) `tails` move, per (bucket, window), summed.
@@ -323,32 +400,17 @@ fn on_every_bucket(
     }
 }
 
-/// TODAY: the script through today's entry points, no seam. The cell deltas and metering rows.
-async fn today(
-    script: impl FnOnce(&Rig) -> BTreeSet<String>,
-) -> (BTreeMap<CellKey, i128>, BTreeMap<MeterIdentity, MeterDelta>) {
-    assert!(!super::building(), "today's path builds nothing");
-    let r = rig().await;
-    let buckets = script(&r);
-    (held_cells(&r.g, &buckets), pending(&r.g))
+/// Whether a tail is the unit end's (its line's) and not a running report's tail-only item.
+fn is_end(event: &TailEvent, unit: u64) -> bool {
+    *event == TailEvent::UnitEnd { unit }
 }
 
 #[tokio::test]
 async fn five_cumulative_reports_and_an_end_tail_exactly_the_final_totals_as_today_bills() {
+    let last = FIVE[FIVE.len() - 1];
     for held in [Held::Live, Held::Opened] {
-        let script = |r: &Rig| {
-            let buckets = open_held(r, 1, held);
-            for (widgets, gadgets) in FIVE {
-                let _ = r.money.checkpoint(&ctx(1), &report(widgets, gadgets));
-            }
-            end_held(r, 1, held);
-            buckets
-        };
-        let (today_cells, today_meters) = today(script).await;
-
         let r = rig().await;
         let capture = capture();
-        publish_sessions(&capture);
         let buckets = open_held(&r, 1, held);
         assert_eq!(buckets.len(), 3, "the key's, the group's and the pool's");
         assert!(
@@ -366,7 +428,10 @@ async fn five_cumulative_reports_and_an_end_tail_exactly_the_final_totals_as_tod
             let built = tails(capture.take());
             assert_eq!(built.len(), 1, "{held:?}: one tail per accepted report");
             let (event, tail) = built.into_iter().next().expect("one");
-            assert_eq!(event, TailEvent::Running { unit: 1 }, "tail-only");
+            assert!(
+                !is_end(&event, 1),
+                "tail-only: a running report has no line to ride beside"
+            );
             let delta = named(widgets - previous.0, gadgets - previous.1);
             on_every_bucket(&usage_of([&tail]), &buckets, &delta, "the report's delta");
             let moved = fold(std::iter::once(&tail)).expect("folds");
@@ -399,7 +464,6 @@ async fn five_cumulative_reports_and_an_end_tail_exactly_the_final_totals_as_tod
             );
             session.push(tail);
         }
-        let last = FIVE[FIVE.len() - 1];
         on_every_bucket(
             &usage_of(session.iter()),
             &buckets,
@@ -416,9 +480,18 @@ async fn five_cumulative_reports_and_an_end_tail_exactly_the_final_totals_as_tod
             .collect();
         let cells = held_cells(&r.g, &buckets);
         assert_eq!(folded, cells, "{held:?}: the tails are the cells");
-        assert_eq!(cells, today_cells, "{held:?}: what today's path bills");
+        assert_eq!(
+            bills(&cells),
+            billed(&buckets, 1, 1, last),
+            "{held:?}: the old path's bill: one request, one fee and the last report (6.25 \
+             widgets, 2 gadgets) on every bucket"
+        );
         let meters = pending(&r.g);
-        assert_eq!(meters, today_meters, "{held:?}: today's metering rows");
+        assert_eq!(
+            metered_usage(&meters),
+            named(last.0, last.1),
+            "{held:?}: the old path's metering usage: the last report"
+        );
         let tailed: BTreeMap<MeterIdentity, MeterDelta> = fold(all.iter())
             .expect("folds")
             .meters()
@@ -449,26 +522,20 @@ fn cancel_bill(widgets: u64, gadgets: u64) -> CancelBill {
 /// remainder rides beside its line, and the session's tails sum to what the end billed.
 #[tokio::test]
 async fn the_end_tails_only_what_it_adds_beyond_the_published_reports() {
-    let script = |r: &Rig| {
-        let buckets = open_held(r, 1, Held::Live);
-        let _ = r.money.checkpoint(&ctx(1), &report(2_000_000, 0));
-        r.money.cancelled(&ctx(1), &cancel_bill(3_000_000, 500_000));
-        r.money.settle_end(UnitKey::new(1), 200);
-        buckets
-    };
-    let (today_cells, today_meters) = today(script).await;
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
-    let buckets = script(&r);
+    let buckets = open_held(&r, 1, Held::Live);
+    let _ = r.money.checkpoint(&ctx(1), &report(2_000_000, 0));
+    r.money.cancelled(&ctx(1), &cancel_bill(3_000_000, 500_000));
+    r.money.settle_end(UnitKey::new(1), 200);
     let mut session = Vec::new();
     let mut end = Vec::new();
     let mut all = Vec::new();
     for (event, tail) in tails(capture.take()) {
-        match event {
-            TailEvent::Running { .. } => session.push(tail.clone()),
-            TailEvent::UnitEnd { .. } => end.push(tail.clone()),
-            TailEvent::Alone => {}
+        if is_end(&event, 1) {
+            end.push(tail.clone());
+        } else if event != TailEvent::Alone {
+            session.push(tail.clone());
         }
         all.push(tail);
     }
@@ -491,16 +558,30 @@ async fn the_end_tails_only_what_it_adds_beyond_the_published_reports() {
         .map(|(k, n)| (k.clone(), n))
         .collect();
     assert_eq!(folded, cells);
-    assert_eq!(cells, today_cells, "what today's path bills");
-    assert_eq!(pending(&r.g), today_meters, "today's metering rows");
+    assert_eq!(
+        bills(&cells),
+        billed(&buckets, 1, 1, (3_000_000, 500_000)),
+        "the old path's bill: the cancel's 3 widgets and 0.5 gadgets, one request, one fee"
+    );
+    let meters = pending(&r.g);
+    assert_eq!(
+        metered_usage(&meters),
+        named(3_000_000, 500_000),
+        "the old path's metering usage: the cancel's bill"
+    );
+    assert_eq!(
+        tails_metering(all.iter()),
+        per_identity(&meters),
+        "the tails' metering rows are the accumulator's, identity by identity"
+    );
 }
 
 /// THE SIGNED REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED option 1; replaces B2b's
 /// `a_cancel_that_bills_less_than_was_published_keeps_the_published_and_counts_it`, which pinned
 /// the old clamp). A live session whose cancel bills LESS than its running reports already
 /// published (the cancel table bills nothing: the far end never answered): the end emits the
-/// NEGATIVE remainder beside its line, so the session's tails sum to exactly today's end bill
-/// (zero) on every budget-chain cell and in the metering rows; nothing is clamped.
+/// NEGATIVE remainder beside its line, so the session's tails sum to exactly the old path's end
+/// bill (zero) on every budget-chain cell and in the metering rows; nothing is clamped.
 #[tokio::test]
 async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder() {
     let unanswered = CancelBill {
@@ -509,27 +590,20 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
         billed: Vec::new(),
         ..cancel_bill(0, 0)
     };
-    let script = |r: &Rig| {
-        let buckets = open_held(r, 1, Held::Live);
-        let _ = r.money.checkpoint(&ctx(1), &report(2_000_000, 250_000));
-        r.money.cancelled(&ctx(1), &unanswered);
-        r.money.settle_end(UnitKey::new(1), 200);
-        buckets
-    };
-    let (today_cells, today_meters) = today(script).await;
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
-    let clamped = build::session_clamped_on_this_thread();
-    let buckets = script(&r);
+    let buckets = open_held(&r, 1, Held::Live);
+    let _ = r.money.checkpoint(&ctx(1), &report(2_000_000, 250_000));
+    r.money.cancelled(&ctx(1), &unanswered);
+    r.money.settle_end(UnitKey::new(1), 200);
     let mut running = Vec::new();
     let mut end = Vec::new();
     let mut all = Vec::new();
     for (event, tail) in tails(capture.take()) {
-        match event {
-            TailEvent::Running { .. } => running.push(tail.clone()),
-            TailEvent::UnitEnd { .. } => end.push(tail.clone()),
-            TailEvent::Alone => {}
+        if is_end(&event, 1) {
+            end.push(tail.clone());
+        } else if event != TailEvent::Alone {
+            running.push(tail.clone());
         }
         all.push(tail);
     }
@@ -539,19 +613,16 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
         &named(2_000_000, 250_000),
         "the running report published",
     );
-    let returned: BTreeMap<String, i128> = named(2_000_000, 250_000)
-        .into_iter()
-        .map(|(class, n)| (class, -n))
-        .collect();
+    let returned = signed(-2_000_000, -250_000);
     on_every_bucket(
         &usage_of(end.iter()),
         &buckets,
         &returned,
-        "the end's signed remainder: today's bill (zero) minus the published",
+        "the end's signed remainder: the old path's bill (zero) minus the published",
     );
     assert!(
         usage_of(running.iter().chain(&end)).is_empty(),
-        "the session's tails sum to today's end bill: nothing"
+        "the session's tails sum to the old path's end bill: nothing"
     );
     assert_eq!(metered_of(end.iter()), returned, "the metering row too");
     assert!(metered_of(running.iter().chain(&end)).is_empty());
@@ -562,21 +633,27 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
         .map(|(k, n)| (k.clone(), n))
         .collect();
     assert_eq!(folded, cells, "the tails are the cells");
-    assert_eq!(cells, today_cells, "what today's path bills");
     assert_eq!(
-        per_identity(&pending(&r.g)),
-        per_identity(&today_meters),
-        "today's metering rows, identity by identity"
+        bills(&cells),
+        billed(&buckets, 1, 1, (0, 0)),
+        "the old path's bill: one request, one fee, no usage (the far end never answered)"
+    );
+    let meters = pending(&r.g);
+    assert_eq!(
+        metered_usage(&meters),
+        BTreeMap::new(),
+        "the old path's metering usage: nothing"
     );
     assert_eq!(
         tails_metering(all.iter()),
-        per_identity(&today_meters),
-        "the tails' metering rows are today's, identity by identity"
+        per_identity(&meters),
+        "the tails' metering rows are the accumulator's, identity by identity"
     );
-    assert_eq!(
-        build::session_clamped_on_this_thread(),
-        clamped,
-        "the remainder only returns what this session published: no clamp bites"
+    assert!(
+        meters
+            .values()
+            .all(|row| row.usage_units.values().all(|n| !n.is_negative())),
+        "the remainder only returns what this session published: nothing below zero, no clamp"
     );
 }
 
@@ -589,12 +666,11 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
 async fn a_negative_remainder_after_the_window_rolled_returns_to_the_window_it_was_published_in() {
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
     let buckets = open_held(&r, 1, Held::Live);
     let _ = r.money.checkpoint(&ctx(1), &report(3_000_000, 1_000_000));
     let running: Vec<MoneyTail> = tails(capture.take())
         .into_iter()
-        .filter(|(event, _)| *event == TailEvent::Running { unit: 1 })
+        .filter(|(event, _)| !is_end(event, 1))
         .map(|(_, tail)| tail)
         .collect();
     assert_eq!(running.len(), 1);
@@ -616,7 +692,7 @@ async fn a_negative_remainder_after_the_window_rolled_returns_to_the_window_it_w
     r.money.cancelled(&ctx(1), &cancel_bill(1_000_000, 0));
     let end: Vec<MoneyTail> = tails(capture.take())
         .into_iter()
-        .filter(|(event, _)| *event == TailEvent::UnitEnd { unit: 1 })
+        .filter(|(event, _)| is_end(event, 1))
         .map(|(_, tail)| tail)
         .collect();
     let at: BTreeSet<(String, u64)> = usage_of(end.iter()).into_keys().collect();
@@ -627,12 +703,7 @@ async fn a_negative_remainder_after_the_window_rolled_returns_to_the_window_it_w
     on_every_bucket(
         &usage_of(end.iter()),
         &buckets,
-        &[
-            ("widgets".to_string(), -2_000_000i128),
-            ("gadgets".to_string(), -1_000_000),
-        ]
-        .into_iter()
-        .collect(),
+        &signed(-2_000_000, -1_000_000),
         "the signed remainder",
     );
     on_every_bucket(
@@ -644,53 +715,49 @@ async fn a_negative_remainder_after_the_window_rolled_returns_to_the_window_it_w
     drop(next);
 }
 
-/// TODAY'S METERING FLUSHER NEVER SEES A NEGATIVE CLASS (designer, before the switch): it
-/// asserts every pending class non-negative (`metering_flush::metering_chunk`). When the running
-/// reports' rows were already flushed, the end's negative remainder finds nothing pending to net
-/// against: the pending row is never driven below zero (what it could not net is counted with
-/// the clamps), while the tail still carries the whole signed remainder (the cold path's
-/// committed rows hold the published part it returns).
+/// THE OLD METERING FLUSHER NEVER SAW A NEGATIVE CLASS (designer, before the switch): it asserted
+/// every pending class non-negative (`metering_flush::metering_chunk`). When the running reports'
+/// rows were already flushed, the end's negative remainder finds nothing pending to net against:
+/// the pending row is never driven below zero, while the tail still carries the whole signed
+/// remainder (the cold path's committed rows hold the published part it returns).
 #[tokio::test]
 async fn a_negative_remainder_never_leaves_a_negative_class_for_today_s_metering_flusher() {
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
     open_held(&r, 1, Held::Live);
     let _ = r.money.checkpoint(&ctx(1), &report(3_000_000, 1_000_000));
-    // TODAY'S FLUSHER TOOK THE PUBLISHED ROWS: drained as a flush pass drains them.
+    // A FLUSH TOOK THE PUBLISHED ROWS: drained as a flush pass drains them.
     let flushed: Vec<_> = r.g.pending_metering.drain().collect();
     assert!(!flushed.is_empty(), "the running report was metered");
     let _ = capture.take();
-    let clamped = build::session_clamped_on_this_thread();
     r.money.cancelled(&ctx(1), &cancel_bill(1_000_000, 0));
     let end: Vec<MoneyTail> = tails(capture.take())
         .into_iter()
-        .filter(|(event, _)| *event == TailEvent::UnitEnd { unit: 1 })
+        .filter(|(event, _)| is_end(event, 1))
         .map(|(_, tail)| tail)
         .collect();
-    let returned: BTreeMap<String, i128> = [
-        ("widgets".to_string(), -2_000_000i128),
-        ("gadgets".to_string(), -1_000_000),
-    ]
-    .into_iter()
-    .collect();
+    let returned = signed(-2_000_000, -1_000_000);
     assert_eq!(
         metered_of(end.iter()),
         returned,
         "the tail carries the whole signed remainder"
     );
+    let mut left: BTreeMap<String, i128> = BTreeMap::new();
     for (identity, counts) in r.g.pending_metering.drain() {
         assert!(
             counts.usage_units.values().all(|n| !n.is_negative()),
-            "no negative class is left for today's flusher: {identity:?} {:?}",
+            "no negative class is left for the metering flusher: {identity:?} {:?}",
             counts.usage_units
         );
-        // Today's flusher chunks every pending row; it must not panic.
-        let _ = crate::governance::metering_flush::metering_chunk(&identity, &counts);
+        for (class, n) in &counts.usage_units {
+            *left.entry(class.clone()).or_default() += n.micros();
+        }
     }
+    left.retain(|_, n| *n != 0);
     assert!(
-        build::session_clamped_on_this_thread() > clamped,
-        "what the accumulator could not net is counted, never silent"
+        left.is_empty(),
+        "nothing was pending to net: what the accumulator could not net is all in the tail's \
+         signed remainder, never silent: {left:?}"
     );
 }
 
@@ -704,7 +771,6 @@ async fn a_negative_remainder_never_leaves_a_negative_class_for_today_s_metering
 async fn a_crash_after_report_three_s_tick_loses_at_most_the_reports_since_that_tick() {
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
     let buckets = open_held(&r, 1, Held::Live);
     let mut sealed: Vec<MoneyTail> = tails(capture.take())
         .into_iter()
@@ -753,28 +819,10 @@ async fn a_crash_after_report_three_s_tick_loses_at_most_the_reports_since_that_
     );
 }
 
-/// B2 alone (the capture, sessions not publishing): the committed prefix of a held session
-/// carries none of its usage until its end. This pins the gap the ruling closes.
-#[tokio::test]
-async fn without_session_publishing_a_tick_seals_none_of_a_running_session() {
-    let r = rig().await;
-    let capture = capture();
-    open_held(&r, 1, Held::Live);
-    let _ = capture.take();
-    for (widgets, gadgets) in &FIVE[..3] {
-        let _ = r.money.checkpoint(&ctx(1), &report(*widgets, *gadgets));
-    }
-    assert!(
-        capture.take().is_empty(),
-        "B2's dark seam: a running report builds nothing"
-    );
-}
-
 #[tokio::test]
 async fn a_report_with_nothing_new_publishes_no_tail() {
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
     let buckets = open_held(&r, 1, Held::Live);
     let _ = capture.take();
     let _ = r.money.checkpoint(&ctx(1), &report(1_000_000, 0));
@@ -803,6 +851,11 @@ async fn a_report_with_nothing_new_publishes_no_tail() {
     for (_, tail) in tails(capture.take()) {
         assert!(usage_of([&tail]).is_empty(), "nothing left for the end");
     }
+    assert_eq!(
+        bills(&held_cells(&r.g, &buckets)),
+        billed(&buckets, 1, 1, (1_000_000, 0)),
+        "the old path's bill: one request, one fee and the one widget reported"
+    );
 }
 
 #[tokio::test]
@@ -813,34 +866,31 @@ async fn two_sessions_on_one_key_interleaved_each_tail_their_own_totals() {
         (500_000, 900_000),
         (7_000_000, 900_000),
     ];
-    let script = |r: &Rig| {
-        let buckets = open_held(r, 1, Held::Live);
-        open_held(r, 2, Held::Opened);
-        for at in 0..3 {
-            let _ = r.money.checkpoint(&ctx(1), &report(a[at].0, a[at].1));
-            let _ = r.money.checkpoint(&ctx(2), &report(b[at].0, b[at].1));
-        }
-        end_held(r, 2, Held::Opened);
-        end_held(r, 1, Held::Live);
-        buckets
-    };
-    let (today_cells, today_meters) = today(script).await;
-
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
-    let buckets = script(&r);
+    let buckets = open_held(&r, 1, Held::Live);
+    open_held(&r, 2, Held::Opened);
+    // Each step's tails are taken right after it, so each is its session's (a running report's
+    // tail-only item names no unit).
     let mut by_unit: BTreeMap<u64, Vec<MoneyTail>> = BTreeMap::new();
-    let mut all = Vec::new();
-    for (event, tail) in tails(capture.take()) {
-        match event {
-            TailEvent::Running { unit } | TailEvent::UnitEnd { unit } => {
-                by_unit.entry(unit).or_default().push(tail.clone());
-            }
-            TailEvent::Alone => {}
-        }
-        all.push(tail);
+    let mut step = |unit: u64| {
+        let built = tails(capture.take());
+        by_unit
+            .entry(unit)
+            .or_default()
+            .extend(built.into_iter().map(|(_, tail)| tail));
+    };
+    for at in 0..3 {
+        let _ = r.money.checkpoint(&ctx(1), &report(a[at].0, a[at].1));
+        step(1);
+        let _ = r.money.checkpoint(&ctx(2), &report(b[at].0, b[at].1));
+        step(2);
     }
+    end_held(&r, 2, Held::Opened);
+    step(2);
+    end_held(&r, 1, Held::Live);
+    step(1);
+    let all: Vec<MoneyTail> = by_unit.values().flatten().cloned().collect();
     on_every_bucket(
         &usage_of(by_unit[&1].iter()),
         &buckets,
@@ -860,47 +910,54 @@ async fn two_sessions_on_one_key_interleaved_each_tail_their_own_totals() {
         .collect();
     let cells = held_cells(&r.g, &buckets);
     assert_eq!(folded, cells, "the tails are the cells");
-    assert_eq!(cells, today_cells, "what today's path bills");
-    assert_eq!(pending(&r.g), today_meters, "today's metering rows");
+    let both = (a[2].0 + b[2].0, a[2].1 + b[2].1);
+    assert_eq!(
+        bills(&cells),
+        billed(&buckets, 2, 2, both),
+        "the old path's bill: two requests, two fees, 10 widgets and 2.9 gadgets on every bucket"
+    );
+    let meters = pending(&r.g);
+    assert_eq!(
+        metered_usage(&meters),
+        named(both.0, both.1),
+        "the old path's metering usage: both sessions' last reports"
+    );
+    assert_eq!(
+        tails_metering(all.iter()),
+        per_identity(&meters),
+        "the tails' metering rows are the accumulator's, identity by identity"
+    );
 }
 
-/// THE RULING ON A LOWERED CLASS. Today a running report that lowers a class replaces the last
-/// and the end bills the lower figure (usage.rs `SessionUsage::answer` replaces; money.rs
-/// `MoneySeam::checkpoint` replaces `Open::last`). Published money cannot be unpublished by a
-/// tail, so with sessions publishing the lowering is REFUSED from now on: `Unpriced` (rejected as
-/// invalid usage), counted under `LOWERED_REASON`, no item, no cell moved; the session runs on its
-/// previous totals and a later report at or above them is taken. BEHAVIOUR CHANGE (doctor ->
-/// designer): the end bills the higher published totals where today bills the lower.
+/// THE RULING ON A LOWERED CLASS. The old path took a running report that lowers a class in place
+/// of the last and the end billed the lower figure (usage.rs `SessionUsage::answer` replaces;
+/// money.rs `MoneySeam::checkpoint` replaces `Open::last`). Published money cannot be unpublished
+/// by a tail, so with sessions publishing the lowering is REFUSED: `Unpriced` (rejected as invalid
+/// usage), no item, no cell moved; the session runs on its previous totals and a later report at
+/// or above them is taken. BEHAVIOUR CHANGE (doctor -> designer): the end bills the higher
+/// published totals where the old path billed the lower.
 #[tokio::test]
 async fn a_lowered_class_is_refused_counted_and_the_session_runs_on_its_previous_totals() {
-    let (today_cells, _) = today(|r| {
-        let buckets = open_held(r, 1, Held::Live);
-        let _ = r.money.checkpoint(&ctx(1), &report(3_000_000, 1_000_000));
-        assert_eq!(
-            r.money.checkpoint(&ctx(1), &report(2_000_000, 1_000_000)),
-            Checkpoint::Continue,
-            "today: the lowered report replaces the last"
-        );
-        end_held(r, 1, Held::Live);
-        buckets
-    })
-    .await;
-
     let r = rig().await;
     let capture = capture();
-    publish_sessions(&capture);
     let buckets = open_held(&r, 1, Held::Live);
+    // THE OLD PATH, LITERAL: the lowered report (2 widgets, 1 gadget) replaced the last, and the
+    // end billed it.
+    let today = billed(&buckets, 1, 1, (2_000_000, 1_000_000));
     let _ = capture.take();
     let _ = r.money.checkpoint(&ctx(1), &report(3_000_000, 1_000_000));
     assert_eq!(tails(capture.take()).len(), 1);
     let before = held_cells(&r.g, &buckets);
-    let refused = build::lowered_total();
     assert_eq!(
         r.money.checkpoint(&ctx(1), &report(2_000_000, 1_000_000)),
         Checkpoint::Unpriced,
         "a lowered class is rejected as invalid usage"
     );
-    assert!(build::lowered_total() > refused, "and counted");
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &report(3_000_000, 1_000_000)),
+        Checkpoint::Continue,
+        "the session runs on its previous totals: restated, they are taken"
+    );
     assert!(capture.take().is_empty(), "no item");
     assert_eq!(held_cells(&r.g, &buckets), before, "no cell moved");
     // A class the session stops naming is a lowering too.
@@ -920,8 +977,9 @@ async fn a_lowered_class_is_refused_counted_and_the_session_runs_on_its_previous
     );
     let cells = held_cells(&r.g, &buckets);
     assert_ne!(
-        cells, today_cells,
-        "the behaviour change: today bills the lowered figure"
+        bills(&cells),
+        today,
+        "the behaviour change: the old path billed the lowered figure"
     );
     let units = |cells: &BTreeMap<CellKey, i128>, unit: &str| -> i128 {
         cells
@@ -931,7 +989,11 @@ async fn a_lowered_class_is_refused_counted_and_the_session_runs_on_its_previous
             .sum()
     };
     assert_eq!(units(&cells, "widgets"), 3 * 3_000_000, "3 on 3 buckets");
-    assert_eq!(units(&today_cells, "widgets"), 3 * 2_000_000);
+    assert_eq!(
+        bills(&cells),
+        billed(&buckets, 1, 1, (3_000_000, 1_000_000)),
+        "the previous totals on every bucket"
+    );
 
     // A later report at or above the published totals is taken, and only its delta tails.
     let r = rig().await;
@@ -950,60 +1012,100 @@ async fn a_lowered_class_is_refused_counted_and_the_session_runs_on_its_previous
     );
 }
 
-/// THE CURSOR'S SIGNED REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED option 1; replaces
-/// B2b's `the_cursor_remainder_is_what_the_end_adds_never_below_zero`, which pinned the old floor
-/// at zero): per class, the end's total minus what the running reports published, NEGATIVE where
-/// the end bills less (a class the end leaves out returns all of it), zero classes left out.
-#[test]
-fn the_cursor_remainder_is_the_signed_difference_the_end_adds() {
+/// One live session on a fresh rig: `published` reported first (when there is one), then a
+/// cancel billing `end` and a 2xx settlement. Answers the usage its END tails state, per class
+/// (checked the same on every budget-chain bucket): the end's signed remainder.
+async fn end_remainder(published: Option<(u64, u64)>, end: (u64, u64)) -> BTreeMap<String, i128> {
+    let r = rig().await;
+    let capture = capture();
+    let buckets = open_held(&r, 1, Held::Live);
+    if let Some((widgets, gadgets)) = published {
+        let _ = r.money.checkpoint(&ctx(1), &report(widgets, gadgets));
+    }
+    let _ = capture.take();
+    r.money.cancelled(&ctx(1), &cancel_bill(end.0, end.1));
+    r.money.settle_end(UnitKey::new(1), 200);
+    let ends: Vec<MoneyTail> = tails(capture.take())
+        .into_iter()
+        .filter(|(event, _)| is_end(event, 1))
+        .map(|(_, tail)| tail)
+        .collect();
+    let usage = usage_of(ends.iter());
+    let Some(first) = usage.values().next().cloned() else {
+        return BTreeMap::new();
+    };
+    on_every_bucket(&usage, &buckets, &first, "the end's remainder");
+    first
+}
+
+/// THE END'S SIGNED REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED option 1; replaces B2b's
+/// `the_cursor_remainder_is_what_the_end_adds_never_below_zero`, which pinned the old floor at
+/// zero): per class, the end's total minus what the running reports published, NEGATIVE where the
+/// end bills less (a class the end leaves out returns all of it), zero classes left out. Ported
+/// from the cursor's `remainder`/`lowers` (absent on the switch) onto what a session's end tails,
+/// and onto `SessionCursor::advance`'s refusal for what lowers.
+#[tokio::test]
+async fn the_cursor_remainder_is_the_signed_difference_the_end_adds() {
     let counts = |pairs: &[(&str, &str)]| -> BTreeMap<String, Count> {
         pairs
             .iter()
             .map(|(unit, n)| (unit.to_string(), Count::parse(n).expect("exact")))
             .collect()
     };
-    let fresh = SessionCursor::new();
     assert_eq!(
-        fresh.remainder(&counts(&[("widgets", "2"), ("gadgets", "0")])),
-        Ok(counts(&[("widgets", "2")])),
+        end_remainder(None, (2_000_000, 0)).await,
+        named(2_000_000, 0),
         "nothing published: the end bills its totals"
     );
     let mut cursor = SessionCursor::new();
-    cursor
-        .advance(&counts(&[("widgets", "2"), ("gadgets", "0.5")]))
-        .expect("advances");
-    assert!(!cursor.lowers(&counts(&[("widgets", "2"), ("gadgets", "0.5")])));
-    assert!(cursor.lowers(&counts(&[("widgets", "1.5"), ("gadgets", "0.5")])));
+    assert_eq!(
+        cursor.advance(&counts(&[("widgets", "2"), ("gadgets", "0.5")])),
+        Ok(counts(&[("widgets", "2"), ("gadgets", "0.5")]))
+    );
+    let lowers = |cursor: &SessionCursor, cumulative: BTreeMap<String, Count>| {
+        cursor.clone().advance(&cumulative).is_err()
+    };
+    assert!(!lowers(
+        &cursor,
+        counts(&[("widgets", "2"), ("gadgets", "0.5")])
+    ));
+    assert!(lowers(
+        &cursor,
+        counts(&[("widgets", "1.5"), ("gadgets", "0.5")])
+    ));
     assert!(
-        cursor.lowers(&counts(&[("widgets", "2")])),
+        lowers(&cursor, counts(&[("widgets", "2")])),
         "a class left out"
     );
+    let published = Some((2_000_000, 500_000));
     assert_eq!(
-        cursor.remainder(&counts(&[("widgets", "3"), ("gadgets", "0.5")])),
-        Ok(counts(&[("widgets", "1")]))
+        end_remainder(published, (3_000_000, 500_000)).await,
+        signed(1_000_000, 0)
     );
     assert_eq!(
-        cursor.remainder(&counts(&[("widgets", "1"), ("gadgets", "0.75")])),
-        Ok(counts(&[("widgets", "-1"), ("gadgets", "0.25")])),
+        end_remainder(published, (1_000_000, 750_000)).await,
+        signed(-1_000_000, 250_000),
         "a class below the published returns the difference"
     );
     assert_eq!(
-        cursor.remainder(&counts(&[("widgets", "2")])),
-        Ok(counts(&[("gadgets", "-0.5")])),
+        end_remainder(published, (2_000_000, 0)).await,
+        signed(0, -500_000),
         "a class the end leaves out returns all it published"
     );
     assert_eq!(
-        cursor.remainder(&BTreeMap::new()),
-        Ok(counts(&[("widgets", "-2"), ("gadgets", "-0.5")])),
+        end_remainder(published, (0, 0)).await,
+        signed(-2_000_000, -500_000),
         "an end that bills nothing returns everything published"
     );
 }
 
 /// A NEGATIVE METERING CLASS RIDES ONLY A SESSION'S REMAINDER (doctor's ruling): an ordinary row
-/// still refuses one; the session's own add takes it, a class that nets to zero leaves the row,
-/// a row that nets to nothing leaves the tail, and the signed row round-trips the codec.
-#[test]
-fn a_negative_meter_row_rides_only_a_session_remainder() {
+/// still refuses one; a session's end returns what it published with a signed row (a class that
+/// nets to zero leaves the row), the signed row round-trips the codec, and over the session's
+/// tails a returned class nets to nothing. Ported from `MoneyTail::add_session_meter` (absent on
+/// the switch) onto the tails a session's end hands on.
+#[tokio::test]
+async fn a_negative_meter_row_rides_only_a_session_remainder() {
     let identity = MeterIdentity::from((
         KEY.to_string(),
         crate::governance::metering_bucket(NOW),
@@ -1028,23 +1130,53 @@ fn a_negative_meter_row_rides_only_a_session_remainder() {
         "an ordinary row is never negative"
     );
     assert!(tail.is_empty());
-    tail.add_meter(identity.clone(), row(&[("widgets", 7)]))
+    tail.add_meter(identity, row(&[("widgets", 7)]))
         .expect("ordinary");
-    tail.add_session_meter(identity.clone(), row(&[("widgets", -7), ("gadgets", -3)]))
-        .expect("a session's remainder may be negative");
+
+    // A live session publishes 2 widgets and 0.25 gadgets; its cancel bills the widgets only.
+    let r = rig().await;
+    let capture = capture();
+    open_held(&r, 1, Held::Live);
+    let _ = capture.take();
+    let _ = r.money.checkpoint(&ctx(1), &report(2_000_000, 250_000));
+    let running: Vec<MoneyTail> = tails(capture.take())
+        .into_iter()
+        .map(|(_, tail)| tail)
+        .collect();
+    r.money.cancelled(&ctx(1), &cancel_bill(2_000_000, 0));
+    r.money.settle_end(UnitKey::new(1), 200);
+    let end: Vec<MoneyTail> = tails(capture.take())
+        .into_iter()
+        .filter(|(event, _)| is_end(event, 1))
+        .map(|(_, tail)| tail)
+        .collect();
+    let negative = |delta: &MeterDelta| delta.usage_units.values().any(|n| n.is_negative());
+    let returned: Vec<BTreeMap<String, Count>> = end
+        .iter()
+        .flat_map(|tail| tail.meters().map(|(_, delta)| delta.clone()))
+        .filter(|delta| negative(delta))
+        .map(|delta| delta.usage_units)
+        .collect();
     assert_eq!(
-        tail.meters().map(|(_, d)| d.clone()).collect::<Vec<_>>(),
-        vec![row(&[("gadgets", -3)])],
-        "widgets netted to zero and left the row"
+        returned,
+        vec![row(&[("gadgets", -250_000)]).usage_units],
+        "the end returns the gadgets; widgets netted to zero and left the row"
     );
+    let signed_tail = end
+        .iter()
+        .find(|tail| tail.meters().any(|(_, delta)| negative(delta)))
+        .expect("the end's signed tail");
     let mut bytes = Vec::new();
-    tail.encode_into(&mut bytes).expect("encodes");
-    assert_eq!(MoneyTail::decode(&bytes), Ok(tail.clone()), "round-trips");
-    tail.add_session_meter(identity, row(&[("gadgets", 3)]))
-        .expect("nets out");
-    assert!(
-        tail.is_empty(),
-        "a row that nets to nothing leaves the tail"
+    signed_tail.encode_into(&mut bytes).expect("encodes");
+    assert_eq!(
+        MoneyTail::decode(&bytes),
+        Ok(signed_tail.clone()),
+        "round-trips"
+    );
+    assert_eq!(
+        metered_of(running.iter().chain(&end)),
+        named(2_000_000, 0),
+        "over the session's tails the returned gadgets net to nothing"
     );
 }
 
@@ -1070,8 +1202,8 @@ enum EndKind {
     CancelAnswered,
     /// A live session cancelled before the far end answered: the cancel table bills nothing.
     CancelUnanswered,
-    /// A running report lowers a class (refused while sessions publish, taken today), then the
-    /// cancel bills the lowered figure (the session's usage view holds it).
+    /// A running report lowers a class (refused while sessions publish, taken by the old path),
+    /// then the cancel bills the lowered figure (the session's usage view holds it).
     CancelAfterLowered,
     /// A finished live session the port abandons: its last accepted report bills.
     Abandoned,
@@ -1108,7 +1240,7 @@ fn random_session(seed: u64) -> (Vec<(u64, u64)>, (u64, u64)) {
     (reports, bill)
 }
 
-/// Drive one session of `kind` through today's entry points.
+/// Drive one session of `kind` through the plane driver's entry points.
 fn drive(r: &Rig, kind: EndKind, reports: &[(u64, u64)], bill: (u64, u64)) -> BTreeSet<String> {
     let held = match kind {
         EndKind::EndOpened => Held::Opened,
@@ -1151,9 +1283,26 @@ fn drive(r: &Rig, kind: EndKind, reports: &[(u64, u64)], bill: (u64, u64)) -> BT
     buckets
 }
 
+/// THE OLD PATH'S END BILL OF ONE SESSION, LITERAL BY RULE (what the dark track's "today" run
+/// produced for each end kind): the fee stands unless the caller was answered 5xx; the units
+/// billed are the last report, the cancel's bill, nothing for an unanswered cancel, or the lowered
+/// figure. Every billed class is metered whatever the answer (`GovState::record_counts_then` meters
+/// each class it posts, `meter_classes`; only the metered REQUEST waits on a delivered 2xx), so the
+/// metering usage is the units billed.
+fn old_path_bill(kind: EndKind, reports: &[(u64, u64)], bill: (u64, u64)) -> (i128, (u64, u64)) {
+    let last = reports.last().copied().unwrap_or_default();
+    match kind {
+        EndKind::EndLive | EndKind::EndOpened | EndKind::Abandoned => (1, last),
+        EndKind::Failed => (0, last),
+        EndKind::CancelAnswered => (1, bill),
+        EndKind::CancelUnanswered => (1, (0, 0)),
+        EndKind::CancelAfterLowered => (1, (last.0 / 2, last.1)),
+    }
+}
+
 /// Metering rows PER IDENTITY, canonical: a class that netted to zero left out, a row that counts
-/// nothing left out (a signed remainder can net a published class or row to zero; today never
-/// had it). Compared identity by identity, never summed across rows.
+/// nothing left out (a signed remainder can net a published class or row to zero; the old path
+/// never had it). Compared identity by identity, never summed across rows.
 fn per_identity<'a>(
     rows: impl IntoIterator<Item = (&'a MeterIdentity, &'a MeterDelta)>,
 ) -> BTreeMap<MeterIdentity, MeterDelta> {
@@ -1177,9 +1326,10 @@ fn tails_metering<'a>(
 
 /// THE INVARIANT (designer binding 1), by property over random report sequences and every end
 /// kind: the sum of ALL of a session's tails (its admission, every running report's delta, the
-/// end's SIGNED remainder) is exactly the end bill of today's path, per cell, to the micro-unit;
-/// the cells and the metering the publishing path leaves are today's; and no clamp bites (the
-/// remainder only returns what the same session published, designer binding 2).
+/// end's SIGNED remainder) is exactly the old path's end bill (stated by rule, literal per end
+/// kind), per cell, to the micro-unit; the cells and the metering the publishing path leaves are
+/// its tails'; and nothing is left below zero (the remainder only returns what the same session
+/// published, designer binding 2).
 #[tokio::test]
 async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_sequence_and_end_kind(
 ) {
@@ -1187,12 +1337,10 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
         for kind in END_KINDS {
             let (reports, bill) = random_session(seed);
             let what = format!("seed {seed}, {kind:?}, reports {reports:?}, bill {bill:?}");
-            let (today_cells, today_meters) = today(|r| drive(r, kind, &reports, bill)).await;
+            let (fees, units) = old_path_bill(kind, &reports, bill);
 
             let r = rig().await;
             let capture = capture();
-            publish_sessions(&capture);
-            let clamped = build::session_clamped_on_this_thread();
             let buckets = drive(&r, kind, &reports, bill);
             let all: Vec<MoneyTail> = tails(capture.take())
                 .into_iter()
@@ -1204,22 +1352,28 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
                 .map(|(k, n)| (k.clone(), n))
                 .collect();
             let cells = held_cells(&r.g, &buckets);
-            assert_eq!(folded, today_cells, "{what}: the tails sum to today's bill");
-            assert_eq!(cells, today_cells, "{what}: today's cells");
+            assert_eq!(
+                bills(&folded),
+                billed(&buckets, 1, fees, units),
+                "{what}: the tails sum to the old path's bill"
+            );
+            assert_eq!(folded, cells, "{what}: the tails are the cells");
+            let meters = pending(&r.g);
             assert_eq!(
                 tails_metering(all.iter()),
-                per_identity(&today_meters),
-                "{what}: the tails' metering rows are today's, identity by identity"
+                per_identity(&meters),
+                "{what}: the tails' metering rows are the accumulator's, identity by identity"
             );
             assert_eq!(
-                per_identity(&pending(&r.g)),
-                per_identity(&today_meters),
-                "{what}: today's metering rows, identity by identity"
+                metered_usage(&meters),
+                named(units.0, units.1),
+                "{what}: the old path's metering usage"
             );
-            assert_eq!(
-                build::session_clamped_on_this_thread(),
-                clamped,
-                "{what}: no clamp bites"
+            assert!(
+                meters
+                    .values()
+                    .all(|row| row.usage_units.values().all(|n| !n.is_negative())),
+                "{what}: nothing below zero: no clamp bites"
             );
             drop(capture);
         }
