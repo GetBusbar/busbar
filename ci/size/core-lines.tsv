@@ -28,6 +28,7 @@
 # pt1/round-2300: total 425038 -> 427067, the exact count at the round tip, no headroom; +2030 = g4/round6-on-dev-2 acd5c6fe3e +1883 (FINISH-g4 hosted login: kernel off_path auth/login.rs, self_serve.rs, router.rs, busbar-migrate records; 2A-sec APPROVED 22:38 + 2B-features APPROVED 22:39), pt1/m6-g2 7e91311fd4 +159 (M6-P2 + M6-G2; 2A-sec APPROVED 22:34/22:49), pt1/BOUNDARY-FINDINGS 680be318d1 -12 (2A-sec APPROVED 22:38). Feature port g4 is outside the 1B standing term for fixes: 1B ruling asked.
 # fix 40649 (lander): total 427067 -> 427077, +10 = busbar-kernel auth/login_facts.rs offers() restored byte-identical to its pre-fe1210b82b form (deleted 11:16 as uncalled, SEC-05); the approved g4 r6 port acd5c6fe3e calls it three times (auth/login.rs). No other core line.
 # pt1/round-2330: total 427077 -> 432978, the exact count at the round tip, no headroom. (1) +3737 = the INTERFACE MOVE 73c755a2cb + fixes b53eb5e0cf/c1eac6b932, which landed without recording its count (1B RULING 00:28: as ruled). (2) +2164 = this round: BYOK-RESIT 2ab81e3e33 +1682 (1B RULING APPROVED 00:28 by name), REALTIME-R4 3d4b59126a +160, DEFAULT-PORTS-2 0e3827fa37 and ROW10-NEXT/ROW10-R5 +146, BND-G04 83fad6e5a7 +100 (2A-sec 00:51), v40654-migrate 41be469a71 +32, v40654-typecheck a7eea27002 +20, PROVIDER-APIKEY 5399a376e2 +19, M6-G3 4d2ec71325 +6, v40654-gate c1b62851cb -1; approved fixes under the 19:42 standing term.
+# pt1/round-0200 (1B RULING 01:50: inside the standing term): total 432978 -> 433187, the exact count at the round tip, no headroom; +5 = lander fix 40747 fb4f9d2ba5 (busbar-kernel auth/login_limits/mod.rs, compile fix of approved v40654-gate), +204 = RELENG-PINS-F1 9be9f08675 (plugin-loader released.rs +202, lib.rs +2: the released ABI pin lines compiled into the loader; 2A-move APPROVED 01:49).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -54,4 +55,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	432978
+total	433187
