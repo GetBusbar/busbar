@@ -407,3 +407,18 @@ fn an_accepts_walk_beside_an_attempt_is_a_plane_fault() {
         assert_eq!(beside.dials, 0, "{verdict}");
     }
 }
+
+/// MC6: a FORWARD's wants are read once, whatever the session does with them (the check of its walk against the
+/// admitted accept, the admission's walk): one `Wants::from_facts` per FORWARD.
+#[test]
+fn a_forwards_wants_are_read_once() {
+    use crate::plane_driver::port_upstream::FROM_FACTS_READS;
+    FROM_FACTS_READS.with(|reads| reads.set(0));
+    let forwarded = admit(vec![It::Forward, It::Want(W_MEMBER, "m")], None);
+    assert_eq!(forwarded.asked.len(), 1, "{:?}", forwarded.ran);
+    assert_eq!(
+        FROM_FACTS_READS.with(std::cell::Cell::get),
+        1,
+        "the FORWARD's wants are read once"
+    );
+}
