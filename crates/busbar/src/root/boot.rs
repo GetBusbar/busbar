@@ -254,8 +254,7 @@ async fn refuse_older_format_custody(
     };
     // The admission's own rule (`Startup::supports`): the chain converts `from` all the way.
     let converts = |from: u32| {
-        from < RECORD_FORMAT
-            && (from..RECORD_FORMAT).all(busbar_migrate::records::has_step)
+        from < RECORD_FORMAT && (from..RECORD_FORMAT).all(busbar_migrate::records::has_step)
     };
     let older = match classify(manifest.expose(&busbar_kernel::seal::lend()), converts) {
         Format::Older(_) => true,

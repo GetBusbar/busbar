@@ -1209,7 +1209,9 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             else {
                 tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
                 if let Some(url) = members.connect_required() {
-                    if let Some(client) = connect_refused(task, &url, resolver, books, effects).await? {
+                    if let Some(client) =
+                        connect_refused(task, &url, resolver, books, effects).await?
+                    {
                         return Ok(Attempted::Refused { client, attempts });
                     }
                 }
@@ -1240,7 +1242,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // own window and handed on before the further exchange opens, so the follow reply's content
                 // never rides a window whose OUTPUT was stated for the reply before it.
                 if fed.client.iter().any(super::port_session::content) {
-                    let screening = screen(task, &mut fed, Some(resolver), books, effects, true).await?;
+                    let screening =
+                        screen(task, &mut fed, Some(resolver), books, effects, true).await?;
                     if screening == Screen::Blocked {
                         break;
                     }
