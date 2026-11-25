@@ -92,6 +92,11 @@ pub const PLUGIN_MAX_COOLDOWN_SECS: u64 = 120;
 /// one hour. A plugin breaker closes by itself; a ceiling of days would be a quarantine by configuration.
 pub const PLUGIN_COOLDOWN_CEILING_SECS: u64 = 3_600;
 
+/// The most faults in a row an operator may set to open a plugin cell (`plugins.breakers.<instance>.trip.consecutive_n`,
+/// designer 2A-sec-B K7): bounded like the cooldown, since a count no plugin ever reaches is a breaker that never
+/// opens, by configuration.
+pub const PLUGIN_CONSECUTIVE_CEILING: u32 = 100;
+
 /// The base cooldown a plugin instance of `kind` takes when its configuration states none.
 #[must_use]
 pub const fn plugin_base_cooldown_secs(kind: busbar_contract::plugin::Kind) -> u64 {
