@@ -477,7 +477,14 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     {
         return run_hook_session(calls, req, body, drive, hooks).await;
     }
-    let (mut task, first) = Task::begin_booked(calls, req, body, drive.effects, drive.books)?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        drive.effects,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -553,8 +560,15 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             error
         }
     };
-    let (mut task, first) =
-        Task::begin_booked(calls, req, body, &buffered, drive.books).map_err(at("begin"))?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        &buffered,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )
+    .map_err(at("begin"))?;
     let outcome = async {
         // A route that binds no hook has nothing between its walk and its money to show the
         // request to: its screen holds every write, and asks nothing of the plane's answers that
@@ -585,7 +599,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         let wants = match answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
-            .map(|forward| Wants::from_facts(&forward.wants))
+            .map(|forward| forward.walk().clone())
         {
             Some(forwarded) => Some(forwarded),
             None => match task.answers_first_walk() {
@@ -713,7 +727,14 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         .ok_or(SessionError::HookPrerequisite)?
         .opens_no_unit();
     let buffered = Buffered::new(drive.effects);
-    let (mut task, first) = Task::begin_booked(calls, req, body, &buffered, drive.books)?;
+    let (mut task, first) = Task::begin_booked(
+        calls,
+        req,
+        body,
+        &buffered,
+        drive.books,
+        drive.resolver.walk_refusals(),
+    )?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -930,7 +951,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         // MEDIA-ANSWER-FIRST R5: the refusal a walk after the client response ended with (it served no member).
         let mut late_refusal: Option<(u32, WalkFailed)> = None;
         if let Some(forward) = forward.take() {
-            let wants = Wants::from_facts(&forward.wants);
+            let wants = forward.walk().clone();
             // Every walk (and command) of a request an issued credential admitted names its member.
             issued_walk(drive.effects, req.route, &wants)?;
             if task.is_command() {

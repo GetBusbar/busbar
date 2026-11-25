@@ -22,7 +22,7 @@ use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes, R
 use crate::plane_grants::grant::ALL_ITEMS;
 use crate::refusal::RefusalMap as _;
 use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_RATE_LIMITED};
-use busbar_plugin_abi::plane::{RV_ACCEPT, W_NEEDS, W_STREAM};
+use busbar_plugin_abi::plane::RV_ACCEPT;
 
 struct NoChildren;
 impl NestRoute for NoChildren {
@@ -310,42 +310,6 @@ fn admit_two_accepts(request: Vec<It>, pieces: Vec<Vec<It>>) -> Admitted {
     )
 }
 
-/// M1: the walk is stated once. A W_MEMBER stated twice beside the accept, naming another member or the same one
-/// again, is resolved to neither (never the last one stated): the plane's fault.
-#[test]
-fn a_repeated_w_member_beside_the_accept_is_a_plane_fault() {
-    for second in ["n", "m"] {
-        let twice = admit(
-            vec![
-                It::Rendezvous(RV_ACCEPT),
-                It::Want(W_MEMBER, "m"),
-                It::Want(W_MEMBER, second),
-            ],
-            None,
-        );
-        assert!(
-            faulted(&twice),
-            "{second}: {:?} asked {:?}",
-            twice.ran,
-            twice.asked
-        );
-    }
-}
-
-/// M1: the wants belong to the one accept of their answer; beside two accepts they state no one walk.
-#[test]
-fn wants_beside_two_accepts_are_a_plane_fault() {
-    let two = admit_two_accepts(
-        vec![
-            It::Rendezvous(RV_ACCEPT),
-            It::Rendezvous(RV_ACCEPT),
-            It::Want(W_MEMBER, "m"),
-        ],
-        Vec::new(),
-    );
-    assert!(faulted(&two), "{:?} asked {:?}", two.ran, two.asked);
-}
-
 /// M1: only the session's first accept states the walk. The wants of a later accept, after one that named no member
 /// or one that named another, are a second statement: the plane's fault, never the first or the last one winning.
 #[test]
@@ -364,33 +328,6 @@ fn the_wants_of_a_later_accept_are_a_plane_fault() {
         );
         assert!(faulted(&later), "{:?} asked {:?}", later.ran, later.asked);
     }
-}
-
-/// M2: beside the accept stand only the wants core reads, each in its shape, with at most 16 needs: an unknown W_*
-/// key, a want in the wrong shape (W_STREAM is a number) or a 17th need is the plane's fault (an image does not
-/// state words core does not read). Sixteen needs are read: the bound is a walk.
-#[test]
-fn an_unknown_misshapen_or_unbounded_want_beside_the_accept_is_a_plane_fault() {
-    let accepting = |wants: Vec<It>| {
-        let mut request = vec![It::Rendezvous(RV_ACCEPT), It::Want(W_MEMBER, "m")];
-        request.extend(wants);
-        admit(request, None)
-    };
-    for (what, wants) in [
-        ("unknown", vec![It::Want(0x01F0, "x")]),
-        ("misshapen", vec![It::Want(W_STREAM, "1")]),
-        ("unbounded", vec![It::Want(W_NEEDS, "context_max=1"); 17]),
-    ] {
-        let refused = accepting(wants);
-        assert!(
-            faulted(&refused),
-            "{what}: {:?} asked {:?}",
-            refused.ran,
-            refused.asked
-        );
-    }
-    let bounded = accepting(vec![It::Want(W_NEEDS, "context_max=1"); 16]);
-    assert_eq!(bounded.asked.len(), 1, "{:?}", bounded.ran);
 }
 
 /// M3: the accept's member is judged against the key's grant at the one admission, as a FORWARD naming it is: a key
@@ -438,4 +375,50 @@ fn an_accept_naming_a_member_the_key_is_not_granted_is_refused_at_its_walk() {
         }
         other => panic!("both are refused at the walk: {other:?}"),
     }
+}
+
+/// MC5 (designer 2A-move 16:06): an accept's walk never stands beside an ATTEMPT, so the kernel skips none. An ATTEMPT
+/// in the `request` answer that accepts and states the walk is out of place (`AttemptOutOfPlace`, the adapter's
+/// placement too): the plane is faulted before its walk resolves, nothing asked of the money, nothing dialled.
+#[test]
+fn an_accepts_walk_beside_an_attempt_is_a_plane_fault() {
+    for verdict in [
+        busbar_plugin_abi::plane::ATT_OK,
+        busbar_plugin_abi::plane::ATT_RETRY,
+        busbar_plugin_abi::plane::ATT_HARD,
+    ] {
+        let beside = admit(
+            vec![
+                It::Rendezvous(RV_ACCEPT),
+                It::Want(W_MEMBER, "m"),
+                It::Attempt(verdict),
+            ],
+            None,
+        );
+        assert!(
+            matches!(
+                beside.ran,
+                Err(SessionError::Violation(Violation::AttemptOutOfPlace(_)))
+            ),
+            "{verdict}: {:?}",
+            beside.ran
+        );
+        assert!(beside.asked.is_empty(), "{verdict}: {:?}", beside.asked);
+        assert_eq!(beside.dials, 0, "{verdict}");
+    }
+}
+
+/// MC6: a FORWARD's wants are read once, whatever the session does with them (the check of its walk against the
+/// admitted accept, the admission's walk): one `Wants::from_facts` per FORWARD.
+#[test]
+fn a_forwards_wants_are_read_once() {
+    use crate::plane_driver::port_upstream::FROM_FACTS_READS;
+    FROM_FACTS_READS.with(|reads| reads.set(0));
+    let forwarded = admit(vec![It::Forward, It::Want(W_MEMBER, "m")], None);
+    assert_eq!(forwarded.asked.len(), 1, "{:?}", forwarded.ran);
+    assert_eq!(
+        FROM_FACTS_READS.with(std::cell::Cell::get),
+        1,
+        "the FORWARD's wants are read once"
+    );
 }

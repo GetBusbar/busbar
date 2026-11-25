@@ -44,6 +44,7 @@ use busbar_ports::codec::fallback_wire::{self as attempt_wire, SelectedResource}
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::{decode_provider_schema, decode_run_usage};
+use busbar_ports::plane::wants::{is_want, ACCEPT_NEEDS_MAX, STICKY_KEY_MAX};
 use busbar_ports::plane::{
     core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
     RouteInfo, RouteMedia, TargetIn, UsageClass,
@@ -1181,6 +1182,12 @@ fn caller_carrier(
     if !word_ok(word, 128)
         || carrier.place != busbar_ports::auth::CarrierPlace::Header
         || carrier.proof
+        // DC_SCHEME is only `Bearer`, and only on `authorization` (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER): the
+        // reading core's carrier parser gives that field and no other.
+        || carrier
+            .scheme
+            .as_deref()
+            .is_some_and(|scheme| scheme != "Bearer" || &*carrier.field != "authorization")
     {
         return Err(bad);
     }
@@ -1970,7 +1977,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.no_client |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD | p::ATT_DECLINE);
         }
         g::FACT | g::FACT_TEXT => {
-            let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
+            let (fact, text) = rec.pod_tail::<FactTextRec>().map_err(fault)?;
+            let key = fact.key;
             if is_want(key) {
                 // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
                 // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
@@ -2006,8 +2014,18 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                     if !read {
                         return bad;
                     }
+                    // One sticky key: W_STICKY and the retired W_AFFINITY state it alike, so they share a bit and
+                    // beside one accept stand once between them, within the bound (MC1, MC4).
+                    if matches!(key, p::W_STICKY | p::W_AFFINITY) && text.len() > STICKY_KEY_MAX {
+                        return bad;
+                    }
                     if key != p::W_NEEDS {
-                        let bit = 1_u32 << (key & 0x1F);
+                        let sticky = if key == p::W_AFFINITY {
+                            p::W_STICKY
+                        } else {
+                            key
+                        };
+                        let bit = 1_u32 << (sticky & 0x1F);
                         if s.accept_keys & bit != 0 {
                             return bad;
                         }
@@ -2019,15 +2037,6 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         _ => {}
     }
     Ok(())
-}
-
-/// The most W_NEEDS the walk an RV_ACCEPT states may carry (INTERFACE-MOVE row 25; the kernel's
-/// `port_upstream::ACCEPT_NEEDS_MAX` holds the same bound).
-const ACCEPT_NEEDS_MAX: usize = 16;
-
-/// W_* keys (0x100..=0x1FF): the wants a FORWARD states.
-fn is_want(key: u32) -> bool {
-    (0x100..0x200).contains(&key)
 }
 
 /// One record as its `PlaneOut` item, with its pod and tail rules (§8.6).
@@ -5303,6 +5312,88 @@ mod tests {
             "the bound is a walk"
         );
         assert_eq!(needs(17), Err(bad(g::FACT_TEXT)));
+    }
+
+    /// INTERFACE-MOVE row 25, MC1/MC4 (designer 2A-move 16:06): the adapter proves the accept's walk whole, once,
+    /// and the kernel takes it as proved. W_STICKY and W_AFFINITY beside one accept state two sticky keys: a fault,
+    /// never resolved to W_STICKY. A sticky key past 256 bytes beside the accept is a fault here (the kernel no
+    /// longer judges it a second time), never a walk resolved without it. One of either, within the bound, is read.
+    #[test]
+    fn an_accepts_sticky_key_is_one_key_within_its_bound() {
+        fn accepting(wants: &[(u32, &str)]) -> Result<Vec<String>, FaultReason> {
+            let mut r = Reply::new();
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+            for (key, value) in wants {
+                r.put_fact_text(*key, value).unwrap();
+            }
+            run(Call::Request, &r)
+        }
+        for both in [
+            [(p::W_STICKY, "s"), (p::W_AFFINITY, "a")],
+            [(p::W_AFFINITY, "a"), (p::W_STICKY, "s")],
+        ] {
+            assert_eq!(accepting(&both), Err(bad(g::FACT_TEXT)), "{both:?}");
+        }
+        let long = "s".repeat(257);
+        for key in [p::W_STICKY, p::W_AFFINITY] {
+            assert_eq!(
+                accepting(&[(p::W_MEMBER, "m"), (key, &long)]),
+                Err(bad(g::FACT_TEXT)),
+                "{key:#x}"
+            );
+            let bounded = "s".repeat(256);
+            assert!(accepting(&[(p::W_MEMBER, "m"), (key, &bounded)]).is_ok());
+        }
+    }
+
+    /// INTERFACE-MOVE row 25, MC5: an accept's walk never stands beside an ATTEMPT. The accept's wants are read in a
+    /// `request` or `piece(FROM_CORE)` answer only, and an ATTEMPT stands only in an `upstream` or
+    /// `piece(FROM_UPSTREAM)` answer: the pair cannot arrive, so the kernel skips nothing. In a
+    /// `piece(FROM_UPSTREAM)` answer the one want is the raised W_NEEDS of a failure, never an accept's walk.
+    #[test]
+    fn an_accepts_walk_never_stands_beside_an_attempt() {
+        for call in [Call::Request, Call::Piece(p::FROM_CORE)] {
+            for verdict in [p::ATT_OK, p::ATT_RETRY, p::ATT_HARD] {
+                let mut r = Reply::new();
+                r.put_pod_tail(
+                    t::RENDEZVOUS,
+                    &p::RendezvousRec {
+                        exchange: 1,
+                        flags: p::RV_ACCEPT,
+                    },
+                    b"offer",
+                )
+                .unwrap();
+                r.put_fact_text(p::W_MEMBER, "m").unwrap();
+                attempt(&mut r, verdict);
+                assert_eq!(run(call, &r), Err(bad(t::ATTEMPT)), "{call:?} {verdict}");
+            }
+        }
+        let mut upstream = Reply::new();
+        upstream
+            .put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+        upstream.put_fact_text(p::W_MEMBER, "m").unwrap();
+        attempt(&mut upstream, p::ATT_RETRY);
+        assert_eq!(
+            run(Call::Piece(p::FROM_UPSTREAM), &upstream),
+            Err(bad(g::FACT_TEXT))
+        );
     }
 
     #[test]
