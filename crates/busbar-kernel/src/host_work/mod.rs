@@ -351,7 +351,9 @@ impl Work {
 const ROW_VERSION: u8 = 1;
 
 /// A run row (RUN-ONCE D): a version-2 row with the plane-stated lifetime (u32 seconds, big
-/// endian) between its record and its recovery binding.
+/// endian) between its record and its recovery binding. With 1, 2 and 4 a layout TAG of one row
+/// namespace, every one written and read by 1.6.0, not a successor version (FORMATS,
+/// VERSIONS-ARE-155-PLUS-ONE): the numbers stay.
 const RUN_ROW_VERSION: u8 = 3;
 
 /// A SETTLED run row (design point 9): a version-1 row (no recovery binding) with the run
