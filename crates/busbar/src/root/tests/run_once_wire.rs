@@ -743,6 +743,8 @@ impl Effects for Admitting<'_> {
 struct Creates {
     answered: Mutex<Option<(u32, String)>>,
     forwards: bool,
+    /// The plane fails its answer to the WORK_ANS (a session core ends before any walk, nothing dialled).
+    fails: bool,
 }
 
 impl Creates {
@@ -803,6 +805,15 @@ impl Calls for Creates {
             .answered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, reference));
+        if self.fails {
+            return Err(PortError::Failed {
+                code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+                text: "the plane failed after its run was opened".into(),
+                retry_after_s: None,
+                backend_status: None,
+                error: None,
+            });
+        }
         if self.forwards {
             sink(PlaneOut::Forward { stream: false });
         } else {
@@ -952,6 +963,35 @@ async fn a_run_opened_through_a_real_admission_bills_one_statement_to_its_admitt
 /// written, no money moved) and its work no longer live.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by_the_next_ticks() {
+    never_dialled_run_is_closed_unsent(
+        Creates {
+            forwards: true,
+            ..Creates::default()
+        },
+        9_506,
+    )
+    .await;
+}
+
+/// RED GEMLEAK (doctor read): a session CORE ENDS before any dial (here its plane fails its answer to the
+/// WORK_ANS: no FORWARD walked, nothing dialled) closes the run it opened exactly as an unserved walk does:
+/// "not served" is every end but a served one, and nothing reached the far end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_session_core_ended_before_any_dial_is_closed_unsent() {
+    never_dialled_run_is_closed_unsent(
+        Creates {
+            fails: true,
+            ..Creates::default()
+        },
+        9_507,
+    )
+    .await;
+}
+
+/// The create `plane` states is admitted on the production path (max_live 1, money node `node`); its session
+/// then ends with nothing dialled. By the next ticks its run is closed unread (unsent), its work no longer live,
+/// nothing refused, and a later create is admitted.
+async fn never_dialled_run_is_closed_unsent(plane: Creates, node: u64) {
     priced();
     let faults = NativeFaults::open().await;
     let core = crate::root::real_store::core_over(faults.clone()).await;
@@ -960,13 +1000,9 @@ async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by
         max_live: 1,
         ..WorkBounds::DEFAULT
     };
-    let host = host_bounded(&core, bound_book(&core, 9_506).await, one_live).await;
+    let host = host_bounded(&core, bound_book(&core, node).await, one_live).await;
     let identity = alice();
     let admitted = pending_request(&core).await;
-    let plane = Creates {
-        forwards: true,
-        ..Creates::default()
-    };
     let resolver = Resolver::new(&host.intents, None)
         .with_principal(MEMBER, &identity)
         .with_admission(Some(&admitted.pending))
@@ -1009,7 +1045,7 @@ async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by
     let (ran, ()) = tokio::join!(session, ticks);
     assert!(
         ran.is_err(),
-        "core drives no walk for the create: the far end is never dialled"
+        "the session ends unserved: the far end is never dialled"
     );
     let (status, run) = plane.answered();
     assert_eq!(
