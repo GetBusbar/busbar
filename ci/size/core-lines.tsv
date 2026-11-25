@@ -50,6 +50,7 @@
 # pt1/round-n24: total 418157 -> 418262, the exact count at the round tip, no headroom; +105 = FLAKE-WORKBUDGET d8e893dce6 +104 (contract work_count.rs +92, kernel host_services.rs +5, busbar root/plane_node.rs +3, plugin-loader adapters/store.rs +4; reviewer 1 07:06, 1B ~+135 in term) + FLAKE-MCP-STDIO ec6f69d823 +1 (kernel governance/fleet_cap.rs; reviewer 1 07:06, 1B +1 in term). WEBHOOK-PRIVATE-BOOT 7af52e11c8, XD-GEMINI-MIDSTREAM-3 0f1ce66e7c (XD-OWNS-RECORD + n1): tests only, 0.
 # pt1/round-n25: total 418262 -> 418428, the exact count at the round tip, no headroom; +166 = XADMIN-BND-JOIN 2d2734d906: XADMIN-TOKEN 3e2fa8eb1a +67 (kernel auth_bindings/caller_source.rs +44, busbar root/min3_provider_plan.rs +23; 2A-sec 07:12, 1B ~+95 ACCEPTED IN TERM 07:13; BND-CHECKER comments/tools only, 0) + FLAKE-AIRGAP 2648946125 +7 (busbar root/durability/notary.rs; 2A-sec 07:14, 1B +7 in term 07:15) + FLAKE-ORIGIN-RELOAD b19f1e81b3 +92 (kernel persistence/history.rs +88, scan.rs +16, host_records_async.rs +3, audit/auditlog.rs -15; 2A-sec 07:13, reviewer 1 + 1B +92 in term 07:16).
 # pt1/round-n26: total 418428 -> 418465, the exact count at the round tip, no headroom; +37 = REALTIME-CLOSE-REASON-2 a0706d6ba7 +5 (kernel plane_driver/timing.rs; 1B 07:18 in term) + money R12-C4 9f8369f952 incl. R12-ADMITC f8ed2ffac7 +32 (kernel plane_driver/port_upstream.rs +31, port_carrier.rs +1; reviewer 1 + 1B 07:18/07:24 in term). DECLARED-WORDS 0cd8ce484f, OPENAPI-COPY-5 53a63e3b5a, R12-TICKET2 d5e2db64a1, R12-ATTACH b7743d067c, BND-CHECKER-2 b7cb231831 (comments/text/tools, 1B net ~0): 0.
+# pt1/round-n27: total 418465 -> 418468, the exact count at the round tip, no headroom; +3 = LOADSMOKE-FIX 07ce8a96bc (kernel snapshot/mod.rs; reviewer 1 + 1B 07:31 in term). FLEET-ADMIT-DROP ff4fbc9f7a (lint data, 0).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -76,4 +77,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	418465
+total	418468
