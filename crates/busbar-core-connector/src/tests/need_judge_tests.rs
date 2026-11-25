@@ -343,11 +343,29 @@ async fn a_need_never_reaches_the_engines_own_ports_as_the_root_composes_the_gua
                 for &(target, answer) in targets {
                     let seen = Arc::default();
                     let judge = composed_judge(cfg, answer, &seen);
-                    assert!(
-                        judge.dial(target, ELSEWHERE, class, OWNER).await.is_ok(),
-                        "class {class}: {target}:{ELSEWHERE} is not one of the engine's ports and \
-                         this deployment lets the class reach it"
-                    );
+                    // Guard R2: the unspecified addresses are never a destination, on any port.
+                    if answer.parse::<std::net::IpAddr>().unwrap().is_unspecified() {
+                        assert_eq!(
+                            judge.dial(target, ELSEWHERE, class, OWNER).await,
+                            Err(NeedErr::Denied),
+                            "class {class}: {target}:{ELSEWHERE} names the unspecified address"
+                        );
+                        assert_eq!(
+                            seen.drain()
+                                .facts
+                                .iter()
+                                .map(|f| f.outcome)
+                                .collect::<Vec<_>>(),
+                            [Outcome::Denied(DEST_INTERNAL)],
+                            "class {class}: {target}:{ELSEWHERE} is refused as never a destination"
+                        );
+                    } else {
+                        assert!(
+                            judge.dial(target, ELSEWHERE, class, OWNER).await.is_ok(),
+                            "class {class}: {target}:{ELSEWHERE} is not one of the engine's ports \
+                             and this deployment lets the class reach it"
+                        );
+                    }
                     assert_eq!(
                         judge.dial(target, port, class, OWNER).await,
                         Err(NeedErr::Denied),

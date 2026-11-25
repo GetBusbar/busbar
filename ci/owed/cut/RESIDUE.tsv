@@ -103,7 +103,6 @@
 2	crates/busbar-kernel/src/host_verify.rs
 2	crates/busbar-kernel/src/host_observations.rs
 2	crates/busbar-kernel-identity/src/operator.rs
-2	crates/busbar-core-connector/tests/loader_destination_contracts.rs
 2	crates/busbar-core-connector/src/tests/pending_write_tests.rs
 2	crates/busbar-core-connector/src/tests/judgement_callback_tests.rs
 2	crates/busbar-core-connector/src/tests/hostio_tests.rs

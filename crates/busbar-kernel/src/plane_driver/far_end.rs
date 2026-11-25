@@ -2828,11 +2828,6 @@ impl EgressFarEnd<'_> {
             {
                 let mut w = self.lock();
                 let Some(live) = w.live.as_mut() else {
-                    tracing::warn!(
-                        provider = %route.provider,
-                        attempt = record.attempt,
-                        "DIAG-B8 a framed attempt has no live attempt when its chain seed is set; nothing is sent"
-                    );
                     return false;
                 };
                 live.chain = Some(seed);

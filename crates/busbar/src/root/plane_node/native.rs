@@ -482,6 +482,33 @@ impl MoneyJoin {
     }
 }
 
+/// M10 SW-A3, THE COLD-PATH MONEY JOIN (designer M10-SW-Q1 option 1): once the switch carries a
+/// native unit's money in the batch, an admitted entry retires when the batch that holds its
+/// unit's money tail is COMMITTED. The outbox line is the only thing ever re-sent, so nothing
+/// after the commit can need the entry; before it, the entry stays (a tail handed off but not yet
+/// committed is not a receipt). The fee rides the same tail, so no separate fee receipt joins.
+///
+/// Wired at SW in place of [`MoneyJoin`] in `join_native`:
+/// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
+/// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
+/// then, as the dead-code escape ratchet admits no new `expect(dead_code)` (the C1 form).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ColdMoneyJoin {
+    /// The entry's terminal carries an admission: money was opened for it.
+    pub(super) admitted: bool,
+    /// The batch holding the unit's money tail is committed.
+    pub(super) tail_committed: bool,
+}
+
+#[cfg(test)]
+impl ColdMoneyJoin {
+    /// Whether the money side lets the entry retire.
+    pub(super) fn complete(self) -> bool {
+        !self.admitted || self.tail_committed
+    }
+}
+
 /// The adopted bound on candidates one native pulse examines, irrelevant entries included.
 pub(crate) const NATIVE_PULSE_CANDIDATES: usize = 64;
 

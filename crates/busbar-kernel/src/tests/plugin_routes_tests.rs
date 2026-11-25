@@ -76,7 +76,10 @@ fn collision_is_a_loud_failure_naming_the_owner() {
     let err = expect_err(build_route_table(decls));
     assert_eq!(
         err,
-        "plugin \"datadog\" cannot register GET /metrics — already registered by \"example\""
+        "BUSBAR-3175: export instance \"datadog\" cannot claim GET /metrics: export instance \
+         \"example\" already claims it, and a path and method are served by one owner (patterns \
+         that differ only in a parameter's name or in letter case are one path). See \
+         https://getbusbar.com/docs/1.6/errors/BUSBAR-3175"
     );
 }
 
@@ -624,4 +627,238 @@ async fn admin_text_scrape_hands_the_scrape_to_the_admitted_route_with_accept_on
             "{path}: no scrape route, core encodes it"
         );
     }
+}
+
+// --- S-PATH-CLAIMS: one path-claim rule at assembly (`build_route_table`, every generation) ---
+
+/// One instance's route: `owner` is the namespace owner, `instance` the configured instance.
+fn claimed(
+    instance: &str,
+    owner: &str,
+    path: &str,
+    method: RouteMethod,
+    auth: RouteAuth,
+    scrape: bool,
+) -> RouteDecl {
+    RouteDecl {
+        owner: owner.to_string(),
+        source_instance: instance.to_string(),
+        scrape,
+        ..decl(owner, RouteKind::Export, path, method, auth, "x")
+    }
+}
+
+/// The scrape-granted sink's free-text route (the only kind whose path is not namespaced).
+fn free(instance: &str, path: &str) -> RouteDecl {
+    claimed(
+        instance,
+        instance,
+        path,
+        RouteMethod::Get,
+        RouteAuth::Admin,
+        true,
+    )
+}
+
+/// An overlap is refused under its published code, naming both instances and the path.
+fn assert_overlap(err: &str, first: &str, second: &str, path: &str) {
+    assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+    assert!(err.contains(&format!("{first:?}")), "{err}");
+    assert!(err.contains(&format!("{second:?}")), "{err}");
+    assert!(err.contains(path), "{err}");
+}
+
+/// A path no instance may claim is refused under its published code.
+fn assert_unclaimable(decls: Vec<RouteDecl>, why: &str) {
+    let err = expect_err(build_route_table(decls));
+    assert!(err.starts_with("BUSBAR-3176: "), "{why}: {err}");
+}
+
+/// Exact duplicate: two instances claim one path and method.
+#[test]
+fn path_claim_exact_duplicate_is_refused_naming_both_instances() {
+    let err = expect_err(build_route_table(vec![
+        free("prom-a", "/observations"),
+        free("prom-b", "/observations"),
+    ]));
+    assert_overlap(&err, "prom-a", "prom-b", "/observations");
+}
+
+/// Two listeners: the plugin route table is one map both listeners read, so an operator route
+/// and a data route of two instances on one path and method are one claim.
+#[test]
+fn path_claim_across_the_two_listeners_is_one_claim() {
+    let err = expect_err(build_route_table(vec![
+        claimed(
+            "sink-a",
+            "sink-a",
+            "/observations",
+            RouteMethod::Get,
+            RouteAuth::Admin,
+            true,
+        ),
+        claimed(
+            "sink-b",
+            "sink-b",
+            "/observations",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            true,
+        ),
+    ]));
+    assert_overlap(&err, "sink-a", "sink-b", "/observations");
+}
+
+/// Patterns that differ only in a parameter's name are one route (axum would refuse to mount both).
+#[test]
+fn path_claim_patterns_differing_only_in_parameter_names_overlap() {
+    let err = expect_err(build_route_table(vec![
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{id}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{name}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+    ]));
+    assert_overlap(&err, "obs", "obs", "/exports/obs/{name}");
+}
+
+/// Letter case does not separate two claims.
+#[test]
+fn path_claim_case_variants_overlap() {
+    let err = expect_err(build_route_table(vec![
+        free("prom-a", "/observations"),
+        free("prom-b", "/Observations"),
+    ]));
+    assert_overlap(&err, "prom-a", "prom-b", "/Observations");
+}
+
+/// A catch-all or a parameter is claimable only under the prefix the instance owns alone.
+#[test]
+fn path_claim_catch_all_only_under_the_owned_prefix() {
+    for path in [
+        "/{*rest}",
+        "/v1/{*rest}",
+        "/v1/models/{id}",
+        "/metrics/{*rest}",
+    ] {
+        assert_unclaimable(vec![free("prom", path)], path);
+    }
+    assert!(build_route_table(vec![claimed(
+        "obs",
+        "obs",
+        "/exports/obs/{*rest}",
+        RouteMethod::Get,
+        RouteAuth::Key,
+        false,
+    )])
+    .is_ok());
+    assert!(build_route_table(vec![RouteDecl {
+        source_instance: "gate".into(),
+        ..decl(
+            "gate",
+            RouteKind::Hook,
+            "/hooks/gate/{id}",
+            RouteMethod::Post,
+            RouteAuth::Key,
+            "x",
+        )
+    }])
+    .is_ok());
+    // A catch-all is the last segment.
+    assert_unclaimable(
+        vec![claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{*rest}/tail",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        )],
+        "catch-all before a segment",
+    );
+}
+
+/// A free route never lands in another instance's namespace (it would shadow that instance's paths).
+#[test]
+fn path_claim_free_route_cannot_enter_another_instances_namespace() {
+    for path in [
+        "/exports/other/x",
+        "/exports/other",
+        "/hooks/other/x",
+        "/Hooks/other/x",
+        "/exports",
+        "/hooks",
+    ] {
+        assert_unclaimable(vec![free("prom", path)], path);
+    }
+}
+
+/// Reserved core paths refuse their case, trailing-slash, empty-segment, dot-segment and
+/// percent-encoded variants too.
+#[test]
+fn path_claim_reserved_variants_are_refused() {
+    for path in [
+        "/Healthz",
+        "/healthz/",
+        "//healthz",
+        "/./healthz",
+        "/x/../healthz",
+        "/%68ealthz",
+        "/STATS",
+        "/API",
+        "/Api/v1/admin/keys",
+        "/auth/Delegate",
+        "/AUTH/delegate/x",
+        "/",
+        "",
+        "metrics",
+        "/metrics?x=1",
+        "/metrics#x",
+        "/metrics\\x",
+        "/:id",
+        "/exports/prom/*rest",
+    ] {
+        assert_unclaimable(vec![free("prom", path)], path);
+    }
+}
+
+/// The live assembly of an opened export route set (`with_export_routes`, S8) takes the same rule.
+#[test]
+fn path_claim_holds_when_export_routes_are_assembled() {
+    let hooks = build_route_table(vec![RouteDecl {
+        source_instance: "gate".into(),
+        ..decl(
+            "gate",
+            RouteKind::Hook,
+            "/hooks/gate/status",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            "x",
+        )
+    }])
+    .unwrap();
+    let err = match hooks.with_export_routes(vec![free("prom", "/{*rest}")]) {
+        Err(err) => err,
+        Ok(_) => panic!("a catch-all outside the owned prefix must be refused"),
+    };
+    assert!(err.starts_with("BUSBAR-3176: "), "{err}");
+    let err = match hooks.with_export_routes(vec![
+        free("prom-a", "/observations"),
+        free("prom-b", "/OBSERVATIONS"),
+    ]) {
+        Err(err) => err,
+        Ok(_) => panic!("a case-variant overlap must be refused"),
+    };
+    assert_overlap(&err, "prom-a", "prom-b", "/OBSERVATIONS");
 }
