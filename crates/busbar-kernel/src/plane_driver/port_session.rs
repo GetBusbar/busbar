@@ -2504,31 +2504,29 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
 
     /// The walk `answer` states beside its RV_ACCEPT (W_* wants with no FORWARD; a raised need rides an ATTEMPT
-    /// instead), judged as the session's one statement of it: beside the one accept of that answer, the session's
-    /// first (`accepted_before`: its accepts before this answer), before the unit's admission and before any
-    /// FORWARD, each want once ([`super::port_upstream::Wants::stated`]). It is kept for the admission and the
-    /// deferred FORWARD. `Err`: the static why of the plane's fault.
+    /// instead), kept as the session's one statement of it. The plugin loader proved the answer's own grammar (one
+    /// accept, each want once, its shape, the bound on needs and on a sticky key) and core takes those wants as
+    /// proved; what needs the session's state is judged here: the session's first accept (`accepted_before`: its
+    /// accepts before this answer), before the unit's admission and before any FORWARD. The walk is kept for the
+    /// admission and the deferred FORWARD. `Err`: the static why of the plane's fault.
     fn accept_walk(&mut self, answer: &Answer, accepted_before: usize) -> Result<(), &'static str> {
-        let accepts = answer
-            .intents
-            .iter()
-            .filter(|intent| {
-                matches!(intent, Intent::Rendezvous { flags, .. }
+        let accepts = answer.intents.iter().any(|intent| {
+            matches!(intent, Intent::Rendezvous { flags, .. }
                     if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
-            })
-            .count();
-        if accepts == 0
+        });
+        if !accepts
             || answer.forward.is_some()
-            || answer.attempt.is_some()
             || !answer
                 .facts
                 .iter()
-                .any(|(key, _)| super::port_upstream::is_want(*key))
+                .any(|(key, _)| busbar_ports::plane::wants::is_want(*key))
         {
             return Ok(());
         }
-        if accepts != 1 {
-            return Err("the walk's wants stand beside more than one accept");
+        // MC5: an accept's walk never stands beside an ATTEMPT (the adapter places an accept in `request` and
+        // `piece(FROM_CORE)` answers and an ATTEMPT in the others; a double that brings both is the plane's fault).
+        if answer.attempt.is_some() {
+            return Err("the accept's walk stands beside an ATTEMPT");
         }
         if accepted_before != 0 || self.once.accept_walk.is_some() {
             return Err("a later accept states the session's walk again");
@@ -2536,9 +2534,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if self.admitted.is_some() || self.once.forwarded {
             return Err("the walk is stated after the session's admission or its FORWARD");
         }
-        let wants = super::port_upstream::Wants::stated(&answer.facts)
-            .ok_or("the accept's wants are not one statement core reads")?;
-        self.once.accept_walk = Some(wants);
+        self.once.accept_walk = Some(super::port_upstream::Wants::from_facts(&answer.facts));
         Ok(())
     }
 
