@@ -47,6 +47,16 @@ pub fn config_kids(keys: Option<&crate::governance::SigningKeys>) -> Vec<String>
     kids
 }
 
+/// Whether a reload's candidate keys differ from the at-rest keys the node holds (Designer 2A-sec-A
+/// 16:17 P4): only then is the marker read and judged.
+#[must_use]
+pub fn changes_key(
+    _held: Option<&super::AtRestKeys>,
+    _candidate: Option<&crate::governance::SigningKeys>,
+) -> bool {
+    true
+}
+
 /// The one judgement: a config holding the at-rest ids `held` is admitted over a store whose
 /// marker names `marked` exactly when it opens every one of them. The refusal text is fixed core
 /// text (no key, no id).

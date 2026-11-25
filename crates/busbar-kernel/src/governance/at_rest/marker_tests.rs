@@ -5,7 +5,7 @@
 //! `auth.signing_key` without a rotation while state rests on it is refused, from the marker row.
 
 use super::*;
-use crate::governance::at_rest::kid_of;
+use crate::governance::at_rest::{kid_of, AtRestKeys};
 use crate::governance::signing::{TokenSigner, DEFAULT_KID};
 use crate::governance::SigningKeys;
 use crate::persistence::host_records::tests::{attach, Backend};
@@ -210,4 +210,33 @@ async fn a_pending_pass_names_its_previous_key_again() {
         "the next completed pass drops OLD again and says so"
     );
     assert_eq!(marker.marked().await.unwrap(), [new]);
+}
+
+/// Designer 2A-sec-A 16:17 P4: an admin build reads the marker only when the candidate changes the
+/// keys (a group, hook or mint apply that keeps them does not fail while the store is down); every
+/// change (removed, replaced, rotated, previous dropped, a first key) is still judged.
+#[test]
+fn only_a_candidate_that_changes_the_keys_reads_the_marker() {
+    let held = AtRestKeys::new(&OLD, None);
+    let rotating = AtRestKeys::new(&NEW, Some(&OLD[..]));
+    assert!(!changes_key(None, None), "no key held and none brought");
+    assert!(
+        !changes_key(Some(&held), Some(&keys(OLD, None))),
+        "the same key"
+    );
+    assert!(
+        !changes_key(Some(&rotating), Some(&keys(NEW, Some(OLD)))),
+        "the same rotation"
+    );
+    assert!(changes_key(Some(&held), None), "removed");
+    assert!(changes_key(Some(&held), Some(&keys(NEW, None))), "replaced");
+    assert!(
+        changes_key(Some(&held), Some(&keys(NEW, Some(OLD)))),
+        "rotated"
+    );
+    assert!(
+        changes_key(Some(&rotating), Some(&keys(NEW, None))),
+        "the previous key dropped"
+    );
+    assert!(changes_key(None, Some(&keys(NEW, None))), "a first key");
 }
