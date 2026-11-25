@@ -53,6 +53,7 @@
 # pt1/round-n27: total 418465 -> 418468, the exact count at the round tip, no headroom; +3 = LOADSMOKE-FIX 07ce8a96bc (kernel snapshot/mod.rs; reviewer 1 + 1B 07:31 in term). FLEET-ADMIT-DROP ff4fbc9f7a (lint data, 0).
 # pt1/round-n28: total 418468 -> 418548, the exact count at the round tip, no headroom; +80 = SLOW-STORE-STALL 819ec29286 +2 (kernel appbuild.rs; reviewer 1 + 1B 07:38 in term) + money R12-GEMLEAK 3610efbab8 +78 (kernel run_tail.rs +22, port_intents.rs +38, port_serve.rs +11, port_upstream.rs +3, port_carrier.rs +1; busbar money_tails.rs +3; reviewer 1 + 1B 07:40). FLEET-CAP-RACE 49d909ccc7 (test-only, 0).
 # pt1/round-n29: total 418548 -> 418674, the exact count at the round tip, no headroom; +126 = EMIT-AFTER-WRITES b476ef64af +98 (kernel plane_driver port_session.rs +81, port_upstream.rs +7, port_intents.rs +6, port_serve.rs +2, port_duplex.rs +2; 1B 07:31/07:39/07:43 in term; 2A-move + 2A-sec 07:43) + money R12-C5 92ee1a0b11 +28 (kernel plane_driver/port_carrier.rs; reviewer 1 + 1B 07:48 in term; the c3 delta alone is net negative). BND-WORDS-2 13e71916dd (comments, 0), XD-ROWS-553 47a7958d27 (test-only, 0), plane-llm pin (0).
+# pt1/round-n31: total 418674 -> 418692, the exact count at the round tip, no headroom; +18 = LOADSMOKE-2 35c3fffc0f (busbar root off_path/serve.rs +12, durability/mod.rs +5, durability/money_tails.rs +1; reviewer 1 + 1B 08:24 in term). C5-RUNTIME 9eccb78ddf (test-only, 0).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -79,4 +80,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	418674
+total	418692
