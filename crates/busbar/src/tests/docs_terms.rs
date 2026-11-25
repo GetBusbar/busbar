@@ -40,11 +40,7 @@ const GENERATED: [&str; 2] = ["diagnostics.md", "errors/"];
 /// checked there (a code is never deleted, so a page naming one still resolves). `migration-1.6.md`
 /// is the one version-upgrade page: the general rule, 1.5.5 to 1.6.0 (with the overlay and plugin
 /// SDK parts), and older releases to 1.5.5.
-const HISTORY: [&str; 3] = [
-    "migration-1.6.md",
-    "advisories/",
-    "security/advisories/",
-];
+const HISTORY: [&str; 3] = ["migration-1.6.md", "advisories/", "security/advisories/"];
 
 /// Names a page uses as the operator's own choice, never a name the binary declares.
 const EXAMPLES: [(&str, &str); 3] = [
