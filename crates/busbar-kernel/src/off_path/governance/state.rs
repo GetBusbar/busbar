@@ -339,19 +339,8 @@ impl crate::governance::GovState {
         if metering.flush_runner.is_running() {
             return true;
         }
-        // Each retained correction is judged on a copy taken under the lock, so the judgement
-        // (which takes the correction's own locks) runs without it.
-        let corrections: Vec<_> = self
-            .corrections
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        corrections
-            .iter()
-            .any(|correction| correction.has_unsettled_persistence())
-            || self.has_unsettled_ticket_operations()
+        // No correction custody after D4: a correction is one deduped candidate (C1).
+        self.has_unsettled_ticket_operations()
     }
 }
 

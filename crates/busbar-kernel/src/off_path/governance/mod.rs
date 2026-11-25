@@ -18,11 +18,8 @@ pub(crate) const PLAN_ATTEMPTS: usize = 8;
 
 pub(crate) mod drain;
 pub(crate) mod ledger;
-pub(crate) mod ledger_correction;
 pub(crate) mod persistence;
 pub(crate) mod principal_transition;
-pub(crate) mod raw_recovery;
-pub(crate) mod recovery;
 pub(crate) mod runtime;
 pub(crate) mod self_serve;
 pub(crate) mod state;

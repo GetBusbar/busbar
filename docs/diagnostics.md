@@ -127,7 +127,7 @@ Every pending-operation slot of this writer is held, so new store commits answer
 
 A slotted commit lost its reply, and its retry found the writer's epoch no longer admitted (the writer was closed, which also deleted its slot rows). Whether the earlier send applied cannot be decided automatically, so the operation is held for reconciliation instead of being assumed either way.
 
-**What to do:** Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (recovery adoption or shutdown) while a commit was in doubt.
+**What to do:** Reconcile the named operation against the store's records before reusing its effects. This follows a writer closure (shutdown, or another node taking over the store writer) while a commit was in doubt.
 
 <a id="store-slot-invariant"></a>
 ### BUSBAR-1012 — A live store commit was answered STALE: the slot queue invariant was broken
@@ -3301,26 +3301,26 @@ RETIRED. Nothing emits this code: busbar drives no scheduled tick for a secret o
 **What to do:** Nothing emits this code. Check the plugin's own log lines for the instance named.
 
 <a id="governed-admission-paused"></a>
-### BUSBAR-8030 — Governed admission paused (draining, or finished requests await settlement)
+### BUSBAR-8030 — Governed admission paused (the gateway is draining)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `governed-admission-paused`
 
-New governed requests are refused with a 503: either the gateway is shutting down (cause=drain, reason drain, retry on another instance) or the number of finished governed requests whose spend still awaits settlement in the store reached its cap (cause=custody_full, reason durability_unavailable, Retry-After 1). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once per episode; an Info line follows when the backlog falls below 90% of the cap.
+New governed requests are refused with a 503 because the gateway is shutting down (cause=drain, reason drain, retry on another instance). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once, when the drain closes governed admission.
 
-**What to do:** For custody_full, check the store's latency and throughput: settlement is slower than governed arrival. For drain, route traffic to another instance until this one restarts.
+**What to do:** Route traffic to another instance until this one restarts.
 
 <a id="unit-flush-batch-reduced"></a>
-### BUSBAR-8031 — A unit checkpoint flush batch was refused whole; smaller batches were used
+### BUSBAR-8031 — A unit checkpoint flush batch was refused whole; smaller batches were used — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `unit-flush-batch-reduced`
 
-The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.
+RETIRED. Nothing emits this code: the unit checkpoint and recovery custody pipeline was removed before 1.6.0 shipped; a finished unit's money rides the cold-path batch beside its audit line, which splits a large tick into consecutive appends by the store's declared bound.
 
-**What to do:** None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.
+**What to do:** Nothing emits this code. See BUSBAR-2060.
 
 <a id="fleet-cap-bucket-refused"></a>
 ### BUSBAR-8032 — A fleet cap bucket is refused for this window (pre-release record or invalid unit list)
@@ -3727,7 +3727,7 @@ The process stopped serving but did not retire its store writer: the drain budge
 - **Since:** 1.6.0
 - **Slug:** `shutdown-spend-unpersisted`
 
-At a shutdown that could not retire the writer, at least one finished request's spend (a terminal unit checkpoint, a budget cell, a metering count or a correction) was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.
+At a shutdown that could not retire the writer, at least one finished request's spend was not persisted, or its write was still unconfirmed. Each item is printed on stderr with its identity and amounts, as evidence; busbar never imports it on the next start, because an import can double-spend.
 
 **What to do:** Restore the store, then reconcile the listed items through the audited admin correction path. Find why the drain could not persist them (store outage or latency at shutdown).
 

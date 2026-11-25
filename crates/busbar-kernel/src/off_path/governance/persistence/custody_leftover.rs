@@ -329,6 +329,45 @@ async fn page(
         .map_err(failure)
 }
 
+/// A pre-release recovery head's frozen shape (`persistence/recovery.rs` `Head`, deleted by D4):
+/// read only to validate a historical record before its address is named.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyHead {
+    version: u8,
+    node: u64,
+    sequence: u64,
+    #[allow(dead_code)]
+    revision: u64,
+    #[allow(dead_code)]
+    event_digest: [u8; 32],
+}
+
+/// The address of a historical recovery head (`busbar.usage-recovery-head.v1`, whose record key
+/// was the original full operation id): `RECOVERY ‖ operation` in the operation's first-byte
+/// partition, after its exact frozen shape is checked. The record import names it so the head
+/// lands where this scan finds it (and refuses the boot); moved here from the deleted recovery
+/// owner (D4), unchanged.
+pub(crate) fn legacy_head_address(operation: &[u8], value: &[u8]) -> Result<Address, String> {
+    let operation: &[u8; 16] = operation
+        .try_into()
+        .map_err(|_| String::from("invalid historical recovery operation identity"))?;
+    let head: LegacyHead = busbar_contract::json::parse(value)
+        .map_err(|_| String::from("invalid historical recovery head"))?;
+    if head.version != 1 || head.node == 0 || head.sequence == 0 {
+        return Err("invalid historical recovery head".into());
+    }
+    // One allocation at the final size: the namespace tag, then the operation id.
+    let mut key = vec![0u8; RECOVERY_HEADS.0.len() + operation.len()];
+    let (tag, id) = key.split_at_mut(RECOVERY_HEADS.0.len());
+    tag.copy_from_slice(&RECOVERY_HEADS.0);
+    id.copy_from_slice(operation);
+    Ok(Address {
+        namespace: partition::namespace(RECOVERY_HEADS, &[&operation[..1]]).0,
+        key,
+    })
+}
+
 fn failure(failure: Failure) -> StoreError {
     match failure {
         Failure::Unavailable | Failure::Overloaded | Failure::Unknown => StoreError::Unavailable,

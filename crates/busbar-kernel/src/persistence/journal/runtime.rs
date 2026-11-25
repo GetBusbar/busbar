@@ -191,31 +191,6 @@ fn walk_group(
     Ok((head, seal))
 }
 
-/// The selected-row change a domain owner asks `change_live` to make (a guarded selection; a
-/// delete, or several rows at once, go through `change_rows_live`).
-pub(crate) enum LiveChange<'a> {
-    Select {
-        selection: Selection,
-        guards: &'a [Predicate],
-    },
-}
-
-/// `prior` must be a prefix of `current`: same dataset, node and owner, and
-/// no later sequence.
-fn prefix_of(
-    prior: &VerifiedHead,
-    current: &VerifiedHead,
-) -> std::result::Result<(), RuntimeError> {
-    if prior.dataset != current.dataset
-        || prior.node != current.node
-        || prior.owner != current.owner
-        || prior.head.sequence > current.head.sequence
-    {
-        return Err(RuntimeError::Authority);
-    }
-    Ok(())
-}
-
 /// The group the next append carries: the verified head it extends (its proof), its runs, the head it
 /// lands at, its records seal and the retained audit head change it commits.
 type Group = (
@@ -1088,53 +1063,6 @@ impl RuntimeJournal {
         self.drive_through(target).await
     }
 
-    /// Confirm live admission of this owner for a read-only observation.
-    ///
-    /// This owner is the only writer of the node's selected head, and every
-    /// append is serialised by the publication driver. Holding that driver fixes
-    /// the head, so the owner's current verified head is checked against native
-    /// custody and execution admission in one authoritative read.
-    ///
-    /// A `prior` proof of this node taken earlier in the same observation must
-    /// be a prefix of the current verified head: same dataset, node and owner,
-    /// and no later sequence. The originals appended after `prior` (only those)
-    /// are then read and must link to it and reproduce this owner's verified
-    /// head and original-byte seal exactly, so a forked, rewritten or damaged
-    /// tail refuses. A cold cutover, fence or epoch change fails admission.
-    pub(crate) async fn confirm_live_owned(
-        &self,
-        prior: Option<&VerifiedHead>,
-    ) -> std::result::Result<(), RuntimeError> {
-        let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
-        // The tail after `prior` is read outside the driver, so request-path
-        // appends keep committing while it is checked (holding the driver here
-        // would make every such append wait on this read, and an append the
-        // read itself waits for would never land).
-        let checked = match prior {
-            Some(prior) => {
-                let checked = self.live_head()?;
-                prefix_of(prior, &checked)?;
-                journal
-                    .confirm_extends(prior, &checked)
-                    .await
-                    .map_err(RuntimeError::from)?;
-                Some(checked)
-            }
-            None => None,
-        };
-        let _driver = self.lane().await;
-        let verified = self.live_head()?;
-        // Anything after `checked` is this owner's own Applied appends, each
-        // verified as it was applied: the one writer vouches for them.
-        if let Some(checked) = &checked {
-            prefix_of(checked, &verified)?;
-        }
-        journal
-            .confirm_owned(&verified)
-            .await
-            .map_err(RuntimeError::from)
-    }
-
     /// The group the next append carries. A group that was submitted is pinned
     /// on the front entry and returned unchanged until it resolves; otherwise
     /// every contiguous pending run from the front joins, up to the store's
@@ -1219,140 +1147,10 @@ impl RuntimeJournal {
         Ok(verified)
     }
 
-    /// Change a domain's selected row against originals of this node, built and
-    /// submitted only while the publication driver is held, so no append can
-    /// move the selected head between the proof and the CAS.
-    ///
-    /// `retained` is `Some` only when re-driving an earlier attempt: that exact
-    /// proof is reused so the logical claim digest is unchanged. `None` uses
-    /// the live head. `retain` is called exactly once, synchronously, under the
-    /// driver, with the proof this call will CAS against, before any native
-    /// claim; the caller stores it in its retained custody there. No journal
-    /// replay runs: every original, before or after a chain discontinuity, is
-    /// located by [`Self::locate`] over the open replay's segment map (W1).
-    pub(crate) async fn change_live(
-        &self,
-        records: &[Record],
-        change: LiveChange<'_>,
-        retained: Option<Arc<VerifiedHead>>,
-        retain: &(dyn Fn(&Arc<VerifiedHead>) + Send + Sync),
-    ) -> std::result::Result<(Arc<VerifiedHead>, WriteResult), RuntimeError> {
-        let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
-        let pre = self.live_head()?;
-        let driver = self.lane().await;
-        self.drive_locked(&driver, self.staged_target()?).await?;
-        let proof = match retained {
-            Some(proof) => proof,
-            None => {
-                let live = self.live_head()?;
-                if !Arc::ptr_eq(&live, &pre) {
-                    prefix_of(&pre, &live)?;
-                }
-                live
-            }
-        };
-        let mut located = Vec::new();
-        located
-            .try_reserve_exact(records.len())
-            .map_err(|_| RuntimeError::Budget)?;
-        for record in records {
-            located.push(self.locate(&proof, record.node_seq)?);
-        }
-        // Retain before any claim and before the first await below: every
-        // later return or cancellation leaves the caller holding the exact
-        // proof whose digest CoreStore may retain.
-        retain(&proof);
-        let LiveChange::Select { selection, guards } = change;
-        let result = journal
-            .change_selection_at(
-                &proof,
-                records,
-                Some(located.as_slice()),
-                selection,
-                false,
-                guards,
-            )
-            .await
-            .map_err(RuntimeError::from)?;
-        drop(driver);
-        Ok((proof, result))
-    }
-
-    /// `change_live` for several rows of one namespace in one CAS (SHUTDOWN-HANG F3.1): the same
-    /// driver, proof and `retain` rules, and every row's originals located in O(1) by
-    /// [`Self::locate`]. One row is the same attempt as `change_live`'s selection or delete.
-    pub(crate) async fn change_rows_live(
-        &self,
-        operation_id: [u8; 16],
-        rows: &[RowChange<'_>],
-        retained: Option<Arc<VerifiedHead>>,
-        retain: &(dyn Fn(&Arc<VerifiedHead>) + Send + Sync),
-    ) -> std::result::Result<(Arc<VerifiedHead>, WriteResult), RuntimeError> {
-        let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
-        let pre = self.live_head()?;
-        let driver = self.lane().await;
-        self.drive_locked(&driver, self.staged_target()?).await?;
-        let proof = match retained {
-            Some(proof) => proof,
-            None => {
-                let live = self.live_head()?;
-                if !Arc::ptr_eq(&live, &pre) {
-                    prefix_of(&pre, &live)?;
-                }
-                live
-            }
-        };
-        let mut located = Vec::new();
-        located
-            .try_reserve_exact(rows.iter().map(|row| row.records.len()).sum::<usize>())
-            .map_err(|_| RuntimeError::Budget)?;
-        for record in rows.iter().flat_map(|row| row.records) {
-            located.push(self.locate(&proof, record.node_seq)?);
-        }
-        // Retain before any claim, as `change_live` does.
-        retain(&proof);
-        let result = journal
-            .change_rows_at(&proof, operation_id, rows, &located)
-            .await
-            .map_err(RuntimeError::from)?;
-        drop(driver);
-        Ok((proof, result))
-    }
-
     /// This owner's verified head right now, without the publication driver: a snapshot for
     /// locating its own originals, never a CAS predicate by itself.
     pub(crate) fn verified(&self) -> std::result::Result<Arc<VerifiedHead>, RuntimeError> {
         self.live_head()
-    }
-
-    /// Read-only view of ANOTHER node's journal (SHUTDOWN-HANG F1, R15). This node's own journal
-    /// is refused: its proofs exist only under this owner.
-    pub(crate) fn foreign(
-        &self,
-        node: u64,
-    ) -> std::result::Result<super::ForeignJournal<'_>, RuntimeError> {
-        if node == self.node {
-            return Err(RuntimeError::Authority);
-        }
-        super::ForeignJournal::new(&self.store, node).map_err(RuntimeError::from)
-    }
-
-    /// This node's own journal, read cold: boot scans and hops with no carried evidence (R15).
-    pub(crate) fn history(&self) -> std::result::Result<super::OwnHistory<'_>, RuntimeError> {
-        super::OwnHistory::new(&self.store, self.node).map_err(RuntimeError::from)
-    }
-
-    /// Exact custody of `proof` of this node: H and O equal `proof`'s and our admission holds, in
-    /// one read, without the driver. Cold paths only; the live path uses [`Self::confirm_with`].
-    pub(crate) async fn confirm_exact(
-        &self,
-        proof: &VerifiedHead,
-    ) -> std::result::Result<(), RuntimeError> {
-        StoreJournal::new(&self.store, self.node)
-            .map_err(RuntimeError::from)?
-            .confirm_owned(proof)
-            .await
-            .map_err(RuntimeError::from)
     }
 
     /// The H and O predicates of `proof` of this node, refused unless it names this owner.
@@ -1450,6 +1248,7 @@ impl RuntimeJournal {
     /// WAL verifier and canonical encoding (`decode_record`, once), the sequence, and the chain
     /// hash.
     /// A different original at that place is `Corrupt`; a sequence not yet applied is `Pending`.
+    #[cfg(test)]
     pub(crate) async fn record(
         &self,
         carried: Carried,
@@ -1584,12 +1383,6 @@ impl RuntimeJournal {
     #[cfg(test)]
     pub(crate) fn lane_holds(&self) -> u64 {
         self.lane_holds.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Test probe: whether the publication driver is free right now.
-    #[cfg(test)]
-    pub(crate) fn driver_is_free(&self) -> bool {
-        self.driving.try_lock().is_ok()
     }
 
     /// Group commit: each pass appends every run already pending (bounded by the
