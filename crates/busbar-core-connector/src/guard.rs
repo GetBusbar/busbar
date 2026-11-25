@@ -31,8 +31,8 @@ const LOOPBACK_CLASS: u32 = connector::EGRESS_LOOPBACK_ALLOWED;
 /// LOOPBACK AS 1.5.5'S EGRESS GUARD READ IT (v1.5.5 `crates/busbar/src/observability.rs:620-633`
 #[must_use]
 pub fn is_loopback(addr: IpAddr) -> bool {
-    // INTERFACE-MOVE row 26 R2: the one loopback rule.
-    busbar_contract::net::ip_is_loopback(addr)
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the DENY reading, as 1.5.5's guard read it.
+    busbar_contract::net::ip_may_be_loopback(addr)
 }
 
 /// A HOST WRITTEN AS LOOPBACK, as 1.5.5's egress guards read the URL's host for
@@ -41,8 +41,8 @@ pub fn names_loopback(host: &str) -> bool {
     let Some(name) = norm(host) else {
         return false;
     };
-    // INTERFACE-MOVE row 26 R2: the one loopback rule, over the judged host.
-    busbar_contract::net::host_is_loopback(&name)
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the DENY reading, over the judged host.
+    busbar_contract::net::host_may_be_loopback(&name)
 }
 
 /// The classes a need whose config names its target is lifted out of, to operator infrastructure:

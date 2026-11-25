@@ -343,32 +343,59 @@ pub fn host_ip(host: &str) -> Option<IpAddr> {
         .or_else(|| expand_alternate_ipv4(literal).map(IpAddr::V4))
 }
 
-/// THE ONE LOOPBACK RULE FOR AN ADDRESS (INTERFACE-MOVE row 26 R2): 127.0.0.0/8, `::1`, and an IPv6 address
-/// that carries an IPv4 loopback address (IPv4-mapped `::ffff:127.x.y.z` or IPv4-compatible `::127.x.y.z`), as
-/// 1.5.5's egress guard read it. The connector's dial guard, the provider plaintext acceptance and the stated
-/// authorization endpoint all decide loopback here.
+/// THE GRANT READING OF LOOPBACK (INTERFACE-MOVE row 26, designer 2A R2a): an address that IS loopback, for every
+/// site where loopback GRANTS (plaintext, a credential in clear, the http authorization pin, the listener
+/// exemption): 127.0.0.0/8, `::1` and an IPv4-mapped loopback (`::ffff:127.x.y.z`). Not an IPv4-compatible
+/// `::127.x.y.z` (the OS may route it off-host), nothing link-local or private.
 #[must_use]
 pub fn ip_is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4().is_some_and(|v4| v4.is_loopback()),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
     }
 }
 
-/// THE ONE LOOPBACK RULE FOR A WRITTEN HOST (INTERFACE-MOVE row 26 R2): an IP literal (brackets and one trailing
-/// dot allowed, any spelling [`host_ip`] reads) that [`ip_is_loopback`], or the name `localhost` or a name under
-/// it (`*.localhost`, RFC 6761 §6.3), without case. Allocates nothing.
-#[must_use]
-pub fn host_is_loopback(host: &str) -> bool {
+/// The written host bare: brackets and one trailing dot removed.
+fn bare_host(host: &str) -> &str {
     let bare = host
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
         .unwrap_or(host);
-    let name = bare.strip_suffix('.').unwrap_or(bare);
+    bare.strip_suffix('.').unwrap_or(bare)
+}
+
+/// THE GRANT READING OF A WRITTEN HOST (designer 2A R2a): an IP literal (any spelling [`host_ip`] reads) that
+/// [`ip_is_loopback`], or exactly the name `localhost` (without case; brackets and one trailing dot allowed). A
+/// name under it (`x.localhost`) is not: DNS may answer it anywhere. Allocates nothing.
+#[must_use]
+pub fn host_is_loopback(host: &str) -> bool {
+    let name = bare_host(host);
     match host_ip(name) {
         Some(ip) => ip_is_loopback(ip),
+        None => name.eq_ignore_ascii_case("localhost"),
+    }
+}
+
+/// THE DENY READING OF LOOPBACK (designer 2A R2a): an address that MAY reach loopback, for the sites where
+/// loopback REFUSES (the egress guard): the grant set ([`ip_is_loopback`]) plus an IPv4-compatible `::127.x.y.z`
+/// (1.5.5's guard read it so). Never a reason to grant anything.
+#[must_use]
+pub fn ip_may_be_loopback(ip: IpAddr) -> bool {
+    ip_is_loopback(ip)
+        || matches!(ip, IpAddr::V6(v6) if v6.to_ipv4().is_some_and(|v4| v4.is_loopback()))
+}
+
+/// THE DENY READING OF A WRITTEN HOST (designer 2A R2a): an IP literal [`ip_may_be_loopback`], `localhost`, or any
+/// name under it (`*.localhost`, RFC 6761 §6.3). For the egress guard's refusals only. Allocates nothing.
+#[must_use]
+pub fn host_may_be_loopback(host: &str) -> bool {
+    const UNDER: &str = ".localhost";
+    let name = bare_host(host);
+    match host_ip(name) {
+        Some(ip) => ip_may_be_loopback(ip),
         None => {
-            const UNDER: &str = ".localhost";
             name.eq_ignore_ascii_case("localhost")
                 || (name.len() > UNDER.len()
                     && name
@@ -376,22 +403,6 @@ pub fn host_is_loopback(host: &str) -> bool {
                         .is_some_and(|tail| tail.eq_ignore_ascii_case(UNDER)))
         }
     }
-}
-
-/// THE DENY READING OF LOOPBACK (designer 2A R2a): an address that MAY reach loopback, for the sites where
-/// loopback REFUSES (the egress guard): the grant set ([`ip_is_loopback`]) plus an IPv4-compatible `::127.x.y.z`.
-/// Never a reason to grant anything.
-#[must_use]
-pub fn ip_may_be_loopback(ip: IpAddr) -> bool {
-    ip_is_loopback(ip)
-}
-
-/// THE DENY READING OF A WRITTEN HOST (designer 2A R2a): [`host_is_loopback`] plus an IP literal
-/// [`ip_may_be_loopback`] and any name under `localhost` (`*.localhost`, which DNS may answer anywhere). For the
-/// egress guard's refusals only.
-#[must_use]
-pub fn host_may_be_loopback(host: &str) -> bool {
-    host_is_loopback(host)
 }
 
 /// Whether the normalized host names or resolves syntactically to a known metadata endpoint.
