@@ -46,8 +46,8 @@ pub struct Admit {
     pub lane: busbar_contract::kept::Text,
     /// The instance's declared usage classes, in its Statement's order: a count's class indexes them.
     pub classes: Arc<[String]>,
-    /// The fee units the instance declares ([`declared_fee_units`] of its usage classes), resolved
-    /// once with its seat: the only fee units its request is charged.
+    /// The fee units the instance declares ([`super::port::PortDriver::declared_fee_units`]),
+    /// decided once as its driver binds: the only fee units its request is charged.
     pub fee_units: FeeUnits,
     /// The resolved caller key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
@@ -335,18 +335,11 @@ impl PortBilling {
     }
 }
 
-/// The fee units a plane declares: core's fee units among its declared usage `classes`, the
-/// form a mounted route's fee units are narrowed by (`RouteRecord::declaring`). Resolved once,
-/// where its seat is built or served, never per request.
-#[must_use]
-pub fn declared_fee_units(classes: &[String]) -> FeeUnits {
-    FeeUnits::of(classes.iter().map(String::as_str))
-}
-
 /// One request of a plane's seat (a unit [`PortBilling::open`] opens, a line of its line
 /// session) admitted on `key`'s budget chain at the seat's lane `member_set`, charged only the
-/// fee units its plane declares (`declared`, [`declared_fee_units`]): never a zero-priced leg of
-/// one it does not declare (reviewer 1, RULED 06:27 (3)).
+/// fee units its plane declares (`declared`,
+/// [`super::port::PortDriver::declared_fee_units`]): never a zero-priced leg of one it does not
+/// declare (reviewer 1, RULED 06:27 (3)).
 ///
 /// # Errors
 /// The admission's refusal ([`GovState::try_admit`]); a refusal charged nothing.

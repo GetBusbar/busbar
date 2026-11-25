@@ -66,11 +66,10 @@ fn key(group: Option<&str>) -> Arc<VirtualKey> {
 }
 
 fn admit(r: &Rig, group: Option<&str>) -> Admit {
-    let classes: Arc<[String]> = Arc::from(vec!["requests".to_string(), "tokens".to_string()]);
     Admit {
         lane: PortSeat::instance_lane("tools"),
-        fee_units: super::declared_fee_units(&classes),
-        classes,
+        classes: Arc::from(vec!["requests".to_string(), "tokens".to_string()]),
+        fee_units: busbar_kernel_ledger::cost::FeeUnits::NONE,
         key: key(group),
         cost: Arc::clone(&r.cost),
         arrived: NOW,
@@ -471,7 +470,7 @@ fn a_seat_declaring_only_per_request_opens_a_unit_with_no_per_session_leg() {
     let _unit = billing
         .open(Admit {
             lane: PortSeat::instance_lane("tools"),
-            fee_units: super::declared_fee_units(&classes),
+            fee_units: busbar_kernel_ledger::cost::FeeUnits::REQUEST,
             classes,
             key: key(Some("g")),
             cost,
@@ -1268,7 +1267,7 @@ mod routed {
             .billing
             .open(Admit {
                 lane: PortSeat::instance_lane("tools"),
-                fee_units: crate::plane_driver::port_billing::declared_fee_units(&[]),
+                fee_units: busbar_kernel_ledger::cost::FeeUnits::NONE,
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(&key),
                 cost: Arc::clone(&b.cost),

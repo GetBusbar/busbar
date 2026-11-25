@@ -182,10 +182,6 @@ where
     let opened_here = Arc::clone(&opened);
     let open_driver = Arc::clone(&driver);
     let answer_seat = seat.clone();
-    // The fee units this plane declares, resolved once for the session: every line is charged
-    // those alone (reviewer 1, RULED 06:27 (3)), never re-derived per line.
-    let declared =
-        busbar_kernel::plane_driver::port_billing::declared_fee_units(&seat.driver.usage_classes());
     let limits_app = Arc::clone(&app);
     let code = run_io(
         PORT_LINE_CARRIER,
@@ -211,6 +207,8 @@ where
                 async move {
                     // Every line is one request of its caller: it counts against the caller's group
                     // limits as a data request does, and a blocked line is refused, served nothing.
+                    // It is charged the fee units its plane declares, decided as its driver bound.
+                    let declared = seat.driver.declared_fee_units();
                     let identity = line_caller.caller();
                     let _grant =
                         match admit_line_limits(&app, identity, seat.lane.as_str(), declared).await {
@@ -621,9 +619,10 @@ mod tests;
 /// charges, and the claim lock is held through the admission, so two lines in flight cannot both
 /// count on the same credit. A failed or exhausted top-up can only refuse the line (logged by the
 /// fleet cap, refused here in rate-limit words), never admit one past the fleet's cap. Each line
-/// is charged once, by `admit_declared`, for the fee units its plane declares (resolved once per
-/// session: no zero-priced leg of one it does not); the top-up charges nothing and claims only
-/// when this node's lease is short, exactly as the HTTP and native data admissions do.
+/// is charged once, by `admit_declared`, for the fee units its plane declares (decided once as
+/// its driver binds, `PortDriver::declared_fee_units`: no zero-priced leg of one it does not);
+/// the top-up charges nothing and claims only when this node's lease is short, exactly as the
+/// HTTP and native data admissions do.
 async fn admit_line_limits(
     app: &busbar_kernel::state::AppHandle,
     from: &busbar_kernel::plane_driver::port::LineCaller,
