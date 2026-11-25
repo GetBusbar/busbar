@@ -311,6 +311,22 @@ impl BeginCeiling {
     }
 }
 
+/// THE SIGN-IN DOORS' NODE LIMITS under the guard's ONE lock: the per-source table and the four
+/// node ceilings (redirect begins, callbacks, credential begins, credential submissions), each its
+/// own count. A begin, callback or credential submission takes this lock once, judges its ceiling
+/// and its source budget in it and counts both, so concurrent ones never pass either together.
+#[derive(Debug, Default)]
+pub(crate) struct SignInLimits {
+    pub(crate) sources: SourceTable,
+    pub(crate) begins: BeginCeiling,
+    /// Redirect callbacks: their own count, so a begin flood never refuses one.
+    pub(crate) callbacks: BeginCeiling,
+    /// Credential sign-in begins: their own count, apart from the redirect ones.
+    pub(crate) credential_begins: BeginCeiling,
+    /// Credential form submissions: their own count, apart from every other.
+    pub(crate) credential_submits: BeginCeiling,
+}
+
 /// THE PER-METHOD OUTAGE BREAKER: [`BREAKER_OUTAGES`] plugin outages within
 /// [`BREAKER_WINDOW_SECS`] open it for [`BREAKER_OPEN_SECS`].
 #[derive(Debug, Default)]
