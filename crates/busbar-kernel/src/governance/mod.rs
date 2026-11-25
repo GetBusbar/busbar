@@ -2226,6 +2226,11 @@ pub async fn run_budget_flusher(
     clock: Option<Arc<drain::DrainClock>>,
     mut tick: Option<crate::core_watch::Tick>,
 ) {
+    // R10-LEASE (designer 1A FLEET-FIRST-LEASE (i)): the boot's apply warms at once. The renewal
+    // warms a lease on every capped bucket and claims for each, before the first interval: a
+    // burst on a bucket no request reached yet finds its lease's credit held. This loop stays the
+    // renewal's ONE caller (single flight).
+    renew_current_fleet_grants(&gov, app.as_ref()).await;
     purge_usage_windows(&gov).await;
     // The purge cadence rides the runtime's timer: its first tick completes at once (the boot
     // purge above is that tick); later ticks are checked, never awaited, on each flush tick.
@@ -2256,6 +2261,12 @@ pub async fn run_budget_flusher(
                 gov.release_tailed_metering();
                 renew_current_fleet_grants(&gov, app.as_ref()).await;
                 sweep_current_budgets(&gov, app.as_ref());
+            }
+            _ = gov.fleet_warm_wanted() => {
+                // R10-LEASE: a config apply warmed its capped buckets' leases in memory
+                // (`GovState::warm_fleet_leases`) and asks for their claim now, not at the next
+                // interval: the same renewal, from this same loop (its one caller).
+                renew_current_fleet_grants(&gov, app.as_ref()).await;
             }
             _ = shutdown.recv() => {
                 if let Some(clock) = &clock {
