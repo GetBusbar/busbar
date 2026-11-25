@@ -146,7 +146,7 @@ auth:
   # role_bindings:
   #   corp-ad:
   #     growth-eng: { allowed_pools: [fast], group: growth }
-  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = ALL pools
+  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = NO pools (write ["*"] for all)
   #     auditors:   { verbs: [get_audit, get_ledger_totals] } # per-verb admin allow-list ("*" = full)
   signing_key: { file: /var/lib/busbar/signing.key }        # REQUIRED with `keys` above; fleet-shared
   #                                                          # key. Generate: `busbar --generate-signing-key`.
@@ -436,8 +436,9 @@ pools:
 # `classifications` (Cohere), `web_fetch_requests` (Anthropic), `unitemized_tokens` (the tokens a
 # provider's stated total counts above its itemized buckets), `images` (per-image answers),
 # `audio_ms` (a transcription's reported duration), the cache-write TTL units, the Bedrock
-# `guardrail_*` policy units and the rest the stub lists. A unit an entry leaves out is unpriced and
-# fails boot naming it; `0` makes one free. Keys are the CONFIG model names above.
+# `guardrail_*` policy units and the rest the stub lists. A unit an entry leaves out stays unpriced:
+# boot and --validate WARN (BUSBAR-3026) and raw counts remain; `0` makes one free. A model with no
+# entry at all is refused. Keys are the CONFIG model names above.
 #
 # UPGRADING FROM 1.5.5: the first 1.6.0 boot converts a 1.5.5 root `rate_card:` once (its
 # `*_utok` fields become `units`, an absent or 0 `cache_write_utok` the input rate, every unit 1.5.5
@@ -484,7 +485,7 @@ store:
 # inspect with `busbar --list-plugins`. See docs/plugins.md.
 # plugins:
 #   enabled: true                            # MASTER SWITCH (default false)
-#   dir: plugins                             # where the signed .tar.gz tarballs live
+#   dir: /etc/busbar/plugins                 # signed .tar.gz tarballs; packaged installs use this path
 #   trust:
 #     publishers:                            # third-party ed25519 signing keys (allowlist)
 #       - name: acme

@@ -142,7 +142,7 @@ fn an_inline_client_key_never_shows_in_debug() {
 #[test]
 fn an_inline_client_key_is_never_serialized_back_out() {
     let cfg = inline_key_cfg();
-    let json = serde_json::to_string(&cfg).expect("the outbound block serializes");
+    let json = busbar_contract::json::to_string(&cfg).expect("the outbound block serializes");
     assert!(
         !json.contains(INLINE_KEY_MARKER) && !json.contains("PRIVATE KEY"),
         "the inline key is serialized: {json}"
@@ -181,7 +181,7 @@ fn only_the_inline_client_key_is_redacted_when_serialized() {
         "tls:\n  trust_anchors:\n    - \"-----BEGIN CERTIFICATE-----\\n{CA_MARKER}\\n-----END CERTIFICATE-----\\n\"\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: \"-----BEGIN CERTIFICATE-----\\n{CHAIN_MARKER}\\n-----END CERTIFICATE-----\\n\"\n        key: \"-----BEGIN PRIVATE KEY-----\\n{INLINE_KEY_MARKER}\\n-----END PRIVATE KEY-----\\n\"\n"
     ))
     .expect("an inline CA, chain and key parse");
-    let json = serde_json::to_string(&cfg).expect("the outbound block serializes");
+    let json = busbar_contract::json::to_string(&cfg).expect("the outbound block serializes");
     let yaml = busbar_contract::yaml::to_string(&cfg).expect("the outbound block serializes");
     for written in [&json, &yaml] {
         assert!(
@@ -214,8 +214,8 @@ fn a_rotated_inline_key_reads_as_changed_though_it_serializes_the_same() {
     };
     let (before, after) = (key(INLINE_KEY_MARKER), key("MIIEvQIBADANrotatedkeybody"));
     assert_eq!(
-        serde_json::to_string(&before).expect("serializes"),
-        serde_json::to_string(&after).expect("serializes"),
+        busbar_contract::json::to_string(&before).expect("serializes"),
+        busbar_contract::json::to_string(&after).expect("serializes"),
         "the key is redacted in both"
     );
     assert_ne!(before, after, "the comparison reads the key itself");
@@ -235,7 +235,7 @@ fn key_material_in_any_inline_source_is_never_shown_or_serialized() {
         "tls:\n  trust_anchors:\n    - \"-----BEGIN EC PRIVATE KEY-----\\n{INLINE_KEY_MARKER}\\n-----END EC PRIVATE KEY-----\\n\"\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: \"{bundle}\"\n        key: {{ file: /etc/busbar/client.key }}\n"
     ))
     .expect("parses");
-    let json = serde_json::to_string(&cfg).expect("the outbound block serializes");
+    let json = busbar_contract::json::to_string(&cfg).expect("the outbound block serializes");
     let yaml = busbar_contract::yaml::to_string(&cfg).expect("the outbound block serializes");
     for shown in [json, yaml, format!("{cfg:?}"), format!("{cfg:#?}")] {
         assert!(
@@ -268,6 +268,6 @@ fn debug_shows_an_inline_ca_and_redacts_the_key_whatever_it_holds() {
         .as_ref()
         .expect("the identity");
     assert!(!format!("{id:?}").contains(NOT_PEM));
-    let json = serde_json::to_string(&cfg).expect("serializes");
+    let json = busbar_contract::json::to_string(&cfg).expect("serializes");
     assert!(!json.contains(NOT_PEM), "the key is serialized: {json}");
 }

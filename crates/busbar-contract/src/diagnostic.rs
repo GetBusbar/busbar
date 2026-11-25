@@ -205,7 +205,7 @@ pub const PLUGIN_SETTLED_HOST_REFUSED: Diagnostic = Diagnostic {
     code: 6020,
     class: Class::Plugins,
     slug: "plugin-settled-host-refused",
-    title: "A plugin's settled configuration names a host the operator did not write",
+    title: "A plugin's settled configuration names a host or port the operator did not write",
     severity: Severity::Fatal,
     summary: "A plugin instance's open answered a settled configuration (the bag busbar writes back to \
               config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do \

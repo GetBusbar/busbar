@@ -187,9 +187,10 @@ impl DataSettlement {
 
 /// The end a unit cut short is billed with, the one form every cut of this owner states: answered
 /// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut. A
-/// settlement dropped before its terminal bills this cut also when its answer had gone out whole:
-/// its finish's checks never passed, so no fee is charged on an end nobody verified, while the usage
-/// the far end reported is charged (designer 1A-reds, 16:03).
+/// settlement dropped before its terminal bills this cut also when its answer had gone out whole.
+/// The cut decides the end only, never the fee: the plane's fee-unit report is the one fee decider,
+/// so a fee the plane stated with its 2xx head is kept, as in 1.5.5, and the usage the far end
+/// reported is charged (designer 1, RULING DROPPED-SETTLEMENT-FEE 20:29, confirmed 21:31).
 fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     let mut end = end_of(502, ran);
     end.cut = true;
@@ -296,6 +297,7 @@ impl PreHead {
             money: self.ordinary.as_ref().zip(self.billing.as_ref()),
             ran,
             failed,
+            answered: None,
         });
         self.armed = false;
         // The session's retirement is held until the unit's end is sealed.
@@ -375,6 +377,7 @@ impl PreHeadEnd {
             money: self.ordinary.as_ref().zip(self.billing.as_ref()),
             ran,
             failed,
+            answered: None,
         })
         .is_err()
         {
@@ -431,8 +434,8 @@ async fn join_session(
 /// What a unit with no delivery verdict is ended with ([`end_unverdicted`]): its node handle and
 /// its request's original stream owner, whether that handle went to its connection's slot (whose
 /// supervisor then sends the carrier receipt), its pending authority (what names its admission,
-/// if its session made one), its money slot and billing (where its install made them), and what
-/// its joined session reported.
+/// if its session made one), its money slot and billing (where its install made them), what
+/// its joined session reported, and what the request was answered once its head came.
 struct Unverdicted<'a> {
     node: &'a NativeNodeHandle,
     stream: &'a Arc<StreamOwner>,
@@ -441,6 +444,10 @@ struct Unverdicted<'a> {
     money: Option<(&'a Arc<NativeOrdinaryTerminalSlot>, &'a PortBilling)>,
     ran: bool,
     failed: bool,
+    /// The answer of a unit whose head came (a [`DataSettlement`]'s: its status and timing) and
+    /// the dials its walk made, sealed on its line; `None` before a head (the [`PreHead`] guard's
+    /// end): nothing was answered.
+    answered: Option<(crate::root::plane_node::Measured, u32)>,
 }
 
 /// PLACE B1 (designer 1A-reds 19:06): THE ONE END OF A UNIT THAT HAS NO VERDICT. Its answer never
@@ -452,7 +459,8 @@ struct Unverdicted<'a> {
 /// ([`DataSettlement::registration_failed`]). Called once the unit's session is joined, so its
 /// admission is read after the session can no longer admit; it awaits nothing.
 ///
-/// 1. The end is elected unregistered (failed unless the session reported a ran end).
+/// 1. The end is elected unregistered (failed unless the session reported a ran end), with the
+///    answer the request was given once its head came, so its line seals that answer's status.
 /// 2. A node handle never handed to a slot means nothing was fed to a writer: this is the
 ///    carrier's one receipt.
 /// 3. Money: an admitted unit (not a selected one, whose money is not the ordinary callback's)
@@ -466,7 +474,7 @@ struct Unverdicted<'a> {
 ///
 /// [`SITE_LISTENER_NO_HEAD`]: crate::root::money_result::SITE_LISTENER_NO_HEAD
 fn end_unverdicted(end: &Unverdicted<'_>) -> Result<(), InputError> {
-    let elected = end.node.unregistered(end.ran, end.failed);
+    let elected = end.node.unregistered(end.ran, end.failed, end.answered);
     if let Err(error) = &elected {
         tracing::warn!(
             error = %error,
@@ -697,8 +705,16 @@ impl DataSettlement {
     }
 
     /// This settlement's unit as [`end_unverdicted`] ends it: its node handle `handed` to its
-    /// connection's slot or not, its session `failed` or not.
+    /// connection's slot or not, its session `failed` or not. A settlement exists once its head
+    /// came: the request was answered its status, timed to now, as a delivered answer is.
     fn unverdicted(&self, handed: bool, failed: bool) -> Unverdicted<'_> {
+        let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
+        let answered = crate::root::plane_node::Measured::of(
+            self.status,
+            self.arrived_ns,
+            (first_write != 0).then_some(first_write),
+            busbar_kernel::store::monotonic_ns(),
+        );
         Unverdicted {
             node: &self.node,
             stream: &self.stream,
@@ -707,6 +723,7 @@ impl DataSettlement {
             money: Some((&self.ordinary, &self.billing)),
             ran: self.ran,
             failed,
+            answered: Some((answered, self.attempts)),
         }
     }
 
@@ -1359,6 +1376,27 @@ pub(super) fn refuse_prepared(
     // names no layer at all.
     let reason = failed.reason();
     let busbar_kernel::auth::native_data::DataPreparationFailed::Denied(denial) = failed else {
+        if reason == busbar_kernel::auth::native_data::DataRefused::UnpaidCredentials {
+            // A request that cannot pay for its credential lines (CRED-ONCE) ends unanswered:
+            // answering would cost memory it does not have. Warned at most once a window per
+            // listener, naming how many were held back since the last warning.
+            static UNPAID: std::sync::LazyLock<busbar_kernel::refresh::Throttle> =
+                std::sync::LazyLock::new(|| {
+                    busbar_kernel::refresh::Throttle::new(std::time::Duration::from_secs(60))
+                });
+            let listener = request.binding().slot();
+            if let Some(held_back) = UNPAID.pass(listener, std::time::Instant::now()) {
+                tracing::warn!(
+                    listener,
+                    ?reason,
+                    held_back,
+                    "a data preparation ended with no answer: the request could not pay for its \
+                     credential lines (at most one warning a minute per listener)"
+                );
+            }
+            // Told apart from any other failure: its connection counts it (`credential_budget`).
+            return Err(InputError::UnpaidCredentials);
+        }
         tracing::warn!(
             ?reason,
             "a data preparation ended with no answer (not a denial)"

@@ -243,6 +243,12 @@ plugins.min_versions: map
 plugins.min_versions.*: string
 plugins.fetch: list
 plugins.fetch[]: any
+plugins.breakers: map
+plugins.breakers.*: struct, closed
+plugins.breakers.*.base_cooldown_secs: integer
+plugins.breakers.*.max_cooldown_secs: integer
+plugins.breakers.*.trip: struct, closed
+plugins.breakers.*.trip.consecutive_n: integer
 security: struct, closed
 security.blocked_metadata_hosts: list
 security.blocked_metadata_hosts[]: string

@@ -331,3 +331,183 @@ async fn the_issued_lookup_refuses_absent_custody_and_retains_no_app_owner() {
         "absent custody stays refused after another generation installs"
     );
 }
+
+/// Designer 2A-sec-A 16:17 binding 1 and 2A-sec 21:45 (root reload test): a reload, run as an admin
+/// apply runs it (one configuration transaction over the serving App, the candidate built over
+/// it), whose document removes `auth.signing_key` while a credential sealed under it rests in the
+/// store, is refused with BUSBAR-8040: the serving generation is unchanged and the sealed
+/// credential still opens.
+#[tokio::test]
+async fn a_reload_removing_the_signing_key_over_sealed_state_is_refused_and_changes_nothing() {
+    use crate::root::test_plugins as plugins;
+    use busbar_kernel::config::transaction::{config_reload_transaction, Outcome, TxnError};
+    use std::sync::atomic::Ordering;
+
+    crate::dist_root_install::install();
+    let library_path = plugins::application_store_library();
+    let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
+    let module = manifest.name.clone();
+    let library = std::fs::read(&library_path).expect("the actual store library reads");
+    let directory = plugins::scratch(&format!(
+        "signing-key-reload-{}",
+        busbar_kernel::door::op_id().counter()
+    ));
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let signing = directory.join("signing-key");
+    std::fs::write(&signing, hex::encode([9u8; 32])).expect("write the configured signing key");
+    let signing = signing
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
+    let operator = plugins::bind_operator();
+    let settings = plugins::application_store_settings(&directory);
+    let document = |auth: json::Value| {
+        json::json!({
+            "providers": {},
+            "auth": auth,
+            "identity-providers": plugins::operator_identity_providers(),
+            "store": { "module": module.clone(), "settings": settings.clone() },
+            "advanced": {},
+        })
+    };
+    let resolve = |document: &json::Value| {
+        let deploy = busbar_kernel::config::deploy_from_deserializer(
+            document,
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .expect("the deployment parses");
+        busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the deployment resolves")
+    };
+    let keyed = document(json::json!({
+        "chain": [], "admin_auth": [operator], "signing_key": { "file": signing },
+    }));
+    let keyless = document(json::json!({ "chain": [], "admin_auth": [operator] }));
+    let plugin_config = plugins::trusted_config(&directory);
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+
+    // Boot with the signing key, then seal a credential under the at-rest key derived from it.
+    let (app, rotate, limits) = crate::root::real_store::build_app(
+        resolve(&keyed),
+        plugin_config.clone(),
+        None,
+        Default::default(),
+        Default::default(),
+        (None, None),
+        None,
+        &rules,
+    )
+    .await
+    .expect("the keyed deployment boots");
+    limits.stage_boot();
+    let _book = crate::root::boot::book(&app, &module)
+        .await
+        .expect("the actual Store binds the boot rate history before activation");
+    limits.keep().await.expect("the boot limits commit");
+    if let Some(rotate) = rotate {
+        rotate.await;
+    }
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let shape = busbar_contract::auth_calls::IssuedShape {
+        id_prefix: "AKIA".into(),
+        id_len: 20,
+        id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+        secret_len: 40,
+        secret_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".into(),
+    };
+    let (_key, _bearer, id, secret) = gov
+        .mint_signed_with_credential_async(
+            NewKeySpec {
+                name: "sealed".to_string(),
+                ..Default::default()
+            },
+            4_000_000_000,
+            busbar_kernel::store::now(),
+            &signed_kind(),
+            &shape,
+        )
+        .await
+        .expect("a recoverable credential is minted and sealed");
+    let secret = secret.expose(&busbar_kernel::seal::lend()).clone();
+    let marked = busbar_kernel::governance::at_rest::marker::AtRestMarker::new(
+        gov.core_store_handle().expect("the governance Store"),
+    )
+    .expect("the marker opens")
+    .marked()
+    .await
+    .expect("the marker reads");
+    assert!(!marked.is_empty(), "the store's sealed state is marked");
+
+    // The reload that removes the key, as an admin apply runs it.
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let before = handle.load();
+    let generation = before.config_generation.load(Ordering::Acquire);
+    let refused: Result<Arc<busbar_kernel::state::App>, TxnError> =
+        config_reload_transaction(&handle, |txn| {
+            let current = Arc::clone(txn.app());
+            let cfg = plugins::plaintext_listeners(resolve(&keyless));
+            let plugin_cfg = plugin_config.clone();
+            let rules =
+                crate::root::min3_boot::fixture::carry(current.root_rules.clone(), rules.clone());
+            Ok(txn.store_write_async(async move {
+                let core = current
+                    .governance
+                    .as_ref()
+                    .ok_or_else(|| TxnError::Validation("no governance".into()))?
+                    .core_store_handle()
+                    .map_err(|error| TxnError::Validation(error.to_string()))?;
+                let (next, _rotation, limits) =
+                    busbar_kernel::appbuild::build_app_from_config_with_store(
+                        cfg,
+                        plugin_cfg,
+                        None,
+                        Default::default(),
+                        Default::default(),
+                        (None, None),
+                        Some(&*current),
+                        &rules,
+                        Some(core),
+                        false,
+                    )
+                    .await
+                    .map_err(TxnError::Validation)?;
+                let next = Arc::new(next);
+                let value = Arc::clone(&next);
+                Ok(Outcome::commit_rates_async_then(
+                    next,
+                    async { Ok(()) },
+                    limits,
+                    "signing-key-reload-proof".to_owned(),
+                    async move { Ok(Outcome::Value(value)) },
+                ))
+            }))
+        })
+        .await;
+    assert!(
+        matches!(&refused, Err(TxnError::Validation(message)) if message.contains("BUSBAR-8040")),
+        "removing the key sealed state rests on is refused with BUSBAR-8040: {:?}",
+        refused.as_ref().map(|_| ())
+    );
+    let live = handle.load();
+    assert!(
+        Arc::ptr_eq(&live, &before),
+        "the refused reload publishes nothing"
+    );
+    assert_eq!(
+        live.config_generation.load(Ordering::Acquire),
+        generation,
+        "the serving generation is unchanged"
+    );
+    let (opened, ok) = AppCredentials::new(live.governance.clone()).read(&signed_kind(), &id);
+    assert_eq!(
+        (opened.expose(&busbar_kernel::seal::lend()).as_str(), ok),
+        (secret.as_str(), true),
+        "the sealed credential still opens under the running key"
+    );
+}
