@@ -302,7 +302,25 @@ async fn correction_only_hydration_registers_its_group_for_reclamation() {
     .unwrap()
     .unwrap();
 
-    assert_eq!(gov.reclaim_group_cells(GROUP), 1);
+    // THE COLD PATH (blocker 8's cure, SWITCH-FULL-READ-2300.md:115-116: ported to
+    // `hydrate_node_budgets` and cold-path assertions). The correction is committed as this node's
+    // correction rows and makes no cell (SW-CORR round 2, ledger_adjust `correct_usage_cold`: a
+    // cell holding another window, or none, takes it at the next cold read); the cell holding the
+    // correction alone is made by hydration (a restarted node, fresh journal node 9_001), which
+    // registers its group, so the group's delete reclaims it.
+    assert_eq!(
+        gov.reclaim_group_cells(GROUP),
+        0,
+        "the correction made no cell in memory"
+    );
+    let restarted = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    restarted
+        .hydrate_node_budgets(&cm, 9_001, now)
+        .await
+        .unwrap();
+    assert_eq!(restarted.reclaim_group_cells(GROUP), 1);
 }
 
 #[tokio::test]
