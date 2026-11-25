@@ -329,7 +329,7 @@ impl AttemptCredential {
         }
     }
 
-    /// What a refused resolution says of the caller's own key (BYOK-MODEL rule 7, its cause as the resolution
+    /// What a refused resolution says of the caller's own key (CALLER-KEY rule 7, its cause as the resolution
     /// point stated it, never read back from a code): the carrier, and whether the key on it was refused
     /// (`true`) or absent (`false`). `None` for every refusal that is no fact about the caller's key.
     fn caller_refusal(
@@ -384,14 +384,14 @@ pub struct Egress {
     /// before its head (the opening and the `upstream` answer's queued messages).
     pub request_body_max: usize,
 
-    /// The seat's Caller-source routes (BYOK-MODEL rules 5 and 8), fixed at assembly ([`CallerRoutes`]): for each
+    /// The seat's Caller-source routes (CALLER-KEY rules 5 and 8), fixed at assembly ([`CallerRoutes`]): for each
     /// member set whose members are Caller sources, the carriers a walk of that set captures of the admitted head
     /// and the set's own refusal latch. `None`: the seat has no Caller-source member, and no walk on it captures
     /// anything (rule 9).
     pub caller_fields: Option<Arc<CallerRoutes>>,
 }
 
-/// One route's caller-credential refusals (BYOK-MODEL rule 8): the minute its last audit row was written and the
+/// One route's caller-credential refusals (CALLER-KEY rule 8): the minute its last audit row was written and the
 /// repeats since, both atomics, so a refusal on the request path takes no lock
 /// ([`crate::cold::far_end::caller_credential_refused`]). One per Caller-source member set ([`CallerRoutes`]).
 #[derive(Debug, Default)]
@@ -409,7 +409,7 @@ struct CallerRoute {
     refusals: CallerRefusals,
 }
 
-/// A seat's Caller-source routes (BYOK-MODEL rules 5 and 8; designer 2A-sec P1, P4), fixed at assembly from each
+/// A seat's Caller-source routes (CALLER-KEY rules 5 and 8; designer 2A-sec P1, P4), fixed at assembly from each
 /// member's one source: per member set with a Caller-source member, the carriers a walk of that set captures of
 /// the admitted head (a walk of any other set captures nothing) and that set's own refusal latch (a set's
 /// refusals are counted and audited under its own name). Read by a lookup of the set walked, never a scan.
@@ -492,7 +492,7 @@ pub struct UnitRoute {
     pub allowed_member: Option<String>,
     /// The configured provider the request names (the FORWARD's W_PROVIDER, plane revision 3): only the members
     /// that provider serves (their route's `provider`, exactly) are walked, on every member set, fallback and
-    /// retry; `None` = no constraint (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    /// retry; `None` = no constraint (2A-sec W_PROVIDER ruling).
     pub provider: Option<Box<str>>,
     /// A host-bound child's member: only that member of the member set walked is taken, and no other
     /// member set, on fallback and retry too ([`Bound`]).
@@ -510,7 +510,7 @@ pub struct UnitRoute {
     pub wants_stream: bool,
     /// The dispatch record's leg.
     pub leg: u8,
-    /// The carrier lines a Caller-source member reads its key from (BYOK-MODEL rule 5), held wiped
+    /// The carrier lines a Caller-source member reads its key from (CALLER-KEY rule 5), held wiped
     /// ([`crate::auth_bindings::caller_source::AdmittedHead`]), captured only for a walk of a Caller-source
     /// member set ([`CallerRoutes::fields`]); read in place only at the one resolution point
     /// (`NativeBinding::credential`), never handed to the plane, wiped when the walk drops its route. `None`
@@ -1042,7 +1042,7 @@ struct State {
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
     connect_required: Option<Box<str>>,
-    /// The attempt in hand was a Caller-source member refused for the caller's own key (BYOK-MODEL rule 7): the
+    /// The attempt in hand was a Caller-source member refused for the caller's own key (CALLER-KEY rule 7): the
     /// carrier's field name. Attempt-scoped, as `credential_refused` is.
     caller_carrier: Option<Box<str>>,
     /// With `caller_carrier`: the key on the carrier was refused (by the member's outbound auth or the
@@ -1552,8 +1552,8 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
     push_lossy(out, target);
 }
 
-/// The member's own origin joined with the origin-relative `target` (UP_ORIGIN_PATH, plane revision 2; 2A-sec
-/// DESIGN-RULING XD-MCP-4) into `out` (cleared first): `base`'s scheme and authority exactly as configured, then
+/// The member's own origin joined with the origin-relative `target` (UP_ORIGIN_PATH, plane revision 2; the 2A-sec
+/// UP_ORIGIN_PATH ruling) into `out` (cleared first): `base`'s scheme and authority exactly as configured, then
 /// `target`. The authority ends at the first `/`, `?`, `#` or `\` after the scheme, so nothing of `base`'s path,
 /// query or fragment survives, and `target` (path-absolute, `plane::origin_path_ok`) can name no other scheme,
 /// authority or a way out of the path. `false`, and `out` left empty, when `target` is not of that form or `base`
@@ -2669,7 +2669,7 @@ impl EgressFarEnd<'_> {
             return false;
         };
 
-        // An origin-relative target (UP_ORIGIN_PATH) is a path only in its one form (DESIGN-RULING XD-MCP-4).
+        // An origin-relative target (UP_ORIGIN_PATH) is a path only in its one form (the UP_ORIGIN_PATH ruling).
         let path = if request.origin_path {
             busbar_plugin_abi::plane::origin_path_ok(&request.target)
         } else {
@@ -2724,7 +2724,7 @@ impl EgressFarEnd<'_> {
             return false;
         };
         let mut url_buf = UrlBuf::lend(&self.url);
-        // An origin-relative target goes to the member's own origin and nowhere else (DESIGN-RULING XD-MCP-4):
+        // An origin-relative target goes to the member's own origin and nowhere else (the UP_ORIGIN_PATH ruling):
         // the dial below, its acceptance and the member's credential are all judged on that one origin.
         let joined = if request.origin_path {
             origin_join_into(&mut url_buf.buf, base_url, &request.target)
@@ -3889,7 +3889,7 @@ impl EgressFarEnd<'_> {
                 })
                 .map(|l| (l.record.attempt, l.member.destination, l.owner))
         };
-        // The trailers' status, read through the breaker table's owner column (BYOK-MODEL rule 6).
+        // The trailers' status, read through the breaker table's owner column (CALLER-KEY rule 6).
         let classified = target.map(|(_, destination, owner)| {
             self.breaker().classify(
                 destination,
@@ -4074,7 +4074,7 @@ impl EgressFarEnd<'_> {
             live.answered = true;
             ((live.record.attempt, live.member.destination), live.owner)
         };
-        // The transport's reading, through the breaker table's owner column (BYOK-MODEL rule 6): the upstream
+        // The transport's reading, through the breaker table's owner column (CALLER-KEY rule 6): the upstream
         // refusing the caller's own credential is the caller's fault, never the member's.
         let status = UpstreamStatus {
             class: piece.status,
@@ -4197,7 +4197,7 @@ impl EgressFarEnd<'_> {
         else {
             return fail_over();
         };
-        // BYOK-MODEL rule 7 (designer 2A-sec P2): the upstream refused the key the caller presented on its carrier
+        // CALLER-KEY rule 7 (designer 2A-sec P2): the upstream refused the key the caller presented on its carrier
         // (401/403 to a Caller-source attempt). Its answer is not relayed: the attempt fails over charged to no one
         // (the owner column read it as the caller's), and a walk this ends answers core's 401 with its published
         // code and the one sentence naming the carrier (BUSBAR-4073), never the upstream's body.

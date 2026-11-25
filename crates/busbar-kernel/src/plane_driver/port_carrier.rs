@@ -608,6 +608,7 @@ impl CarrierSession {
                 continue;
             };
             effects.dialled();
+            resolver.reached();
             // ADMITTED-UNIT c5 (2A-sec 07:17: a revoked or drained call ends at once): a far end that holds the
             // follow is let go at core's end or the held session's cut, not at the carrier's own timeout.
             let sent = tokio::select! {
@@ -850,7 +851,7 @@ impl CarrierSession {
                 window = Some(super::timing::traced_now() + FORWARD_WINDOW);
             }
             let deadline = window.map_or(expires, |at| at.min(expires));
-            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's outlives its
+            // MEDIA-OWNED: a call whose life is its media session's outlives its
             // connection and its deadline, so its request's cut is waited on here: a cancel core decides
             // (a revocation, a drain, a reset, its owner's retirement, a failed delivery) closes its media
             // sessions at once rather than at its next piece. ADMITTED-UNIT c5: so for every held session (a

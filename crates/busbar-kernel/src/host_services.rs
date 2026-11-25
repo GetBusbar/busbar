@@ -1057,6 +1057,15 @@ impl Upkeep {
         count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Self(Arc::clone(count))
     }
+
+    /// The admitted job running `work`: held until it ends, and its work the process's upkeep,
+    /// never counted as the request it happens to run beside (`work_count::upkeep`).
+    fn job(self, work: impl std::future::Future<Output = ()> + Send + 'static) -> AsyncJob {
+        Box::pin(busbar_contract::work_count::upkeep(async move {
+            let _held = self;
+            work.await;
+        }))
+    }
 }
 
 impl Drop for Upkeep {
@@ -2392,8 +2401,7 @@ impl KernelServices {
         };
         let store = Arc::clone(store);
         let upkeep = Upkeep::admit(&self.upkeep);
-        workers.run_async(Box::pin(async move {
-            let _upkeep = upkeep;
+        workers.run_async(upkeep.job(async move {
             if let Err(error) = store.sweep_claim_scope().await {
                 tracing::warn!(
                     ?error,
@@ -2420,8 +2428,8 @@ impl KernelServices {
         last.store(now, Ordering::Relaxed);
         let (record, trust) = (Arc::clone(&d.record), Arc::clone(&self.trust));
         let upkeep = Upkeep::admit(&self.upkeep);
-        workers.run_async(Box::pin(async move {
-            let (_resync, _upkeep) = (resync, upkeep);
+        workers.run_async(upkeep.job(async move {
+            let _resync = resync;
             let snapshot = trust.ruling_snapshot();
             match record.rulings().await {
                 Ok(rows) => trust.resync_decided(&snapshot, &rows),

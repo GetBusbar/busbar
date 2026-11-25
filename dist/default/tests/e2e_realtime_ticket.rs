@@ -294,13 +294,25 @@ fn place_held(node: &Node, ticket: &str, caller: &Caller) -> (u16, String, TcpSt
     (answer.status, answer.text(), stream)
 }
 
-/// The key's sealed record of a placed call: the one billed the session fee.
+/// The answer status a placed call states (`POST /v1/realtime/calls`, `201 Created`); its key's
+/// ticket mint is answered `200`. A record's `status` is the answer's HTTP status it sealed.
+const PLACED: u64 = 201;
+
+/// The key's records of its placed call: those whose sealed answer `status` is the call's
+/// ([`PLACED`]), whatever else of the key sealed and whenever (its ticket mint is a `200`). The
+/// call is one unit, so there is at most one. Its session fee is a fee unit: the record states it
+/// in `usage.fee_count`, never as a usage class (#21; the record contract `e2e_live_dialects` and
+/// `e2e_websocket_upgrade` hold for a live session).
+fn call_records(node: &Node, key: &Key) -> Vec<Value> {
+    node.records_of(key)
+        .into_iter()
+        .filter(|record| record["status"].as_u64() == Some(PLACED))
+        .collect()
+}
+
+/// The key's sealed record of its placed call ([`call_records`]), once there is one.
 fn call_record(node: &Node, key: &Key) -> Option<Value> {
-    node.records_of(key).into_iter().find(|record| {
-        record["usage"]["classes"]
-            .as_object()
-            .is_some_and(|classes| classes.iter().any(|(class, _)| class == "per_session"))
-    })
+    call_records(node, key).into_iter().next()
 }
 
 /// SESSION-BUDGET-CUT on the SDP door: a placed call is a session busbar holds (its media bridges,
@@ -377,15 +389,18 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
+    // The session fee the plane reported (`per_session` 1) is the record's one fee, never a usage
+    // class too (#21).
     assert_eq!(
-        record["usage"]["classes"]["per_session"]
-            .as_u64()
-            .or_else(|| record["usage"]["classes"]["per_session"]
-                .as_str()?
-                .parse()
-                .ok()),
+        record["usage"]["fee_count"].as_u64(),
         Some(1),
         "the cut call is billed its fee once: {record}"
+    );
+    assert!(
+        !record["usage"]["classes"]
+            .as_object()
+            .is_some_and(|classes| classes.iter().any(|(class, _)| class == "per_session")),
+        "a fee unit is never billed as a usage class too: {record}"
     );
     // Nothing is charged beyond the report that dried the budget.
     let until = Instant::now() + WAIT;
@@ -404,12 +419,7 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(
-        node.records_of(&capped)
-            .iter()
-            .filter(|record| record["usage"]["classes"]
-                .as_object()
-                .is_some_and(|classes| classes.iter().any(|(class, _)| class == "per_session")))
-            .count(),
+        call_records(&node, &capped).len(),
         1,
         "the cut call sealed once"
     );
