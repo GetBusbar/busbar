@@ -1138,13 +1138,24 @@ impl<'h> Resolver<'h> {
         scope
     }
 
-    /// RED STUB (J1): who states a RUN_USAGE, with no check of the principal (the old behaviour: every
-    /// statement reaches the host).
-    fn run_caller_unchecked(&self) -> RunCaller<'h> {
-        match self.polled {
-            Some(polled) => RunCaller::Recovery { polled },
-            None => RunCaller::Principal(self.principal.map_or(&[], |p| p.identity)),
+    /// Who states a RUN_USAGE (ruling (d)): a recovery poll (no caller), or the request's verified principal,
+    /// as WORK binds to it. `Err` names why core refuses the statement itself, before the host is asked (no
+    /// lookup): no verified principal, the anonymous one (its subject is every open-chain caller's), or a
+    /// delegate (its subject names the root key, as for WORK_OPEN).
+    fn run_caller(&self) -> Result<RunCaller<'h>, &'static str> {
+        if let Some(polled) = self.polled {
+            return Ok(RunCaller::Recovery { polled });
         }
+        let Some(principal) = self.principal else {
+            return Err("no_principal");
+        };
+        if self.anonymous || self.subject.is_none() {
+            return Err("anonymous");
+        }
+        if self.delegated {
+            return Err("delegated");
+        }
+        Ok(RunCaller::Principal(principal.identity))
     }
 
     /// The verified caller a PUSH_TARGET runs as: the principal's subject and the governed key its request was
@@ -1334,11 +1345,25 @@ impl<'h> Resolver<'h> {
                     rows,
                 } => {
                     // Fire and record: the stating answer never waits on the run's tail, and gets no piece.
+                    let caller = match self.run_caller() {
+                        Ok(caller) => caller,
+                        Err(reason) => {
+                            tracing::warn!(
+                                audit = "run_usage_refused",
+                                route = self.route,
+                                run = lent.text(*run),
+                                rows = rows.len(),
+                                reason,
+                                "a run's final usage was refused by core: its caller states no run"
+                            );
+                            continue;
+                        }
+                    };
                     let statement = RunStatement {
                         run: lent.text(*run),
                         evidence: *evidence,
                         rows,
-                        caller: self.run_caller_unchecked(),
+                        caller,
                     };
                     if self.host.run_usage(&statement).await == RunStated::Refused {
                         tracing::warn!(
@@ -3098,10 +3123,33 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         dial_on(self.services.media.as_deref(), route, opening)
     }
 
-    /// RED STUB (J1): refuses every statement, whoever states it (the dark default), tail or none.
-    fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
-        let _installed = self.run_tail.is_some();
-        Box::pin(std::future::ready(RunStated::Refused))
+    /// RUN_USAGE (ruling (d)): taken only for a run THIS plugin instance opened. With a caller, only when that
+    /// caller finds the run: the instance's own WORK_FIND, decided by its [`WorkDecider`] on `who` exactly as a
+    /// WORK_FIND the caller stated (another instance's run, or another principal's, answers as no run). A
+    /// recovery poll has no caller: it is checked by instance alone, the run being the one of this instance's
+    /// rows core polled. No run tail installed (every production host until THE SWITCH): refused, no lookup.
+    fn run_usage<'a>(&'a self, statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
+        Box::pin(async move {
+            let Some(tail) = self.run_tail.as_deref() else {
+                return RunStated::Refused;
+            };
+            let ours = match statement.caller {
+                RunCaller::Recovery { polled } => !polled.is_empty() && polled == statement.run,
+                RunCaller::Principal(identity) => {
+                    let find = WorkIntent {
+                        op: WORK_FIND,
+                        target: None,
+                        reference: Some(statement.run),
+                        identity,
+                    };
+                    self.work.decide(&self.who, &find).await.status == 0
+                }
+            };
+            if !ours {
+                return RunStated::Refused;
+            }
+            tail.state(&self.who, statement).await
+        })
     }
 }
 
