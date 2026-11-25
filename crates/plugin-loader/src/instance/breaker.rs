@@ -160,18 +160,24 @@ impl SlotTable {
             .unwrap_or_else(PoisonError::into_inner) = Some(cfgs);
     }
 
-    /// The breaker a new lease of `(kind, name)` is built with.
-    pub(crate) fn new_breaker(&self, kind: KindCode, name: &str) -> PluginBreaker {
+    /// The breaker configuration in force for a new lease of `(kind, name)`: what the installed source
+    /// ([`Self::set_breaker_cfgs`]) gives it, else its kind's default. Read once per lease, and by a test
+    /// that asks which settings are in force.
+    pub fn breaker_cfg(&self, kind: KindCode, name: &str) -> BreakerCfg {
         let installed = self
             .breaker_cfgs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let cfg = match installed {
+        match installed {
             Some(cfgs) => cfgs(kind, name),
             None => busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::kind_of(kind)),
-        };
-        PluginBreaker::new(cfg)
+        }
+    }
+
+    /// The breaker a new lease of `(kind, name)` is built with.
+    pub(crate) fn new_breaker(&self, kind: KindCode, name: &str) -> PluginBreaker {
+        PluginBreaker::new(self.breaker_cfg(kind, name))
     }
 
     /// Hold the lock every transition takes, for a test that proves the call gate takes none.
