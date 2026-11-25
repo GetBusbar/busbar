@@ -67,18 +67,30 @@ impl TlsFixture {
         Self { config, bindings }
     }
 }
+/// A bound fixture's `Err` is refused as `ERROR_KIND_INTERNAL`; a reference no fixture binds is
+/// refused as `ERROR_KIND_NOT_FOUND`. The resolver relays only the class, never this text (SA-14),
+/// so the class is what tells the two apart in an error.
 fn fixture_resolver(tls: &TlsFixture) -> SecretResolver {
+    use busbar_contract::secret::codes::{ERROR_KIND_INTERNAL, ERROR_KIND_NOT_FOUND};
     let bindings = tls.bindings.clone();
     SecretResolver::with_scoped_plugin(Box::new(move |module, settings, _| {
-        bindings
+        match bindings
             .iter()
             .find(|(name, bound, _)| name == module && bound == settings)
-            .map(|(_, _, value)| value.clone())
-            .unwrap_or_else(|| Err("unbound TLS fixture reference".into()))
-            .map_err(|text| busbar_contract::secret::SecretRefused {
-                error_kind: busbar_contract::secret::codes::ERROR_KIND_INTERNAL,
-                text,
-            })
+        {
+            Some((_, _, value)) => {
+                value
+                    .clone()
+                    .map_err(|text| busbar_contract::secret::SecretRefused {
+                        error_kind: ERROR_KIND_INTERNAL,
+                        text,
+                    })
+            }
+            None => Err(busbar_contract::secret::SecretRefused {
+                error_kind: ERROR_KIND_NOT_FOUND,
+                text: "unbound TLS fixture reference".into(),
+            }),
+        }
     }))
 }
 fn valid_tls_cfg() -> (TlsFixture, String) {
@@ -96,7 +108,17 @@ fn pem_fixtures_are_explicitly_bound_without_an_ambient_source() {
     let error = resolver
         .resolve(&other.cert)
         .expect_err("another fixture is not admitted");
-    assert!(error.contains("unbound TLS fixture reference"), "{error}");
+    assert!(error.contains(&other.cert.describe()), "{error}");
+    assert!(
+        error.contains(busbar_contract::secret::SecretRefused::class_text(
+            busbar_contract::secret::codes::ERROR_KIND_NOT_FOUND
+        )),
+        "an unbound reference is refused as not found: {error}"
+    );
+    assert!(
+        !error.contains("unbound TLS fixture reference"),
+        "the source's own refusal text is never relayed (SA-14): {error}"
+    );
     let mut wrong_module = tls.cert.clone();
     let SecretRef::Source(source) = &mut wrong_module else {
         unreachable!()
@@ -184,7 +206,8 @@ fn malformed_cert_errors_clearly() {
     assert!(err.contains("cert"), "error must reference the cert: {err}");
 }
 
-/// An unavailable cert source returns its diagnostic context, rather than panicking.
+/// An unavailable cert source errors naming the cert, its source and the refusal's class, rather
+/// than panicking. The source's own refusal text is never relayed (SA-14).
 #[test]
 fn unavailable_cert_source_errors_clearly() {
     let tls = TlsFixture::new(
@@ -195,8 +218,16 @@ fn unavailable_cert_source_errors_clearly() {
     let err = build_server_config(&tls, &fixture_resolver(&tls))
         .expect_err("unavailable cert source must error");
     assert!(
-        err.contains("cert") && err.contains("fixture cert unavailable"),
-        "error must identify the unavailable source: {err}"
+        err.contains("cert")
+            && err.contains(&tls.cert.describe())
+            && err.contains(busbar_contract::secret::SecretRefused::class_text(
+                busbar_contract::secret::codes::ERROR_KIND_INTERNAL
+            )),
+        "error must identify the unavailable source and its refusal class: {err}"
+    );
+    assert!(
+        !err.contains("fixture cert unavailable"),
+        "the source's own refusal text is never relayed (SA-14): {err}"
     );
 }
 
