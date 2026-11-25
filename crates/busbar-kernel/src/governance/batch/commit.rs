@@ -30,7 +30,10 @@
 //! - A decided refusal (condition conflict): `W` is read. Equal to this batch's target: applied.
 //!   Unchanged with riders aboard: the riders' rows are read; each rider whose predicate no
 //!   longer holds leaves the batch ([`RiderEnd::Conflicted`], with what was read, for its owner's
-//!   judgement) and the batch is rebuilt without it. Anything else: refused (sticky, terminal).
+//!   judgement) and the batch is rebuilt without it. Unchanged and nothing explains it (no rider,
+//!   or every rider's predicate holds): nothing applied, so the batch is sent ONCE more on the
+//!   next tick; the same answer again is a store consistency fault, refused (sticky, terminal).
+//!   `W` reading anything else: refused (sticky, terminal).
 //! - Applied nothing (`NoEffect`): a REBUILT candidate (a NEW attempt id) is sent only after `W`
 //!   was read unchanged, and never in the same tick as the send that applied nothing.
 //! - Fenced: sticky; nothing more is ever sent by this writer.
@@ -60,7 +63,9 @@
 //!
 //! RIDERS NEVER POISON THE NODE (designer 1A MW CHANGE 1): one address per candidate (a rider
 //! naming an address the open candidate carries waits for the next chunk), and a candidate the
-//! store calls invalid ejects the offending rider alone ([`Refusal::Invalid`]), never the writer.
+//! store calls invalid ejects the offending rider alone ([`Refusal::Invalid`]), never the writer:
+//! only the rider whose OWN rows are invalid (checked alone) is refused; a cause that is no
+//! rider's fault (the validator's scratch allocation) refuses nobody and is built and sent again.
 //!
 //! STALL AND BOUND ([`MoneyLatch`], CORRECT-NOW-MONEY 4 point 5, designer SWF review point 2):
 //! money's OWN latch on `W`: no committed money batch for [`stall_limit`] = max(2 s, 3 x interval)
@@ -80,8 +85,8 @@ use std::time::Duration;
 
 use busbar_contract::digest::sha256;
 use busbar_contract::persistence::{
-    Address, Candidate, Decision, ExpectedValue, Mutation, NamespaceId, Predicate,
-    PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
+    Address, Candidate, Decision, ExpectedValue, InvalidCandidate, Mutation, NamespaceId,
+    Predicate, PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
 };
 use busbar_contract::records::{MeteringPricingV1, RecordStoreError};
 use busbar_contract::Secret;
@@ -109,6 +114,9 @@ const TAKE_ATTEMPTS: usize = 8;
 /// store that accepts less than it declares answers a size refusal as a plain refusal). Halving
 /// refuses nothing; a plain refusal never proves one item too large (FREEZE BLOCKER 6).
 const REFUSALS_BEFORE_HALVING: u32 = 2;
+/// Decided refusals of one batch that nothing explains (W and every rider's predicate read
+/// unchanged) before the writer refuses (terminal, paged): the first is sent once more.
+const UNEXPLAINED_BEFORE_REFUSING: u32 = 2;
 
 /// Encoded-size estimate of one row beyond its variable bytes: its mutation framing, its fixed key
 /// parts and an 18-byte value (B3's reserve; it over-counts every row). The candidate's fixed part
@@ -690,6 +698,9 @@ struct Chunk {
     sent: Sent,
     /// Plain refusals of this identical batch in a row.
     refusals: u32,
+    /// Decided refusals of this batch that nothing explained (W and every rider predicate read
+    /// unchanged).
+    unexplained: u32,
     /// Halve once `W` is read unchanged (a batch of several items, refused plainly twice, applied
     /// nothing). Never set for one item: a plain refusal is not a size answer.
     halve: bool,
@@ -697,7 +708,7 @@ struct Chunk {
 
 enum Prepare {
     Access(AccessError),
-    Invalid(String),
+    Invalid(InvalidCandidate),
 }
 
 // TEST SEAM (tests only): fail the next `n` prepares of this thread as the validator does when
@@ -727,10 +738,7 @@ impl Chunk {
     fn prepare(&self, store: &CoreStore) -> Result<PreparedCandidate, Prepare> {
         let id = store.next_id().map_err(Prepare::Access)?;
         if injected_invalid() {
-            return Err(Prepare::Invalid(format!(
-                "{:?}",
-                busbar_contract::persistence::InvalidCandidate::Allocation
-            )));
+            return Err(Prepare::Invalid(InvalidCandidate::Allocation));
         }
         let predicates = self
             .predicates
@@ -759,7 +767,7 @@ impl Chunk {
             time: None,
             result: Secret::new(Vec::new()),
         })
-        .map_err(|invalid| Prepare::Invalid(format!("{invalid:?}")))
+        .map_err(Prepare::Invalid)
     }
 }
 
@@ -778,7 +786,7 @@ enum Step {
     Eject(Vec<(usize, Vec<Option<Vec<u8>>>)>),
     /// The candidate is not a valid commit: isolate and eject the offending rider (never the
     /// node, designer 1A MW CHANGE 1); with no rider aboard it is the writer's own fault.
-    Invalid(String),
+    Invalid(InvalidCandidate),
 }
 
 /// MONEY'S OWN WRITER for one node: the tails and riders it holds, its own totals and watermark,
@@ -932,7 +940,11 @@ impl MoneyWriter {
                 Step::Refuse(reason) => self.refuse(reason),
                 Step::Shrink { proven } => self.shrink(proven, &mut out),
                 Step::Eject(ejected) => self.eject(ejected, &mut out),
-                Step::Invalid(reason) => self.invalid(reason, &mut out),
+                Step::Invalid(cause) => {
+                    if let Some(end) = self.invalid(cause, &mut out) {
+                        break end;
+                    }
+                }
             }
         };
         if end != TickEnd::Applied {
@@ -969,9 +981,14 @@ impl MoneyWriter {
     /// (BUSBAR-8036); a rider's owner codes its rider once (a run rider: IX-D `RunBook::rode`,
     /// BUSBAR-8035), so the writer never codes it as a tail. Its line here is uncoded.
     fn refuse_front_rider(&mut self, refusal: Refusal, out: &mut TickOutcome) {
-        let Some(rider) = self.riders.pop_front() else {
-            return;
-        };
+        if let Some(rider) = self.riders.pop_front() {
+            self.refuse_rider(rider, refusal, out);
+        }
+    }
+
+    /// Refuse `rider` alone (taken out of the held riders by the caller); see
+    /// [`Self::refuse_front_rider`].
+    fn refuse_rider(&mut self, rider: Rider, refusal: Refusal, out: &mut TickOutcome) {
         tracing::warn!(
             node = self.node,
             rider = rider.id.0,
@@ -1049,28 +1066,123 @@ impl MoneyWriter {
         self.stats.halvings = self.stats.halvings.saturating_add(1);
     }
 
-    /// The candidate is not a valid commit. A rider aboard is the cause the node never answers
-    /// for (designer 1A MW CHANGE 1: "Prepare::Invalid ejects the offending rider, never the
-    /// node"): the riders are isolated (one, then that one alone) and the one that is invalid
-    /// ALONE is refused alone. With no rider aboard the node's own rows are invalid: a writer
-    /// fault, refused (terminal, paged) as before.
-    fn invalid(&mut self, reason: String, out: &mut TickOutcome) {
-        let Some(chunk) = self.chunk.take() else {
-            return;
-        };
+    /// The candidate is not a valid commit (nothing was sent). A rider is refused alone ONLY when
+    /// it is POSITIVELY the culprit (designer 1A-switch REVIEW 15:41 CHANGE 3): its OWN rows, alone
+    /// beside `W`, fail the validator for an address cause (a repeated predicate, overlapping
+    /// writes, a range or value length of its own). Then exactly those riders are refused alone
+    /// and the rest are rebuilt at once. A cause that is no item's fault (`Allocation`: the
+    /// validator's scratch could not be reserved) or a whole-candidate cause refuses nobody: the
+    /// batch is built and sent again on the next tick (`Some(Uncertain)` ends this tick). An
+    /// address cause no rider alone shows (two items colliding) splits the batch (riders one at a
+    /// time, then riders without tails) and refuses nobody. With no rider aboard the node's own
+    /// rows are invalid: a writer fault, refused (terminal, paged) as before.
+    fn invalid(&mut self, cause: InvalidCandidate, out: &mut TickOutcome) -> Option<TickEnd> {
+        let chunk = self.chunk.take()?;
         let (tails, riders) = (chunk.tails.len(), chunk.riders.len());
+        let again = |why: String| {
+            Some(TickEnd::Uncertain(format!(
+                "the money candidate is not valid ({why}); no item is at fault, it is built and \
+                 sent again"
+            )))
+        };
+        let addressed = matches!(
+            cause,
+            InvalidCandidate::DuplicatePredicate
+                | InvalidCandidate::Overlap
+                | InvalidCandidate::RangeLength
+                | InvalidCandidate::ValueLength
+        );
+        if !addressed {
+            self.restore(chunk.riders);
+            return again(format!("{cause:?}"));
+        }
         if riders == 0 {
-            self.refuse(format!("the money candidate is invalid: {reason}"));
-            return;
+            self.refuse(format!("the money candidate is invalid: {cause:?}"));
+            return None;
         }
-        self.restore(chunk.riders);
-        if riders > 1 {
-            self.rider_cap = Some(1);
-        } else if tails > 0 {
-            self.tail_cap = Some(0);
-        } else {
-            self.refuse_front_rider(Refusal::Invalid(reason), out);
+        let checked: Result<Vec<(usize, InvalidCandidate)>, AccessError> = chunk
+            .riders
+            .iter()
+            .enumerate()
+            .filter_map(|(at, rider)| match self.invalid_alone(rider) {
+                Ok(Some(own)) => Some(Ok((at, own))),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect();
+        let culprits = match checked {
+            Ok(culprits) => culprits,
+            Err(error) => {
+                self.restore(chunk.riders);
+                return again(format!(
+                    "{cause:?}; a rider cannot be checked alone: {error:?}"
+                ));
+            }
+        };
+        if culprits.is_empty() {
+            self.restore(chunk.riders);
+            if riders > 1 {
+                self.rider_cap = Some(1);
+            } else if tails > 0 {
+                self.tail_cap = Some(0);
+            } else {
+                // The one rider is valid alone, yet its candidate is not: nothing proves it.
+                return again(format!("{cause:?}"));
+            }
+            return None;
         }
+        let mut kept = Vec::with_capacity(riders);
+        let mut refused = Vec::with_capacity(culprits.len());
+        let mut culprits = culprits.into_iter().peekable();
+        for (at, rider) in chunk.riders.into_iter().enumerate() {
+            match culprits.next_if(|(culprit, _)| *culprit == at) {
+                Some((_, own)) => refused.push((rider, own)),
+                None => kept.push(rider),
+            }
+        }
+        self.restore(kept);
+        for (rider, own) in refused {
+            self.refuse_rider(rider, Refusal::Invalid(format!("{own:?}")), out);
+        }
+        None
+    }
+
+    /// `rider`'s OWN rows alone beside `W` (its predicates after `W`'s, its Puts before `W`'s),
+    /// through the store's validator: `Some(cause)` when they alone are not a valid commit.
+    fn invalid_alone(&self, rider: &Rider) -> Result<Option<InvalidCandidate>, AccessError> {
+        let watermark_at = watermark_address(self.node).map_err(|_| AccessError::Corrupt)?;
+        let mut predicates = vec![Predicate {
+            address: watermark_at.clone(),
+            expected: ExpectedValue::Exact(Secret::new(self.watermark.encode(self.node))),
+        }];
+        predicates.extend(rider.predicates.iter().map(|(address, expect)| Predicate {
+            address: address.clone(),
+            expected: match expect {
+                Expect::Absent => ExpectedValue::Absent,
+                Expect::Exact(bytes) => ExpectedValue::Exact(Secret::new(bytes.clone())),
+            },
+        }));
+        let mut mutations: Vec<Mutation> = rider
+            .puts
+            .iter()
+            .map(|(address, value)| Mutation::Put {
+                address: address.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        mutations.push(Mutation::Put {
+            address: watermark_at,
+            value: Secret::new(self.watermark.encode(self.node)),
+        });
+        let candidate = Candidate {
+            id: self.store.next_id()?,
+            codec: CANDIDATE_VERSION,
+            predicates,
+            mutations,
+            time: None,
+            result: Secret::new(Vec::new()),
+        };
+        Ok(PreparedCandidate::new(candidate).err())
     }
 
     /// Riders whose predicates no longer hold leave the batch; the rest are rebuilt (same tails).
@@ -1133,7 +1245,7 @@ impl MoneyWriter {
                             "the money batch cannot be stamped: {error:?}"
                         )))
                     }
-                    Err(Prepare::Invalid(reason)) => return Step::Invalid(reason),
+                    Err(Prepare::Invalid(cause)) => return Step::Invalid(cause),
                 };
                 if let Some(bound) = store.request_bound() {
                     if !encodes_within(&prepared, bound) {
@@ -1176,14 +1288,43 @@ impl MoneyWriter {
                     if seen == Some(chunk.target) {
                         return Step::Applied;
                     }
-                    if seen != Some(chunk.previous) || chunk.riders.is_empty() {
+                    if seen != Some(chunk.previous) {
                         return Step::Refuse(format!(
                             "the money batch was refused ({other:?}) and the watermark reads \
                              {seen:?}, not this batch's target"
                         ));
                     }
-                    // W did not move: a rider's predicate is what failed.
-                    judge_riders(&store, &chunk.riders, &format!("{other:?}")).await
+                    // W did not move: a rider's predicate is what failed, if one reads changed.
+                    let judged = if chunk.riders.is_empty() {
+                        None
+                    } else {
+                        match judge_riders(&store, &chunk.riders).await {
+                            Ok(judged) => judged,
+                            Err(error) => return Step::Stop(TickEnd::Uncertain(error.to_string())),
+                        }
+                    };
+                    if let Some(step) = judged {
+                        return step;
+                    }
+                    // UNEXPLAINED (designer 1A-switch NOTE): W reads unchanged and every rider's
+                    // predicate holds, so nothing applied and nothing proves the batch can never
+                    // apply. It is sent ONCE more, on the next tick, as any send that applied
+                    // nothing (W read first; the identical rows under a new attempt). The same
+                    // answer again is a store fault: its reads do not show what its commit
+                    // evaluated. Terminal, paged, named (the tails stay held for the next process).
+                    chunk.unexplained = chunk.unexplained.saturating_add(1);
+                    if chunk.unexplained >= UNEXPLAINED_BEFORE_REFUSING {
+                        return Step::Refuse(format!(
+                            "the store answered {other:?} {} times for one money batch while the \
+                             watermark and every rider's rows read unchanged: a store \
+                             consistency fault (its reads do not show what its commit evaluated)",
+                            chunk.unexplained
+                        ));
+                    }
+                    Step::Stop(TickEnd::Uncertain(format!(
+                        "the store answered {other:?} with nothing changed; the money batch is \
+                         sent once more"
+                    )))
                 }
             },
             SubmitResult::NoEffect(failure) => {
@@ -1390,6 +1531,7 @@ impl MoneyWriter {
             totals,
             sent: Sent::Never,
             refusals: 0,
+            unexplained: 0,
             halve: false,
         })
     }
@@ -1451,16 +1593,17 @@ fn rider_addresses(rider: &Rider) -> impl Iterator<Item = &Address> + '_ {
 }
 
 /// Read every rider's predicate addresses after a conflict with `W` unchanged: the riders whose
-/// predicates no longer hold leave the batch. None: the conflict is unexplained (terminal).
-async fn judge_riders(store: &CoreStore, riders: &[Rider], decision: &str) -> Step {
+/// predicates no longer hold leave the batch (`Some(Step::Eject)`). `None`: nothing explains the
+/// conflict (every predicate holds); the caller sends once more, then refuses.
+async fn judge_riders(
+    store: &CoreStore,
+    riders: &[Rider],
+) -> Result<Option<Step>, MoneyCommitError> {
     let addresses: Vec<Address> = riders
         .iter()
         .flat_map(|rider| rider.predicates.iter().map(|(address, _)| address.clone()))
         .collect();
-    let rows = match read_rows(store, addresses).await {
-        Ok(rows) => rows,
-        Err(error) => return Step::Stop(TickEnd::Uncertain(error.to_string())),
-    };
+    let rows = read_rows(store, addresses).await?;
     let mut ejected = Vec::new();
     let mut at = 0usize;
     for (index, rider) in riders.iter().enumerate() {
@@ -1479,11 +1622,9 @@ async fn judge_riders(store: &CoreStore, riders: &[Rider], decision: &str) -> St
         }
     }
     if ejected.is_empty() {
-        return Step::Refuse(format!(
-            "the money batch was refused ({decision}); W and every rider's rows read unchanged"
-        ));
+        return Ok(None);
     }
-    Step::Eject(ejected)
+    Ok(Some(Step::Eject(ejected)))
 }
 
 /// The running estimate of one batch.
