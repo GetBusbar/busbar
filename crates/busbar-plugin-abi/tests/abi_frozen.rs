@@ -248,3 +248,45 @@ fn kinds_is_every_kind_code_in_order() {
         }
     }
 }
+
+/// The repository's pinned toolchain: `channel = "<version>"` in rust-toolchain.toml (the one CI builds with).
+fn toolchain() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust-toolchain.toml");
+    let text = std::fs::read_to_string(path).expect("rust-toolchain.toml is readable");
+    let line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("channel"))
+        .expect("rust-toolchain.toml has a channel line");
+    line.split('"')
+        .nth(1)
+        .expect("the channel is a quoted version")
+        .to_owned()
+}
+
+/// Z6 (designer 2A-move 15:52): each kind's floor (`versions::min_revision_of`: raising one refuses old
+/// images) and its second number (`MINOR`) are on its `.added` line, the core's second number (`CORE_MINOR`)
+/// on the `mechanism.minor` line, and the toolchain line is the repository's pinned toolchain
+/// (rust-toolchain.toml), checked, not copied from the pin. Independent of the hash values.
+#[test]
+fn every_floor_and_second_number_is_pinned_and_the_toolchain_line_is_checked() {
+    let pin = read("abi.pin");
+    for (word, kind, _, _, revision, _) in KINDS {
+        let floor = versions::min_revision_of(kind);
+        let minor = versions::minor_of(kind);
+        let head = format!("{word}.added revision={revision} floor={floor} minor={minor} 0x");
+        assert!(
+            pin.lines().any(|line| line.starts_with(&head)),
+            "ci/abi.pin has no `{head}<ADDITIONS_FP>` line"
+        );
+    }
+    let core = format!("mechanism.minor {}", versions::CORE_MINOR);
+    assert!(
+        pin.lines().any(|line| line == core),
+        "ci/abi.pin has no `{core}` line"
+    );
+    let rustc = format!("rustc {}", toolchain());
+    assert!(
+        pin.lines().any(|line| line == rustc),
+        "ci/abi.pin's toolchain line is not `{rustc}` (rust-toolchain.toml)"
+    );
+}
