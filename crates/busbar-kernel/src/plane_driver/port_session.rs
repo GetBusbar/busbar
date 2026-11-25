@@ -879,7 +879,9 @@ impl EmitQueue {
 
     /// `ticket`'s answer had its writes resolved: its EMITs are ready when every write was applied
     /// (`written`), else dropped unsent; then every ready slot at the front leaves through `effects`,
-    /// in order. `None`: the answer held no EMIT.
+    /// in order. `None`: the answer held no EMIT. A site that never applies an answer's writes (a probe,
+    /// a message session's relay) settles its ticket at once as not written, so the session's later
+    /// EMITs never wait on it.
     pub(crate) fn after_writes(
         &mut self,
         ticket: Option<EmitTicket>,
@@ -894,9 +896,13 @@ impl EmitQueue {
             .and_then(|at| self.slots.get_mut(at))
             .filter(|slot| matches!(**slot, Slot::Waiting(_)));
         if let Some(slot) = waiting {
-            if let (Slot::Waiting(emits), true) = (std::mem::replace(slot, Slot::Dropped), written)
-            {
-                *slot = Slot::Ready(emits);
+            match (std::mem::replace(slot, Slot::Dropped), written) {
+                (Slot::Waiting(emits), true) => *slot = Slot::Ready(emits),
+                (Slot::Waiting(emits), false) => tracing::warn!(
+                    dropped = emits.len(),
+                    "an answer's EMITs were dropped: its writes were not applied"
+                ),
+                _ => {}
             }
         }
         while matches!(self.slots.front(), Some(Slot::Ready(_) | Slot::Dropped)) {
