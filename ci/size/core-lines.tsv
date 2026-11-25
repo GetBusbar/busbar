@@ -55,6 +55,7 @@
 # pt1/round-n29: total 418548 -> 418674, the exact count at the round tip, no headroom; +126 = EMIT-AFTER-WRITES b476ef64af +98 (kernel plane_driver port_session.rs +81, port_upstream.rs +7, port_intents.rs +6, port_serve.rs +2, port_duplex.rs +2; 1B 07:31/07:39/07:43 in term; 2A-move + 2A-sec 07:43) + money R12-C5 92ee1a0b11 +28 (kernel plane_driver/port_carrier.rs; reviewer 1 + 1B 07:48 in term; the c3 delta alone is net negative). BND-WORDS-2 13e71916dd (comments, 0), XD-ROWS-553 47a7958d27 (test-only, 0), plane-llm pin (0).
 # pt1/round-n31: total 418674 -> 418692, the exact count at the round tip, no headroom; +18 = LOADSMOKE-2 35c3fffc0f (busbar root off_path/serve.rs +12, durability/mod.rs +5, durability/money_tails.rs +1; reviewer 1 + 1B 08:24 in term). C5-RUNTIME 9eccb78ddf (test-only, 0).
 # pt1/round-n32: total 418692 -> 418723, the exact count at the round tip, no headroom; +31 = money R12-FILED f0f72d5d66 (kernel governance/state.rs +22, plane_driver/money.rs +9; reviewer 1 + 1B 08:25 in term).
+# pt1/round-n33: total 418723 -> 418730, the exact count at the round tip, no headroom; +7 = money R12-FILED-REQ 1cedb994c9 (kernel off_path/governance/test_recorders.rs +10, governance/state.rs -1, kernel-ledger cost/project.rs -2; reviewer 1 + 1B 08:40 in term). XD-SESSION-MS a4a887dc14, FLAKE-JSONRPC-ALLOC 9b125bdc77 (tests, 0), plane-streaming pin (0).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -81,4 +82,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	418723
+total	418730
