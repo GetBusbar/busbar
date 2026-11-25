@@ -31,8 +31,3 @@ command = ["sh", "-c", "echo _RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:
 [[profile.default.scripts]]
 filter = 'binary(=canary_scan) | binary(=verify_request_wipe) | binary(=owned_auth_and_service_wipe) | binary(=protocol_producer_custody) | binary(=sse_frames_compaction_wipe) | binary(=sdk_secure_custody) | binary(=r0_cell_custody) | binary_id(=busbar-kernel) | binary_id(=busbar-core-admin)'
 setup = 'canary-jemalloc'
-
-# e2e_xdialect_llm_part_00 runs the widest cell group; bound it explicitly.
-[[profile.default.overrides]]
-filter = 'test(=e2e_xdialect_llm_part_00)'
-slow-timeout = { period = "120s", terminate-after = 2 }
