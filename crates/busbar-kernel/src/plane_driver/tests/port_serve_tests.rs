@@ -2705,3 +2705,49 @@ mod authenticated_route;
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// RC5 (designer 2A-sec-B 16:32): a walk that ends on a credential refusal carries no Retry-After whoever's
+/// credential it was: on an Operator member too (the walk names no caller carrier), an R_AUTH_REQUIRED or
+/// R_BAD_CREDENTIAL end is answered 401 with no Retry-After, whatever wait the walk states (a retry meets the same
+/// refusal until the credential changes); its text stays core's own, naming no carrier. The control: another end
+/// keeps the walk's wait. Over this file's stub `Walk` (TC6).
+#[test]
+fn rc5_a_credential_refusal_end_on_an_operator_member_carries_no_retry_after() {
+    for code in [
+        busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
+        busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL,
+    ] {
+        let silent = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        let mut walk = Walk {
+            wait: Some(30),
+            refusal: Some(code),
+            carrier: None,
+            ..Walk::default()
+        };
+        let ran = run(&silent, Some(&mut walk), &Log::default()).unwrap();
+        assert!(ran.exhausted);
+        assert_eq!(
+            statuses(&ran.client).first().map(String::as_str),
+            Some("head 401"),
+            "{code}: a 401"
+        );
+        assert_eq!(retry_after_of(&ran.client), None, "{code}: no Retry-After");
+    }
+    let silent = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
+    let mut walk = Walk {
+        wait: Some(30),
+        ..Walk::default()
+    };
+    let ran = run(&silent, Some(&mut walk), &Log::default()).unwrap();
+    assert_eq!(
+        retry_after_of(&ran.client).as_deref(),
+        Some("30"),
+        "control: another end keeps the walk's wait"
+    );
+}
