@@ -160,20 +160,42 @@ fn an_unknown_instance_or_key_is_refused() {
     }
 
     // The configuration path refuses the unknown instance too: boot, reload and --validate alike.
+    // N3 point 3: the resolve step carries the block as written, and the one judge the composition
+    // root runs over every instance it opens (`judge_plugin_breakers`, its one enumerator's names)
+    // refuses it under the code, naming the configured instances.
     let deploy = crate::config::deploy_from_yaml_str(
         "plugins:\n  breakers:\n    nosuch: { base_cooldown_secs: 4 }\n",
         &Grammar::empty(),
     )
     .expect("the document parses");
-    let refused = crate::config::resolve(&deploy, &HashMap::new())
-        .err()
-        .expect("an unknown instance is refused");
-    assert!(
-        refused
-            .iter()
-            .any(|error| error.contains("plugins.breakers.nosuch")),
-        "{refused:?}"
+    let written = match crate::config::resolve(&deploy, &HashMap::new()) {
+        Ok(resolved) => resolved.plugin_breakers.as_written().clone(),
+        Err(errors) => {
+            assert!(
+                !errors
+                    .iter()
+                    .any(|error| error.contains("plugins.breakers")),
+                "the resolve step leaves the instance name to the root's enumerator: {errors:?}"
+            );
+            deploy.plugins.breakers.clone()
+        }
+    };
+    assert!(written.contains_key("nosuch"), "{written:?}");
+    let mut refused = Vec::new();
+    crate::config::judge_plugin_breakers(
+        &written,
+        [("corp", Kind::Auth), ("framer", Kind::Transport)],
+        &mut refused,
     );
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    for word in [
+        "BUSBAR-3110",
+        "plugins.breakers.nosuch",
+        "`corp`",
+        "`framer`",
+    ] {
+        assert!(refused[0].contains(word), "{word}: {refused:?}");
+    }
 }
 
 /// Designer 2 on N3, point 4: self-closing is bounded. A plugin cell's cooldown ceiling written in

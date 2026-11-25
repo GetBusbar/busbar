@@ -950,19 +950,112 @@ fn configured_after_store(
     Ok(out)
 }
 
-/// PLUGIN-FAULT-POLICY N3 point 3: every `plugins.breakers.<instance>` block of `cfg` judged against the plugin
-/// instances the walk opens (`planes`: the admitted plane images; `transports`: every admitted transport
-/// image's identity), and resolved over each instance's kind default.
-// RED (N3 point 3): the stub keeps the old behaviour (the resolve step's judgement); the fix makes it the one
-// judge and wires it into boot, every apply and `--validate`.
-#[allow(dead_code)]
+/// The admitted plane images of `images` (`aliases`: each admitted image's identity with its alias): what
+/// [`configured`] makes plane instances of. The walk and [`plugin_breakers`] read the same list.
+fn admitted_planes(
+    images: &busbar_plugin_loader::instance::Images,
+    aliases: &[(String, String)],
+) -> Vec<PlaneImage> {
+    aliases
+        .iter()
+        .filter(|(identity, _)| {
+            images
+                .described(identity)
+                .is_some_and(|facts| facts.kind == KindCode::Plane)
+        })
+        .cloned()
+        .map(|(identity, alias)| PlaneImage { identity, alias })
+        .collect()
+}
+
+/// Every admitted transport image's identity, dropped-in and compiled-in alike: a transport has no config
+/// section, so each is one instance named by its identity ([`transports::configured`]). The walk and
+/// [`plugin_breakers`] read the same list.
+fn admitted_transports(images: &busbar_plugin_loader::instance::Images) -> Vec<String> {
+    images
+        .identities()
+        .filter(|identity| {
+            images
+                .described(identity)
+                .is_some_and(|facts| facts.kind == KindCode::Transport)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// PLUGIN-FAULT-POLICY N3 point 3 (charter rule 8: dropped-in and compiled-in are the same to core): THE judge
+/// of every `plugins.breakers.<instance>` block of `cfg`, over the ONE enumerator of the plugin instances the walk
+/// opens: [`configured`] (secrets, the store, the written plane sections of `planes`, hooks, the identity
+/// providers that open an instance, exports) and one transport per admitted transport image (`transports`, by
+/// identity). A block naming none of them is refused under BUSBAR-3110, as is a name under two kinds or a block
+/// out of range; the rest resolve, merged over their kind's default. Boot and every apply build their breaker
+/// cells from this ([`install_plugin_breakers`]); the root's rules run it for every configuration they judge
+/// ([`plugin_breaker_refusals`]: boot, apply, admin validate and `--validate`). No block written: nothing to judge.
 pub(crate) fn plugin_breakers(
     cfg: &RootCfg,
     planes: &[PlaneImage],
     transports: &[String],
 ) -> Result<busbar_kernel::config::PluginBreakers, Vec<String>> {
-    let _ = (planes, transports);
-    Ok(cfg.plugin_breakers.clone())
+    let written = cfg.plugin_breakers.as_written();
+    if written.is_empty() {
+        return Ok(cfg.plugin_breakers.clone());
+    }
+    let mut instances: Vec<(KindCode, String)> = configured(cfg, planes)
+        .map_err(|refused| vec![refused])?
+        .into_iter()
+        .map(|one| (one.kind, one.name))
+        .collect();
+    instances.extend(
+        transports
+            .iter()
+            .map(|identity| (KindCode::Transport, identity.clone())),
+    );
+    let mut errors = Vec::new();
+    let judged = busbar_kernel::config::judge_plugin_breakers(
+        written,
+        instances
+            .iter()
+            .map(|(kind, name)| (name.as_str(), busbar_plugin_loader::boot::kind_of(*kind))),
+        &mut errors,
+    );
+    if errors.is_empty() {
+        Ok(judged)
+    } else {
+        Err(errors)
+    }
+}
+
+/// [`plugin_breakers`] over the images `cfg` was read under (its prepared read's admitted images), refusals
+/// only: what the root's rules judge every configuration by ([`super::door_steps::offline_root_rules`]). A read
+/// that retains no admitted images places no plane image and no transport.
+pub(crate) fn plugin_breaker_refusals(cfg: &RootCfg) -> Result<(), Vec<String>> {
+    if cfg.plugin_breakers.as_written().is_empty() {
+        return Ok(());
+    }
+    let (planes, transports) = cfg
+        .grammar
+        .prepared()
+        .and_then(|read| read.context::<super::boot::images::FileImages>())
+        .map_or_else(Default::default, |files| {
+            (
+                admitted_planes(&files.images, &files.aliases),
+                admitted_transports(&files.images),
+            )
+        });
+    plugin_breakers(cfg, &planes, &transports).map(drop)
+}
+
+/// Install `breakers` as where every instance leased from here on takes its breaker cell configuration
+/// (`plugins.breakers.<instance>` over its kind's default, judged by [`plugin_breakers`]).
+fn install_plugin_breakers(
+    process: &busbar_plugin_loader::process::ProcessResources,
+    breakers: busbar_kernel::config::PluginBreakers,
+) {
+    process
+        .slots()
+        .set_breaker_cfgs(Arc::new(move |kind, name: &str| {
+            breakers.cell_cfg(busbar_plugin_loader::boot::kind_of(kind), name)
+        }));
 }
 
 /// The boot's configured upstreams (IF §12.1): one table, shared by every plane seat's egress walk and carrier,
@@ -1616,14 +1709,6 @@ fn build(
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
-    // PLUGIN-FAULT-POLICY v3: each instance this build leases gets the breaker cell its configuration resolved
-    // (`plugins.breakers.<instance>` over the kind's default), decided once in resolve.
-    let breakers = cfg.plugin_breakers.clone();
-    process
-        .slots()
-        .set_breaker_cfgs(Arc::new(move |kind, name: &str| {
-            breakers.cell_cfg(busbar_plugin_loader::boot::kind_of(kind), name)
-        }));
     // Both boot and --validate build this registry before opening any instance. A named
     // store must resolve here, before unrelated semantic errors can hide its refusal.
     // A blank module names no image: it is not resolved here, so the config validator's collecting
@@ -2665,6 +2750,7 @@ impl BootstrapSources {
         // Bootstrap protects the sources, not the previous generation's resolved values.
         let core = Arc::new(core_secrets_of(cfg, secrets.prefix()).await?);
         prepare_serving_owned(
+            process,
             BootstrapReady {
                 sources: Arc::clone(self),
                 core,
@@ -2912,25 +2998,10 @@ pub(crate) async fn prepare_bootstrap_over(
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
     let images = file_images.images;
-    let transport_images: Vec<String> = images
-        .identities()
-        .filter(|identity| {
-            images
-                .described(identity)
-                .is_some_and(|facts| facts.kind == KindCode::Transport)
-        })
-        .map(str::to_owned)
-        .collect();
-    let planes: Vec<PlaneImage> = file_images
-        .aliases
-        .into_iter()
-        .filter(|(identity, _)| {
-            images
-                .described(identity)
-                .is_some_and(|facts| facts.kind == KindCode::Plane)
-        })
-        .map(|(identity, alias)| PlaneImage { identity, alias })
-        .collect();
+    // The walk's one enumerator (N3 point 3): the plane and transport images it opens instances of, the
+    // same lists `plugin_breakers` judges a `plugins.breakers` block over.
+    let transport_images = admitted_transports(&images);
+    let planes = admitted_planes(&images, &file_images.aliases);
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
     // `build` and the boot plan open any instance, so a refusal leaves the Store untouched. The
     // planes it chooses among are the ones the document writes (LAW 7): `cfg` is the Store bootstrap
@@ -2939,6 +3010,12 @@ pub(crate) async fn prepare_bootstrap_over(
         stdio_line_plane(&images, &planes, sections)?;
     }
     let built = build(process, guard, cfg, images)?;
+    // PLUGIN-FAULT-POLICY v3, N3 point 3: each instance the bootstrap leases gets the breaker cell its block
+    // resolved to over its kind's default, judged by the one enumerator before anything opens.
+    install_plugin_breakers(
+        process,
+        plugin_breakers(cfg, &planes, &transport_images).map_err(|refused| refused.join("\n"))?,
+    );
     let converting = !super::migrate::stamped();
     let normalization_source = super::migrate::normalization_source()?;
     let mut instances = configured(cfg, &planes)?;
@@ -3112,6 +3189,7 @@ pub(crate) async fn prepare_serving(
     )?;
     ready.core = Arc::new(core_secrets_of(cfg, candidate_secrets.prefix()).await?);
     prepare_serving_owned(
+        process,
         ready,
         effective_images,
         cfg,
@@ -3123,6 +3201,7 @@ pub(crate) async fn prepare_serving(
 }
 
 fn prepare_serving_owned(
+    process: &busbar_plugin_loader::process::ProcessResources,
     ready: BootstrapReady,
     effective_images: super::boot::images::FileImages,
     cfg: &RootCfg,
@@ -3142,26 +3221,16 @@ fn prepare_serving_owned(
     let channel_accounts = Arc::clone(&sources.channel_accounts);
     let before = &sources.instances;
     let images = effective_images.images.clone();
-    let transports: Vec<String> = images
-        .identities()
-        .filter(|id| {
-            images
-                .described(id)
-                .is_some_and(|facts| facts.kind == KindCode::Transport)
-        })
-        .map(str::to_owned)
-        .collect();
-    let planes: Vec<PlaneImage> = effective_images
-        .aliases
-        .iter()
-        .filter(|(id, _)| {
-            images
-                .described(id)
-                .is_some_and(|facts| facts.kind == KindCode::Plane)
-        })
-        .cloned()
-        .map(|(identity, alias)| PlaneImage { identity, alias })
-        .collect();
+    // The walk's one enumerator (N3 point 3): the transport and plane images it opens instances of, the same
+    // lists `plugin_breakers` judges a `plugins.breakers` block over.
+    let transports = admitted_transports(&images);
+    let planes = admitted_planes(&images, &effective_images.aliases);
+    // PLUGIN-FAULT-POLICY v3, N3 point 3: boot's serving step and every apply judge each block over the
+    // instances this generation opens, then every instance it leases gets the cell its block resolved to.
+    install_plugin_breakers(
+        process,
+        plugin_breakers(cfg, &planes, &transports).map_err(|refused| refused.join("\n"))?,
+    );
     let sugars = candidate_secrets.sugars().clone();
     let binder = Arc::clone(candidate_secrets.binder());
     let prefix = Arc::clone(candidate_secrets.prefix());
