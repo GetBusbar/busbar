@@ -257,6 +257,44 @@ fn unit_rows_dropped_with_their_unit_are_held_by_the_queue() {
     assert!(in_queue || in_chain, "the queue took the row");
 }
 
+/// C1-AUDIT-ACTIONS (designer 2, point 1): a row queued on a thread with no runtime (the plugin
+/// watchdog's `plugin.health`, cause `hung`) starts no drain of its own. It is not left in memory
+/// until some later row is written: the core flusher's tick (`drain_queued_audit`, once per
+/// `advanced.usage_flush_interval_ms` and in its stop pass) drains it, whatever thread queued it.
+#[tokio::test]
+async fn a_row_queued_from_a_non_runtime_thread_is_written_within_one_flush_interval() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    const RESOURCE: &str = "plane:c1-watchdog-row";
+    std::thread::spawn(|| {
+        crate::audit::events::engine_event(crate::audit::events::plugin_health(
+            "plane",
+            "c1-watchdog-row",
+            "quarantined",
+            "hung",
+        ));
+    })
+    .join()
+    .expect("the watchdog-like thread returns");
+    let interval =
+        std::time::Duration::from_millis(crate::limits::usage_flush_interval_ms().clamp(1, 1_000));
+    // The flusher's tick, on the runtime.
+    drain_queued_audit();
+    let deadline = tokio::time::Instant::now() + interval;
+    let written = loop {
+        let rows = AUDIT_LOG
+            .list_filtered(0, 10, Some("plugin.health"), Some(RESOURCE))
+            .len();
+        if rows > 0 || tokio::time::Instant::now() >= deadline {
+            break rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
+    assert_eq!(
+        written, 1,
+        "the row queued off the runtime is written by the flusher's next tick, within {interval:?}"
+    );
+}
+
 /// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4 C5): a row a unit keeps is sealed under
 /// scheme 4 with the id its root stamped, so the admin read joins a plane's refusal row
 /// (`egress.unrepresentable`) to the unit whose record carries the same id. Before, the row was

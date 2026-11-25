@@ -1432,7 +1432,7 @@ async fn end_after_answer<K: Calls + ?Sized>(
 const RETRY_AFTER: &[u8] = b"retry-after";
 
 /// Adds `retry-after: <wait>` to the first head of `items` when it states none (any case).
-fn stamp_retry_after(items: &mut [ToClient], wait: Option<u32>) {
+pub(super) fn stamp_retry_after(items: &mut [ToClient], wait: Option<u32>) {
     let Some(wait) = wait else {
         return;
     };

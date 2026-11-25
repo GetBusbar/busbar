@@ -100,6 +100,12 @@ pub(crate) struct NativeFixture {
 }
 
 impl NativeFixture {
+    /// The real native data listener the fixture serves: a test inside the listener's own module
+    /// (`root::listener_native`) arrives a request on it in-process, as its connection would.
+    pub(crate) fn listener(&self) -> &Arc<root::listener_native::NativeListener> {
+        &self.native
+    }
+
     /// Serve the listener on a new local socket until `shutdown` resolves.
     pub(crate) fn spawn(
         &self,

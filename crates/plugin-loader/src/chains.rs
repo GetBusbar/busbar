@@ -1459,7 +1459,9 @@ impl Registry {
                 None => OpenError::Call(CallError::Fault(FaultReason::BadStatus(status.0))),
             });
         };
-        let quarantined = !lease.is_live();
+        // PLUGIN-FAULT-POLICY v3: the hand-over to the instance, decided once under the table's mutex: a hang the
+        // image's entries met left the slot open (the watchdog never closes an image-owned slot), so it is refused.
+        let quarantined = !lease.adopt();
         let Prepared {
             id,
             image,

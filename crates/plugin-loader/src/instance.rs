@@ -527,6 +527,10 @@ pub struct Registry {
     settled: Mutex<HashMap<Box<str>, Settled>>,
     /// LEGACY-KEYFILE-MARKER r2 section 3: the marked D_SECRET_PATH pointers of an instance's next converting open.
     legacy: Mutex<HashMap<Box<str>, Vec<Box<str>>>>,
+    /// PLUGIN-FAULT-POLICY v3, N3 point 3: this generation's own breaker source ([`Self::set_breaker_cfgs`]): every lease
+    /// this registry reserves takes its cell from it, so a candidate's cells never reach the process's installed
+    /// source ([`SlotTable::set_breaker_cfgs`]) before it is published.
+    breaker_cfgs: OnceLock<BreakerCfgs>,
 }
 
 /// One admitted image as `add` left it: the verified identity, its `former_names` words, whether it is
@@ -677,6 +681,7 @@ impl Registry {
             applied: Mutex::new(HashMap::new()),
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
+            breaker_cfgs: OnceLock::new(),
         }
     }
 
@@ -685,6 +690,13 @@ impl Registry {
     pub fn with_plane_max_out(mut self, bytes: usize) -> Self {
         self.ceilings.max_out_plane = bytes;
         self
+    }
+
+    /// This registry's own breaker source: every lease it reserves from here on builds its cell from `cfgs`, and
+    /// the process's installed source is left as it is (a candidate's cells come into force with it). Set once:
+    /// false, and nothing changed, when already set.
+    pub fn set_breaker_cfgs(&self, cfgs: BreakerCfgs) -> bool {
+        self.breaker_cfgs.set(cfgs).is_ok()
     }
 
     /// Reserve before S7; dropping a failed candidate never returns its process ID.
@@ -697,7 +709,7 @@ impl Registry {
         })?;
         let id = self.ids.next()?;
         let kind = entry.described.kind;
-        let lease = self.slots.alloc(
+        let lease = self.slots.alloc_with(
             SlotRecord {
                 kind,
                 name: Arc::from(spec.name),
@@ -706,7 +718,10 @@ impl Registry {
                 undeclared_warned: AtomicBool::new(false),
             },
             &entry.ceilings,
+            self.breaker_cfgs.get(),
         );
+        // PLUGIN-FAULT-POLICY v3: the image owns the lease until its open builds the instance (`SlotLease::adopt`).
+        lease.own_by_image();
         Ok(PreparedInstance {
             owner: Arc::clone(&self.reservation_owner),
             spec: OwnedSpec::new(spec),
@@ -959,6 +974,11 @@ impl Registry {
             } else {
                 build()?
             };
+            // PLUGIN-FAULT-POLICY v3: a store is probed by the core flusher's background clock call, never by a
+            // request.
+            if let Some((slot, epoch, prober)) = adapter.prober() {
+                self.slots.register_store_prober(slot, epoch, prober);
+            }
             self.remember(
                 &spec,
                 KindCode::Store,
@@ -2431,18 +2451,33 @@ fn judge_endpoints(
 /// the instance's `is_live` read one word.
 pub use busbar_plugin_abi::host_side::driver::SlotCell;
 
+/// PLUGIN-FAULT-POLICY v3: each instance's one breaker cell, mirrored into its slot's state word.
+mod breaker;
+#[cfg(test)]
+use breaker::integrity;
+pub(crate) use breaker::unix_now;
+pub use breaker::{
+    BreakerCfgs, BreakerView, ProbeFuture, Probed, Reopen, StoreProber, UnknownKind,
+};
+
 const PAGE: usize = 64;
 const FAN: usize = 512;
 /// Slot indices stay below the watch word's 24-bit field.
 const SLOTS_MAX: u32 = 1 << 24;
 
-/// One slot of the table: the cell and the record of its current lease (both `None` while the slot is free), and
-/// the last epoch used, so the next lease of the slot always has a later one. Written only by `alloc` and
-/// `release`, under the table's cold mutex.
+/// One slot of the table: the cell, the record and the breaker of its current lease (all `None` while the slot
+/// is free), and the last epoch used, so the next lease of the slot always has a later one. Written only by
+/// `alloc` and `release`, under the table's cold mutex; the breaker's cell moves only under that mutex too.
 struct SlotEntry {
     cell: ArcSwapOption<SlotCell>,
     record: ArcSwapOption<SlotRecord>,
+    breaker: ArcSwapOption<breaker::PluginBreaker>,
     epoch: AtomicU32,
+    /// The lease is still the image's (describe, check, open): no instance exists, so a hang of its entry is the
+    /// registry's to decide when the entry returns, and the watchdog never closes it. Set by
+    /// [`SlotLease::own_by_image`], cleared by [`SlotLease::adopt`] and by every new lease; read and written under
+    /// the cold mutex only.
+    image: AtomicBool,
 }
 
 impl SlotEntry {
@@ -2450,7 +2485,9 @@ impl SlotEntry {
         SlotEntry {
             cell: ArcSwapOption::empty(),
             record: ArcSwapOption::empty(),
+            breaker: ArcSwapOption::empty(),
             epoch: AtomicU32::new(0),
+            image: AtomicBool::new(false),
         }
     }
 }
@@ -2464,8 +2501,23 @@ pub struct SlotTable {
     dir: Box<[OnceLock<Mid>; FAN]>,
     /// Free slot indices and the next never-used index.
     cold: Mutex<(Vec<u32>, u32)>,
-    /// Entries the watchdog found past their hard limit (each quarantined its instance): what the core watch reads.
+    /// Entries the watchdog found past their hard limit (each opened its instance, or found it open): what the
+    /// core watch reads.
     hung: std::sync::atomic::AtomicU64,
+    /// The open instances the watchdog tends (their stuck calls). Locked only while `cold` is held.
+    tended: Mutex<Vec<breaker::Tended>>,
+    /// Where a new lease's breaker configuration comes from ([`SlotTable::set_breaker_cfgs`]).
+    breaker_cfgs: Mutex<Option<breaker::BreakerCfgs>>,
+    /// Each store instance's background probe, by (slot, epoch). Locked only while `cold` is held.
+    store_probers: Mutex<Vec<(u32, u32, breaker::StoreProber)>>,
+    /// Per kind (`KindCode::ALL` order): the latest Unix second a cooldown of its open or probing instances ends (0 =
+    /// none open), written under `cold` at every transition and release, read with one load and no lock when a
+    /// refusal states its `Retry-After` ([`SlotTable::open_cooldown`]).
+    open_until: [std::sync::atomic::AtomicU64; KindCode::ALL.len()],
+    /// Per kind (`KindCode::ALL` order): how many of its leased instances are STOPPED, written with `open_until`, read
+    /// with one load and no lock where a refusal decides it states no wait ([`SlotTable::kind_stopped`], designer
+    /// 2A-sec-B K2).
+    stopped: [std::sync::atomic::AtomicU32; KindCode::ALL.len()],
 }
 
 impl Default for SlotTable {
@@ -2485,6 +2537,11 @@ impl SlotTable {
             dir: Box::new(core::array::from_fn(|_| OnceLock::new())),
             cold: Mutex::new((Vec::new(), 0)),
             hung: std::sync::atomic::AtomicU64::new(0),
+            tended: Mutex::new(Vec::new()),
+            breaker_cfgs: Mutex::new(None),
+            store_probers: Mutex::new(Vec::new()),
+            open_until: core::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            stopped: core::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)),
         }
     }
 
@@ -2510,6 +2567,17 @@ impl SlotTable {
     /// it a later epoch and a LIVE cell, and returns the lease. Every entry (describe included: round 14 withdraws
     /// the inert slot 0) runs under a leased slot.
     pub fn alloc(self: &Arc<Self>, rec: SlotRecord, ceilings: &[u32; 64]) -> SlotLease {
+        self.alloc_with(rec, ceilings, None)
+    }
+
+    /// [`Self::alloc`], the lease's breaker built from `own` when the leasing registry carries its generation's own
+    /// source ([`Registry::set_breaker_cfgs`]), else from the installed one ([`Self::set_breaker_cfgs`]).
+    pub fn alloc_with(
+        self: &Arc<Self>,
+        rec: SlotRecord,
+        ceilings: &[u32; 64],
+        own: Option<&BreakerCfgs>,
+    ) -> SlotLease {
         let mut cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = match cold.0.pop() {
             Some(slot) => slot,
@@ -2528,9 +2596,12 @@ impl SlotTable {
         let entry = &page[at % PAGE];
         let epoch = entry.epoch.load(Ordering::Relaxed).wrapping_add(1).max(1);
         entry.epoch.store(epoch, Ordering::Relaxed);
+        entry.image.store(false, Ordering::Relaxed);
         let cell = Arc::new(SlotCell::new(epoch, ceilings));
+        let breaker = Arc::new(self.new_breaker(rec.kind, &rec.name, own));
         let rec = Arc::new(rec);
         entry.record.store(Some(Arc::clone(&rec)));
+        entry.breaker.store(Some(breaker));
         entry.cell.store(Some(Arc::clone(&cell)));
         drop(cold);
         SlotLease {
@@ -2559,12 +2630,14 @@ impl SlotTable {
 
     /// `watch::scan`'s `report` (the watchdog reports a method entry at its hard limit, `watchdog::hard_limit_us`; a
     /// call that passes its soft ceiling and returns is never reported), cold: takes the mutex (so the slot cannot
-    /// be released or re-allocated meanwhile);
-    /// if the cell's epoch is still `epoch` and its state is LIVE, CASes it to QUARANTINED and audits `plugin_hung`
-    /// with the record's (kind, configured name), entry and busy_ms, plus the alert; otherwise (the owner already
-    /// released the slot, or was already quarantined) does nothing. Never reaches an Instance: the owner observes
-    /// the state word itself. Instance owner: `is_live()` turns false, so the ports answer
-    /// `CallError::Quarantined` and the kernel's quarantine-and-reopen path runs (§10.7). Image owner: the registry
+    /// be released or re-allocated meanwhile). PLUGIN-FAULT-POLICY v3: a hang is not a statistic, so if the cell's
+    /// epoch is still `epoch` and the instance is LIVE or PROBE its breaker is forced open (a recovery probe that
+    /// hung reopens it one rung up the cooldown ladder), the state word moves to OPEN, and the move is logged
+    /// `plugin_hung` with the record's (kind, configured name), entry and busy_ms, and reported as one health
+    /// transition (open, cause hung). Either way the stuck call is tended: when the last stuck call of an instance a
+    /// hang opened returns, the watchdog's next tick closes it at once. A released or stopped slot is left alone.
+    /// Never reaches an Instance: the owner observes the state word itself. Instance owner: `is_live()` turns
+    /// false, so the ports answer `CallError::Quarantined` (the kind's answer while open). Image owner: the registry
     /// checks `lease.is_live()` when the describe, migrate or open entry returns: describe → `Registry::add` refuses
     /// `Refusal { code: DescribeInvalid, field: "describe.ceiling" }`; migrate → `OpenError::Call(Quarantined)`
     /// (MIGRATION_REFUSED, nothing written); open → if INSTANCE was answered the Instance is built in that poll as
@@ -2579,43 +2652,61 @@ impl SlotTable {
     ) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(e) = self.entry(slot) else { return };
-        let Some(cell) = e.cell.load_full() else {
+        let (Some(cell), Some(rec), Some(breaker)) = (
+            e.cell.load_full(),
+            e.record.load_full(),
+            e.breaker.load_full(),
+        ) else {
             return;
         };
-        if !cell.quarantine(epoch) {
+        if !matches!(
+            cell.state(epoch),
+            Some(SlotCell::LIVE | SlotCell::FAULTED | SlotCell::OPEN | SlotCell::PROBE)
+        ) {
             return;
         }
         self.hung.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(rec) = e.record.load_full() {
-            tracing::error!(
-                kind = ?rec.kind,
-                instance = &*rec.name,
-                entry,
-                method = crate::watchdog::entry_name(rec.kind, entry),
-                busy_ms,
-                thread = holder.name.unwrap_or("unnamed"),
-                thread_id = holder.id,
-                watch_word = holder.word,
-                "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is quarantined"
-            );
-        }
+        tracing::error!(
+            kind = ?rec.kind,
+            instance = &*rec.name,
+            entry,
+            method = crate::watchdog::entry_name(rec.kind, entry),
+            busy_ms,
+            thread = holder.name.unwrap_or("unnamed"),
+            thread_id = holder.id,
+            watch_word = holder.word,
+            "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is open"
+        );
+        // An image-owned slot's hang is not tended (the registry decides it when the entry returns).
+        let word = (!e.image.load(Ordering::Relaxed)).then_some(holder.word);
+        self.hang_locked(slot, epoch, word, &cell, &rec, &breaker);
     }
 
-    /// The FAULT path (`driver::set_fault_sink`): quarantine whatever instance holds `slot` now. Cold.
+    /// The FAULT path (`driver::set_fault_sink`): the instance that holds `slot` now broke the interface contract
+    /// in one call. Cold. An image-owned fault (describe, migrate, open) is only logged: there is no instance yet.
     pub(crate) fn fault(
         &self,
         slot: u32,
         image_owned: bool,
         reason: busbar_plugin_abi::fail::FaultReason,
     ) {
+        self.fault_judged(slot, image_owned, reason, false);
+    }
+
+    /// [`Self::fault`]; `refused`: a judge refused an answer the call gate let through ([`SlotTable::refused`]), the
+    /// verdict on that answer (designer 2A-sec-B M1).
+    fn fault_judged(
+        &self,
+        slot: u32,
+        image_owned: bool,
+        reason: busbar_plugin_abi::fail::FaultReason,
+        refused: bool,
+    ) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(e) = self.entry(slot) else { return };
         let (Some(cell), Some(rec)) = (e.cell.load_full(), e.record.load_full()) else {
             return;
         };
-        if !image_owned {
-            cell.quarantine(cell.epoch());
-        }
         tracing::error!(
             kind = ?rec.kind,
             instance = &*rec.name,
@@ -2623,6 +2714,14 @@ impl SlotTable {
             reason = ?reason,
             "plugin_fault: a plugin entry broke the interface contract"
         );
+        let Some(breaker) = e.breaker.load_full().filter(|_| !image_owned) else {
+            return;
+        };
+        // PLUGIN-FAULT-POLICY v3: refuse the call, not the plugin. Integrity evidence stops the instance; a
+        // malformed answer or a panic counts on its breaker, and only the fault that trips it opens the instance.
+        let epoch = cell.epoch();
+        self.before_fault_locked(epoch, &cell, &rec, &breaker, refused, unix_now());
+        self.fault_locked(slot, epoch, reason, &cell, &rec, &breaker);
     }
 
     fn release(&self, slot: u32, epoch: u32) {
@@ -2631,9 +2730,14 @@ impl SlotTable {
         if e.epoch.load(Ordering::Relaxed) != epoch {
             return;
         }
+        let kind = e.record.load_full().map(|rec| rec.kind);
         e.cell.store(None);
         e.record.store(None);
+        e.breaker.store(None);
         cold.0.push(slot);
+        if let Some(kind) = kind {
+            self.note_open_until_locked(kind);
+        }
     }
 }
 
@@ -2677,8 +2781,41 @@ impl SlotLease {
         &self.cell
     }
 
+    /// Whether the slot serves: LIVE, or FAULTED (a fault streak below the trip count; PLUGIN-FAULT-POLICY v3).
     pub fn is_live(&self) -> bool {
-        self.armed && self.cell.is_live(self.epoch)
+        self.armed && self.cell.serving(self.epoch)
+    }
+
+    /// The image owns this lease until an instance is built over it ([`SlotLease::adopt`]): a hang of one of its
+    /// entries is decided by the registry's check when the entry returns, never closed by the watchdog. Cold.
+    pub(crate) fn own_by_image(&self) {
+        let _cold = self
+            .table
+            .cold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(e) = self.table.entry(self.slot) {
+            if e.epoch.load(Ordering::Relaxed) == self.epoch {
+                e.image.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The image's open hands the lease to its instance: from now on a hang is the instance's (its returning
+    /// call closes it). Decided once under the table's mutex, so no hang falls between: answers whether the slot
+    /// is live at the hand-over (an image-owned hang left it open, and the open is refused). Cold.
+    pub(crate) fn adopt(&self) -> bool {
+        let _cold = self
+            .table
+            .cold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(e) = self.table.entry(self.slot) {
+            if e.epoch.load(Ordering::Relaxed) == self.epoch {
+                e.image.store(false, Ordering::Relaxed);
+            }
+        }
+        self.is_live()
     }
 
     /// Hands the lease to its next owner (Image chain → Instance); this one no longer releases the slot.
@@ -2922,6 +3059,219 @@ fn decode_kind_items(
 /// only tests build, shares the sinks and is not attributed).
 static ACTIVE: OnceLock<Arc<SlotTable>> = OnceLock::new();
 
+/// A plugin instance's health state as its `plugin.health` row names it: a closed word set, one row per state
+/// change of the instance's breaker (PLUGIN-FAULT-POLICY v3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthState {
+    /// The breaker opened (a hang, consecutive faults, or a failed recovery probe): its callers are answered
+    /// `Quarantined` (each kind's answer while open) until it recovers by itself.
+    Open,
+    /// The cooldown passed: one recovery probe may enter.
+    Probing,
+    /// The breaker closed: a probe succeeded or the stuck call returned.
+    Closed,
+    /// Integrity evidence latched the instance stopped: refused until a new lease of a verified image (a restart,
+    /// or a reload that opens it again); the operator's reopen never clears it.
+    Stopped,
+    /// The operator reopened an open instance (the rest of its cooldown skipped).
+    Reopened,
+}
+
+impl HealthState {
+    /// The word the row carries in `data.state`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            HealthState::Open => "open",
+            HealthState::Probing => "probing",
+            HealthState::Closed => "closed",
+            HealthState::Stopped => "stopped",
+            HealthState::Reopened => "reopened",
+        }
+    }
+}
+
+/// Why an instance's health state changed, as its `plugin.health` row names it: a closed word set,
+/// core's own words (nothing the plugin said).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthCause {
+    /// Malformed answers or panics in a row (the FAULT path, instance-owned).
+    Fault,
+    /// An entry passed its watchdog hard limit.
+    Hung,
+    /// Integrity evidence: an answer outside its buffer, a forged or stale token.
+    Integrity,
+    /// The cooldown passed.
+    Cooldown,
+    /// A recovery probe's outcome.
+    Probe,
+    /// The stuck call that opened the instance returned.
+    Returned,
+    /// An operator's verb.
+    Operator,
+}
+
+impl HealthCause {
+    const ALL: [HealthCause; 7] = [
+        HealthCause::Fault,
+        HealthCause::Hung,
+        HealthCause::Integrity,
+        HealthCause::Cooldown,
+        HealthCause::Probe,
+        HealthCause::Returned,
+        HealthCause::Operator,
+    ];
+
+    /// The word the row carries in `data.cause`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            HealthCause::Fault => "fault",
+            HealthCause::Hung => "hung",
+            HealthCause::Integrity => "integrity",
+            HealthCause::Cooldown => "cooldown",
+            HealthCause::Probe => "probe",
+            HealthCause::Returned => "returned",
+            HealthCause::Operator => "operator",
+        }
+    }
+
+    /// A non-zero code for the breaker's last-cause cell.
+    pub(crate) fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|cause| *cause == self)
+            .map_or(0, |at| at as u8 + 1)
+    }
+
+    /// The cause of a [`HealthCause::code`]; None for 0 (no transition yet).
+    pub(crate) fn of_code(code: u8) -> Option<HealthCause> {
+        Self::ALL.get(usize::from(code).checked_sub(1)?).copied()
+    }
+}
+
+/// Where a plugin instance's health change is audited: `sink(kind, instance, state, cause)`, with
+/// `kind` the manifest word and `instance` the configured name. The root installs it before the
+/// process's plugin resources exist (it writes the `plugin.health` engine row; this crate cannot
+/// name the kernel's audit).
+pub type HealthSink = fn(&'static str, &str, HealthState, HealthCause);
+
+/// The installed [`HealthSink`]. A second installation is ignored; before installation a
+/// transition is only logged. Called on the FAULT and watchdog paths only (once per state change,
+/// never on a healthy call); the sink queues the row in memory and makes no store call.
+static HEALTH_SINK: OnceLock<HealthSink> = OnceLock::new();
+
+/// Install the process's plugin health sink: where a state change of a live plugin instance is
+/// audited. A second call is ignored.
+pub fn set_health_sink(sink: HealthSink) {
+    let _ = HEALTH_SINK.set(sink);
+}
+
+/// The call gate's report of a recovery probe it let in (`call::Probe`, holding the probe generation `won` it won),
+/// settled on the process's slot table. Cold: only a call that won a probe reaches it.
+pub(crate) fn settle_probe(slot: u32, epoch: u32, won: u64, probed: Probed) {
+    if let Some(table) = ACTIVE.get() {
+        table.settle_probe_won(slot, epoch, won, probed);
+    }
+}
+
+/// The probe generation a call that just won the recovery probe of the instance leasing `slot` holds
+/// ([`SlotTable::probe_won`], designer 2A-sec-B M3). Cold: only a call that won a probe reaches it.
+pub(crate) fn probe_won(slot: u32) -> u64 {
+    ACTIVE.get().map_or(0, |table| table.probe_won(slot))
+}
+
+/// The call gate's report that a call it let through on its cold side (a FAULTED instance's call, `streak`, or the
+/// recovery probe) returned an answer, before that answer's judge has decided ([`SlotTable::answered`]). Cold: only
+/// a call that took the gate's cold side reaches it.
+pub(crate) fn answered(slot: u32, epoch: u32, streak: bool) {
+    if let Some(table) = ACTIVE.get() {
+        table.answered(slot, epoch, streak);
+    }
+}
+
+/// The process's instance breakers as the operator view reads them (`/metrics`, the stats view): every leased
+/// instance whose breaker has moved at least once since its lease began (an instance that never faulted has no
+/// series). Cold: read at scrape time.
+pub fn breaker_views() -> Vec<BreakerView> {
+    ACTIVE.get().map_or_else(Vec::new, |table| {
+        table
+            .breakers()
+            .into_iter()
+            .filter(|view| view.since != 0 || view.state != "closed")
+            .collect()
+    })
+}
+
+/// PLUGIN-FAULT-POLICY v3 N10 (designer 2A B3): the operator's reopen of an OPEN instance of this process, by kind
+/// word and configured name ([`SlotTable::reopen_named`]); a stopped instance is refused. None before the process's
+/// plugin resources exist. The admin verb calls it; a restart opens every instance fresh.
+pub fn reopen_instance(kind: &str, name: &str) -> Option<Result<Reopen, UnknownKind>> {
+    Some(ACTIVE.get()?.reopen_named(kind, name))
+}
+
+/// Test support (PLUGIN-FAULT-POLICY v3 N10): lease a synthetic instance `(kind, name)` on the process's slot table and
+/// move it through the real fault path: OPEN (three malformed answers in a row) or, with `stopped`, STOPPED
+/// (integrity evidence). None before the process's plugin resources exist. The lease releases the slot when dropped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn faulted_instance_for_test(kind: KindCode, name: &str, stopped: bool) -> Option<SlotLease> {
+    use busbar_plugin_abi::fail::FaultReason;
+    let table = ACTIVE.get()?;
+    let lease = table.alloc(
+        SlotRecord {
+            kind,
+            name: Arc::from(name),
+            scrub: Arc::new(Scrub::new()),
+            errors: &ErrorBook::None,
+            undeclared_warned: AtomicBool::new(false),
+        },
+        &[50_000; 64],
+    );
+    if stopped {
+        table.fault(lease.slot(), false, FaultReason::BadToken);
+    } else {
+        for _ in 0..3 {
+            table.fault(lease.slot(), false, FaultReason::MissingFail);
+        }
+    }
+    Some(lease)
+}
+
+/// The process's open instances of `kind`: their remaining cooldown ([`SlotTable::open_cooldown`]). The root
+/// installs it as the auth door's `Retry-After` source. Cold.
+pub fn open_cooldown_remaining(kind: KindCode) -> Option<u64> {
+    ACTIVE.get()?.open_cooldown(kind, unix_now())
+}
+
+/// Whether an instance of `kind` of this process is STOPPED ([`SlotTable::kind_stopped`], designer 2A-sec-B K2): the
+/// root installs it as the admin door's reading of a stopped auth provider. Cold: read only where a refusal is built.
+pub fn kind_stopped(kind: KindCode) -> bool {
+    ACTIVE.get().is_some_and(|table| table.kind_stopped(kind))
+}
+
+/// The core flusher's tick (`advanced.usage_flush_interval_ms`): start the background `clock` probe of every
+/// open store instance whose cooldown has passed, each as its own task on the current runtime, so the flusher
+/// never waits on a store that may not answer (the probe call's own deadline bounds it). A store is never
+/// probed by a request. Nothing due, or no runtime: returns at once.
+pub fn probe_open_stores() {
+    let (Some(table), Ok(runtime)) = (ACTIVE.get(), tokio::runtime::Handle::try_current()) else {
+        return;
+    };
+    for (slot, epoch, prober) in table.store_probes_due(unix_now()) {
+        let table = Arc::clone(table);
+        drop(runtime.spawn(async move {
+            let probed = prober().await;
+            table.settle_probe(slot, epoch, probed);
+        }));
+    }
+}
+
+fn report_health(kind: KindCode, instance: &str, state: HealthState, cause: HealthCause) {
+    if let Some(sink) = HEALTH_SINK.get() {
+        sink(kind.word(), instance, state, cause);
+    }
+}
+
 /// Once per process: the watch table, the entry fault sink (`driver::set_fault_sink`: quarantine the slot's
 /// instance when the entry was an instance's, audit either way) and the log sink (`host_vt::set_log_sink`: every
 /// plugin line attributed by the entry's slot and scrubbed with that slot's set, I14).
@@ -2940,6 +3290,11 @@ pub(crate) fn install_sinks(slots: &Arc<SlotTable>) -> Result<(), String> {
     busbar_plugin_abi::host_side::driver::set_fault_sink(|slot, image_owned, reason| {
         if let Some(table) = ACTIVE.get() {
             table.fault(slot, image_owned, reason);
+        }
+    });
+    busbar_plugin_abi::host_side::driver::set_refusal_sink(|slot, reason| {
+        if let Some(table) = ACTIVE.get() {
+            table.refused(slot, reason);
         }
     });
     busbar_plugin_abi::host_side::host_vt::set_log_sink(log_sink);
@@ -3189,6 +3544,24 @@ mod signer_tests;
 mod legacy_class_tests;
 
 #[cfg(test)]
+mod health_sink_tests;
+
+#[cfg(test)]
+mod breaker_tests;
+
+#[cfg(test)]
+mod fault_class_tests;
+
+#[cfg(test)]
+mod probe_tests;
+
+#[cfg(test)]
+mod open_answer_tests;
+
+#[cfg(test)]
+mod reopen_tests;
+
+#[cfg(test)]
 mod route_auth_tests;
 
 /// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
@@ -3199,6 +3572,12 @@ mod operator_hosts_tests;
 
 #[cfg(test)]
 mod operator_hosts_ref_tests;
+
+#[cfg(test)]
+mod image_hang_tests;
+
+#[cfg(test)]
+mod streak_tests;
 
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
@@ -3222,6 +3601,8 @@ pub(crate) fn describe_with(
         },
         &crate::watchdog::describe_row(),
     );
+    // The describe entry is the image's: its hang is `describe.ceiling`, never closed by the watchdog.
+    lease.own_by_image();
     let mut buf = BufQueues::global().acquire(max_out);
     let status = entry::guard(lease.slot(), ENTRY_DESCRIBE, &mut buf, cross).ok_or_else(|| {
         named(Refusal::new(

@@ -274,6 +274,9 @@ impl Node {
             // flushes again: a second flusher racing the final pass could commit after the exit
             // decided what was saved.
             if stopping || !self.final_flush.admits_flush() {
+                // A queued admin audit row is handed to the audit log once more on the way out, so
+                // the final pass's audit flush can still carry it (never awaited).
+                busbar_kernel::audit::auditlog::drain_queued_audit();
                 // The money loop stops at its own next boundary (never cancelled mid-commit); its
                 // watch judges its end (a panic while stopping is logged there; the exit is decided
                 // by shutdown::incomplete through `tails.holds()`).
@@ -289,6 +292,12 @@ impl Node {
                     }
                     if failing {
                         tracing::info!("audit flusher committed again; durable service resumed");
+                    }
+                    // ADMIN-API-1.6 section 17: the outage a `store.disconnected` row opened ends here.
+                    if reported {
+                        busbar_kernel::audit::events::engine_event(
+                            busbar_kernel::audit::events::store_connected(),
+                        );
                     }
                     (failing, reported) = (false, false);
                 }
@@ -311,10 +320,20 @@ impl Node {
                             "records have not been committed for longer than the stall limit; \
                              requests that need a record are refused"
                         );
+                        busbar_kernel::audit::events::engine_event(
+                            busbar_kernel::audit::events::store_disconnected(),
+                        );
                         reported = true;
                     }
                 }
             }
+            // PLUGIN-FAULT-POLICY v3: an open store instance whose cooldown passed is probed here, by one
+            // background `clock` call on its own task (never a request, and never awaited by this tick).
+            // A stopping tick returned above, so this tick is never one.
+            busbar_plugin_loader::instance::probe_open_stores();
+            // An admin audit row queued on a thread with no runtime (the plugin watchdog's) is
+            // drained here, within one interval of being queued, and by the stop branch above.
+            busbar_kernel::audit::auditlog::drain_queued_audit();
         }
     }
 

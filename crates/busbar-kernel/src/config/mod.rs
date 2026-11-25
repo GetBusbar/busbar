@@ -520,6 +520,11 @@ pub struct RootCfg {
     /// The MIN-3 keys (`upstreams`, `routes`, per-instance `limits` and `insecure_transport`, `provisioning`;
     /// ABI-MIN3-INTERFACE §12), parsed in [`resolve`] through [`min3::parse_min3`].
     pub min3: min3::Min3Config,
+    /// Every plugin instance's breaker cell configuration, resolved in [`resolve`] from
+    /// `plugins.breakers` over each kind's default for the instances a config section names, with
+    /// every block as written: the composition root judges each name over the instances it opens
+    /// and builds each instance's cell from that judgement ([`judge_plugin_breakers`]).
+    pub plugin_breakers: PluginBreakers,
 }
 
 impl RootCfg {
@@ -740,10 +745,10 @@ pub use busbar_kernel::config::sets::{
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
     BreakerTripConfig, BreakerTripMode, FailoverCfg, MemberSetPolicy, OnExhausted, OnExhaustedCfg,
-    DEFAULT_BREAKER_BASE_COOLDOWN_SECS, DEFAULT_BREAKER_CONSECUTIVE_N,
-    DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS, DEFAULT_BREAKER_THRESHOLD,
-    DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY,
-    STRATEGY_USAGE,
+    PluginBreakerCfg, PluginBreakerTripCfg, PluginBreakers, DEFAULT_BREAKER_BASE_COOLDOWN_SECS,
+    DEFAULT_BREAKER_CONSECUTIVE_N, DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS,
+    DEFAULT_BREAKER_THRESHOLD, DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST,
+    STRATEGY_LEAST_BUSY, STRATEGY_USAGE,
 };
 
 pub use busbar_kernel::config::sets::{
@@ -1352,6 +1357,13 @@ pub struct PluginsCfg {
     /// Signature verification remains the trust gate; sha256 is integrity/cache only. Default empty.
     #[serde(default)]
     pub fetch: Vec<PluginFetch>,
+    /// Each plugin instance's breaker (`plugins.breakers.<instance>`): the ONE place an operator
+    /// tunes the breaker cell of a configured plugin instance of any kind, keyed by its instance
+    /// name. Each block is a partial overlay on the kind's default (an omitted key keeps it); an
+    /// instance no section configures, or a key the block does not take, is refused. Default empty:
+    /// every instance takes its kind's default.
+    #[serde(default)]
+    pub breakers: std::collections::BTreeMap<String, PluginBreakerCfg>,
 }
 
 /// One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `release` is a
@@ -1531,6 +1543,7 @@ impl Default for PluginsCfg {
             min_versions: std::collections::BTreeMap::new(),
             first_party_floors: std::collections::BTreeMap::new(),
             fetch: Vec::new(),
+            breakers: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -2489,6 +2502,20 @@ fn resolve_advised(
         }
     };
 
+    // PLUGIN-FAULT-POLICY N3: each `plugins.breakers.<instance>` block whose instance a config
+    // section names is judged, then resolved, here, merged over its kind's default. Whether a block
+    // names a configured plugin instance at all is judged by the composition root's one enumerator
+    // of the instances it opens (N3 point 3: a dropped-in transport has no section), at boot, on
+    // every apply and at `--validate` alike (`judge_plugin_breakers`).
+    let plugin_breakers = plugin_breakers_of(
+        deploy,
+        core_sections
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(&instance, _)| instance),
+        &mut errors,
+    );
+
     if errors.is_empty() {
         // SEC-01: a passthrough member of a plane that relays it, under a chain that verifies the
         // caller's identity, sends that identity token upstream. Said once, never refused.
@@ -2565,11 +2592,169 @@ fn resolve_advised(
                     .clone()
                     .with_provider_catalogs(retained_catalogs),
                 min3,
+                plugin_breakers,
             },
         })
     } else {
         Err(errors)
     }
+}
+
+/// PLUGIN-FAULT-POLICY N3: judge every `plugins.breakers.<instance>` block of `deploy` whose instance
+/// a config section names (`planes`: the instance names of the written plane sections), refusals
+/// into `errors`, and resolve those blocks, merged over their kind's default. A block naming an
+/// instance no section names is not judged here: whether it names a configured plugin instance at
+/// all is the composition root's one enumerator's to judge ([`judge_plugin_breakers`], N3 point 3),
+/// so it is carried as written.
+pub(crate) fn plugin_breakers_of<'a>(
+    deploy: &'a DeployCfg,
+    planes: impl Iterator<Item = &'a str>,
+    errors: &mut Vec<String>,
+) -> PluginBreakers {
+    let (placed, twice) = configured_plugin_instances(deploy, planes);
+    let sectioned: std::collections::BTreeMap<String, PluginBreakerCfg> = deploy
+        .plugins
+        .breakers
+        .iter()
+        .filter(|(instance, _)| {
+            placed.contains_key(instance.as_str()) || twice.contains_key(instance.as_str())
+        })
+        .map(|(instance, block)| (instance.clone(), block.clone()))
+        .collect();
+    judged_plugin_breakers(&sectioned, &placed, &twice, errors)
+        .with_as_written(deploy.plugins.breakers.clone())
+}
+
+/// PLUGIN-FAULT-POLICY N3 point 3 (charter rule 8: dropped-in and compiled-in are the same to core):
+/// THE judge of every `plugins.breakers.<instance>` block, against `instances`, every plugin instance
+/// the composition root opens, by name with its kind (its one enumerator: boot, every apply and
+/// `--validate` alike). A block must name one of them (else refused under BUSBAR-3110, naming the
+/// configured instances), a name configured under two kinds is refused, and each block merged over
+/// its kind's default is judged in the member-set words; refusals into `errors`. The blocks that
+/// pass are resolved: the cell configuration each instance is built from.
+pub fn judge_plugin_breakers<'a>(
+    breakers: &std::collections::BTreeMap<String, PluginBreakerCfg>,
+    instances: impl IntoIterator<Item = (&'a str, busbar_contract::plugin::Kind)>,
+    errors: &mut Vec<String>,
+) -> PluginBreakers {
+    let (placed, twice) = placed_plugin_instances(instances);
+    judged_plugin_breakers(breakers, &placed, &twice, errors).with_as_written(breakers.clone())
+}
+
+/// The one judgement of [`plugin_breakers_of`] and [`judge_plugin_breakers`]: `breakers` against the
+/// instances `placed` (by name, with its kind) and the names configured under two kinds (`twice`).
+#[allow(clippy::type_complexity)]
+fn judged_plugin_breakers(
+    breakers: &std::collections::BTreeMap<String, PluginBreakerCfg>,
+    placed: &std::collections::BTreeMap<&str, busbar_contract::plugin::Kind>,
+    twice: &std::collections::BTreeMap<
+        &str,
+        std::collections::BTreeSet<busbar_contract::plugin::Kind>,
+    >,
+    errors: &mut Vec<String>,
+) -> PluginBreakers {
+    // Designer 2 on N3, point 2: a block names an instance by name alone, so a name configured
+    // under two kinds is ambiguous: refused, and resolved for neither (never silently the first).
+    for (instance, kinds) in twice {
+        if !breakers.contains_key(*instance) {
+            continue;
+        }
+        let kinds: Vec<String> = kinds.iter().map(ToString::to_string).collect();
+        errors.push(
+            coded::member_set_breaker_invalid(format!(
+                "plugins.breakers.{instance}: the name `{instance}` is configured under two kinds \
+                 ({}); a block names one plugin instance, so rename one of them",
+                kinds.join(", ")
+            ))
+            .into(),
+        );
+    }
+    let named: std::collections::BTreeMap<String, PluginBreakerCfg> = breakers
+        .iter()
+        .filter(|(instance, _)| !twice.contains_key(instance.as_str()))
+        .map(|(instance, block)| (instance.clone(), block.clone()))
+        .collect();
+    crate::config_validate::check_plugin_breakers(&named, placed, errors);
+    PluginBreakers::resolve(&named, placed)
+}
+
+/// Every plugin instance a config SECTION of `deploy` names, by instance name, with its kind: an
+/// entry's key for `identity-providers`, `export`, `hooks` and `secrets` (and each secret shorthand
+/// the read binds), the kind's root key for the one store and the instance name of each written
+/// plane section (`planes`). Beside it, every name configured under more than one kind. A transport
+/// has no section: its instance is its admitted image, placed by the root's one enumerator alone
+/// ([`judge_plugin_breakers`]), so a dropped-in one and a compiled-in one are judged alike.
+#[allow(clippy::type_complexity)]
+fn configured_plugin_instances<'a>(
+    deploy: &'a DeployCfg,
+    planes: impl Iterator<Item = &'a str>,
+) -> (
+    std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind>,
+    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<busbar_contract::plugin::Kind>>,
+) {
+    use busbar_contract::plugin::Kind;
+    let mut named: Vec<(&'a str, Kind)> = Vec::new();
+    named.extend(
+        deploy
+            .identity_providers
+            .keys()
+            .map(|instance| (instance.as_str(), Kind::Auth)),
+    );
+    named.extend(
+        deploy
+            .export
+            .keys()
+            .map(|instance| (instance.as_str(), Kind::Export)),
+    );
+    named.extend(
+        deploy
+            .hooks
+            .keys()
+            .map(|instance| (instance.as_str(), Kind::Hook)),
+    );
+    named.extend(
+        deploy
+            .secrets
+            .keys()
+            .map(|instance| (instance.as_str(), Kind::Secret)),
+    );
+    if let Ok(grammar) = deploy.grammar.get() {
+        named.extend(
+            grammar
+                .secret_instances
+                .keys()
+                .map(|instance| (instance.as_str(), Kind::Secret)),
+        );
+    }
+    if deploy.store.is_some() {
+        named.push((Kind::Store.root(), Kind::Store));
+    }
+    named.extend(planes.map(|instance| (instance, Kind::Plane)));
+    placed_plugin_instances(named)
+}
+
+/// `instances` by name, with its kind (a name given twice under one kind is one instance), and
+/// beside it every name given under more than one kind, with its kinds: a block naming one is
+/// ambiguous.
+#[allow(clippy::type_complexity)]
+fn placed_plugin_instances<'a>(
+    instances: impl IntoIterator<Item = (&'a str, busbar_contract::plugin::Kind)>,
+) -> (
+    std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind>,
+    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<busbar_contract::plugin::Kind>>,
+) {
+    let mut placed = std::collections::BTreeMap::new();
+    let mut twice: std::collections::BTreeMap<
+        &'a str,
+        std::collections::BTreeSet<busbar_contract::plugin::Kind>,
+    > = std::collections::BTreeMap::new();
+    for (instance, kind) in instances {
+        let first = *placed.entry(instance).or_insert(kind);
+        if first != kind {
+            twice.entry(instance).or_default().extend([first, kind]);
+        }
+    }
+    (placed, twice)
 }
 
 /// SEC-01: the one warning line for a configuration that `relays` the caller's credential

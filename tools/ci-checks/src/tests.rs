@@ -301,14 +301,17 @@ fn the_real_deny_toml_records_the_webrtc_exceptions_and_none_for_postgres() {
 const SEAL_HOLDERS: [&str; 2] = ["busbar-contract", "busbar-kernel"];
 
 /// The packages that may list `busbar-kernel`. The kernel's `seal` module is public, so each of these can
-/// obtain a seal; every other crate cannot name one.
-const KERNEL_DEPENDENTS: [&str; 7] = [
+/// obtain a seal; every other crate cannot name one. `busbar-openapi-gen` is the build-time admin
+/// OpenAPI generator (tools/openapi-gen, publish = false): it schemas the kernel's config types and its
+/// tests author them with a seal.
+const KERNEL_DEPENDENTS: [&str; 8] = [
     "busbar",
     "busbar-core-admin",
     "busbar-core-connector",
     "busbar-core-oauth2",
     "busbar-default",
     "busbar-migrate",
+    "busbar-openapi-gen",
     "busbar-plugin-test",
 ];
 
