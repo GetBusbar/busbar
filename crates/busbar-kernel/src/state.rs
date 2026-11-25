@@ -1273,6 +1273,14 @@ impl AppHandle {
             if self.torn.load(Ordering::SeqCst)
                 || !std::ptr::eq(Arc::as_ptr(expected), self.serving.load(Ordering::SeqCst))
             {
+                // A stale refusal is a verdict too: it stands only if no publication section
+                // opened since `begin`. A section that opened after it raises `torn` (and moves
+                // `serving`) while `expected` may still be the App `current` serves; that read is
+                // the section's, not a half publication's, so the decision is made again once the
+                // section ends (`torn` still raised then means a publication panicked half way).
+                if !self.admission.unchanged(at) {
+                    continue;
+                }
                 return Err(AdmissionRefusal::StaleGeneration);
             }
             // The pass only reads (it may be discarded): a test build panics on a plugin call or a

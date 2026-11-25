@@ -41,7 +41,13 @@ fn decide(shared: &Shared) -> Option<(u64, u64)> {
     loop {
         let at = shared.gate.begin();
         if shared.torn.load(Ordering::SeqCst) {
-            return None;
+            // A refusal stands only if no section opened since `begin` (one that opened after
+            // it raised `torn` mid-publication); otherwise the decision is made again.
+            if shared.gate.unchanged(at) {
+                return None;
+            }
+            loom::thread::yield_now();
+            continue;
         }
         let first = shared.first.load(Ordering::Relaxed);
         let second = shared.second.load(Ordering::Relaxed);
