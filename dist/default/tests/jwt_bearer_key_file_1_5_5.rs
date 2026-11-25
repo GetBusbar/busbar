@@ -170,7 +170,8 @@ fn a_1_5_5_key_file_that_is_a_device_is_refused_at_the_write_back() {
 }
 
 /// An over-bound regular file passes the write-back (it is an existing regular file), converts,
-/// and is then refused by the restarted boot with the file secret source's bound (A-M2); no key
+/// and is then refused by the restarted boot when the file secret source refuses it over its bound
+/// (A-M2; the boot error states the refusal's class, not the source's text, SA-14); no key
 /// text is echoed and the gateway never serves.
 #[test]
 fn a_1_5_5_key_file_over_the_secret_file_bound_is_refused_after_the_restart() {
@@ -184,9 +185,22 @@ fn a_1_5_5_key_file_over_the_secret_file_bound_is_refused_after_the_restart() {
     let log = gateway
         .ready()
         .expect_err("the restarted boot refuses the over-bound key file");
+    // The file secret source refuses the over-bound file REFUSED R_INVALID; core states only that
+    // refusal's class in fixed core text (SA-14: a secret plugin's own refusal text, here its bound
+    // line, is never relayed into the boot error), and the unresolved provider credential refuses
+    // the restarted boot (BUSBAR-8020).
+    let class = busbar_contract::secret::SecretRefused::class_text(
+        busbar_contract::secret::codes::ERROR_KIND_INVALID,
+    );
     assert!(
-        log.contains("is larger than"),
-        "the file secret source's bound; log:\n{log}"
+        log.contains("BUSBAR-8020")
+            && log.contains("provider 'mock' api_key (secret module 'file') did not resolve")
+            && log.contains(class),
+        "the file secret source's refusal of the over-bound file, by its class {class:?}; log:\n{log}"
+    );
+    assert!(
+        !log.contains("is larger than"),
+        "the source's own refusal text is not relayed (SA-14); log:\n{log}"
     );
     assert!(
         !log.contains("BEGIN PRIVATE KEY"),

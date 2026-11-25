@@ -96,7 +96,7 @@ fn pick(name: &str) -> Pick {
     Pick::Member {
         name: name.into(),
         member_set: "pool".into(),
-        passthrough: false,
+        caller_owned: false,
         provider: "prov".into(),
     }
 }

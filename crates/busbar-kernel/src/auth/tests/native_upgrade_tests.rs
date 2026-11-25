@@ -234,6 +234,7 @@ fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> 
                     admin_scope: None,
                     verbs: None,
                     plane_grants: BTreeMap::new(),
+                    allow_caller_credential: Vec::new(),
                 },
             )]),
         )]));
@@ -627,11 +628,17 @@ mod route_bound_instances {
             .withheld()
             .iter()
             .any(|name| &**name == EXAMPLE_HEADER));
-        assert!(f
+        // BYOK B5 as ruled (16:12): the route's gate consumes what its readers read; this chain reads only the example
+        // header, so `authorization` is no credential it judged. It still never reaches the plane: core withholds it from
+        // every plane whatever the chain reads.
+        assert!(!f
             .route
             .withheld()
             .iter()
             .any(|name| &**name == "authorization"));
+        assert!(crate::plane_driver::port::is_withheld_by_core(
+            "authorization"
+        ));
         let authorization = judged(
             &f,
             1,

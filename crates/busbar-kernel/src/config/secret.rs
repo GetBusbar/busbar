@@ -167,13 +167,14 @@ impl SecretResolver {
             ));
         };
         // The plugin's free refusal text is dropped here: it is plugin-authored and a plugin that
-        // echoes the value would print it into the boot/apply error. Only its class survives.
+        // echoes the value would print it into the boot/apply error. Only its class survives, so
+        // core names the reference itself, as the operator wrote it (`secret env:VAR`).
         let bytes = f(module, &source.settings, scope).map_err(|r| {
             refusal(
                 r.error_kind,
                 format!(
                     "secret module '{module}' (a kind: secret plugin) failed to resolve {}: {}",
-                    secret.describe(),
+                    self.authored(secret),
                     SecretRefused::class_text(r.error_kind)
                 ),
             )
@@ -182,6 +183,32 @@ impl SecretResolver {
             return Err(blank());
         }
         Ok(bytes)
+    }
+
+    /// A refused reference named as the operator wrote it, by core (SA-14 drops the source's own text, which
+    /// is what named it before): `secret word:value` when its settings are exactly one setting of a shorthand
+    /// this generation declares for its module, else [`SecretRef::describe`]. The native axis
+    /// (`root/off_path/native_secrets.rs` `Calls::authored`) and the admin projection apply the same rule. A
+    /// shorthand's value is the locator the operator wrote (the variable name, the path), never resolved
+    /// material.
+    fn authored(&self, secret: &SecretRef) -> String {
+        let named = secret.source().and_then(|source| {
+            let encoded = source.settings.encode().ok()?;
+            let seal = crate::seal::lend();
+            let only = busbar_contract::json::parse::<std::collections::BTreeMap<String, String>>(
+                encoded.expose(&seal),
+            )
+            .ok()?;
+            let mut entries = only.into_iter();
+            let (Some((key, value)), None) = (entries.next(), entries.next()) else {
+                return None;
+            };
+            self.sources
+                .iter()
+                .find(|sugar| sugar.answers(&source.module) && sugar.setting == key)
+                .map(|sugar| format!("secret {}:{value}", sugar.word))
+        });
+        named.unwrap_or_else(|| secret.describe())
     }
 
     pub(crate) fn resolve_string(&self, secret: &SecretRef) -> Result<HeldText, String> {

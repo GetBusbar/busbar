@@ -948,6 +948,7 @@ fn add_member_set(
                     .upstream_credentials
                     .or(members.credentials)
                     .unwrap_or_default(),
+                caller_carrier: None,
                 max_concurrent: member_cfg.max_concurrent,
                 max_requests: member_cfg.max_requests,
                 attempt_timeout_ms: member

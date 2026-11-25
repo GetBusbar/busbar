@@ -216,6 +216,10 @@ openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-sch
 loom = ["busbar-kernel/loom"]
 # The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
 crossing-witness = ["busbar-plugin-loader/crossing-witness"]
+# An engine built for release (opt-in; RELEASE-ENGINE): at load it admits released contract lines only, compiled
+# in from pins/ (scripts/release/released-pins.sh), so a dev-stamped plugin is refused. busbar-release passes it
+# for the tag builds (vN.N.N, vN.N.N-rc.N) and their rehearsal; every other build is a dev engine.
+release-engine = ["busbar-plugin-loader/release-engine"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
 # `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the
@@ -374,6 +378,22 @@ auth-oauth = "oauth"
 # no auth module (`root::auth_bindings::operator_words`; BUSBAR-1.6.0.md l.108-113).
 [package.metadata.busbar.operator-auth]
 row = "auth-admin-tokens"
+# The header 1.5.5 read the operator credential from, retired by 1.6.0 (UD-17, owner: "Bearer only + clear
+# refusal"): never a carrier of it; a request presenting only it is refused 401 naming `Authorization: Bearer`
+# (`root::units_admin::admin_mount::retired_header`). An old client may still send its secret there, so the
+# root states it a client credential field beside the `client-credentials` fields below. Frozen 1.5.5 wire text.
+# Required: a build whose packaging states none does not start.
+retired_header = "x-admin-token"
+
+# THE CLIENT CREDENTIAL FIELDS (G04; designer 2A-sec-A B1): the request head fields, beyond core's own
+# `authorization`, `proxy-authorization` and `cookie`, a client of this distribution presents a credential in.
+# Packaging data, read by src/linked_gen.rs into `STATED_CLIENT_CREDENTIALS` and stated once by the root before
+# any configuration is read, in EVERY build made from this manifest whatever planes it links: no plane is lent
+# one, no keep list keeps one, no `records.labels` names one (`--validate`, boot and apply alike). Planes and
+# auth instances only add to it (their declared carriers). Lowercase field names, space-separated. Required:
+# a build whose packaging states none does not start (never an empty set).
+[package.metadata.busbar.client-credentials]
+fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
 
 # THE OUTBOUND CARRIERS (dial decision v2, sections 2.2 to 2.5): `[package.metadata.busbar.carriers]`, one
 # key per carrier (core's own words `http`, `framed-messages`, `framed-duplex`, `rtc`), each naming the linked row whose MIN-3 image
@@ -467,6 +487,21 @@ busbar-export-file = "request-log-file"
 [package.metadata.busbar.installed-exporter-roles]
 metrics = "prometheus"
 traces = "otlp"
+
+# THE SCHEME PORTS EACH PLUGIN'S DISTRIBUTION ENTRY STATES (DEFAULT-PORTS, 2A-move 22:38, 2A-sec approved):
+# migration data, read by src/linked_gen.rs `scheme_port_rows` into `SCHEME_PORTS`, which root/migrate.rs hands
+# the upgrade (busbar-migrate and the root name no scheme and keep no table). This table is the one form of the
+# data (2A-sec+2A-move 23:01): each key is the plugin's identity (plugins.yaml `repo`), its value the
+# `<scheme>:<port>` pairs of that plugin: the port its 1.5.5 module dialled when a URL of that scheme stated none.
+# The 1.6.0 upgrade writes that port into such a URL at a `fetch` endpoint position; a URL of a scheme no row
+# states is left as written and named in the report. Upgrade data for any 1.5.5 config: the generator reads every
+# row whatever this build links or enables, and no table or an empty one is zero rows, never refused.
+# A scheme is stated once; no web scheme (core states those ports). No `#` or `=` in a value.
+[package.metadata.busbar.scheme-ports]
+busbar-store-postgres = "postgres:5432 postgresql:5432"
+busbar-store-mysql = "mysql:3306 mariadb:3306"
+busbar-store-valkey = "redis:6379 rediss:6379 valkey:6379 valkeys:6379"
+busbar-auth-ldap = "ldap:389 ldaps:636"
 
 [build-dependencies]
 # Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
@@ -670,7 +705,7 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "1704ca5497e42aa2456eda7342cb23dc454bb965" }
+busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "be22a741d01d64f4fb377b3f5bc8fa3a7c7168fd" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "df8c81f111429a768693e2647ca132e8f7543ff3" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "df8c81f111429a768693e2647ca132e8f7543ff3" }
@@ -681,7 +716,7 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "388bdd71c87afecb41db27d30e2da50b32d38d24" }
-busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "d2c59896e062c081d54f6e1fc8f038f041fb13a2" }
+busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "5f83b2b6a1932d77a8db7ba9e7c434ba11d275f0" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
 # the root admits. The pin is the transport 1.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 1.0 is refused at load by its version.
@@ -693,11 +728,11 @@ busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-
 # negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
 # 9f38add153 (integration head): hyper's own HTTP/1.1 and HTTP/2 servers (hyper-util dropped), a cut HTTP/2 body
 # sends RST_STREAM CANCEL also after a finished answer, and a sized HTTP/2 body's one DATA carries END_STREAM.
-busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "9f38add1535d6e162a8e862c938a4f7a07ec4c73" }
+busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "44bf32a5ee5c6ccb8aac155fc115073f9faedea2" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-header", rev = "f9b983fbcd0f7004b2023d87f3fa324bb1f4e1eb" }
+busbar-auth-header = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-header", rev = "4535a7829a85aad9fa979f0081ff3d93d151141b" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -723,8 +758,8 @@ busbar-auth-sigv4 = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-sig
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
 # `linked_hook_ranking` tests prove the double states what this door states.
-busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "e2456140ec76ab702376cfdab44179d81086032c" }
-busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "02df003510b2601c4bab0104e5eea549f73dfc90" }
+busbar-hook-ranking = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-ranking", rev = "c6918c42f9ba9788034ba467ed320e431830d1cf" }
+busbar-hook-complexity = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-complexity", rev = "2d46779380b0465f62cdc55d369fb8de324b2786" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
@@ -759,7 +794,7 @@ busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-pla
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "8105282db44141ed7fd8cb5102ad40739fea6a32" }
+busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "018f5f66c5532ca83f2d8b05a8e3841207d3e0ef" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.

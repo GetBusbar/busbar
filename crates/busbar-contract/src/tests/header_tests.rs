@@ -19,6 +19,82 @@ fn a_named_response_field_remains_local_if_the_connection_nominates_it() {
     ));
 }
 
+/// G04: the keep rule's own list names no vendor credential field: those are the distribution's packaging
+/// data, stated once per process by the composition root (designer 2A-sec-A 16:22 B1), never a literal here.
+#[test]
+fn the_keep_rules_own_list_names_no_vendor_credential_field() {
+    use crate::conn::codes::NEVER_KEPT;
+    for name in [
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "x-amz-security-token",
+    ] {
+        assert!(
+            !NEVER_KEPT.contains(&name),
+            "`{name}` is no literal of core's"
+        );
+    }
+    for name in [
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+    ] {
+        assert!(NEVER_KEPT.contains(&name), "`{name}` is core's own");
+    }
+}
+
+/// G04 B1: the fields the distribution states are stated once per process, never as an empty list or a
+/// name that is not a lowercase header field name, never replaced by another list; once stated, the keep
+/// rule refuses each of them, in any case, whatever a keep list names. The only statement in this
+/// process (one list per process), so its steps run in this one test.
+#[test]
+fn the_stated_client_credential_fields_are_stated_once_and_never_kept() {
+    use crate::conn::codes::{
+        is_stated_credential_field, keeps_response_field_of, state_credential_fields,
+        stated_credential_fields, KEEP_NAMED,
+    };
+    const STATED: [&str; 2] = ["x-g04-stated-a", "x-g04-stated-b"];
+    let denied: [&str; 0] = [];
+    assert!(state_credential_fields([]).is_err(), "never an empty list");
+    assert!(state_credential_fields(["X-G04-Upper"]).is_err());
+    assert!(state_credential_fields(["x-g04 space"]).is_err());
+    assert!(
+        stated_credential_fields().is_empty(),
+        "a refused statement states nothing"
+    );
+    assert!(keeps_response_field_of(
+        KEEP_NAMED,
+        &STATED,
+        &denied,
+        STATED[0],
+        std::iter::empty()
+    ));
+    state_credential_fields(STATED).expect("stated");
+    state_credential_fields(STATED).expect("the same list again is a no-op");
+    assert!(
+        state_credential_fields(["x-g04-stated-a"]).is_err(),
+        "never replaced by another list"
+    );
+    assert_eq!(
+        stated_credential_fields()
+            .iter()
+            .map(|field| &**field)
+            .collect::<Vec<_>>(),
+        STATED
+    );
+    for name in STATED {
+        assert!(is_stated_credential_field(name));
+        assert!(is_stated_credential_field(&name.to_ascii_uppercase()));
+        assert!(
+            !keeps_response_field_of(KEEP_NAMED, &STATED, &denied, name, std::iter::empty()),
+            "`{name}` is never kept"
+        );
+    }
+    assert!(!is_stated_credential_field("x-g04-unstated"));
+}
+
 #[test]
 fn header_value_rule_rejects_control_bytes_but_a_tab() {
     assert!(is_legal_header_value("normal value"));

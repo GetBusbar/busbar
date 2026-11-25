@@ -304,3 +304,272 @@ fn a_media_sessions_open_and_close_are_on_the_audit_chain() {
     drop(caller);
     audited(&node, "media_session_closed", ENDED_WITHIN);
 }
+
+/// From its answer on, a call's life is its media session's, not its request's: a caller that
+/// closes its connection once it has the answer (`Connection: close`, as a torn-down `fetch` or a
+/// proxy may) has not left the call. Held past the listener's drain grace after that close (5 s)
+/// and ended by its caller's media past the request's own deadline (30 s from its arrival), the
+/// session's plane is still driven to the end: no answer of it is refused as one of a request no
+/// longer live.
+#[test]
+fn a_call_outlives_its_callers_connection_and_its_requests_deadline() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-closed-line"), &provider, "").boot();
+    let (_, ticket) = mint_ticket_as(&node, "e2e-media-closed-line");
+    let mut caller = Caller::new(CHANNEL);
+    let authorization = e2e_support::bearer(&ticket);
+    let offer = caller.offer();
+
+    // `send` asks `Connection: close` and reads the answer to the connection's end.
+    let placed = e2e_support::send(
+        node.data,
+        "POST",
+        CALLS,
+        &[
+            ("Content-Type", "application/sdp"),
+            ("Authorization", authorization.as_str()),
+        ],
+        offer.as_bytes(),
+    );
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, &provider, 1);
+
+    // Past the drain grace from the connection's end: the call is still the media session's.
+    std::thread::sleep(Duration::from_secs(8));
+    // Its caller's media goes away: core ends the session (its silence bound), past the request's
+    // deadline, and the plane's answers to that end are driven.
+    drop(caller);
+    audited(&node, "media_session_closed", ENDED_WITHIN);
+    let log = node.log();
+    assert!(
+        !log.contains("the admitted request is no longer live"),
+        "the call was cut with its request (its connection's end or its deadline); log:\n{log}"
+    );
+}
+
+// ---- MEDIA-OWNED: what ends a call whose caller closed its line --------------------------------
+
+/// How soon core ends a live call for a revocation or a drain: well inside the carrier's silence
+/// bound (30 s), so the end read is core's and not the media's own.
+const CORE_ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Place a call as a caller that closes its line once it has the answer (`Connection: close`).
+fn closed_line_call(node: &Node, ticket: &str, caller: &Caller) -> e2e_support::Reply {
+    let authorization = e2e_support::bearer(ticket);
+    let offer = caller.offer();
+    e2e_support::send(
+        node.data,
+        "POST",
+        CALLS,
+        &[
+            ("Content-Type", "application/sdp"),
+            ("Authorization", authorization.as_str()),
+        ],
+        offer.as_bytes(),
+    )
+}
+
+/// The node log's `media_session_closed` lines.
+fn closed_lines(node: &Node) -> Vec<String> {
+    node.log()
+        .lines()
+        .filter(|line| line.contains("media_session_closed"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// r3 (2A-sec REALTIME-CALLS-CORE): every `media_session_closed` row of the node says `word`, the
+/// end core decided, never `client_gone`.
+fn assert_closed_as(node: &Node, word: &str) {
+    let lines = closed_lines(node);
+    assert!(
+        !lines.is_empty()
+            && lines.iter().all(|line| {
+                line.contains(&format!("reason=\"{word}\""))
+                    || line.contains(&format!("reason={word} "))
+                    || line.ends_with(&format!("reason={word}"))
+            }),
+        "the call's close rows do not say {word}: {lines:#?}"
+    );
+}
+
+/// A connected closed-line call on a new key: the key, and its caller (driven by the test).
+fn connected_closed_line_call(
+    node: &Node,
+    provider: &Provider,
+    name: &str,
+) -> (e2e_support::Key, Caller) {
+    let key = node.mint(&json!({ "name": name, "allowed_streams": ["test-model"] }));
+    let ticket = mint_ticket_for(node, &key.token);
+    let mut caller = Caller::new(CHANNEL);
+    let placed = closed_line_call(node, &ticket, &caller);
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, provider, 1);
+    (key, caller)
+}
+
+/// r2 (2A-sec REALTIME-CALLS-CORE): a closed-line call whose caller never connects is not kept by
+/// being media-owned: the carrier's own bound reaps it, its media port is released, and its unit
+/// is sealed once.
+#[test]
+fn a_closed_line_call_that_never_connects_is_reaped_its_port_released_and_sealed_once() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-never-connected"), &provider, "").boot();
+    let key = node.mint(&json!({ "name": "e2e-media-never", "allowed_streams": ["test-model"] }));
+    let ticket = mint_ticket_for(&node, &key.token);
+    std::thread::sleep(SETTLE);
+    let records = node.records_of(&key).len();
+    let before = udp_sockets(node.pid());
+
+    let caller = Caller::new(CHANNEL);
+    let placed = closed_line_call(&node, &ticket, &caller);
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    assert!(
+        wait_until(WAIT, || !new_udp(&node, &before).is_empty()),
+        "the placed call holds no media port"
+    );
+    // Its caller never applies the answer: nothing ever connects.
+    drop(caller);
+
+    audited(&node, "media_session_closed", ENDED_WITHIN);
+    assert!(
+        wait_until(WAIT, || new_udp(&node, &before).is_empty()),
+        "the reaped call's media port is still held: {:?}",
+        new_udp(&node, &before)
+    );
+    assert!(
+        wait_until(WAIT, || node.records_of(&key).len() > records),
+        "the reaped call was never sealed; log:\n{}",
+        node.log()
+    );
+    std::thread::sleep(SETTLE);
+    assert_eq!(
+        node.records_of(&key).len(),
+        records + 1,
+        "the reaped call is sealed once"
+    );
+}
+
+/// r2: revoking the key a closed-line call's ticket was minted by ends the live call at once.
+#[test]
+fn a_revoked_key_closes_its_closed_line_call() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-revoked"), &provider, "").boot();
+    let (key, mut caller) = connected_closed_line_call(&node, &provider, "e2e-media-revoked");
+    audited(&node, "media_session_opened", WAIT);
+
+    let revoked = node.operator(
+        "POST",
+        &format!("/api/v1/admin/keys/{}/revoke", key.id),
+        None,
+    );
+    assert_eq!(revoked.status, 200, "the revoke: {}", revoked.text());
+
+    assert!(
+        caller.run_until(CORE_ENDS_WITHIN, || !closed_lines(&node).is_empty()),
+        "the revoked key's call was not closed; log:\n{}",
+        node.log()
+    );
+    assert_closed_as(&node, "revoked");
+}
+
+/// r2: a drain (SIGTERM) ends a live closed-line call at once.
+#[test]
+fn a_drain_closes_a_closed_line_call() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-drained"), &provider, "").boot();
+    let (_key, mut caller) = connected_closed_line_call(&node, &provider, "e2e-media-drained");
+    audited(&node, "media_session_opened", WAIT);
+
+    node.terminate();
+
+    assert!(
+        caller.run_until(CORE_ENDS_WITHIN, || !closed_lines(&node).is_empty()),
+        "the drained node's call was not closed; log:\n{}",
+        node.log()
+    );
+    assert_closed_as(&node, "draining");
+}
+
+/// m1 (1A REALTIME-CALLS-CORE): a call that outlives its request is billed as one unit for its
+/// whole life. Its duration is priced (`session_ms`, one micro a millisecond) under a 4-cent budget
+/// (40,000 micros): it is live past the request's deadline (30 s), the budget dries after it, at
+/// about 40 s of session, and the call is cut there (within the plane's checkpoint), its close row
+/// saying budget; ONE unit is sealed for it, its usage counting the session past the deadline.
+#[test]
+fn an_outliving_call_is_one_unit_billed_past_its_deadline_and_cut_when_its_budget_dries() {
+    let provider = Provider::start();
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session_ms: 1 }\n  fees: { per_request: 0, per_session: 0 }\n";
+    let node = calls_deployment(Deployment::new("media-outlives-billed"), &provider, rates)
+        .section("groups:\n  timed:\n    limits:\n      - { budget: 4, per: total }\n")
+        .boot();
+    let key = node.mint(&json!({
+        "name": "e2e-media-timed", "group": "timed", "allowed_streams": ["test-model"]
+    }));
+    let ticket = mint_ticket_for(&node, &key.token);
+    std::thread::sleep(SETTLE);
+    let records = node.records_of(&key).len();
+
+    let placed_at = Instant::now();
+    let mut caller = Caller::new(CHANNEL);
+    let placed = closed_line_call(&node, &ticket, &caller);
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, &provider, 1);
+
+    // The caller stays on the call: only the dried budget ends it.
+    let cut = caller.run_until(Duration::from_secs(70), || !closed_lines(&node).is_empty());
+    let lasted = placed_at.elapsed();
+    assert!(cut, "the call was never cut; log:\n{}", node.log());
+    assert!(
+        lasted >= Duration::from_secs(30),
+        "the call was cut before its request's deadline ({lasted:?}); log:\n{}",
+        node.log()
+    );
+    assert_closed_as(&node, "budget");
+
+    assert!(
+        wait_until(WAIT, || node.records_of(&key).len() > records),
+        "the cut call was never sealed; log:\n{}",
+        node.log()
+    );
+    std::thread::sleep(SETTLE);
+    let sealed = node.records_of(&key);
+    assert_eq!(
+        sealed.len(),
+        records + 1,
+        "the call is ONE unit: {sealed:#?}"
+    );
+    let record = &sealed[sealed.len() - 1];
+    let session_ms = record["usage"]["classes"]["session_ms"]
+        .as_u64()
+        .or_else(|| {
+            record["usage"]["classes"]["session_ms"]
+                .as_str()?
+                .parse()
+                .ok()
+        });
+    assert!(
+        session_ms.is_some_and(|ms| ms >= 30_000),
+        "the call's usage does not count its session past the deadline: {record}"
+    );
+}
