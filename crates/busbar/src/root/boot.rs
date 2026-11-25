@@ -1867,6 +1867,19 @@ impl BookPreparation {
     ) -> Result<super::durability::NodeBook, String> {
         use busbar_kernel::persistence::journal::{BufferBudget, RuntimeJournal};
         let host = super::durability::host_identity();
+        // THE SWITCH (D1): before the book writes anything (its node, the deployment id, the
+        // config generation; then the cold path), a store still holding pre-release custody (unit
+        // checkpoints, undecided recovery heads, correction custody, pre-release fleet records)
+        // refuses the boot, coded BUSBAR-9029 with its two ways out (B6, designer full read 23:00
+        // area 6: the one custody scan of the boot; the book's first write comes after it). A
+        // scan that cannot complete (a store failure, or StaleScan after its bounded retries)
+        // refuses too: it is never read as "none found". A store a pre-release build wrote never
+        // reaches here: admission refuses it by its retired manifest namespace
+        // (`stored_format_refusal`, PRE-RELEASE) before anything is written.
+        super::boot_app::refuse_leftover_custody(
+            busbar_kernel::governance::persistence::custody_leftover::leftover_custody(&self.core)
+                .await,
+        )?;
         self.taken = Some(super::durability::take_node(&self.identity, &host).await?);
         self.node_lease = self.taken.as_mut().unwrap().lease.take().map(Arc::new);
         if self.lease_watch.is_some() && self.node_lease.is_none() {
@@ -1942,15 +1955,6 @@ impl BookPreparation {
                 .store(generation, std::sync::atomic::Ordering::Release);
         }
         self.phase = BookPhase::OpenJournal;
-        // THE SWITCH (D1): before the cold path writes anything, a store still holding
-        // pre-release custody (unit checkpoints, undecided recovery heads, correction custody,
-        // pre-release fleet records) refuses the boot, coded BUSBAR-9029 with its two ways out.
-        // A scan that cannot complete (a store failure, or StaleScan after its bounded retries)
-        // refuses too: it is never read as "none found".
-        super::boot_app::refuse_leftover_custody(
-            busbar_kernel::governance::persistence::custody_leftover::leftover_custody(&self.core)
-                .await,
-        )?;
         self.journal = Some(
             RuntimeJournal::open(
                 self.core.clone(),
@@ -2278,18 +2282,32 @@ pub(crate) fn bootstrap_witness(
 
 /// Step 3's refusal of a manifest that is not current (MIGRATE-ON-BOOT r42 §3 3, §6a): admission
 /// classifies the stored format record and names the word, so a store a newer busbar wrote is
-/// refused NEWER, never relabelled. Nothing was written.
+/// refused NEWER, never relabelled. A store whose manifest is still where every pre-release (1.6.0
+/// development) build kept it is named as such (FORMATS, VERSIONS-ARE-155-PLUS-ONE): its format
+/// numbers are not this release's. Nothing was written.
 pub(crate) async fn stored_format_refusal(
     backend: &dyn busbar_contract::persistence::PersistenceBackend,
 ) -> String {
+    use busbar_kernel::persistence::import_target::target::{
+        manifest_address, retired_manifest_address,
+    };
     use busbar_kernel::persistence::startup::{classify, Format};
     let read = backend
         .read(std::sync::Arc::new(busbar_contract::persistence::Read {
             dataset: backend.info().dataset,
-            addresses: vec![busbar_kernel::persistence::import_target::target::manifest_address()],
+            addresses: vec![manifest_address(), retired_manifest_address()],
             time: None,
         }))
         .await;
+    if let Ok(busbar_contract::persistence::ReadResult::Values { values, .. }) = &read {
+        if values.get(1).is_some_and(Option::is_some) {
+            return "Store format admission refused: PRE-RELEASE: a pre-release (1.6.0 \
+                    development) build wrote this store; its records are not a format this \
+                    release reads. Recreate the store and import the 1.5.5 data, or run the \
+                    development build that wrote it; nothing was written"
+                .to_owned();
+        }
+    }
     let format = match read {
         Ok(busbar_contract::persistence::ReadResult::Values { values, .. }) => {
             values.into_iter().next().flatten().map(|bytes| {

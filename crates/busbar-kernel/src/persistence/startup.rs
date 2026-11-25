@@ -28,6 +28,9 @@ use crate::diagnostics::{diag_error, FIRST_START_TAKEOVER, FIRST_START_TAKEOVER_
 
 const NAMESPACE: NamespaceId = witness::FORMAT_NAMESPACE;
 const KEY: &[u8] = b"active";
+/// Where every pre-release (1.6.0 development) build kept its manifest (its formats 1 and 2 are not
+/// this release's): read beside the manifest so such a store is refused, never relabelled.
+const RETIRED_NAMESPACE: NamespaceId = witness::RETIRED_FORMAT_NAMESPACE;
 /// The record-format cursor's key (`busbar_migrate::records::CURSOR_KEY` names the same bytes).
 const CURSOR_KEY: &[u8] = b"step";
 const FORMAT: u32 = 2;
@@ -747,8 +750,15 @@ impl Startup {
                 manifest_address(),
                 first_start::address(),
                 cursor_address(),
+                retired_manifest_address(),
             ])
             .await?;
+        // A manifest in the retired namespace: a pre-release build wrote this store, at a format
+        // whose number this release reuses for another layout. Refused before any write, whatever
+        // else the dataset holds; never initialized over or relabelled.
+        if values[4].is_some() {
+            return Err(Error::UnsupportedFormat);
+        }
         let seal = crate::seal::lend();
         match (&values[0], &values[1]) {
             (None, None) => {
@@ -1337,6 +1347,13 @@ pub(super) fn random_id() -> Result<[u8; 16], Error> {
 pub(crate) fn manifest_address() -> Address {
     Address {
         namespace: NAMESPACE.0,
+        key: KEY.to_vec(),
+    }
+}
+/// The manifest address every pre-release (1.6.0 development) build wrote: refused at admission.
+pub(crate) fn retired_manifest_address() -> Address {
+    Address {
+        namespace: RETIRED_NAMESPACE.0,
         key: KEY.to_vec(),
     }
 }
