@@ -149,6 +149,11 @@ mod fixture {
 
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
+            // INTERFACE-MOVE row 17: the operator's `check_dest` names the private-reach endpoint `check` states.
+            d.endpoint_path(
+                busbar_plugin_abi::records::endpoint_purpose::FETCH,
+                "/check_dest",
+            );
             d.item_text(
                 busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
                 r#"{"type":"object"}"#,
