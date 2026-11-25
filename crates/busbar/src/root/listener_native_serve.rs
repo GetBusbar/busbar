@@ -1026,8 +1026,6 @@ fn supervise(
                                     busbar_contract::caps::ReasonCode::CredentialBudget,
                                     0,
                                 );
-                            } else {
-                                tracing::warn!(listener = %native.slot, stream = owner.stream(), "DIAG-B8c a request's preparation failed: it is cancelled and the connection stopped");
                             }
                             let slot = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner))
                                 .expect("preparing request retains its original input slot");
