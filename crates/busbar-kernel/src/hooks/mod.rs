@@ -37,4 +37,11 @@ impl RequestedSignals {
     pub fn insert(&mut self, s: Signal) {
         self.0 |= 1u64 << s.bit();
     }
+
+    /// The signals either mask wants.
+    #[inline]
+    #[must_use]
+    pub fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 }

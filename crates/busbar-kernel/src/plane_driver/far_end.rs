@@ -4574,6 +4574,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(
         &self,
         _token: &Pass<Route>,
+        _signals: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(CandidateFacts, &Text),
     ) -> bool {
         let Some(member_set) = self.egress.member_sets.get(&self.route.member_set) else {

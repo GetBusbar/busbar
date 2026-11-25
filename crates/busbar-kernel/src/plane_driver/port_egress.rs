@@ -58,6 +58,7 @@ pub(crate) use super::route::operator_name;
 use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_MESSAGES};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use super::verify_step::SeatVerify;
+use crate::hooks::RequestedSignals;
 use crate::teller::Kernel;
 use crate::upstreams::UpstreamDef;
 
@@ -340,7 +341,7 @@ const PROVIDER_WORD_LOGGED_MAX: usize = 128;
 /// judged by its own walk alone, whose grants confine every pick to that provider's members.
 fn serves<F: FarEnd>(far: &F, token: &Pass<Route>, word: &str) -> bool {
     let mut served = false;
-    let shown = far.candidates(token, &mut |facts, _| {
+    let shown = far.candidates(token, RequestedSignals::default(), &mut |facts, _| {
         served |= facts.provider.as_str() == word;
     });
     !shown || served
@@ -709,11 +710,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     fn hook_candidates(
         &mut self,
         wants: &Wants,
+        signals: RequestedSignals,
         each: &mut dyn FnMut(super::hooks::CandidateFacts, &Text),
     ) -> bool {
         self.0
             .inspected(wants)
-            .is_some_and(|far| far.candidates(self.0.token, each))
+            .is_some_and(|far| far.candidates(self.0.token, signals, each))
     }
 
     fn hook_scope(&mut self, wants: &Wants) -> Option<super::RoutedScope> {
@@ -725,7 +727,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         let Some(far) = self.0.inspected(wants) else {
             return false;
         };
-        if !far.candidates(self.0.token, &mut |_, _| {}) {
+        if !far.candidates(self.0.token, RequestedSignals::default(), &mut |_, _| {}) {
             return false;
         }
         if let Some(log) = &self.0.log {

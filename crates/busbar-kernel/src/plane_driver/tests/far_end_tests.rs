@@ -747,8 +747,17 @@ const POOL: &str = "p";
 
 /// The candidates `far` shows the hooks, in pool order; `None` when it has none to show.
 fn shown(far: &impl FarEnd, t: &Pass<Route>) -> Option<Vec<crate::plane_driver::CandidateFacts>> {
+    shown_for(far, t, crate::hooks::RequestedSignals::default())
+}
+
+/// [`shown`], for hooks that declared the opt-in `signals`.
+fn shown_for(
+    far: &impl FarEnd,
+    t: &Pass<Route>,
+    signals: crate::hooks::RequestedSignals,
+) -> Option<Vec<crate::plane_driver::CandidateFacts>> {
     let mut list = Vec::new();
-    let shows = far.candidates(t, &mut |facts, _| list.push(facts));
+    let shows = far.candidates(t, signals, &mut |facts, _| list.push(facts));
     shows.then_some(list)
 }
 
