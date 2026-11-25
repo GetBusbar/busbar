@@ -1171,7 +1171,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             .resolve(&end_intents, &last.lent, &mut task.held, &mut task.reads)
             .await;
         // Its EMITs leave once those writes are applied, never after a failed one.
-        last.held_emits().after_writes(written, drive.effects);
+        let ticket = last.emit_ticket();
+        task.emits.after_writes(ticket, written, drive.effects);
     }
     absorb(&mut ran, &mut None, [last], drive.books);
     ran.usage = task.usage().clone();
