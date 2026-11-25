@@ -216,22 +216,63 @@ impl GovState {
             }))
     }
 
+    /// This node's live cell of the bucket-window, if it holds one.
+    fn live_cell(&self, bucket_id: &str, window: u64) -> Option<BudgetCell> {
+        let cells = self.budget.read(bucket_id);
+        cells
+            .get(bucket_id)
+            .filter(|cell| cell.window_start == window)
+            .cloned()
+    }
+
     pub(crate) async fn bucket_cell_async(
         &self,
         bucket_id: &str,
         window: u64,
     ) -> RecordStoreResult<BudgetCell> {
-        let live = {
-            let cells = self.budget.read(bucket_id);
-            cells
-                .get(bucket_id)
-                .filter(|cell| cell.window_start == window)
-                .cloned()
-        };
-        match live {
+        match self.live_cell(bucket_id, window) {
             Some(cell) => Ok(cell),
             None => self.stored_cell_async(bucket_id, window).await,
         }
+    }
+
+    /// Many (bucket, window) cells, each exactly as [`Self::bucket_cell_async`] reads it: the live
+    /// cell when this node holds one, else the stored cell, the stored ones read in ONE
+    /// observation per window (`stored_cells_async`). Off the request path: the /metrics scrape.
+    pub(crate) async fn bucket_cells_async(
+        &self,
+        buckets: &[(&str, u64)],
+    ) -> RecordStoreResult<Vec<BudgetCell>> {
+        let mut cells: Vec<Option<BudgetCell>> = buckets
+            .iter()
+            .map(|(bucket_id, window)| self.live_cell(bucket_id, *window))
+            .collect();
+        // Per window, each stored bucket once, with every position that names it.
+        let mut stored: std::collections::BTreeMap<
+            u64,
+            std::collections::BTreeMap<&str, Vec<usize>>,
+        > = std::collections::BTreeMap::new();
+        for (at, (bucket_id, window)) in buckets.iter().enumerate() {
+            if cells[at].is_none() {
+                let slots = stored.entry(*window).or_default();
+                slots.entry(*bucket_id).or_default().push(at);
+            }
+        }
+        for (window, slots) in stored {
+            let ids: Vec<&str> = slots.keys().copied().collect();
+            let read = self.stored_cells_async(&ids, window).await?;
+            for (positions, cell) in slots.into_values().zip(read) {
+                for at in positions {
+                    cells[at] = Some(cell.clone());
+                }
+            }
+        }
+        cells
+            .into_iter()
+            .map(|cell| {
+                cell.ok_or_else(|| RecordStoreError::fixed("a scraped bucket's cell was not read"))
+            })
+            .collect()
     }
 
     pub(in crate::governance) async fn stored_cell_async(
@@ -239,14 +280,37 @@ impl GovState {
         bucket_id: &str,
         window: u64,
     ) -> RecordStoreResult<BudgetCell> {
+        self.stored_cells_async(&[bucket_id], window)
+            .await?
+            .pop()
+            .ok_or_else(|| RecordStoreError::fixed("a stored bucket's cell was not read"))
+    }
+
+    /// Distinct buckets' stored cells of one window, in `bucket_ids` order.
+    async fn stored_cells_async(
+        &self,
+        bucket_ids: &[&str],
+        window: u64,
+    ) -> RecordStoreResult<Vec<BudgetCell>> {
         // THE ONE reader: frozen shared base + every node's rows + every correction row, in the
-        // shapes `get_usage_pair` returns. Its observation total is not taken here: every caller
-        // adds `observation_total_async` itself, as it did beside the shared read. A segment
-        // below zero reads as 0 (its deficit is the cold tick's to repair, `ColdTick::deficits`).
-        let totals =
-            crate::governance::batch::bucket_totals(&self.core_store_handle()?, bucket_id, window)
-                .await?;
-        durable_cell(bucket_id, totals.plain, totals.dated, window)
+        // shapes `get_usage_pair` returns (`LedgerCell::reading`, the shaping `bucket_totals`
+        // reads through). Its observation total is not taken here: every caller adds
+        // `observation_total_async` (or the scrape's batched `observation_totals_async`) itself,
+        // as it did beside the shared read. A segment below zero reads as 0 (its deficit is the
+        // cold tick's to repair, `ColdTick::deficits`).
+        let core = self.core_store_handle()?;
+        let read = crate::off_path::governance::correction_rows::read_ledger_cells(
+            &core, bucket_ids, window,
+        )
+        .await?;
+        bucket_ids
+            .iter()
+            .zip(read)
+            .map(|(bucket_id, cell)| {
+                let reading = cell.reading()?;
+                durable_cell(bucket_id, reading.plain, reading.dated, window)
+            })
+            .collect()
     }
 }
 

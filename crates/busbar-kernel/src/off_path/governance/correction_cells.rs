@@ -808,7 +808,11 @@ impl CorrectionCells for NodeCorrectionCells<'_> {
             read_points(&self.store, vec![shared::receipt_row_address(op)?]).await?,
         )
         .map_err(|_| corrupt())?;
-        seen.value.as_ref().map(shared::receipt_digest).transpose()
+        let seal = crate::seal::lend();
+        seen.value
+            .as_ref()
+            .map(|bytes| shared::receipt_digest(bytes.expose(&seal)))
+            .transpose()
     }
 
     async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
