@@ -1646,6 +1646,54 @@ fn a_forward_whose_work_core_refused_dials_nothing_and_ends_on_the_works_refusal
     assert_eq!(ran.walk_refusal, Some(R_UNSUPPORTED), "the work's refusal");
 }
 
+/// 2A-sec XD-REC259 n1: a WORK_OPEN core refused alone, then a deferred FORWARD (stated in the plane's answer to that
+/// refusal, a piece(FROM_CORE)), is still a FORWARD whose WORK_OPEN core refused: no `upstream` is asked, no member is
+/// picked or dialled, and the session ends as an exhausted walk on the work's own refusal code (P_EXHAUSTED).
+#[test]
+fn a_deferred_forward_after_a_work_core_refused_alone_dials_nothing_and_ends_on_the_works_refusal()
+{
+    use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
+    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_WORK};
+    // The request answer carries the WORK_OPEN alone; the plane states its FORWARD in its answer to P_WORK.
+    let plane = Plane {
+        request: vec![It::WorkOpen],
+        ..Plane::default()
+    };
+    *plane.pieces.lock().unwrap() = VecDeque::from([
+        vec![It::Forward, It::Want(W_MEMBER, "m")],
+        vec![It::Respond(200)],
+        vec![It::Body(b"hi")],
+        vec![It::End],
+    ]);
+    *plane.upstream.lock().unwrap() =
+        VecDeque::from([vec![It::UpMethod("POST"), It::UpPath("/p"), It::UpEnd]]);
+    // `Store` refuses every WORK (`WorkOutcome::unsupported`).
+    let mut walk = Walk {
+        queue: [candidate()].into(),
+        ..Walk::default()
+    };
+    let ran = run_on(&plane, &mut walk, &Store).unwrap();
+    let log = plane.piece_log.lock().unwrap().clone();
+    assert!(
+        plane.upstream_after.lock().unwrap().is_empty(),
+        "no upstream was encoded: {log:?}"
+    );
+    assert!(walk.served.is_empty(), "no member was dialled");
+    assert_eq!(walk.queue.len(), 1, "no member was picked");
+    assert!(
+        log.iter().all(|piece| piece.0 != FROM_UPSTREAM),
+        "nothing came back from a far end: {log:?}"
+    );
+    assert_eq!((log[0].0, log[0].2), (FROM_CORE, P_WORK), "{log:?}");
+    assert_eq!(
+        log.iter().filter(|piece| piece.2 == P_EXHAUSTED).count(),
+        1,
+        "the walk's end is told once: {log:?}"
+    );
+    assert!(ran.exhausted);
+    assert_eq!(ran.walk_refusal, Some(R_UNSUPPORTED), "the work's refusal");
+}
+
 /// Ruling XD-REC259 (a), 2A-sec: the WORK_OPEN a FORWARD carries is held until the request is admitted, so a hook
 /// that refuses the walk leaves no work made: the hook's refusal is the caller's, no `upstream` is asked and nothing
 /// is dialled.
