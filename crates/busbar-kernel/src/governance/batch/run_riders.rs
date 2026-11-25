@@ -7,8 +7,10 @@
 //! (`run_tail::RunBook`); the run work rows are IX-C's (`plane_driver::port_work::StoreWork`).
 //! One money tick, in this order (the caller is the node's money tick):
 //!
-//! 1. `book.resolve(store, node)`: each stated final finds its committed binding (or is refused,
-//!    coded); [`expire`]: every run StoreWork found past its ceiling is closed once, unread.
+//! 1. `book.resolve_with(read, node)`: each stated final finds its committed binding (known in
+//!    memory, or answered by ONE read of the unknown binding rows, `run_tail::read_bindings`,
+//!    which the node runs beside its tick, never in it) or is refused, coded; [`expire`]: every
+//!    run StoreWork found past its ceiling is closed once, unread.
 //! 2. [`ride`]: every held run entry boards the writer as ONE rider (`RiderKind::Receipt`, its row
 //!    `Absent`, its run tail's money folded with the node's own tails), so the receipt (or the
 //!    binding), the run tail's deltas and the node's watermark `W` commit in ONE candidate.
@@ -60,10 +62,17 @@ pub fn ride(book: &mut RunBook, writer: &mut MoneyWriter) {
     }
 }
 
+/// IX-J REVIEW 19:07 CHANGE 2: rider ends told to the run book (ids at and above [`RUN_RIDER_IDS`])
+/// that named no entry riding in it (never issued, or ended already): the book's
+/// `RunStats::unknown`, exported. Its catalogue row (`snapshot::catalogue`), the metric golden and
+/// the docs table are the integrator's (W12 NEEDS); until then it is recorded, uncatalogued.
+pub const RUN_RIDER_UNKNOWN_TOTAL: &str = "busbar_run_rider_unknown_total";
+
 /// AFTER THE TICK: each rider end told back to the book by id. Ids below [`RUN_RIDER_IDS`]
 /// are not the book's (a misfiled rider, refused alone by the writer) and are never told to it. A committed final
 /// is told to `spend` (the node's admission view) once, before the book ends it.
 pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSpend>) -> usize {
+    let unknown_before = book.stats().unknown;
     let mut unposted = 0;
     for end in &outcome.riders {
         let (id, rode) = match end {
@@ -86,6 +95,12 @@ pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSp
             }
         }
         book.rode(id, rode);
+    }
+    // IX-J REVIEW 19:07 CHANGE 2: an end the book never issued (or one ended already) is counted
+    // by the book (`RunStats::unknown`) AND exported, so an operator sees it without the book.
+    let unknown = book.stats().unknown.saturating_sub(unknown_before);
+    if unknown > 0 {
+        metrics::counter!(RUN_RIDER_UNKNOWN_TOTAL).increment(unknown);
     }
     if unposted > 0 {
         // IX-J REVIEW 15:53 CHANGE 4: counted on a metric, not only logged.

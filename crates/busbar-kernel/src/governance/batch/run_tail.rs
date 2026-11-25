@@ -728,6 +728,24 @@ pub async fn read_runs(
     read_rows(store, addresses).await
 }
 
+/// ONE point read of the binding rows of `runs` (`None` = absent), by run: what
+/// [`RunBook::resolve_with`] applies. No store call for no run. Holds no book: the node runs it
+/// beside its money tick, never inside it (designer 1A-switch 19:40, W2).
+pub async fn read_bindings(
+    store: &CoreStore,
+    runs: &[RunId],
+) -> Result<BTreeMap<RunId, Option<Vec<u8>>>, RunError> {
+    if runs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut addresses = Vec::with_capacity(runs.len());
+    for run in runs {
+        addresses.push(binding_address(run)?);
+    }
+    let read = read_rows(store, addresses).await?;
+    Ok(runs.iter().cloned().zip(read).collect())
+}
+
 /// ONE point read of `addresses`, in order (`None` = absent).
 async fn read_rows(
     store: &CoreStore,
@@ -1067,29 +1085,53 @@ impl RunBook {
         self.stated.len()
     }
 
-    /// THE TICK'S BINDING LOOKUP: each held final is billed to its run's COMMITTED binding (known
-    /// here, else ONE read of every unknown binding row). A final with no binding, or one its
-    /// binding cannot bill, is refused, coded `RUN_RECEIPT_REFUSED` and counted; nothing is billed.
-    /// A failed read keeps every final for the next tick.
+    /// THE BINDING LOOKUP in one call: each held final is billed to its run's COMMITTED binding
+    /// (known here, else ONE read of every unknown binding row, [`read_bindings`]). A final with
+    /// no binding, or one its binding cannot bill, is refused, coded `RUN_RECEIPT_REFUSED` and
+    /// counted; nothing is billed. A failed read keeps every final for the next call. The node's
+    /// money tick does NOT call this (designer 1A-switch 19:40, W2): it applies a read done beside
+    /// it ([`Self::unknown_bindings`], [`read_bindings`], [`Self::resolve_with`]), so no store
+    /// read ever runs inside the tick.
     pub async fn resolve(&mut self, store: &CoreStore, node: u64) -> Result<(), RunError> {
-        let mut unknown = Vec::new();
-        for (usage, _) in &self.stated {
-            if !self.bound.contains_key(&usage.run) {
-                unknown.push(binding_address(&usage.run)?);
-            }
-        }
-        let read = if unknown.is_empty() {
-            Vec::new()
-        } else {
-            read_rows(store, unknown).await?
-        };
-        let mut read = read.into_iter();
+        let unknown = self.unknown_bindings();
+        let read = read_bindings(store, &unknown).await?;
+        self.resolve_with(&read, node);
+        Ok(())
+    }
+
+    /// The runs of the stated finals whose binding is not known committed here: what a binding
+    /// read must ask ([`read_bindings`]). In memory only.
+    pub fn unknown_bindings(&self) -> Vec<RunId> {
+        let mut unknown: Vec<RunId> = self
+            .stated
+            .iter()
+            .filter(|(usage, _)| !self.bound.contains_key(&usage.run))
+            .map(|(usage, _)| usage.run.clone())
+            .collect();
+        unknown.sort();
+        unknown.dedup();
+        unknown
+    }
+
+    /// THE BINDING LOOKUP, IN MEMORY (no store call): each stated final whose binding is known
+    /// committed here, or whose binding row `read` answered ([`read_bindings`]: `None` = absent),
+    /// is billed to it (held for the next candidate) or refused, coded `RUN_RECEIPT_REFUSED` and
+    /// counted, as [`Self::resolve`]. A final whose run `read` did not ask (stated after the read
+    /// was sent, or no read answered yet) stays stated for a later lookup.
+    pub fn resolve_with(&mut self, read: &BTreeMap<RunId, Option<Vec<u8>>>, node: u64) {
+        let mut waiting = Vec::new();
         for (usage, reading) in std::mem::take(&mut self.stated) {
             let binding = match self.bound.get(&usage.run) {
                 Some(binding) => Ok(binding.clone()),
-                None => match read.next().flatten() {
-                    None => Err(RunConflict::Unbound),
-                    Some(bytes) => RunBinding::decode(&bytes).map_err(|_| RunConflict::Corrupt),
+                None => match read.get(&usage.run) {
+                    None => {
+                        waiting.push((usage, reading));
+                        continue;
+                    }
+                    Some(None) => Err(RunConflict::Unbound),
+                    Some(Some(bytes)) => {
+                        RunBinding::decode(bytes).map_err(|_| RunConflict::Corrupt)
+                    }
                 },
             };
             let tail = binding.and_then(|binding| {
@@ -1108,7 +1150,8 @@ impl RunBook {
                 }
             }
         }
-        Ok(())
+        // Kept in their order, ahead of nothing: no final is stated while this runs (`&mut`).
+        self.stated = waiting;
     }
 
     /// THE "BINDING COMMITTED" ANSWER (IX-C's `bound` for `flush_runs`): `true` only once the
