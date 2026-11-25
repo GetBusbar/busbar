@@ -4266,6 +4266,49 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
     }
 }
 
+/// X4U-UNREAD point 3 (reviewer 1 RULING X4 Q-A): `busbar_billing_truncated_total` (the 1.5.5 name)
+/// is fed where truncation is known: a unit whose plane stated USAGE_UNREAD UR_TRUNCATED, counted
+/// once with its one `plane-usage-unread` row, however often its end is told. An unreadable (not
+/// truncated) statement, and a statement for a unit the seam no longer holds, move nothing.
+#[tokio::test]
+async fn a_plane_stated_truncation_is_counted_once_per_unit_in_the_1_5_5_family() {
+    use crate::plane_driver::port_money::PortMoney;
+    use crate::plane_driver::usage::{Ending, SessionUsage};
+    use busbar_plugin_abi::plane::{UR_TRUNCATED, UR_UNREADABLE};
+    const TRUNCATED: &str = "busbar_billing_truncated_total{}";
+    for (case, reason, absent, expect) in [
+        ("truncated", UR_TRUNCATED, false, 1),
+        ("unreadable", UR_UNREADABLE, false, 0),
+        ("absent", UR_TRUNCATED, true, 0),
+    ] {
+        let Rig { money, gov, .. } = rig(None, 0).await;
+        if absent {
+            money.settle_end(UnitKey::new(1), 200);
+        }
+        let rows = Arc::new(UnreadRows::default());
+        let port = PortMoney::new(
+            Arc::new(money),
+            Arc::from(vec!["input".to_string()]),
+            Arc::clone(&rows) as _,
+        );
+        let mut usage = SessionUsage::default();
+        usage.state_unread(reason);
+        let counters = Counters::default();
+        metrics::with_local_recorder(&counters, || {
+            for _ in 0..2 {
+                port.ended(&ctx(1), Ending::End, &usage, Some("k"));
+            }
+        });
+        assert_eq!(counters.get(TRUNCATED), expect, "{case}");
+        assert_eq!(
+            rows.0.lock().unwrap().len(),
+            usize::from(!absent),
+            "{case}: one row per held unit"
+        );
+        drop(gov);
+    }
+}
+
 /// M10 B2b's live-cut tests, ported onto the switch's cold path (designer 1A-switch RULING 20:29;
 /// was declared from `money.rs` under the dark seam).
 #[path = "session_publish_cut_tests.rs"]
