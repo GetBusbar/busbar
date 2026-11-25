@@ -18,6 +18,15 @@ const BAD: DescribeInvalid = DescribeInvalid("describe.protocol_caller_carrier")
 type Stated<'a> = (&'a str, u32, u32, &'a str, Option<&'a str>);
 
 fn describe(carriers: &[Stated<'_>]) -> Result<PlaneDescribe, DescribeInvalid> {
+    describe_then(carriers, false)
+}
+
+/// [`describe`], the carriers followed (`then_bad`) by a malformed D_UPSTREAM_CARRIER: a describe whose
+/// refusal names the carrier item was refused at the carrier's own push, before the later record was read.
+fn describe_then(
+    carriers: &[Stated<'_>],
+    then_bad: bool,
+) -> Result<PlaneDescribe, DescribeInvalid> {
     let mut r = Reply::new();
     r.put_pod(
         t::D_ROUTE_CALLER,
@@ -59,6 +68,9 @@ fn describe(carriers: &[Stated<'_>]) -> Result<PlaneDescribe, DescribeInvalid> {
             },
         )
         .unwrap();
+    }
+    if then_bad {
+        r.put_text(t::D_UPSTREAM_CARRIER, "NOT A FIELD").unwrap();
     }
     decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
 }
@@ -132,6 +144,63 @@ fn only_a_head_field_without_proof_in_the_carrier_grammar_is_admitted() {
             describe(&[("alpha", place, flags, field, None)]).unwrap_err(),
             BAD,
             "{place} {flags} {field}"
+        );
+    }
+}
+
+/// Designer 2A-sec P7: the per-word bound (CALLER_CARRIERS_PER_PROTOCOL) and the one-field-per-word rule are
+/// judged at each item's push, never after the whole describe is read: the refusal names the carrier item even
+/// though a later record is malformed too (the loader never holds more than the bound for a word).
+#[test]
+fn the_per_word_bound_is_judged_at_push() {
+    let five: Vec<Stated<'_>> = ["k1", "k2", "k3", "k4", "k5"]
+        .into_iter()
+        .map(|field| ("alpha", a::CF_HEADER, 0, field, None))
+        .collect();
+    assert_eq!(
+        describe_then(&five, true).err(),
+        Some(BAD),
+        "a fifth carrier"
+    );
+    assert_eq!(
+        describe_then(
+            &[
+                ("alpha", a::CF_HEADER, 0, "x-api-key", None),
+                ("alpha", a::CF_HEADER, 0, "x-api-key", None),
+            ],
+            true
+        )
+        .err(),
+        Some(BAD),
+        "a field twice for one word"
+    );
+    // The control: four carriers then the malformed record is refused for that record.
+    assert_eq!(
+        describe_then(&five[..4], true).err(),
+        Some(DescribeInvalid("describe.upstream_carrier"))
+    );
+}
+
+/// Designer 2A-sec P7: the tag's promise made true (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER: `DC_SCHEME` only
+/// `Bearer`, and only on `authorization`, the reading core's carrier parser gives that field; anything else is
+/// DescribeInvalid): a scheme on another field, or another scheme, is refused at load, never left to assembly.
+#[test]
+fn a_scheme_is_only_bearer_and_only_on_authorization() {
+    for (field, scheme) in [
+        ("x-api-key", "Bearer"),
+        ("authorization", "Basic"),
+        ("authorization", "Token"),
+    ] {
+        assert_eq!(
+            describe(&[("alpha", a::CF_HEADER, 0, field, Some(scheme))]).err(),
+            Some(BAD),
+            "{field} {scheme}"
+        );
+    }
+    for scheme in ["Bearer", "bearer"] {
+        assert!(
+            describe(&[("alpha", a::CF_HEADER, 0, "authorization", Some(scheme))]).is_ok(),
+            "{scheme}"
         );
     }
 }
