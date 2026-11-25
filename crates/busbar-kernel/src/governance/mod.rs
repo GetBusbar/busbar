@@ -326,6 +326,11 @@ impl BudgetCell {
     /// THE SWITCH (C3/C4): every count this cell holds is committed in the node's rows (it left in
     /// a money tail the money writer committed): its baselines catch up, its rolled windows are let
     /// go and it is clean. Nothing is written: no writer of the shared cells remains.
+    /// The release pass may acknowledge a cell while an admission charged on it is live (no live
+    /// check, by ruling): the watermark then covers a charge still in flight, in no tail. Nothing is
+    /// lost (the grant carries the charge by value to its one tail, and every remover checks
+    /// `LiveAdmissions::idle`); readers of `requests - flushed` (exact_debt.rs:170,
+    /// ledger_correction_recovery.rs:216) are old-path and go with it (freeze bar 8).
     pub(crate) fn acknowledge_tailed(&mut self) {
         self.flushed_requests = self.requests;
         self.flushed_billable_requests = self.billable_requests;
