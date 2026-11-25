@@ -167,8 +167,8 @@ typedef struct {
     uint8_t _reserved2[4];                     /* 0 */
     bb_engine_version engine_min, engine_max;  /* any engine: {0,0,0,0} and {65535,65535,65535,0} */
     uint8_t name[64], version[32], target[32], build_id[32], crypto[8], _reserved[16];
-} bb_stamp;                                    /* 272 bytes, format 3; crypto = "external" */
-#define BB_STAMP_FORMAT 3u
+} bb_stamp;                                    /* 272 bytes, format 1; crypto = "external" */
+#define BB_STAMP_FORMAT 1u
 
 /* The secret table: one entry, `resolve`. Its call: no head, no texts, blob 0 = the reference
  * (bb_call_blob(call, 0)). The C plugin answers synchronously and never NEEDs. */
