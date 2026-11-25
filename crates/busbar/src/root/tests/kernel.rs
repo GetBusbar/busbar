@@ -1632,8 +1632,8 @@ fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
 }
 
 #[test]
-fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy_lookup() {
-    use busbar_kernel_ledger::cost::{EntryKey, HistorySeq};
+fn correction_rebuild_refuses_unknown_keys_and_digest_mismatches() {
+    use busbar_kernel_ledger::cost::EntryKey;
     let (history, correction, key) = keyed_correction_fixture();
     let digest = history.entry(&key).unwrap().rate_card().digest();
     for missing in [EntryKey([0; 20]), EntryKey::new(999, [9; 8], 9)] {
@@ -1658,51 +1658,16 @@ fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy
         ),
         Err(super::BaseMismatch::BaseDigest)
     ));
-    let legacy = super::CorrectionBase::LegacyOrdinal {
-        seq: HistorySeq(0),
+    // FORMATS2 (b): the keyed base is the only one; it resolves to its own key and rebuilds.
+    let keyed = super::CorrectionBase::Key {
+        key,
         rate_card_digest: digest,
     };
+    assert!(correction.rebuild_over(&history, keyed).is_ok());
     assert!(matches!(
-        correction.rebuild_over(&history, legacy),
-        Err(super::BaseMismatch::MissingBase)
+        correction.rebuild_from_original_chain(&history, keyed),
+        Ok((found, _)) if found == key
     ));
-    assert!(correction
-        .rebuild_from_original_chain(&history, legacy, &[Some(key)])
-        .is_ok());
-    assert!(matches!(
-        correction.rebuild_from_original_chain(&history, legacy, &[None, Some(key)]),
-        Err(super::BaseMismatch::MissingBase)
-    ));
-}
-
-#[test]
-fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_base() {
-    use busbar_kernel_ledger::cost::{Author, EntryKey, HistorySeq, PriceEntryDraft, RateCard};
-    let (mut history, correction, key) = keyed_correction_fixture();
-    let legacy = super::CorrectionBase::LegacyOrdinal {
-        seq: HistorySeq(0),
-        rate_card_digest: history.entry(&key).unwrap().rate_card().digest(),
-    };
-    let draft = |fee| PriceEntryDraft {
-        effective_from: 0,
-        effective_until: None,
-        rate_card: RateCard::absent(fee),
-        appended_at: 100,
-        author: Author::Opening,
-    };
-    history.insert(EntryKey::new(100, [1; 8], 0), draft(77));
-    assert_eq!(
-        correction
-            .rebuild_from_original_chain(&history, legacy, &[Some(key)])
-            .unwrap()
-            .0,
-        key
-    );
-    let higher = EntryKey::new(200, [3; 8], 0);
-    history.insert(higher, draft(88));
-    assert!(
-        matches!(correction.rebuild_from_original_chain(&history, legacy, &[Some(key)]), Err(super::BaseMismatch::OtherBase(Some(found))) if found == higher)
-    );
 }
 
 #[test]

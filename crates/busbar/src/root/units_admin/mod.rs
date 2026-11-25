@@ -1576,27 +1576,18 @@ pub(crate) struct AmendAttribution {
     pub principal: String,
 }
 
+/// The keyed layout's tag. FORMATS2 (designer 1A-switch (b)): `v1` and `v4` are the tags of the
+/// two layouts a build writes, not successive versions; no build reads a `v2` or `v3` record.
 pub(crate) const AMENDMENT_RECORD_TAG: &str = "busbar/rate-amendment/v4";
 
-#[cfg(test)]
-const AMENDMENT_RECORD_TAG_V3: &str = "busbar/rate-amendment/v3";
-
-#[cfg(test)]
-const AMENDMENT_RECORD_TAG_V2: &str = "busbar/rate-amendment/v2";
-
+/// The unbased layout's tag (see [`AMENDMENT_RECORD_TAG`]).
 const AMENDMENT_RECORD_TAG_V1: &str = "busbar/rate-amendment/v1";
 
-/// The original durable encoding retained when an old record is read back.
+/// Which of the two written layouts a record has, kept so it encodes again to its own bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AmendmentVersion {
     /// Unbased records with implicitly priced cells.
     V1,
-    /// Unbased records with explicit cell pricing markers.
-    #[cfg(test)]
-    V2,
-    /// Records sealed over an original chain-local ordinal.
-    #[cfg(test)]
-    V3,
     /// Records sealed over an actual fleet entry key.
     V4,
 }
@@ -1604,7 +1595,7 @@ pub(crate) enum AmendmentVersion {
 /// One sealed rate-card amendment, as the node's journal keeps it: every figure the correction put
 /// on the history, who submitted it, and the canonical bytes of the correction.
 ///
-/// The `operator_fingerprint`, `dual_control` and `signature` slots keep the `v3` shape a record
+/// The `operator_fingerprint`, `dual_control` and `signature` slots keep the shape a record
 /// already on a journal was written in. No verb carries dual control or operator signatures;
 /// this node writes them as the empty
 /// fingerprint, `single` and the empty signature.
@@ -1618,11 +1609,10 @@ pub(crate) struct AmendmentRecord {
     pub effective_until: Option<u64>,
     /// When the correction was admitted, milliseconds.
     pub amended_at_ms: u64,
-    /// `Some` on new v4 records: the cells are set over the exact keyed rate card and digest
-    /// resolved at amend time. Old v3 records retain a distinct original-chain ordinal. A restart
-    /// rebuilds only over the resolved identity holding that rate card, or refuses it
-    /// ([`crate::root::kernel::CorrectionRefused`]). `None` for a `v1`/`v2` record, whose cells
-    /// and fee were the whole rate card it sealed.
+    /// `Some` on v4 records: the cells are set over the exact keyed rate card and digest
+    /// resolved at amend time. A restart rebuilds only over the resolved identity holding that
+    /// rate card, or refuses it ([`crate::root::kernel::CorrectionRefused`]). `None` for a `v1`
+    /// record, whose cells and fee were the whole rate card it sealed.
     pub sealed_over: Option<crate::root::kernel::CorrectionBase>,
     /// THE SEALED RATE CARD'S FEE, MINOR UNITS — named `sealed_fee` and not the wire spelling.
     ///
@@ -1661,12 +1651,6 @@ pub(crate) fn amendment_body(record: &AmendmentRecord) -> Result<Vec<u8>, Govern
         (AmendmentVersion::V1, None) if record.rates.iter().all(|(_, _, rate)| rate.is_some()) => {
             AMENDMENT_RECORD_TAG_V1
         }
-        #[cfg(test)]
-        (AmendmentVersion::V2, None) => AMENDMENT_RECORD_TAG_V2,
-        #[cfg(test)]
-        (AmendmentVersion::V3, Some(CorrectionBase::LegacyOrdinal { .. })) => {
-            AMENDMENT_RECORD_TAG_V3
-        }
         (AmendmentVersion::V4, Some(CorrectionBase::Key { .. })) => AMENDMENT_RECORD_TAG,
         _ => return Err(GovernanceError::Validation),
     };
@@ -1682,14 +1666,6 @@ pub(crate) fn amendment_body(record: &AmendmentRecord) -> Result<Vec<u8>, Govern
             rate_card_digest,
         }) => {
             body.bytes(key.as_bytes());
-            body.bytes(&rate_card_digest);
-        }
-        #[cfg(test)]
-        Some(CorrectionBase::LegacyOrdinal {
-            seq,
-            rate_card_digest,
-        }) => {
-            body.num(seq.get());
             body.bytes(&rate_card_digest);
         }
         None => {}
@@ -1748,8 +1724,6 @@ pub(crate) fn amendment_from_body(body: &[u8]) -> Option<AmendmentRecord> {
     let mut r = Reader(body);
     let version = match r.text()?.as_str() {
         AMENDMENT_RECORD_TAG => AmendmentVersion::V4,
-        AMENDMENT_RECORD_TAG_V3 => AmendmentVersion::V3,
-        AMENDMENT_RECORD_TAG_V2 => AmendmentVersion::V2,
         AMENDMENT_RECORD_TAG_V1 => AmendmentVersion::V1,
         _ => return None,
     };
@@ -1765,11 +1739,7 @@ pub(crate) fn amendment_from_body(body: &[u8]) -> Option<AmendmentRecord> {
             key: busbar_kernel_ledger::cost::EntryKey::from_slice(r.bytes()?)?,
             rate_card_digest: r.bytes()?.try_into().ok()?,
         }),
-        AmendmentVersion::V3 => Some(crate::root::kernel::CorrectionBase::LegacyOrdinal {
-            seq: busbar_kernel_ledger::cost::HistorySeq(r.num()?),
-            rate_card_digest: r.bytes()?.try_into().ok()?,
-        }),
-        AmendmentVersion::V1 | AmendmentVersion::V2 => None,
+        AmendmentVersion::V1 => None,
     };
     let sealed_fee = i64::try_from(r.figure()?).ok()?;
     let n = r.num()?;
