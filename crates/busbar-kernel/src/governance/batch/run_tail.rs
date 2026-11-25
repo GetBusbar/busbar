@@ -79,9 +79,10 @@ use crate::persistence::keys;
 pub const RUN_MONEY: NamespaceId = NamespaceId(*b"busbar.moneyrun1");
 const BINDING_TAG: u8 = b'B';
 const RECEIPT_TAG: u8 = b'R';
-/// Version 2: the binding carries its run's ceiling (IX-C REVIEW 15:30 CHANGE 2). No version-1 row was
-/// ever written outside tests (dark until the switch).
-const BINDING_VERSION: u8 = 2;
+/// Version 1 (VERSIONS-ARE-155-PLUS-ONE: run money rows are born in 1.6.0): the binding carries its
+/// run's ceiling (IX-C REVIEW 15:30 CHANGE 2). The dev layout without it (also 1) was written only
+/// by tests; a store a dev build wrote is refused at boot by its manifest namespace.
+const BINDING_VERSION: u8 = 1;
 const RECEIPT_VERSION: u8 = 1;
 /// version | mark | reason | digest 32 | evidence 32 | node be8.
 const RECEIPT_BYTES: usize = 1 + 1 + 1 + 32 + 32 + 8;
