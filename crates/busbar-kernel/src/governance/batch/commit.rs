@@ -711,34 +711,63 @@ enum Prepare {
     Invalid(InvalidCandidate),
 }
 
-// TEST SEAM (tests only): fail the next `n` prepares of this thread as the validator does when
-// its scratch allocation cannot be reserved (`InvalidCandidate::Allocation`): no item's fault.
+// TEST SEAM (tests only): fail the next `n` prepares of this thread as the validator does, by
+// default for `InvalidCandidate::Allocation` (its scratch could not be reserved: no item's fault),
+// or for a chosen cause; and deny the next attempt id a rider's check alone asks for.
 #[cfg(test)]
 thread_local! {
     static INVALID_NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INVALID_CAUSE: std::cell::Cell<InvalidCandidate> =
+        const { std::cell::Cell::new(InvalidCandidate::Allocation) };
+    static ALONE_DENIED: std::cell::Cell<Option<AccessError>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 fn invalid_next(n: usize) {
-    INVALID_NEXT.with(|left| left.set(n));
+    invalid_next_as(n, InvalidCandidate::Allocation);
 }
 
-/// Whether the test seam fails this prepare (never outside tests).
 #[cfg(test)]
-fn injected_invalid() -> bool {
-    INVALID_NEXT.with(|left| left.replace(left.get().saturating_sub(1)) > 0)
+fn invalid_next_as(n: usize, cause: InvalidCandidate) {
+    INVALID_NEXT.with(|left| left.set(n));
+    INVALID_CAUSE.with(|chosen| chosen.set(cause));
+}
+
+/// The cause the test seam fails this prepare for (never outside tests).
+#[cfg(test)]
+fn injected_invalid() -> Option<InvalidCandidate> {
+    INVALID_NEXT
+        .with(|left| left.replace(left.get().saturating_sub(1)) > 0)
+        .then(|| INVALID_CAUSE.with(std::cell::Cell::get))
 }
 
 #[cfg(not(test))]
-fn injected_invalid() -> bool {
-    false
+fn injected_invalid() -> Option<InvalidCandidate> {
+    None
+}
+
+/// The next rider check alone is denied its attempt id with `error` (tests only).
+#[cfg(test)]
+fn alone_denied(error: AccessError) {
+    ALONE_DENIED.with(|denied| denied.set(Some(error)));
+}
+
+#[cfg(test)]
+fn injected_alone_denial() -> Option<AccessError> {
+    ALONE_DENIED.with(std::cell::Cell::take)
+}
+
+#[cfg(not(test))]
+fn injected_alone_denial() -> Option<AccessError> {
+    None
 }
 
 impl Chunk {
     fn prepare(&self, store: &CoreStore) -> Result<PreparedCandidate, Prepare> {
         let id = store.next_id().map_err(Prepare::Access)?;
-        if injected_invalid() {
-            return Err(Prepare::Invalid(InvalidCandidate::Allocation));
+        if let Some(cause) = injected_invalid() {
+            return Err(Prepare::Invalid(cause));
         }
         let predicates = self
             .predicates
@@ -1150,6 +1179,9 @@ impl MoneyWriter {
     /// `rider`'s OWN rows alone beside `W` (its predicates after `W`'s, its Puts before `W`'s),
     /// through the store's validator: `Some(cause)` when they alone are not a valid commit.
     fn invalid_alone(&self, rider: &Rider) -> Result<Option<InvalidCandidate>, AccessError> {
+        if let Some(error) = injected_alone_denial() {
+            return Err(error);
+        }
         let watermark_at = watermark_address(self.node).map_err(|_| AccessError::Corrupt)?;
         let mut predicates = vec![Predicate {
             address: watermark_at.clone(),
