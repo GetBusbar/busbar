@@ -87,6 +87,27 @@ fn production_floors_are_inside_the_configured_totals() {
 }
 
 #[test]
+fn the_validated_ceiling_builds_with_every_data_place_and_a_clipped_reserve() {
+    // Configuration accepts up to Semaphore::MAX_PERMITS (1.5.5's ceiling). That limit builds:
+    // Data keeps every configured place and only the reserve above it is clipped to fit.
+    let max = tokio::sync::Semaphore::MAX_PERMITS;
+    let budget = ProcessAdmission::new(max);
+    let counts = budget.counts.as_ref().unwrap();
+    assert_eq!(counts.data.available_permits(), max);
+    assert_eq!(counts.total.available_permits(), max);
+    // Just below the clip the reserve is partly kept, and Data is never reduced.
+    let near = ProcessAdmission::new(max - 8);
+    let counts = near.counts.as_ref().unwrap();
+    assert_eq!(counts.data.available_permits(), max - 8);
+    assert_eq!(counts.total.available_permits(), max);
+    // 32 below the ceiling the full reserve fits.
+    let full = ProcessAdmission::new(max - 32);
+    let counts = full.counts.as_ref().unwrap();
+    assert_eq!(counts.data.available_permits(), max - 32);
+    assert_eq!(counts.total.available_permits(), max);
+}
+
+#[test]
 fn backed_clones_and_independent_copies_retain_actual_storage_and_request() {
     let budget = budget(1);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
