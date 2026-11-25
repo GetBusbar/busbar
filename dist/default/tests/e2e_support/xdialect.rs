@@ -5019,7 +5019,9 @@ impl<'t> Matrix<'t> {
                         .map(|ct| vec![("content-type".to_owned(), ct)])
                         .unwrap_or_default(),
                     body: answer.body,
-                    complete: answer.trailers,
+                    // A gRPC call ran to its end only when it closed OK; a non-zero grpc-status in its
+                    // trailers is the call failing (gRPC over HTTP/2), its document's failed end.
+                    complete: answer.trailers && answer.grpc_status.as_deref() == Some("0"),
                     frames: Vec::new(),
                     grpc_status: answer.grpc_status,
                     grpc_message: answer.grpc_message,
