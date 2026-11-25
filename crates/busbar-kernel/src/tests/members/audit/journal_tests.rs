@@ -947,3 +947,128 @@ fn a_body_under_a_retired_recipe_is_never_read() {
         );
     }
 }
+
+/// FORMATS-R1 (designer 1A-switch r1/f1): `audit.v7` / `busbar.audit.digest.v7` keep their names in
+/// 1.6.0 only because their bytes are the bytes development builds wrote. This pins the `audit.v7`
+/// journal body of one per-record-signed `v7` record field by field, framed here by hand (a text or
+/// blob is its big-endian u32 length then its bytes, a number its big-endian u64, an optional value
+/// a u64 0, or a u64 1 then the value), independently of the crate's writer. The digest preimage is
+/// pinned against the published page by
+/// `published_recipe_tests::the_published_table_still_describes_what_this_build_seals`. If this
+/// goes red, the `v7` layout moved: restore it, or give the layout a fresh name (f1); do not
+/// re-capture the expected bytes.
+#[test]
+fn the_audit_v7_journal_body_is_the_layout_development_builds_wrote() {
+    fn text(out: &mut Vec<u8>, s: &[u8]) {
+        out.extend_from_slice(&u32::try_from(s.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(s);
+    }
+    fn num(out: &mut Vec<u8>, n: u64) {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    fn some_text(out: &mut Vec<u8>, s: &[u8]) {
+        num(out, 1);
+        text(out, s);
+    }
+
+    let mut chain = AuditChain::new();
+    let (record, ()) = chain
+        .seal_for_journal(
+            super::sign_tests::rich_inputs(1),
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+            |_| Ok::<(), ()>(()),
+        )
+        .expect("the test builder seals one v7 record");
+    assert_eq!(record.recipe, busbar_kernel_audit::Recipe::V7);
+    assert!(record.signature.is_none() && record.key_id.is_none());
+    let correlation = record
+        .correlation_hash
+        .clone()
+        .expect("the fixture names a correlation label");
+
+    let mut expected = Vec::new();
+    // The tag, the recipe, the position and the per-record-signed head.
+    text(&mut expected, b"audit.v7");
+    text(&mut expected, b"busbar.audit.digest.v7");
+    num(&mut expected, record.seq);
+    text(&mut expected, record.prev_hash.as_bytes());
+    text(&mut expected, record.hash.as_bytes());
+    num(&mut expected, 0); // no signature
+    num(&mut expected, 0); // no key id
+                           // What and when.
+    text(&mut expected, b"principal");
+    text(&mut expected, b"pseudonym-1");
+    num(&mut expected, 1); // unit_key
+    num(&mut expected, 0); // incarnation
+    text(&mut expected, b"chat.completion");
+    some_text(&mut expected, b"upstream-a");
+    num(&mut expected, 1);
+    num(&mut expected, 501); // parent
+    some_text(&mut expected, b"hook-head-before");
+    some_text(&mut expected, b"hook-head-after");
+    num(&mut expected, 1_700_000_001); // wall
+    num(&mut expected, 1_000); // mono
+    num(&mut expected, record.node);
+    text(&mut expected, b"client");
+    // The outcome.
+    text(&mut expected, b"Refused(Admit, OverBudget)");
+    some_text(&mut expected, b"Admit");
+    text(&mut expected, b"Error");
+    num(&mut expected, 1); // hook_failed
+    text(&mut expected, b"-7");
+    num(&mut expected, 1); // stale_policy
+                           // Usage: every quantity as exact decimal text (never a whole-count u64).
+    num(&mut expected, 2);
+    text(&mut expected, b"tokens_out");
+    text(&mut expected, b"120");
+    num(&mut expected, 5); // a locator source
+    text(&mut expected, b"Response");
+    text(&mut expected, b"/usage/output_tokens");
+    num(&mut expected, 0);
+    text(&mut expected, b"tokens_in");
+    text(&mut expected, b"44");
+    num(&mut expected, 0); // a count source
+    num(&mut expected, 1);
+    num(&mut expected, 9_000); // tier_bp
+    num(&mut expected, 1); // fee_count
+    num(&mut expected, 1); // the rate-card key is present (never a legacy ordinal)
+    text(&mut expected, &[3; 20]);
+    text(&mut expected, b"chain:free>paid");
+    // Controls.
+    some_text(&mut expected, b"hold-1");
+    some_text(&mut expected, b"settle-1");
+    some_text(&mut expected, b"slice-1");
+    some_text(&mut expected, b"lease-1");
+    num(&mut expected, 4); // lease_epoch
+    num(&mut expected, 7); // policy_epoch
+    num(&mut expected, 1);
+    text(&mut expected, b"compress");
+    text(&mut expected, b"modify");
+    num(&mut expected, 0);
+    num(&mut expected, 1); // replayed
+    num(&mut expected, 2);
+    num(&mut expected, 1_001);
+    num(&mut expected, 1_002);
+    some_text(&mut expected, correlation.as_bytes());
+    // The v7 unit facts (all default here), and no records, delivery, minted-via or delegate tail.
+    num(&mut expected, 0); // wall_ms
+    text(&mut expected, b""); // attribution
+    text(&mut expected, &[0; 16]); // boot_nonce
+    num(&mut expected, 0); // status
+    num(&mut expected, 0); // ttft_us
+    num(&mut expected, 0); // total_us
+    num(&mut expected, 0); // attempts used
+    num(&mut expected, 0); // attempts_total
+
+    let body = journal_body(&record).expect("the body fits");
+    assert_eq!(
+        body, expected,
+        "the audit.v7 journal body MOVED from the layout development builds wrote. Restore it, or \
+         give the layout a fresh name (FORMATS-R1 / f1); do not re-capture these bytes."
+    );
+    let back = from_journal_body(&body, &declared)
+        .expect("the body decodes")
+        .expect("the body is an audit record");
+    assert_eq!(back, record);
+    assert_eq!(AuditChain::digest_of(&back), record.hash);
+}
