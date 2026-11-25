@@ -210,3 +210,36 @@ async fn one_boot_declares_one_stable_identity() {
     owner.declare_stable(stable).unwrap();
     assert!(owner.declare_stable(ephemeral().unwrap()).is_err());
 }
+
+/// N3 (designer 2A-sec 16:20, ruling point 3: a fork is refused, not detected later): the claim is
+/// held by every renewal, not only taken at boot. A stalls past its lease, a clone B claims the
+/// identity on another host, and A's next renewal is refused as fenced (BUSBAR-1056) instead of
+/// committing beside B: two live incarnations of one identity never both renew.
+#[tokio::test]
+async fn a_stalled_incarnation_whose_claim_was_taken_is_refused_at_renewal() {
+    let dir = DataDir::new();
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let stable = keep(&dir.0).unwrap();
+    let stalled = Arc::new(BootIdentity::new(core.clone()).unwrap());
+    stalled.declare_stable(stable.clone()).unwrap();
+    let a = stalled.take_node("host").await.unwrap();
+
+    // A stalls past its lease; a clone with the same identity claims it on another host.
+    backend
+        .now
+        .fetch_add(LEASE_TTL_MS / 1_000 + 1, Ordering::SeqCst);
+    let clone = Arc::new(BootIdentity::new(core).unwrap());
+    clone.declare_stable(stable).unwrap();
+    let b = clone.take_node("other-host").await.unwrap();
+    assert_ne!(a.id, b.id);
+
+    let renewed = a.lease.as_ref().unwrap().refresh().await;
+    assert!(
+        matches!(&renewed, Err(refused) if refused.contains("BUSBAR-1056")),
+        "the stalled incarnation's renewal must be refused as fenced once its claim was taken: \
+         {renewed:?}"
+    );
+    // The clone that holds the claim keeps renewing.
+    assert!(b.lease.as_ref().unwrap().refresh().await.unwrap());
+}
