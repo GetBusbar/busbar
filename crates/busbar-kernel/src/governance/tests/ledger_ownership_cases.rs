@@ -387,6 +387,10 @@ async fn reclaiming_a_short_group_name_preserves_a_live_delimiter_named_groups_c
     );
 }
 
+/// A group reclaimed while its money is still on the way to the Store keeps that money owed: on
+/// the cold path (FX-SWEEP; the shared-cell flush whose failed write this once held is deleted by
+/// FX-B8) the admission's and the usage's tails are built before the reclaim, so the node's money
+/// writer commits them after it, once.
 #[tokio::test]
 async fn reclaim_during_a_failed_flush_keeps_the_retry_owned() {
     let store = Arc::new(FlakyStore::new().await);
@@ -398,75 +402,24 @@ async fn reclaim_during_a_failed_flush_keeps_the_retry_owned() {
     let cm = minute_fee_model();
     let key = key("vk_reclaim_inflight", Some("g"));
     let now = 1_700_000_040;
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
     gov.try_admit(&cm, &key, "", now).unwrap();
     gov.record_usage(&cm, &key, "", "m", &toks(17, 3), now);
-    let (reclaimer, outage) = (gov.clone(), store.clone());
-    *store.before_add.lock().unwrap() = Some(Box::new(move || {
-        Box::pin(async move {
-            reclaimer.reclaim_group_cells("g");
-            outage.set_down(true);
-        })
-    }));
-
-    store.set_down(false);
+    gov.reclaim_group_cells("g");
+    assert!(
+        node.commit().await > 0,
+        "the money left in tails before the reclaim"
+    );
 
     assert_eq!(
-        minute_row(store.core().as_ref(), "group:g@minute", now).await,
+        minute_row(&store.core(), "group:g@minute", now).await,
         (1, 1, 17, 3),
-        "the failed in-flight write remains owed after group reclamation"
+        "the money in flight remains owed after group reclamation"
     );
+    assert_eq!(node.commit().await, 0, "an idle tick commits no tail");
     assert_eq!(
-        minute_row(store.core().as_ref(), "group:g@minute", now).await,
+        minute_row(&store.core(), "group:g@minute", now).await,
         (1, 1, 17, 3)
-    );
-}
-
-#[tokio::test]
-async fn a_failed_era_row_retries_without_repeating_the_successful_plain_row() {
-    let store = Arc::new(FlakyStore::new().await);
-    let gov = GovState::new_with_core(store.core(), None, None)
-        .await
-        .unwrap();
-    let bucket = "vk_era_retry";
-    let now = 1_700_000_040;
-    let key = key(bucket, None);
-    let cm = minute_fee_model();
-    store.identity().put_key(&key).await.unwrap();
-    gov.try_admit(&cm, &key, "", now).unwrap();
-
-    {
-        let mut cells = gov.budget.write(bucket);
-        let cell = cells.get_mut(bucket).unwrap();
-        cell.fee_eras = Default::default();
-        cell.fee_eras.charge(RawRateEra::legacy(42).into());
-    }
-    store
-        .era_down
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    store
-        .era_down
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-
-    let plain = store.ledger().get_usage(bucket, 0).await.unwrap();
-    assert_eq!((plain.requests, plain.billable_requests), (1, 1));
-    let era = store
-        .ledger()
-        .get_usage(&super::super::era_bucket(bucket), 0)
-        .await
-        .unwrap();
-    assert_eq!(
-        era.lanes
-            .iter()
-            .find(|row| row.lane == "42")
-            .map(|row| stored_whole_for_test(
-                row.usage_units
-                    .get(super::super::ERA_FEE_UNIT)
-                    .copied()
-                    .unwrap_or(0),
-                row.scale
-            )),
-        Some(1),
-        "fee attribution must survive a transient era-row write failure"
     );
 }
 
