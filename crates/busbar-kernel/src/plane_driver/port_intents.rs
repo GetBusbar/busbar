@@ -55,7 +55,9 @@ use busbar_ports::plane::{MemberSetAnswer, TrustAnswer, TrustItem, WorkAnswer};
 use super::plane_judge::{JudgeAllowance, PlaneJudge};
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
 use super::port_services::{MediaHeld, Services};
-use super::port_session::{Answer, Calls, Effects, SessionError, Task, UsageItem, Violation};
+use super::port_session::{
+    Answer, Calls, Effects, Forward, SessionError, Task, UsageItem, Violation,
+};
 use super::usage::UsageInvalid;
 use crate::channels::SessionSignals;
 use crate::governance::batch::run_tail::{RunBinding, RunId, RunUsage};
@@ -992,7 +994,8 @@ pub struct Resolver<'h> {
     judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
     /// GEMLEAK: the run this session's WORK_OPEN opened (its WK_REF text), set once when core answered it.
     opened_run: std::sync::OnceLock<Box<str>>,
-    /// The refusal code core answered this session's WORK_OPEN with, set once ([`Self::work_refused`]).
+    /// The refusal code of the WORK_OPEN core refused beside this session's FORWARD, set once as that FORWARD is
+    /// dropped ([`Self::works`]): the end of its walk ([`Self::work_refused`]).
     refused_open: std::sync::OnceLock<u32>,
     /// GEMLEAK: this session's walk dialled the far end ([`Self::reached`]): its create may be running there.
     reached: std::sync::atomic::AtomicBool,
@@ -1294,8 +1297,8 @@ impl<'h> Resolver<'h> {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 2A-sec ruling XD-REC259 c2: the refusal code core answered this session's WORK_OPEN with. Core dials nothing
-    /// for such a session (core decides, never the plane's decline): its walk ends unsent on this code.
+    /// 2A-sec ruling XD-REC259 c2: the end of a FORWARD core dropped at the WORK_OPEN it refused beside it (core
+    /// decides, never the plane's decline): no member is dialled, the walk ends unsent on the work's refusal code.
     pub(super) fn work_refused(&self) -> Option<u32> {
         self.refused_open.get().copied()
     }
@@ -1440,12 +1443,13 @@ impl<'h> Resolver<'h> {
         held: &mut Channels,
         reads: &mut Reads,
     ) -> (Pieces<'i>, bool) {
-        self.resolve_answered(intents, lent, held, reads, None)
+        self.resolve_answered(intents, lent, held, reads, None, &mut None)
             .await
     }
 
     /// [`Self::resolve`], its P_PUSH piece opened by `pushed`: the PUSH_TARGETs a pending admission's screen
     /// judged in the same answer ([`Self::judge_push_targets`]), delivered in the IF order with its reads.
+    /// `forward`: the FORWARD of the answer `intents` came in, dropped by a WORK_OPEN core refuses ([`Self::works`]).
     pub(super) async fn resolve_answered<'i>(
         &self,
         intents: &[Intent],
@@ -1453,6 +1457,7 @@ impl<'h> Resolver<'h> {
         held: &mut Channels,
         reads: &mut Reads,
         mut pushed: Option<Reply>,
+        forward: &mut Option<Forward>,
     ) -> (Pieces<'i>, bool) {
         // STORE, DELETE, COMMIT, PUSH and SIGNAL first, in answer order; LOOKUP and WORK read what they wrote.
         // A failed write's key is the first kind of piece, so it is delivered from here as it fails.
@@ -1660,7 +1665,7 @@ impl<'h> Resolver<'h> {
             ),
             records_piece(P_COMMITTED, committed),
             records_piece(P_PUSH, pushed),
-            records_piece(P_WORK, self.works(intents, lent).await),
+            records_piece(P_WORK, self.works(intents, lent, forward).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
             records_piece(P_SET, self.set_health_answers(intents, lent)),
@@ -2195,8 +2200,14 @@ impl<'h> Resolver<'h> {
         reply
     }
 
-    /// The WORK_ANS of every WORK of the answer, in intent order; `None` when it has none.
-    async fn works(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
+    /// The WORK_ANS of every WORK of the answer, in intent order; `None` when it has none. A WORK_OPEN core
+    /// refuses drops the answer's `forward` and records its end ([`Self::work_refused`]).
+    async fn works(
+        &self,
+        intents: &[Intent],
+        lent: &Lent,
+        forward: &mut Option<Forward>,
+    ) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
             let Intent::Work {
@@ -2251,8 +2262,9 @@ impl<'h> Resolver<'h> {
             } else {
                 self.host.work(&asked).await
             };
-            // 2A-sec ruling XD-REC259 c2: a WORK_OPEN core refused is the session's walk's end (`Self::work_refused`).
-            if *op == WORK_OPEN && outcome.status != 0 {
+            // 2A-sec ruling XD-REC259 c2: a WORK_OPEN core refused ends the FORWARD beside it unwalked: dropped
+            // here, its end (the work's refusal) recorded for the session (`Self::work_refused`).
+            if *op == WORK_OPEN && outcome.status != 0 && forward.take().is_some() {
                 let _ = self.refused_open.set(outcome.status);
             }
             let answer = WorkAnswer {
@@ -2571,6 +2583,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                                 &mut self.held,
                                 &mut self.reads,
                                 pushed.take(),
+                                &mut None,
                             )
                             .await;
                         for piece in pieces {
@@ -2595,8 +2608,8 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 }
             }
             let ticket = answer.emit_ticket();
-            out.push(answer);
             if intents.is_empty() {
+                out.push(answer);
                 continue;
             }
             // MEDIA-ANSWER-FIRST R4, money before the answer: an accept on a session that has not forwarded
@@ -2641,8 +2654,16 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 }
             }
             let (pieces, written) = resolver
-                .resolve(&intents, &lent, &mut self.held, &mut self.reads)
+                .resolve_answered(
+                    &intents,
+                    &lent,
+                    &mut self.held,
+                    &mut self.reads,
+                    None,
+                    &mut answer.forward,
+                )
                 .await;
+            out.push(answer);
             // DESIGN-RULING EMIT-AFTER-WRITES: the answer's EMITs, and every later one queued behind them, leave
             // now its writes are applied, before any answer they provoke; a failed write keeps its own from leaving.
             self.emits.after_writes(ticket, written, effects);
