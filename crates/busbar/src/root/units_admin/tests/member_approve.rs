@@ -57,6 +57,14 @@ fn a_door() -> crate::root::units_admin::AdminDoorFn {
 /// A bound-custody kernel admitting the member `billing` at the planted instance `xyz`, its item
 /// sighted at [`FINGERPRINT`] the way a plane sights it (the member and its `doc` item).
 async fn a_kernel_that_sighted_the_item() -> Arc<busbar_kernel::host_services::KernelServices> {
+    a_kernel_that_sighted(&[MEMBER]).await
+}
+
+/// [`a_kernel_that_sighted_the_item`] for each of `members`: every member admitted at `xyz`, its
+/// `doc` item sighted at the one [`FINGERPRINT`].
+async fn a_kernel_that_sighted(
+    members: &[&str],
+) -> Arc<busbar_kernel::host_services::KernelServices> {
     use busbar_contract::services::{Caller, Ran};
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
@@ -66,17 +74,22 @@ async fn a_kernel_that_sighted_the_item() -> Arc<busbar_kernel::host_services::K
         .admit(
             &INSTANCE.into(),
             InstanceFacts {
-                trust: vec![(
-                    MEMBER.to_string(),
-                    TrustEntry {
-                        pin: None,
-                        policy: Policy {
-                            ttl_ms: 0,
-                            recovery_backoff_ms: 0,
-                        },
-                        approved: Default::default(),
-                    },
-                )],
+                trust: members
+                    .iter()
+                    .map(|member| {
+                        (
+                            member.to_string(),
+                            TrustEntry {
+                                pin: None,
+                                policy: Policy {
+                                    ttl_ms: 0,
+                                    recovery_backoff_ms: 0,
+                                },
+                                approved: Default::default(),
+                            },
+                        )
+                    })
+                    .collect(),
                 ..InstanceFacts::default()
             },
         )
@@ -86,28 +99,30 @@ async fn a_kernel_that_sighted_the_item() -> Arc<busbar_kernel::host_services::K
         Arc::from(INSTANCE),
         busbar_contract::kinds::codes::KindCode::Plane,
     );
-    let (sent, settled) = tokio::sync::oneshot::channel();
-    if let Ran::Later = kernel.trust_sight(
-        &caller,
-        MEMBER,
-        SIGHTED,
-        Box::new(move |stored| {
-            let _ = sent.send(stored);
-        }),
-    ) {
-        settled.await.expect("the member's sighting settles");
-    }
-    let (sent, settled) = tokio::sync::oneshot::channel();
-    if let Ran::Later = kernel.trust_sight_item(
-        &caller,
-        MEMBER,
-        ITEM,
-        SIGHTED,
-        Box::new(move |stored| {
-            let _ = sent.send(stored);
-        }),
-    ) {
-        settled.await.expect("the item's sighting settles");
+    for member in members {
+        let (sent, settled) = tokio::sync::oneshot::channel();
+        if let Ran::Later = kernel.trust_sight(
+            &caller,
+            member,
+            SIGHTED,
+            Box::new(move |stored| {
+                let _ = sent.send(stored);
+            }),
+        ) {
+            settled.await.expect("the member's sighting settles");
+        }
+        let (sent, settled) = tokio::sync::oneshot::channel();
+        if let Ran::Later = kernel.trust_sight_item(
+            &caller,
+            member,
+            ITEM,
+            SIGHTED,
+            Box::new(move |stored| {
+                let _ = sent.send(stored);
+            }),
+        ) {
+            settled.await.expect("the item's sighting settles");
+        }
     }
     kernel
 }
@@ -151,6 +166,18 @@ async fn send(
     body: &str,
     credential: Option<&str>,
 ) -> (u16, busbar_contract::json::Value) {
+    send_keyed(router, method, path, body, credential, None).await
+}
+
+/// [`send`] carrying `Idempotency-Key: key` when `key` is given.
+async fn send_keyed(
+    router: &axum::Router,
+    method: &str,
+    path: &str,
+    body: &str,
+    credential: Option<&str>,
+    key: Option<&str>,
+) -> (u16, busbar_contract::json::Value) {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder().method(method).uri(path);
     if let Some(credential) = credential {
@@ -158,6 +185,9 @@ async fn send(
             axum::http::header::AUTHORIZATION,
             format!("Bearer {credential}"),
         );
+    }
+    if let Some(key) = key {
+        request = request.header("idempotency-key", key);
     }
     let request = request
         .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -199,11 +229,19 @@ async fn rows_of(principal: &str) -> Vec<(String, String)> {
 }
 
 fn the_item_is_served(kernel: &busbar_kernel::host_services::KernelServices) -> bool {
+    the_item_of_is_served(kernel, MEMBER)
+}
+
+/// Whether `member`'s `doc` item serves at [`SIGHTED`].
+fn the_item_of_is_served(
+    kernel: &busbar_kernel::host_services::KernelServices,
+    member: &str,
+) -> bool {
     kernel
         .trust_judge(
             INSTANCE,
             &busbar_kernel::trust::book::TrustFacts {
-                counterparty: MEMBER,
+                counterparty: member,
                 item: Some(ITEM),
                 digest: Some(SIGHTED),
             },
@@ -357,4 +395,72 @@ async fn member_approve_locks_the_item_at_the_reviewed_fingerprint_with_one_audi
             .all(|row| row.approved.is_none()),
         "only the item was approved"
     );
+}
+
+/// CHAIN-REOPEN-IDEMPOTENCY c1 (2A-sec, 25 Nov 10:25): the path `/{term}/{name}/approve` names the
+/// member, so an `Idempotency-Key` binds it with the body. The same key and the same body sent for
+/// another member is a different request: refused `idempotency_mismatch` (409), as other bytes
+/// under a used key are, and that member is not approved. It is never the first member's answer,
+/// which would report an approval of `billing` while `payroll` stays unapproved. A retry of the
+/// first request is still its first answer, and member approval keeps its own replay name, apart
+/// from `/trust/approve`'s.
+#[tokio::test]
+async fn a_member_approve_key_reused_for_another_member_is_a_mismatch_never_the_first_answer() {
+    const OTHER: &str = "payroll";
+    let _one = crate::root::PUBLISHING.lock().await;
+    assert_ne!(
+        busbar_core_admin::verb::verb_name(busbar_core_admin::verb::KernelVerb::MemberApprove),
+        busbar_core_admin::verb::verb_name(busbar_core_admin::verb::KernelVerb::TrustApprove),
+        "a member approval replays under its own name, not trust_approve's"
+    );
+    let kernel = a_kernel_that_sighted(&[MEMBER, OTHER]).await;
+    let node = a_node(Arc::clone(&kernel)).await;
+    let op = Some(THE_OPERATORS_CREDENTIAL);
+    let other_path = format!("/api/v1/admin/{INSTANCE}/{OTHER}/approve");
+    let body = approving(FINGERPRINT);
+
+    let (status, first) = send_keyed(&node, "POST", PATH, &body, op, Some("approve-once")).await;
+    assert_eq!(status, 200, "{first:?}");
+    assert_eq!(first["member"].as_str(), Some(MEMBER));
+    assert!(
+        the_item_of_is_served(&kernel, MEMBER),
+        "billing is approved"
+    );
+    assert!(!the_item_of_is_served(&kernel, OTHER), "payroll is not");
+
+    let (status, again) = send_keyed(&node, "POST", PATH, &body, op, Some("approve-once")).await;
+    assert_eq!(status, 200, "a retry: the first status: {again:?}");
+    assert_eq!(again, first, "a retry: the first answer");
+
+    let rows_before = kernel.trust_rows();
+    let (status, other) =
+        send_keyed(&node, "POST", &other_path, &body, op, Some("approve-once")).await;
+    assert_ne!(
+        other["member"].as_str(),
+        Some(MEMBER),
+        "another member is never answered billing's approval: {other:?}"
+    );
+    assert_eq!(status, 409, "{other:?}");
+    assert!(
+        format!("{other:?}").contains("idempotency_mismatch"),
+        "{other:?}"
+    );
+    assert!(
+        !the_item_of_is_served(&kernel, OTHER),
+        "a refused request approves nothing"
+    );
+    assert_eq!(kernel.trust_rows(), rows_before, "nothing changes");
+
+    let (status, fresh) = send_keyed(
+        &node,
+        "POST",
+        &other_path,
+        &body,
+        op,
+        Some("approve-payroll"),
+    )
+    .await;
+    assert_eq!(status, 200, "a new key is a new approval: {fresh:?}");
+    assert_eq!(fresh["member"].as_str(), Some(OTHER));
+    assert!(the_item_of_is_served(&kernel, OTHER), "payroll is approved");
 }

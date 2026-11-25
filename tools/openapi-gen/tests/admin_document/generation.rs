@@ -210,3 +210,49 @@ fn every_write_the_router_layer_replays_declares_the_idempotency_key() {
         replayed.len()
     );
 }
+
+/// PT2 CHAIN-REOPEN-IDEMPOTENCY (2A-sec ruling 25 Nov 02:30): chain-break and the plugin reopen are
+/// replayed by the root's replay wrapper, as the trust decisions are, so each declares the one
+/// optional `Idempotency-Key` with THE ONE grammar the wrapper checks (`valid_idempotency_key`),
+/// and says what a replay answers.
+#[test]
+fn chain_break_and_reopen_declare_the_key_the_root_replays() {
+    let doc = busbar_openapi_gen::openapi_doc();
+    for path in [
+        "/api/v1/admin/chain-break",
+        "/api/v1/admin/plugins/{kind}/{name}/reopen",
+    ] {
+        let operation = &doc["paths"][path]["post"];
+        let keys: Vec<_> = operation["parameters"]
+            .as_array()
+            .map(|parameters| {
+                parameters
+                    .iter()
+                    .filter(|parameter| {
+                        parameter["in"] == "header" && parameter["name"] == "Idempotency-Key"
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(keys.len(), 1, "{path} declares one Idempotency-Key");
+        let key = keys[0];
+        assert_eq!(key["required"], false, "{path}: the key is optional");
+        assert_eq!(key["schema"]["minLength"], 1, "{path}");
+        assert_eq!(key["schema"]["maxLength"], 128, "{path}");
+        assert_eq!(key["schema"]["pattern"], "^[A-Za-z0-9._:-]+$", "{path}");
+        let said = key["description"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("idempotent-replayed") && said.contains("idempotency_mismatch"),
+            "{path}: the key says what a replay and a mismatch answer: {said}"
+        );
+        assert!(
+            operation["responses"]["200"]["headers"]
+                .get("x-busbar-trust-effect")
+                .is_none()
+                && operation["responses"]["204"]["headers"]
+                    .get("x-busbar-trust-effect")
+                    .is_none(),
+            "{path} is no trust decision: it carries no trust-effect header"
+        );
+    }
+}
