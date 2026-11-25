@@ -13,14 +13,14 @@ use std::path::Path;
 use crate::Outcome;
 
 mod binary_size;
+mod forks;
 
 pub(crate) fn size(root: &Path, rest: &[String]) -> Outcome {
     binary_size::run(root, rest)
 }
 
 pub(crate) fn fork_pins(root: &Path, rest: &[String]) -> Outcome {
-    let _ = (root, rest);
-    Err("fork-pins: not implemented yet".to_owned())
+    forks::run(root, rest)
 }
 
 pub(crate) fn fleet_compile(root: &Path, rest: &[String]) -> Outcome {
