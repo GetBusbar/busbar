@@ -1572,7 +1572,7 @@ impl GovState {
         let mut grant = AdmitGrant::default();
         // SHUTDOWN-HANG F4a: closed, then the terminal-backlog cap, then the live count. Every
         // later refusal drops the grant and with it this count, so a refusal never leaks one.
-        grant.hold = Some(self.admissions.enter()?);
+        grant.hold_place(self.admissions.enter()?);
         for &gi in chain.group_indices() {
             let Some(cap) = groups[gi].concurrent_cap else {
                 continue;
