@@ -1000,3 +1000,54 @@ fn rc4_a_connection_source_429_is_its_callers_never_a_member_fault() {
         "control: on the operator's own key it is the member's"
     );
 }
+
+/// RC1 (designer 2A-sec-B 16:32), the debug-independent guard: a walk keeps the head its first set captured when it
+/// spills, so a spill target must never receive it. Assembly refuses a Caller set falling back to an Operator set
+/// (B1, 3184); here the rig builds that spill anyway, and the Operator member it reaches is lent nothing of the
+/// capture: it presents its own configured key, and no line it is sent carries the caller's provider key or the
+/// Busbar key.
+#[tokio::test]
+async fn rc1_a_spill_target_never_receives_the_walks_capture() {
+    let mut r = fallback_rig(
+        &[
+            ("a.test", Script::Refused),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        "fb",
+    );
+    r.table.secured.store(true, Ordering::SeqCst);
+    let source = caller_source();
+    r.egress.caller_fields = crate::plane_driver::CallerRoutes::of([(POOL, &source)]);
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(1))
+        .unwrap()
+        .auth = Some(caller_binding(0).0);
+    let t = token();
+    let far = r.egress.unit(admitted_route(route()));
+    assert!(
+        !attempt(&far, &t, 1).await,
+        "m0, the Caller member, refuses its dial"
+    );
+    assert!(
+        attempt(&far, &t, 2).await,
+        "m1, the fallback's Operator member, is sent"
+    );
+    drop(far);
+    let opened = r.table.opened.lock().unwrap().clone();
+    let (_, head, body, _) = opened
+        .iter()
+        .find(|(target, ..)| target.contains("b.test"))
+        .expect("the spill target was dialled");
+    assert!(!contains(body, PROVIDER_KEY) && !contains(body, BUSBAR_KEY));
+    for (name, value) in head {
+        assert!(
+            !contains(value, PROVIDER_KEY) && !contains(value, BUSBAR_KEY),
+            "the walk's capture reached the spill target in `{name}`"
+        );
+    }
+    assert!(
+        head.iter().any(|(_, value)| contains(value, "sk-test")),
+        "the spill target presents its own configured key"
+    );
+}
