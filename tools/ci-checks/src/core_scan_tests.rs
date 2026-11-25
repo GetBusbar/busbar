@@ -975,3 +975,89 @@ fn core_scan_s2_exceptions_stay_red_for_first_party_core() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Review 2A-sec 16:10 G15 K1: first-party is decided by workspace membership and by source, not by whether a
+/// dependency has a `path`. A crate named by `git =` at the URL the root manifest `[patch]`es to this tree
+/// (busbar-crypto's `busbar-crypto-backend`) and a workspace member named by `git =` are core's own crates:
+/// a `use` into either with a core-vocabulary word stays an S2 finding. A git crate of another source is
+/// third-party and is not read.
+#[test]
+fn core_scan_s2_reads_a_use_path_into_a_first_party_git_crate() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let root = scan_scratch("external-use-git-first-party");
+    scan_put(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n\n\
+         [patch.'https://github.com/GetBusbar/busbar']\n\
+         busbar-crypto-backend = { path = \"backend\" }\n",
+    );
+    scan_put(
+        &root,
+        "crates/ports/Cargo.toml",
+        "[package]\nname = \"busbar-ports\"\n",
+    );
+    scan_put(&root, "crates/ports/src/lib.rs", "pub fn seat() {}\n");
+    scan_put(
+        &root,
+        "crates/facade/Cargo.toml",
+        "[package]\nname = \"facade\"\n\n[dependencies]\n\
+         busbar-crypto-backend = { git = \"https://github.com/GetBusbar/busbar\", rev = \"abc\" }\n\
+         busbar-ports = { git = \"https://example.invalid/mirror\", rev = \"abc\" }\n\
+         other-lib = { git = \"https://example.invalid/other\", rev = \"abc\" }\n",
+    );
+    scan_put(
+        &root,
+        "crates/facade/src/lib.rs",
+        "use busbar_crypto_backend::tool::Seat;\n\
+         use busbar_ports::tool::Seat2;\n\
+         use other_lib::tool::Seat3;\n",
+    );
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/facade/src/lib.rs:1", "crates/facade/src/lib.rs:2"],
+        "{found:#?}"
+    );
+}
+
+/// Review 2A-sec 16:10 G15 K2: the root manifest decides which `{ workspace = true }` dependency is core's
+/// own. An unparseable or absent root manifest is an error of the check, never an empty workspace that
+/// would turn busbar-contract into a third-party crate and mask every `use` into it.
+#[test]
+fn core_scan_unreadable_root_manifest_is_an_error() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    for (name, root_manifest) in [
+        (
+            "root-manifest-unparseable",
+            Some("[workspace\nmembers = [\n"),
+        ),
+        ("root-manifest-absent", None),
+    ] {
+        let root = scan_scratch(name);
+        if let Some(text) = root_manifest {
+            scan_put(&root, "Cargo.toml", text);
+        }
+        scan_put(
+            &root,
+            "crates/conn/Cargo.toml",
+            "[package]\nname = \"conn\"\n\n[dependencies]\nbusbar-contract = { workspace = true }\n",
+        );
+        scan_put(
+            &root,
+            "crates/conn/src/lib.rs",
+            "use busbar_contract::tool::Seat;\n",
+        );
+        let outcome = scan_core(&root, &vocab);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            outcome.as_ref().is_err_and(|e| e.contains("Cargo.toml")),
+            "{name}: an unreadable root manifest is an error, not an empty workspace: {outcome:#?}"
+        );
+    }
+}
