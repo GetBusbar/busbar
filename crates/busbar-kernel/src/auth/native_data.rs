@@ -1860,7 +1860,9 @@ impl NativeDataEffectGate {
     }
     pub(crate) fn effects_allowed(&self) -> bool {
         self.ready.load(Ordering::Acquire)
-            && Instant::now() < self.deadline
+            // MEDIA-OWNED: a call whose life is its media session's is not bounded by its request's
+            // deadline ([`RequestBinding::media_owns`]); a cancel still ends its effects.
+            && (self.binding.media_owned() || Instant::now() < self.deadline)
             && self.binding.check_executing().is_ok()
     }
     /// Whether core may call the route's hooks for this request
@@ -2342,11 +2344,19 @@ impl NativeDataPending {
     pub fn is_live(&self) -> bool {
         // The binding's liveness answers the reading it judged at (after its lock); the pending
         // deadline is judged at that same reading.
+        // MEDIA-OWNED: a call whose life is its media session's is past its request: neither the
+        // binding's deadline (`check_live_now`) nor the pending one bounds it; a cancel still does.
         self.context.is_live()
             && self
                 .binding
                 .check_live_now()
-                .is_ok_and(|live_at| live_at < self.deadline)
+                .is_ok_and(|live_at| self.binding.media_owned() || live_at < self.deadline)
+    }
+
+    /// MEDIA-OWNED: this request's call answered its caller first and holds an accepted media
+    /// session: its life is that media session's from here ([`RequestBinding::media_owns`]).
+    pub fn media_owns(&self) {
+        self.binding.media_owns();
     }
 
     pub fn binding(&self) -> &Arc<RequestBinding> {

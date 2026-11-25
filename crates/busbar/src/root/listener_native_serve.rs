@@ -700,13 +700,24 @@ fn supervise(
                         drain_told = Some(told);
                         input_open = false;
                     }
-                } else if waiting.is_empty()
-                    && preparing.is_none()
-                    && answering.is_none()
-                    && responses.is_empty()
-                {
-                    input_open = false;
-                    stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                } else {
+                    // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's is a
+                    // held session too, and is closed at once: its request is cancelled, which its held
+                    // session waits on (`PortCarrier::pump_held`), so its media sessions close now and
+                    // its answer completes. A cancel is idempotent.
+                    for slot in &ingress.slots {
+                        if slot.owner.media_owned() {
+                            ingress.connection.cancel(&slot.owner);
+                        }
+                    }
+                    if waiting.is_empty()
+                        && preparing.is_none()
+                        && answering.is_none()
+                        && responses.is_empty()
+                    {
+                        input_open = false;
+                        stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                    }
                 }
             }
             if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
@@ -973,7 +984,12 @@ fn supervise(
                             // and seals what it served. What it has left (its plane's end, its
                             // settlement) is bounded by the drain grace from now (the request
                             // clock below), then cut as any request at its deadline is.
-                            if ingress.connection.connection_ended(&slot.owner) && answered_due.is_none() {
+                            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's is not
+                            // bounded by the drain grace either: its media session's own bounds end it.
+                            if ingress.connection.connection_ended(&slot.owner)
+                                && !slot.owner.media_owned()
+                                && answered_due.is_none()
+                            {
                                 answered_due = Some(std::time::Instant::now() + native.limits.drain_grace);
                             }
                             // A committed upgrade whose connection ended before its hand-over is let

@@ -506,6 +506,7 @@ impl PhysicalConnection {
             ending: tokio::sync::watch::Sender::new(None),
             revocation: Mutex::new(None),
             answer_ended: std::sync::atomic::AtomicBool::new(false),
+            media_owned: std::sync::atomic::AtomicBool::new(false),
             _request: request.clone(),
         });
         {
@@ -616,12 +617,20 @@ struct StreamState {
     /// ([`StreamOwner::answer_ended`]): its connection's end no longer cuts this request
     /// ([`PhysicalConnection::connection_ended`]).
     answer_ended: std::sync::atomic::AtomicBool,
+    /// MEDIA-OWNED (REALTIME-CALLS-CORE): the request answered its caller first and its session
+    /// holds an accepted media session ([`RequestBinding::media_owns`]): from its answer on, the
+    /// call's life is that media session's. Neither its connection's end nor its deadline cuts it;
+    /// a cancel (revocation, drain, reset, its owner's retirement) still does.
+    media_owned: std::sync::atomic::AtomicBool,
     // The response/feed owner may outlive both the Router call and all input backing.
     _request: RequestLease,
 }
 impl StreamState {
     fn answered(&self) -> bool {
         self.answer_ended.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn media_owned(&self) -> bool {
+        self.media_owned.load(std::sync::atomic::Ordering::Acquire)
     }
     fn cancel(&self) {
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Cancelled;
@@ -679,6 +688,13 @@ impl StreamOwner {
         self.state
             .answer_ended
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// MEDIA-OWNED: the stream's request is a call whose life is its media session's
+    /// ([`RequestBinding::media_owns`]): the listener neither bounds it by its deadline nor by the
+    /// drain grace after its connection's end.
+    pub fn media_owned(&self) -> bool {
+        self.state.media_owned()
     }
 }
 impl Drop for StreamOwner {
@@ -944,9 +960,29 @@ impl RequestBinding {
         }
         Ok(())
     }
+    /// MEDIA-OWNED (REALTIME-CALLS-CORE): this request answered its caller first and its session
+    /// holds an accepted media session, so from here the call's life is that media session's:
+    /// its connection's end and its deadline no longer cut it (the deadline bounds the request,
+    /// and the request is over). What still cuts it is a cancel: a revocation, a drain, a reset,
+    /// its owner's retirement; the held session's own bounds (its ceiling, the carrier's silence
+    /// and hold bounds, a dried budget) end it in-session. Marked by the session before its END
+    /// reaches the caller (the session task's check of that answer, `port_session`).
+    pub fn media_owns(&self) {
+        self.state
+            .media_owned
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    /// Whether [`Self::media_owns`] marked this request.
+    pub fn media_owned(&self) -> bool {
+        self.state.media_owned()
+    }
+    /// The deadline this request is judged by now: none once its call is media-owned.
+    fn live_deadline(&self) -> Option<Instant> {
+        self.deadline.filter(|_| !self.state.media_owned())
+    }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
-        if self.deadline.is_some_and(|at| {
+        if self.live_deadline().is_some_and(|at| {
             busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
         }) {
             return Err(ArrivalRefusal::Deadline);
@@ -960,7 +996,7 @@ impl RequestBinding {
     pub fn check_live_now(&self) -> Result<Instant, ArrivalRefusal> {
         self.check_not_cancelled()?;
         let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
-        if self.deadline.is_some_and(|at| now >= at) {
+        if self.live_deadline().is_some_and(|at| now >= at) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(now)
@@ -975,9 +1011,12 @@ impl RequestBinding {
         let Phase::Executing { deadline } = *phase else {
             return Err(ArrivalRefusal::Cancelled);
         };
-        if deadline.is_some_and(|at| {
-            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
-        }) {
+        if deadline
+            .filter(|_| !self.state.media_owned())
+            .is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            })
+        {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())

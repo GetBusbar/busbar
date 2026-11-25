@@ -796,8 +796,26 @@ impl CarrierSession {
                 window = Some(super::timing::traced_now() + FORWARD_WINDOW);
             }
             let deadline = window.map_or(expires, |at| at.min(expires));
+            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's outlives its
+            // connection and its deadline, so its request's cut is waited on here: a cancel core decides
+            // (a revocation, a drain, a reset, its owner's retirement, a failed delivery) closes its media
+            // sessions at once rather than at its next piece. Read each pass: the mark is set by the answer
+            // that ends the response, which this loop may be the one to deliver.
+            let cut = task
+                .data()
+                .filter(|data| data.binding().media_owned())
+                .and_then(|_| effects.client())
+                .and_then(|sink| sink.cut());
             let event = tokio::select! {
                 biased;
+                () = async {
+                    match &cut {
+                        Some(cut) => cut.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    return Ok(Some(MediaEnd::ClientGone));
+                }
                 ending = super::port_session::core_ending(effects) => {
                     // Core ends the request (revoked, draining, a deadline): its media sessions close first.
                     let_all_go(&mut task.held, books, route, MediaEnd::of_core_end(ending.reason));
