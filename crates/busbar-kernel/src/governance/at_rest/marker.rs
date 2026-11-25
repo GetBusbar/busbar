@@ -51,10 +51,16 @@ pub fn config_kids(keys: Option<&crate::governance::SigningKeys>) -> Vec<String>
 /// 16:17 P4): only then is the marker read and judged.
 #[must_use]
 pub fn changes_key(
-    _held: Option<&super::AtRestKeys>,
-    _candidate: Option<&crate::governance::SigningKeys>,
+    held: Option<&super::AtRestKeys>,
+    candidate: Option<&crate::governance::SigningKeys>,
 ) -> bool {
-    true
+    let held: Vec<String> = held.map_or_else(Vec::new, |keys| {
+        std::iter::once(keys.kid())
+            .chain(keys.previous_kid())
+            .map(str::to_owned)
+            .collect()
+    });
+    held != config_kids(candidate)
 }
 
 /// The one judgement: a config holding the at-rest ids `held` is admitted over a store whose
