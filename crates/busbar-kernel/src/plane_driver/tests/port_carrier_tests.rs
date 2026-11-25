@@ -210,6 +210,8 @@ enum It {
     UpEnd,
     /// RENDEZVOUS(RV_ACCEPT) on exchange 3 with the caller's offer.
     Rendezvous,
+    /// WORK(WORK_OPEN) with its target and run lifetime.
+    WorkOpen,
     /// USAGE of a class the plane declares ([`Plane::classes`]), reported.
     Usage(&'static str, u64),
 }
@@ -259,6 +261,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 exchange: 3,
                 flags: busbar_plugin_abi::plane::RV_ACCEPT,
                 description: "caller-offer",
+            },
+            It::WorkOpen => PlaneOut::Work {
+                check: 9,
+                op: busbar_plugin_abi::plane::WORK_OPEN,
+                target: Some("/poll"),
+                reference: None,
+                lifetime_s: Some(3_600),
             },
             It::Usage(class, amount) => PlaneOut::Usage {
                 class,
@@ -3500,6 +3509,18 @@ fn answer_first_a_second_forward_a_forward_beside_an_intent_and_a_client_forward
     let call = place(Placed::new(answered_first(vec![vec![
         It::Forward,
         It::Channel,
+    ]])));
+    assert!(
+        faulted(&call, Violation::ForwardBesideIntent),
+        "{:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty());
+
+    // Ruling XD-REC259 (a), c1: the one WORK_OPEN a FORWARD may carry rides only a FORWARD before the response.
+    let call = place(Placed::new(answered_first(vec![vec![
+        It::Forward,
+        It::WorkOpen,
     ]])));
     assert!(
         faulted(&call, Violation::ForwardBesideIntent),
