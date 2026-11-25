@@ -300,8 +300,12 @@ impl ParentMoney {
 /// One actual admission reserved for a later child. Its financial participation is linear:
 pub struct ReservationMoney {
     money: Arc<UnitMoney>,
-    grant: Arc<AdmitGrant>,
+    /// Declared before `grant`, so it drops first (as `Open::fee` does): a reservation that is
+    /// the admission's last participant AND holds its last grant reference finds the grant alive,
+    /// so its charge and the refund it settles ride ONE tail (`FeeParticipation`'s drop), never
+    /// the grant's drop's charge tail followed by a refund tail (designer 1A-SWITCH SW-NET).
     fee: FeeParticipation,
+    grant: Arc<AdmitGrant>,
     book: Arc<()>,
 }
 
@@ -503,6 +507,12 @@ struct FeeParticipation {
 impl Drop for FeeParticipation {
     fn drop(&mut self) {
         use crate::governance::unit_checkpoint::partitions::FeeResult;
+        // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the charge, the owed
+        // release and the refund the last participant applies below ride the unit end open here,
+        // or, with none open (a reservation or a child ending last outside a unit end), ONE tail
+        // of their own, handed when this drop ends: never apart, so no money commit can fall
+        // between a charge and its give-back.
+        let _one = crate::governance::batch::seam::grouped();
         let (result, release) = {
             let mut state = locked(&self.account.state);
             if self.owner {
@@ -588,7 +598,7 @@ pub(super) struct Open {
     /// The unit's last captured audit facts, shared with every checkpoint taken from them.
     checkpoint_audit: Option<AuditFacts>,
     identity: Arc<()>,
-    /// Declared before [`Self::grant`], so it drops first: the last participant finds the
+    /// Declared before `grant`, so it drops first: the last participant finds the
     /// admission's grant alive and gives any hold on capped windows still held back under the
     /// budget shard guards ([`FeeParticipation`]'s drop), after this Open posted its counts.
     fee: FeeParticipation,

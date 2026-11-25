@@ -178,7 +178,6 @@ fn the_usage_unread_mark_rides_the_tail_and_survives_its_encoding() {
 #[tokio::test]
 async fn a_request_in_flight_at_key_delete_that_ends_refused_gets_its_fee_refund_and_request_release_exactly_once(
 ) {
-    use crate::governance::batch::Segment;
     let gov = std::sync::Arc::new(gov().await);
     let cold = seam::capture();
     gov.set_signing_key(Some(
@@ -209,53 +208,44 @@ async fn a_request_in_flight_at_key_delete_that_ends_refused_gets_its_fee_refund
         "the delete kept the cell a request in flight still owns"
     );
     let _ = cold.take();
-    gov.refund_charge(grant.charge());
-    gov.release_request(grant.charge());
-    let ended = cold.take();
-    // Net at end (designer ruling M10-RT-FINDINGS B; doctor RULING SW-NET): the admission's charge
-    // is in memory until the admission ends; no end reported it here, so the grant's drop does,
-    // once, after the give-backs.
-    drop(grant);
-    let charged = cold.take();
-    let sum = |built: &[seam::Built], fee: bool| -> i128 {
-        built
-            .iter()
-            .filter_map(|built| built.tail.as_ref().ok())
-            .flat_map(|tail| tail.cells())
-            .filter(|(cell, _)| cell.bucket == key.id)
-            .filter(|(cell, _)| match &cell.segment {
-                Segment::Requests => !fee,
-                Segment::Fee { .. } => fee,
-                Segment::Unit { .. } => false,
-            })
-            .map(|(_, delta)| *delta)
-            .sum()
-    };
-    assert_eq!(
-        sum(&ended, false),
-        -1,
-        "the request is released once: {ended:?}"
-    );
-    assert_eq!(sum(&ended, true), -1, "the fee is refunded once: {ended:?}");
     assert!(
         admitted.is_empty(),
         "an admission builds no tail: {admitted:?}"
     );
-    assert_eq!(
-        sum(&charged, false),
-        1,
-        "the request charged once: {charged:?}"
+    let counts = |gov: &GovState| {
+        let map = gov.budget.read(&key.id);
+        let cell = map.get(key.id.as_str()).expect("the kept cell");
+        (cell.requests, cell.billable_requests)
+    };
+    assert_eq!(counts(&gov), (1, 1), "the in-flight charge, in memory");
+    // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER; the drops that end an admission
+    // outside a unit end open this scope): the give-backs and the admission's end (its charge,
+    // reported by the grant's drop, once) ride one tail, never a refund and a release tail BEFORE
+    // a charge tail (a commit between them would hold a give-back with no charge, or the reverse).
+    {
+        let _one = seam::grouped();
+        gov.refund_charge(grant.charge());
+        gov.release_request(grant.charge());
+        assert!(
+            cold.take().is_empty(),
+            "nothing leaves before the admission's one tail closes"
+        );
+        assert_eq!(
+            counts(&gov),
+            (0, 0),
+            "the refund and the release applied against the kept cell"
+        );
+        drop(grant);
+    }
+    let ended = cold.take();
+    // Net over the unit's life, in its one tail: the request and the fee charged once (+1 each)
+    // and given back once (-1 each) net to nothing, so nothing is handed. A give-back missing
+    // leaves +1, a charge missing leaves -1: both would hand a tail.
+    assert!(
+        ended.is_empty(),
+        "charged once, refunded once, released once, in ONE tail that nets to nothing: {ended:?}"
     );
-    assert_eq!(sum(&charged, true), 1, "the fee charged once: {charged:?}");
-    // Net over the unit's life: nothing charged, nothing left over.
-    assert_eq!(
-        sum(&admitted, false) + sum(&ended, false) + sum(&charged, false),
-        0
-    );
-    assert_eq!(
-        sum(&admitted, true) + sum(&ended, true) + sum(&charged, true),
-        0
-    );
+    assert_eq!(counts(&gov), (0, 0), "nothing more applied");
 }
 
 /// UNW RULING (a), PORT of `host_measurement_bounded_revisions_are_atomic_and_cancellation_
