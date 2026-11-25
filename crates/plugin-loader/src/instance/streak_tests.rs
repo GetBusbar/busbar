@@ -149,7 +149,7 @@ fn installed_breaker_settings_reach_a_running_instances_cell() {
     let lease = leased(&table, "s1-running");
     let epoch = lease.epoch();
     table.set_breaker_cfgs(Arc::new(|kind: KindCode, name: &str| {
-        let mut cfg = busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::kind_of(kind));
+        let mut cfg = busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::abi_kind_of(kind));
         if name == "s1-running" {
             cfg.trip.consecutive_n = 1;
         }
