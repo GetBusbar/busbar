@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! SEALING-FIX r20 MR-4 (kernel-audit half): the link-only line, recipe `busbar.audit.link.v1`,
-//! journal tag `audit.v8`. Its content is hashed before the chain is read, it carries no per-line
+//! journal tag `audit.link_line.v1`. Its content is hashed before the chain is read, it carries no per-line
 //! signature, and the chain it builds still walks and still catches an edit.
 
 use busbar_contract::caps::{Audit as AuditStep, MeterClassId, Pass};
@@ -214,15 +214,15 @@ fn link_takes_a_position_and_only_advance_moves_the_chain() {
     assert_eq!(next.record().prev_hash, staged.record().hash);
 }
 
-/// A link line's journal body (`audit.v8`) round-trips, carries both fingerprints as 32 raw bytes
+/// A link line's journal body (`audit.link_line.v1`) round-trips, carries both fingerprints as 32 raw bytes
 /// and no signature, and its head prefix reads back without the meter vocabulary.
 #[test]
 fn a_link_line_round_trips_through_its_journal_body() {
     let (_, lines) = linked(2);
     for line in &lines {
         let body = journal_body(line).expect("the body fits");
-        assert_eq!(&body[..4], &8u32.to_be_bytes());
-        assert_eq!(&body[4..12], b"audit.v8");
+        assert_eq!(&body[..4], &18u32.to_be_bytes());
+        assert_eq!(&body[4..22], b"audit.link_line.v1");
         assert_eq!(from_journal_body(&body, &declared), Ok(Some(line.clone())));
         let head = match head_from_journal_body(&body) {
             Ok(Some(head)) => head,

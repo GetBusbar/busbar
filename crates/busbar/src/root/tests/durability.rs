@@ -231,7 +231,7 @@ async fn a_sealed_audit_record_goes_on_the_journal_whole() {
     let book = Arc::new(Mutex::new(fixture.book().await));
     let sealed = seal(&book, 11).await;
     assert_eq!(sealed.what.incarnation, book.lock().unwrap().incarnation);
-    // Every unit seals a link line (docs/audit-link-v1.md: journal tag `audit.v8`).
+    // Every unit seals a link line (docs/audit-link-v1.md: journal tag `audit.link_line.v1`).
     assert_eq!(sealed.recipe, Recipe::V8);
     let records = fixture.journal.read_records(BUDGET).await.unwrap();
     let audits: Vec<_> = records
