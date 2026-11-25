@@ -18,16 +18,31 @@ use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
 
+/// The path a headless self mint's audit row names: the token exchange at [`AUTH_TOKEN_PATH`].
+const TOKEN_EXCHANGE_THROUGH: &str = "token-exchange POST /auth/token";
+
+/// `POST /auth/token` of a generation that serves a hosted credential (form) login, as its router
+/// was assembled ([`crate::auth::login::LoginRoutes::credential_form`]): the credential-form seam
+/// answers a submission it owns; any other POST is the headless [`exchange`]'s.
+pub(crate) async fn exchange_or_credential_form(
+    State(handle): State<Arc<crate::state::AppHandle>>,
+    req: Request<Body>,
+) -> Response {
+    match crate::auth::login::seam::credential_form(handle.clone(), req).await {
+        Ok(answered) => answered,
+        Err(req) => exchange(State(handle), *req).await,
+    }
+}
+
+/// `POST /auth/token`, the headless token exchange. Mounted alone for a generation with no bound
+/// credential login, so such a POST does no credential work; with one, behind
+/// [`exchange_or_credential_form`].
 pub(crate) async fn exchange(
     State(handle): State<Arc<crate::state::AppHandle>>,
     req: Request<Body>,
 ) -> Response {
     let app = handle.load();
 
-    let req = match crate::auth::login::seam::credential_form(handle.clone(), req).await {
-        Ok(answered) => return answered,
-        Err(req) => *req,
-    };
     // Whether the head carries a credential the data chain reads: it changes only the challenge of
     // the one unverified answer (RFC 6750 §3.1 `invalid_token`), never its status or bytes.
     let presented = presented(app.native_data.as_deref(), req.headers());
@@ -147,9 +162,18 @@ pub(crate) async fn exchange(
 
     let provisioner = Arc::new(HandleProvisioner::new(handle.clone(), principal.id.clone()));
     // The provider's name is read off the verdict for the length of this exchange: no copy.
-    let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner);
+    let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner)
+        .adopting_unnamed();
     match issue_key(&keys, principal, ttl, false).await {
         Ok(issued) => {
+            // Audited as a hosted sign-in's key is, through the same admin-log append; the row
+            // takes the subject and group, never the key. A refusal is audited by the self mint.
+            crate::audit_ring::AUDIT.record_row(crate::auth::login::self_key_minted_row(
+                &principal.id,
+                &issued.group,
+                false,
+                TOKEN_EXCHANGE_THROUGH,
+            ));
             let base_url = app.public_url.as_deref().unwrap_or("");
             (
                 StatusCode::OK,

@@ -85,6 +85,11 @@ pub(crate) struct DeterministicEd25519Keys<'a> {
     pub(crate) allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
 
     pub(crate) provisioner: Arc<dyn SelfGroupProvisioner>,
+
+    /// What the mint does with the subject's unnamed (1.5.5) binding: refused as another provider's
+    /// (a hosted sign-in, the default), or adopted by the token exchange 1.5.5 minted through
+    /// ([`Self::adopting_unnamed`]).
+    pub(crate) unnamed: crate::governance::UnnamedBinding,
 }
 
 impl<'a> DeterministicEd25519Keys<'a> {
@@ -101,7 +106,16 @@ impl<'a> DeterministicEd25519Keys<'a> {
             team,
             allowed_scopes,
             provisioner,
+            unnamed: crate::governance::UnnamedBinding::Refuse,
         }
+    }
+
+    /// The token exchange's mint: it adopts the subject's unnamed binding, as 1.5.5 found the key by
+    /// its subject alone (see [`crate::governance::UnnamedBinding`]). A hosted sign-in never does.
+    #[must_use]
+    pub(crate) fn adopting_unnamed(mut self) -> Self {
+        self.unnamed = crate::governance::UnnamedBinding::Adopt;
+        self
     }
 }
 
