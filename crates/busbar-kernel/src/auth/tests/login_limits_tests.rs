@@ -1947,3 +1947,90 @@ fn thirty_made_up_lockouts_a_minute_never_hide_a_real_accounts_lockout_row() {
         "every lockout's row is written, the real account's after thirty made-up ones: {rows:?}"
     );
 }
+
+static FULL_GATE_SUCCESSES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn capture_full_gate_success(action: &str, resource: &str, _: &'static str, _: &str) {
+    lock(&FULL_GATE_SUCCESSES).push((action.into(), resource.into()));
+}
+
+/// 2A-sec 21:44 g2: A FULL GATE'S UNLATCHED SUBJECT ROWS ARE BOUNDED BY THE NODE CEILING. With the
+/// login audit gate full of live latches, a success row (`AuditBudget::Subject`) is written
+/// unlatched; it follows a credential submission the node's submission ceiling admitted, so in one
+/// minute no more of them are written than the ceiling, whatever the number of accounts.
+#[tokio::test]
+async fn a_full_gates_unlatched_subject_rows_never_pass_the_credential_submission_ceiling() {
+    let store = store().await;
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.enabled = false;
+    policy.source.submissions_per_minute = 2;
+    let ceiling = policy.begin_ceiling_per_minute();
+    let guard = LoginGuard::with_sink(capture_full_gate_success);
+    guard.configure(policy);
+    let minute = T0 - T0 % 60;
+    {
+        let mut gates = guard.audit_gates();
+        for i in 0..node::MAX_TRACKED {
+            let _ = gates.login.admit(
+                "auth.login_succeeded",
+                &format!("p:{i:08x}"),
+                900,
+                node::AuditBudget::Subject,
+                minute,
+            );
+        }
+        assert_eq!(gates.login.latched, node::MAX_TRACKED, "the gate is full");
+    }
+    let door = Fake::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("r6-g2"),
+    )));
+    let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0f00_0000 + i).into()));
+    let mut admitted = 0u32;
+    for i in 0..(ceiling + 25) {
+        let Ok(admission) = guard.credential_submit_admitted("r6-g2-full-gate", source(i), minute)
+        else {
+            continue;
+        };
+        admitted += 1;
+        let mut a = attempt(&format!("r6-g2-user-{i}"), "203.0.113.200");
+        a.method = "r6-g2-full-gate".into();
+        a.source = source(i);
+        let verdict = judge_admitted(
+            Context {
+                guard: &guard,
+                store: Some(&store),
+                keyer: Some(key::AccountKeyer::derive(&[7; 32])),
+                door: &door,
+                now: minute,
+            },
+            a,
+            admission,
+        )
+        .await;
+        assert!(
+            matches!(verdict, CredentialVerdict::Identified(_)),
+            "submission {i}: {verdict:?}"
+        );
+    }
+    assert_eq!(
+        admitted, ceiling,
+        "the node ceiling admits {ceiling} a minute"
+    );
+    let rows = lock(&FULL_GATE_SUCCESSES)
+        .iter()
+        .filter(|(action, resource)| {
+            action == "auth.login_succeeded" && resource == "r6-g2-full-gate"
+        })
+        .count();
+    assert!(rows > 0, "a success on a full gate is written");
+    assert!(
+        rows <= ceiling as usize,
+        "{rows} unlatched success rows in one minute, past the node's credential submission \
+         ceiling of {ceiling}"
+    );
+    assert_eq!(
+        guard.audit_gates().login.latched,
+        node::MAX_TRACKED,
+        "the success rows were written unlatched: the table did not grow"
+    );
+}
