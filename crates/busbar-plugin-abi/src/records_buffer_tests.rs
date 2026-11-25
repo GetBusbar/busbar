@@ -271,3 +271,148 @@ fn prefixed_nested_callback_error_restores_the_retained_prefix() {
     );
     sink.rolled_back();
 }
+
+fn two_records() -> Reply {
+    let mut reply = Reply::new();
+    reply.put_text(tag::TEXT, "alpha").unwrap();
+    reply.put_text(tag::TEXT, "bravo").unwrap();
+    reply
+}
+
+#[test]
+fn put_records_full_checks_room_for_all_and_leaves_fixed_byte_identical() {
+    let one = record_size(5).unwrap();
+    // One prior record, then room for exactly one of the two records.
+    let mut bytes = vec![0u8; 2 * one];
+    let mut fixed = Fixed::new(&mut bytes);
+    fixed.put_text(tag::TEXT, "prior").unwrap();
+    let before_len = fixed.len();
+    let two = two_records();
+    assert!(fixed.put_records(&two).is_err());
+    assert_eq!(fixed.len(), before_len);
+    drop(fixed);
+    let mut expected = vec![0u8; 2 * one];
+    let mut again = Fixed::new(&mut expected);
+    again.put_text(tag::TEXT, "prior").unwrap();
+    drop(again);
+    assert_eq!(bytes, expected, "the whole backing is byte-identical");
+}
+
+#[test]
+fn put_records_with_room_appends_exactly_the_records() {
+    let one = record_size(5).unwrap();
+    let mut bytes = vec![0u8; 3 * one];
+    let mut fixed = Fixed::new(&mut bytes);
+    fixed.put_text(tag::TEXT, "prior").unwrap();
+    fixed.put_records(&two_records()).unwrap();
+    let mut want = Reply::new();
+    want.put_text(tag::TEXT, "prior").unwrap();
+    want.put_text(tag::TEXT, "alpha").unwrap();
+    want.put_text(tag::TEXT, "bravo").unwrap();
+    assert_eq!(fixed.as_bytes(), want.as_bytes());
+}
+
+#[test]
+fn put_records_full_leaves_reply_at_its_cap_byte_identical() {
+    let one = record_size(5).unwrap();
+    // A first record that leaves room for exactly one of the two records under REPLY_CAP.
+    let body = REPLY_CAP - one - HEAD;
+    assert_eq!(record_size(body).unwrap(), REPLY_CAP - one);
+    let mut dest = Reply::new();
+    dest.put(tag::TEXT, &vec![7u8; body]).unwrap();
+    let before = dest.as_bytes().to_vec();
+    assert!(dest.put_records(&two_records()).is_err());
+    assert_eq!(dest.as_bytes(), before.as_slice());
+}
+
+#[test]
+fn put_records_full_inside_a_nested_record_writes_nothing() {
+    let one = record_size(5).unwrap();
+    let mut bytes = vec![0u8; HEAD + one + one / 2];
+    let mut fixed = Fixed::new(&mut bytes);
+    let two = two_records();
+    fixed
+        .put_nested(tag::TEXT, |nested| {
+            nested.put_text(tag::TEXT, "prior")?;
+            let before = nested.w.written();
+            assert!(nested.put_records(&two).is_err());
+            assert_eq!(nested.w.written(), before);
+            Ok(())
+        })
+        .unwrap();
+    let records: Vec<_> = Records::new(fixed.as_bytes()).collect();
+    assert_eq!(records.len(), 1);
+}
+
+/// A writer that does not override `put_records`: every other method is `Fixed`'s.
+struct Defaulted<'a>(Fixed<'a>);
+impl Writer for Defaulted<'_> {
+    fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
+        self.0.put(tag, body)
+    }
+    fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+        self.0.put_parts(tag, parts)
+    }
+    fn put_pod_nested<T: Pod>(
+        &mut self,
+        tag: u16,
+        prefix: &T,
+        fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.0.put_pod_nested(tag, prefix, fill)
+    }
+    fn put_u32s(
+        &mut self,
+        tag: u16,
+        fill: impl FnOnce(&mut U32s<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.0.put_u32s(tag, fill)
+    }
+    fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
+        self.0.put_pod(tag, v)
+    }
+    fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
+        self.0.put_pod_tail(tag, v, tail)
+    }
+    fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+        self.0.put_text(tag, s)
+    }
+    fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.0.put_pair(tag, name, value)
+    }
+    fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
+        self.0.put_fact(key, value)
+    }
+    fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
+        self.0.put_fact_text(key, value)
+    }
+    fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full> {
+        self.0.put_metric(id, op, value, labels)
+    }
+    fn put_nested(
+        &mut self,
+        tag: u16,
+        f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.0.put_nested(tag, f)
+    }
+}
+
+/// A writer that does not override `put_records` refuses (fails closed): Full, with ample room, and
+/// its output byte-identical, never a loop over `put` that could leave a partial append.
+#[test]
+fn a_writer_without_its_own_put_records_refuses_and_writes_nothing() {
+    let one = record_size(5).unwrap();
+    let mut bytes = vec![0u8; 8 * one];
+    let mut writer = Defaulted(Fixed::new(&mut bytes));
+    writer.put_text(tag::TEXT, "prior").unwrap();
+    let before = writer.0.as_bytes().to_vec();
+    assert!(writer.put_records(&two_records()).is_err());
+    assert_eq!(writer.0.as_bytes(), before.as_slice());
+    drop(writer);
+    let mut expected = vec![0u8; 8 * one];
+    let mut again = Fixed::new(&mut expected);
+    again.put_text(tag::TEXT, "prior").unwrap();
+    drop(again);
+    assert_eq!(bytes, expected, "the whole backing is byte-identical");
+}
