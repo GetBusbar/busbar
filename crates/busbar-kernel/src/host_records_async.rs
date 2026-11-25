@@ -171,6 +171,10 @@ impl AsyncHistory {
     ) -> Result<Vec<PlaneRecord>, history::Error> {
         self.owner()?.list(kind, selector).await
     }
+    /// `History::list_appended`: an append collection as one live read reaches it.
+    pub async fn list_appended(&self, kind: &str) -> Result<Vec<PlaneRecord>, history::Error> {
+        self.owner()?.list_appended(kind).await
+    }
     pub async fn parents(&self, kind: &str) -> Result<Vec<String>, history::Error> {
         self.owner()?.parents(kind).await
     }
