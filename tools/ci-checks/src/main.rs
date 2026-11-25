@@ -43,6 +43,8 @@
 //! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or the repo's utility crates, no `#[ignore` in crates/ beyond the named
 //!   cost-measurement tests (RULES A.5/A.6, busbar#284; `no_stubs.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
+//! - `verdict <junit-dir> <job>...`: the ONE verdict of a CI pipeline: every partition reported, and the
+//!   known-failures ratchet over their JUnit reports (`verdict.rs`).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
 //!   `plugin-rules` and `c-alias`, run from a plugin repo's CI against the repo or its files.
 //!
@@ -73,6 +75,7 @@ mod no_stubs;
 mod record_op_source;
 mod spdx;
 mod uncompiled_tests;
+mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
 const CHECKS: [&str; 21] = [
@@ -99,7 +102,8 @@ const CHECKS: [&str; 21] = [
     "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 11] = [
+const ARG_CHECKS: [&str; 12] = [
+    "verdict",
     "core-lines",
     "core-bytes",
     "template-drift",
@@ -196,6 +200,7 @@ fn main() -> ExitCode {
             "core-boundary" => boundary::core_boundary(&root, rest),
             "protocol-opaque" => protocol_opaque::protocol_opaque(&root),
             "plugin-boundary" => boundary::plugin_boundary(&root, rest),
+            "verdict" => verdict::verdict(rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
@@ -871,3 +876,6 @@ mod core_lines_tests;
 
 #[cfg(test)]
 mod core_bytes_tests;
+
+#[cfg(test)]
+mod verdict_tests;
