@@ -83,6 +83,27 @@ struct Lease {
     /// tell this node's consumption from the others', so for the rest of its window it refuses
     /// every admission, asks for nothing and returns nothing (fails closed, SW-FLEET BLOCKER 1).
     blind: bool,
+    /// What the leases this one replaced in the same window judged and this one does not, by
+    /// metric key ([`CarriedMetric`]): kept in memory until the window rolls, so a cap removed and
+    /// restored inside the window comes back with its node's base and grant ([`Lease::reopened`]).
+    dropped: Carry,
+    /// A claim on this lease has been answered over the fleet's floor (the store's figures for the
+    /// window) since the lease opened or restarted. Until then its next claim reads that floor,
+    /// whatever the lease already holds: a restarted lease can keep one metric's grant and judge
+    /// another newly, and the new one's entry must open at the FLEET's count, never this node's.
+    floored: bool,
+    /// How many times this lease restarted ([`Lease::reopened`]) since the bucket's lease first
+    /// opened on this node: an answer asked for one generation goes to that generation only
+    /// ([`adopt`]), whatever the lease serves now.
+    generation: u64,
+    /// FC-r6: credit the fleet ledger counts for this node in the lease's window that no lease of
+    /// it will spend, by metric key ([`CarriedMetric::key`]): what a restart left ungranted
+    /// ([`Lease::reopened`]) and a grant answered for a generation of the lease that is gone
+    /// ([`adopt`], [`GovState::prepare_fleet_admission`]). The tick's renewal gives it back first
+    /// ([`GovState::renew_fleet_grants`]), as the shutdown's release does; the window's roll
+    /// clears it (the next window is a new record). A metric in [`Lease::dropped`] owes what it
+    /// holds unspent the same way, measured when it is given back.
+    owed: Owed,
 }
 
 /// How many cold-read merges a lease holds unsettled. Every admission check and every tick settles
@@ -129,27 +150,6 @@ impl std::fmt::Debug for Merged {
             .field("spend_cents", &self.spend_cents)
             .finish()
     }
-    /// What the leases this one replaced in the same window judged and this one does not, by
-    /// metric key ([`CarriedMetric`]): kept in memory until the window rolls, so a cap removed and
-    /// restored inside the window comes back with its node's base and grant ([`Lease::reopened`]).
-    dropped: Carry,
-    /// A claim on this lease has been answered over the fleet's floor (the store's figures for the
-    /// window) since the lease opened or restarted. Until then its next claim reads that floor,
-    /// whatever the lease already holds: a restarted lease can keep one metric's grant and judge
-    /// another newly, and the new one's entry must open at the FLEET's count, never this node's.
-    floored: bool,
-    /// How many times this lease restarted ([`Lease::reopened`]) since the bucket's lease first
-    /// opened on this node: an answer asked for one generation goes to that generation only
-    /// ([`adopt`]), whatever the lease serves now.
-    generation: u64,
-    /// FC-r6: credit the fleet ledger counts for this node in the lease's window that no lease of
-    /// it will spend, by metric key ([`CarriedMetric::key`]): what a restart left ungranted
-    /// ([`Lease::reopened`]) and a grant answered for a generation of the lease that is gone
-    /// ([`adopt`], [`GovState::prepare_fleet_admission`]). The tick's next store trip gives it back
-    /// ([`GovState::return_fleet_credit`]), as the shutdown's release does; the window's roll
-    /// clears it (the next window is a new record). A metric in [`Lease::dropped`] owes what it
-    /// holds unspent the same way, measured when it is given back.
-    owed: Owed,
 }
 
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
@@ -816,22 +816,17 @@ impl GovState {
     /// metrics hold unspent, by the one floored return ([`Self::give_back`]); so a cap change, a
     /// cap list dropping a metric or an answer that came too late never leaves the fleet refusing
     /// under its cap until the window rolls. A return that fails is tried again on the next tick.
-    /// [`Self::renew_fleet_grants`] runs it first on every tick it plans; nothing here runs on a
-    /// request.
-    pub async fn return_fleet_credit(&self, cost: &crate::cost::CostBasis, now: u64) {
-        if !self.fleet.enabled() {
-            return;
-        }
-        let ledger = FleetCapStore::new(self.core.clone());
-        self.return_owed(&ledger, cost, now).await;
-    }
-
-    /// [`Self::return_fleet_credit`] on `ledger`.
+    /// SINGLE FLIGHT (designer 1, c1): its ONE caller is [`Self::renew_fleet_grants`], which runs
+    /// it first on every tick it plans, and the housekeeping tick is that renewal's one caller;
+    /// two returns racing would each give back the same debt (over-admission). Nothing here runs
+    /// on a request.
     async fn return_owed(&self, ledger: &FleetCapStore, cost: &crate::cost::CostBasis, now: u64) {
-        // The leases that may owe, copied out: no lock is held across the store.
+        // The leases that may owe, copied out: no lock is held across the store. A blind lease
+        // cannot tell what it spent: it returns nothing (fails closed, as at shutdown).
         let mut owing: Vec<(String, Lease)> = Vec::new();
         for (bucket_id, lease) in self.fleet.leases().iter() {
             if !lease.refused
+                && !lease.blind
                 && lease.window == budget_window(lease.kind, now)
                 && (!lease.owed.is_empty() || !lease.dropped.is_empty())
             {
