@@ -2280,8 +2280,9 @@ async fn drain_money(
 }
 
 /// THE SWITCH (D2, B5 part B): the tick's fleet grant renewal, its own candidate (never riding a
-/// money or audit commit), against the cost scheme of the generation this ledger serves. `fee`
-/// is one request's flat fee unit (1): renewal asks for one more admission plus what was used.
+/// money or audit commit), against the cost scheme of the generation this ledger serves. Each lease
+/// is renewed for one more admission at the fee its admissions pay (`Lease::fee`, decided at
+/// admission, never a fee of the tick's own) plus what was used.
 /// A renewal in doubt is kept and re-driven identically by the next tick (B5D ruling 4).
 async fn renew_current_fleet_grants(
     gov: &Arc<GovState>,
@@ -2297,7 +2298,7 @@ async fn renew_current_fleet_grants(
         .is_some_and(|current| Arc::ptr_eq(current, gov))
     {
         if let Err(error) = gov
-            .renew_fleet_grants(&snapshot.cost, 1, crate::store::now_ms() / 1_000)
+            .renew_fleet_grants(&snapshot.cost, crate::store::now_ms() / 1_000)
             .await
         {
             tracing::warn!(?error, "fleet grant renewal failed; retried next tick");
