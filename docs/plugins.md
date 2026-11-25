@@ -401,6 +401,18 @@ backslash, no fragment, printable ASCII only (`busbar_plugin_abi::plane::origin_
 with the record, the record anywhere but right after its path, twice, or with a body is a fault
 (BadRecords). It is an added item: a plane built at revision 1 keeps loading and never states it.
 
+### A provider constraint on the walk (plane want `W_PROVIDER`, 0x10A, plane revision 3)
+
+A request may name the configured provider it is for: the LLM plane's ad-hoc route
+`/{provider}/{model}/v1/messages` does. A plane built at plane revision 3 states that word after its
+`FORWARD` as the want `W_PROVIDER` (`FACT_TEXT`), once. It is a member-selection constraint: core walks only
+the members whose configured provider (their `providers:` entry; a registration is its own) is exactly that
+text, on every pick, retry and fallback, and the route's hooks are shown only those. When no member of the
+walk's member set is served by it, the request is refused before any member is picked or dialled: 404
+`no_destination` (`R_NOT_FOUND` to the plane, which renders it in its own words), audited once as
+`provider_unserved`. Stated twice, as a number, beside an `RV_ACCEPT`, or by a plane built below revision 3, it
+is a fault (BadRecords). Absent, the walk is the one it always was.
+
 ## Hook plugins (`kind: hook`)
 
 Hook plugins load over the same signed memory ABI as every other kind. They are in-process dlopen

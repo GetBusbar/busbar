@@ -490,6 +490,10 @@ pub struct UnitRoute {
     /// Host-issued confinement of a nested dispatch to one configured member.
     /// Hook orderings and member set spill cannot widen this binding.
     pub allowed_member: Option<String>,
+    /// The configured provider the request names (the FORWARD's W_PROVIDER, plane revision 3): only the members
+    /// that provider serves (their route's `provider`, exactly) are walked, on every member set, fallback and
+    /// retry; `None` = no constraint (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    pub provider: Option<Box<str>>,
     /// A host-bound child's member: only that member of the member set walked is taken, and no other
     /// member set, on fallback and retry too ([`Bound`]).
     pub bound: Option<Bound>,
@@ -627,6 +631,7 @@ impl Default for UnitRoute {
             native_member_grants: None,
             member_grants: None,
             allowed_member: None,
+            provider: None,
             bound: None,
             connection_required: false,
             unit: busbar_contract::UnitKey::new(0),
@@ -1293,11 +1298,21 @@ impl EgressFarEnd<'_> {
         self.facts_of(member).map_or(&[], |f| &f.tags[..])
     }
 
+    /// Whether `member` is served by the configured provider `word` (its route's `provider`, exactly): what a
+    /// FORWARD's W_PROVIDER confines the walk to. A member with no route is served by none.
+    fn served_by(&self, member: &Member, word: &str) -> bool {
+        self.egress
+            .routes
+            .get(&member.destination)
+            .is_some_and(|route| route.provider.as_str() == word)
+    }
+
     /// Whether the unit's grants or binding narrow the members of a member set.
     fn narrows(&self) -> bool {
         self.route.native_member_grants.is_some()
             || self.route.member_grants.is_some()
             || self.route.allowed_member.is_some()
+            || self.route.provider.is_some()
             || self.route.bound.is_some()
     }
 
@@ -1324,6 +1339,11 @@ impl EgressFarEnd<'_> {
             && self.route.allowed_member.as_ref().is_none_or(|allowed| {
                 super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes()
             })
+            && self
+                .route
+                .provider
+                .as_deref()
+                .is_none_or(|word| self.served_by(m, word))
             && self
                 .route
                 .bound
