@@ -98,7 +98,7 @@ fn describe_object(d: &mut Describe<'_>) {
 /// store it checks or opens (ruling 3, BUSBAR-3180). The other kinds keep `describe_object` and declare nothing new.
 fn describe_store(d: &mut Describe<'_>) {
     describe_object(d);
-    d.facts(busbar_plugin_abi::store::FB_ATOMIC_COMMIT);
+    d.facts(busbar_plugin_abi::kinds::store::store::FB_ATOMIC_COMMIT);
 }
 
 /// `Open` for one endpoint-declaring fixture type, with the describe items its kind needs.
