@@ -11,6 +11,7 @@ use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Endpoints, Open};
 use busbar_plugin_abi::stamp::{emit, Spec};
 use busbar_plugin_abi::types::Str;
+use busbar_plugin_abi::versions::CORE_CONTRACT;
 
 busbar_plugin_abi::kind! {
     /// A secret-shaped kind for the admit tests.
@@ -456,9 +457,9 @@ mod signer {
 
 // ---- agreement at load: the outcomes of DESIGN-interface-revision C.4, on a real stamp ----
 
-/// What this engine speaks of the secret kind.
+/// What this engine speaks of the secret kind, with its released lines (as admission reads it).
 fn secret_contract() -> busbar_plugin_abi::versions::Contract {
-    contract_of(KindCode::Secret, busbar_plugin_abi::secret::FP)
+    crate::released::kind(KindCode::Secret, busbar_plugin_abi::secret::FP)
 }
 
 /// The stamp of the compiled-in fixture as admitted: the engine's own versions and fingerprints.
@@ -802,24 +803,42 @@ fn the_per_image_set_is_fixed_at_admission() {
     assert!(knows(&at_load, 0x0100));
 }
 
-/// The dev form of a stamp: this build's own stamp names the unreleased version at the label (no
-/// contract has a released line in dev). A dev engine loads it; an engine built for release does not.
+/// This build's own stamp names the version at the label with its fingerprint. A dev engine loads it; an
+/// engine built for release loads it only where that version is a released line of pins/ (at the pins
+/// commit it is), and otherwise refuses it as unreleased, the core judged first. (Before the pins existed no
+/// contract had a released line and this asserted the refusal alone; the refusal of a dev stamp that differs
+/// from the released line is released_tests.rs `a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp`.)
 #[test]
-fn an_engine_built_for_release_refuses_this_dev_stamp() {
+fn an_engine_built_for_release_loads_this_stamp_only_at_a_released_line() {
     use busbar_plugin_abi::versions::{Build, Disagree};
     let stamp = own_stamp();
     let claims = claims(&stamp, KindCode::Secret);
-    assert!(crate::agree::agree(Build::Dev, &claims, &CORE_CONTRACT, &secret_contract()).is_ok());
-    let no = crate::agree::agree(Build::Release, &claims, &CORE_CONTRACT, &secret_contract())
-        .expect_err("a release engine has no released line for an unreleased version");
-    assert!(no.is_core, "the core is judged first");
+    let core = crate::released::core();
+    let secret = secret_contract();
+    assert!(crate::agree::agree(Build::Dev, &claims, &core, &secret).is_ok());
+    let release = crate::agree::agree(Build::Release, &claims, &core, &secret);
+    let core_released = crate::released::speaks_a_released_line(&core);
+    let secret_released = crate::released::speaks_a_released_line(&secret);
+    if core_released && secret_released {
+        release.expect("a release engine loads a stamp at its released lines");
+        return;
+    }
+    let no = release.expect_err("a release engine has no released line for an unreleased version");
+    let (is_core, speaks) = if core_released {
+        (false, secret.speaks)
+    } else {
+        (true, core.speaks)
+    };
+    assert_eq!(no.is_core, is_core, "the core is judged first");
+    assert_eq!(no.why, Disagree::Unreleased { version: speaks });
     assert_eq!(
-        no.why,
-        Disagree::Unreleased {
-            version: CORE_CONTRACT.speaks
+        no.refusal().code,
+        if is_core {
+            RefusalCode::Mechanism
+        } else {
+            RefusalCode::KindAbi
         }
     );
-    assert_eq!(no.refusal().code, RefusalCode::Mechanism);
     assert!(no.want_text().contains("loads released builds only"));
 }
 
