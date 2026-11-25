@@ -20,23 +20,23 @@ use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use busbar_ffi::Kind;
 use busbar_ffi::host::{Chain, Instance as LiveInstance, OpenAnswer, OutLease, Resumed, Started};
+use busbar_ffi::Kind;
 use zerocopy::FromBytes;
 
 use crate::fail::{CallError, FaultReason};
 use crate::host_side::answer::OwnedAnswer;
-use crate::host_side::caller::{Caller, InstanceLimits, next_chain};
+use crate::host_side::caller::{next_chain, Caller, InstanceLimits};
 use crate::host_side::needs::{
-    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RES_FIXED, RecordNeed, TlsMode,
-    status_of,
+    status_of, ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+    RES_FIXED,
 };
 use crate::host_side::out_bufs::{BufQueues, ChainBufs, HostOut};
 use crate::host_side::scrub::Scrub;
 use crate::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
-use crate::need::{NeedRec, dir, egress, need_flag, need_status, op};
+use crate::need::{dir, egress, need_flag, need_status, op, NeedRec};
 use crate::records::{
-    RawWrite, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, TokenRec, commit, tag,
+    commit, tag, RawWrite, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, TokenRec,
 };
 use crate::types::{KindCode, Status, Token};
 
@@ -298,10 +298,16 @@ impl Instance {
     pub fn epoch(&self) -> u32 {
         self.epoch
     }
-    /// Charges this instance for a contract break the host found in one of its answers (§8.6 once rules): the FAULT
-    /// sink's instance-owned arm (quarantine, audit `plugin_fault`), exactly as a break the decode finds. Returns
-    /// the call error a caller may hand back.
+    /// Charges this instance for a contract break the host found in an answer the call gate let through (a kind's
+    /// decode or walk refused it, §8.6 once rules): the refusal sink when the loader installed one (the refusal is
+    /// also the verdict on that answer, PLUGIN-FAULT-POLICY v3 M1: an answer counts as served only once its judge
+    /// accepted it), else the FAULT sink's instance-owned arm. Returns the call error a caller may hand back.
     pub fn charge(&self, reason: FaultReason) -> CallError {
+        report_refusal(self.slot, reason)
+    }
+    /// The call's own FAULT, found by the call layer before it hands any answer back (the envelope, an answer outside
+    /// its buffer): the FAULT sink's instance-owned arm. No answer was let through, so no verdict is owed on one.
+    pub fn fault(&self, reason: FaultReason) -> CallError {
         report_fault(self.slot, false, reason)
     }
     /// CAS (epoch, LIVE) → (epoch, OPEN) on the slot's state word, with no breaker transition and no audit row:
@@ -592,6 +598,28 @@ pub(crate) fn report_fault(slot: u32, image_owned: bool, reason: FaultReason) ->
 }
 
 static FAULT_SINK: OnceLock<fn(u32, bool, FaultReason)> = OnceLock::new();
+
+/// PLUGIN-FAULT-POLICY v3 (designer 2A-sec-B M1): where a judge's refusal of an answer the call gate let through is
+/// reported: `sink(slot, reason)`. The loader installs it once beside the FAULT sink; it charges the fault there and
+/// takes it as the verdict on that answer. Before installation a refusal goes to the FAULT sink. A second call is
+/// ignored.
+pub fn set_refusal_sink(sink: fn(slot: u32, reason: FaultReason)) {
+    let _ = REFUSAL_SINK.set(sink);
+}
+
+/// A judge refused an answer of the instance in `slot` ([`Instance::charge`]): reported to the refusal sink, or to
+/// the FAULT sink when none is installed, and returned as the call's error.
+pub(crate) fn report_refusal(slot: u32, reason: FaultReason) -> CallError {
+    match REFUSAL_SINK.get() {
+        Some(sink) => {
+            sink(slot, reason);
+            CallError::Fault(reason)
+        }
+        None => report_fault(slot, false, reason),
+    }
+}
+
+static REFUSAL_SINK: OnceLock<fn(u32, FaultReason)> = OnceLock::new();
 
 /// Installs the process's resume tap: `tap(slot, results)` runs just before a parked chain of `slot` is
 /// resumed with `results` (the bytes of its Needs' answers: bytes the engine hands a plugin, so the
@@ -999,7 +1027,11 @@ const INVALID: NeedErr = NeedErr::Invalid;
 
 /// Ok when `cond` holds, else INVALID.
 fn ensure(cond: bool) -> Result<(), NeedErr> {
-    if cond { Ok(()) } else { Err(INVALID) }
+    if cond {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
 }
 
 fn text(bytes: &[u8]) -> Result<&str, NeedErr> {
@@ -1609,9 +1641,7 @@ mod tests {
         let status = fetch(class | STATUS_ONLY, 0, 9).expect("a status-only FETCH");
         assert!(!full.0 && status.0);
         assert_eq!(
-            (
-                status.1, status.2, status.3, &status.5, &status.6, &status.7
-            ),
+            (status.1, status.2, status.3, &status.5, &status.6, &status.7),
             (full.1, full.2, full.3, &full.5, &full.6, &full.7),
             "the bit changes nothing but status_only"
         );
@@ -1725,11 +1755,9 @@ mod tests {
                 );
             }
         }
-        assert!(
-            NeedRow::of(Auth, false)
-                .with_directory()
-                .allows(op::DIRECTORY)
-        );
+        assert!(NeedRow::of(Auth, false)
+            .with_directory()
+            .allows(op::DIRECTORY));
         assert!((0..32).all(|op| !NeedRow::EMPTY.allows(op)));
         assert!(!NeedRow::of(Auth, false).allows(0) && !NeedRow::of(Auth, false).allows(16));
     }

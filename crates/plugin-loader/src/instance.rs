@@ -3138,11 +3138,12 @@ pub(crate) fn settle_probe(slot: u32, epoch: u32, probed: Probed) {
     }
 }
 
-/// The call gate's report that a call of a FAULTED instance returned an answer ([`SlotTable::returned`]): its streak
-/// clears. Cold: only a call that took the gate's cold side reaches it.
-pub(crate) fn returned(slot: u32, epoch: u32) {
+/// The call gate's report that a call it let through on its cold side (a FAULTED instance's call, `streak`, or the
+/// recovery probe) returned an answer, before that answer's judge has decided ([`SlotTable::answered`]). Cold: only
+/// a call that took the gate's cold side reaches it.
+pub(crate) fn answered(slot: u32, epoch: u32, streak: bool) {
     if let Some(table) = ACTIVE.get() {
-        table.returned(slot, epoch);
+        table.answered(slot, epoch, streak);
     }
 }
 
@@ -3240,6 +3241,11 @@ pub(crate) fn install_sinks(slots: &Arc<SlotTable>) -> Result<(), String> {
     busbar_plugin_abi::host_side::driver::set_fault_sink(|slot, image_owned, reason| {
         if let Some(table) = ACTIVE.get() {
             table.fault(slot, image_owned, reason);
+        }
+    });
+    busbar_plugin_abi::host_side::driver::set_refusal_sink(|slot, reason| {
+        if let Some(table) = ACTIVE.get() {
+            table.refused(slot, reason);
         }
     });
     busbar_plugin_abi::host_side::host_vt::set_log_sink(log_sink);

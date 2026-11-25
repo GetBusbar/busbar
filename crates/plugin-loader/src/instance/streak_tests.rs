@@ -72,3 +72,66 @@ fn three_faults_in_a_row_still_open_it() {
         "a call's return clears a streak, never an open breaker (only the probe or the stuck call closes it)"
     );
 }
+
+/// Designer 2A-sec-B M1 (a): an answer the gate lets through is not a success until its judge accepted it. A
+/// FAULTED instance whose every answer its kind's decode refuses (malformed) opens: the gate's report of each
+/// answer clears nothing, and each refusal is the next fault of the streak.
+#[test]
+fn malformed_answers_in_a_row_open_a_faulted_instance() {
+    let table = Arc::new(SlotTable::new());
+    let lease = leased(&table, "m1-malformed");
+    let epoch = lease.epoch();
+    table.fault(lease.slot(), false, FaultReason::Panic);
+    assert_eq!(lease.cell().state(epoch), Some(SlotCell::FAULTED));
+    for _ in 0..3 {
+        // The call enters on the gate's cold side and returns an answer...
+        table.answered(lease.slot(), epoch, true);
+        // ...which the kind's decode refuses: charged as the verdict on that answer.
+        table.refused(lease.slot(), FaultReason::MissingFail);
+    }
+    assert_eq!(
+        lease.cell().state(epoch),
+        Some(SlotCell::OPEN),
+        "three malformed answers in a row after a fault open the instance: no refused answer cleared the streak"
+    );
+    let view = table.breaker(lease.slot()).expect("leased");
+    assert_eq!((view.state, view.trips), ("open", 1));
+}
+
+/// M1, the other half: an answer no judge refused clears the streak once the watchdog has seen it on two ticks
+/// (the second tick after it), so a healthy instance returns to the one-load gate.
+#[test]
+fn an_answer_no_judge_refused_clears_the_streak_at_the_watchdogs_second_tick() {
+    let table = Arc::new(SlotTable::new());
+    let lease = leased(&table, "m1-accepted");
+    let epoch = lease.epoch();
+    table.fault(lease.slot(), false, FaultReason::Panic);
+    table.answered(lease.slot(), epoch, true);
+    table.tend(unix_now());
+    table.tend(unix_now());
+    assert!(
+        lease.cell().is_live(epoch),
+        "the answer was accepted: the streak cleared, the gate is one load again"
+    );
+    let view = table.breaker(lease.slot()).expect("leased");
+    assert_eq!((view.state, view.err, view.trips), ("closed", 1, 0));
+}
+
+/// B1 kept under M1: a fault of the call itself (no answer let through) after an answered call is the next call's
+/// fault, so the answer before it was accepted: fault, answer, fault, answer, fault never opens the instance.
+#[test]
+fn a_calls_own_fault_after_an_answered_call_starts_a_new_streak() {
+    let table = Arc::new(SlotTable::new());
+    let lease = leased(&table, "m1-own-fault");
+    let epoch = lease.epoch();
+    table.fault(lease.slot(), false, FaultReason::Panic);
+    for _ in 0..2 {
+        table.answered(lease.slot(), epoch, true);
+        table.fault(lease.slot(), false, FaultReason::Panic);
+    }
+    assert_eq!(
+        lease.cell().state(epoch),
+        Some(SlotCell::FAULTED),
+        "every fault had an accepted answer before it: a streak of one"
+    );
+}
