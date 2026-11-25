@@ -1716,8 +1716,9 @@ async fn admitted_child_prices_nonzero_usage_under_exactly_one_real_fee() {
     r.money.settle_end(UnitKey::new(1), 503);
     assert_eq!(
         usage(&r).await.1,
-        5,
-        "parent refund waits for the actual child"
+        priced + 5,
+        "parent refund waits for the actual child; the held child session's accepted report is in \
+         the cells at once (B2b)"
     );
     r.money.session_ended(&ctx(2));
     r.money.settle_end(UnitKey::new(2), 200);
