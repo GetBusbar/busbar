@@ -89,16 +89,55 @@ enum CutSeat {
 pub(crate) struct HeadFeed {
     cell: HeadCell,
     wake: Notify,
+    tail: std::sync::Mutex<Tail>,
     pub(super) original: Arc<original::OriginalChain>,
 }
 
+/// THE UNPAGED TAIL (one fact, decided once): the last line a page covers, and the `linked_ms` of
+/// the first line after it. The newest line is the cell's own head, written under this lock. The
+/// writer sets `first_ms` when the tail goes from empty to non-empty (the line's own `linked_ms`,
+/// no clock read); the notary clears it when a page takes the tail. So `first_ms` is `Some`
+/// exactly while the head's `seq > paged`, and a burst between two ticks never moves it to a newer
+/// line.
+#[derive(Debug, Default)]
+struct Tail {
+    paged: u64,
+    first_ms: Option<u64>,
+}
+
+impl Tail {
+    /// A line follows the head at `prev` (the writer, under the node's `Durability` lock).
+    fn line(&mut self, prev: u64, head: &Head) {
+        if head.seq <= self.paged {
+            self.first_ms = None;
+        } else if prev <= self.paged {
+            self.first_ms = Some(head.wall_ms);
+        }
+    }
+}
+
 impl HeadFeed {
+    fn tail(&self) -> std::sync::MutexGuard<'_, Tail> {
+        self.tail.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The cell takes `head` under the tail's lock, reading its previous line there, so a page
+    /// taken under that lock sees a head and a `first_ms` that agree.
+    fn publish_line(&self, head: &Head) {
+        let parked = {
+            let mut tail = self.tail();
+            tail.line(self.cell.read().1.seq, head);
+            self.cell.publish(head)
+        };
+        if parked {
+            self.wake.notify_one();
+        }
+    }
+
     /// Publish a newly staged line (the caller holds the node's `Durability` lock).
     pub(crate) fn publish(&self, head: &Head) {
         self.original.unwitnessed();
-        if self.cell.publish(head) {
-            self.wake.notify_one();
-        }
+        self.publish_line(head);
     }
 
     /// Publish a recovery line only if it is newer than the head (SEALING-FIX §3.5). TEST ONLY since
@@ -106,8 +145,8 @@ impl HeadFeed {
     #[cfg(test)]
     pub(crate) fn publish_max(&self, head: &Head) {
         self.original.unwitnessed();
-        if self.cell.publish_max(head) {
-            self.wake.notify_one();
+        if head.seq > self.head().seq {
+            self.publish_line(head);
         }
     }
 
@@ -117,15 +156,46 @@ impl HeadFeed {
         self.cell.read().1
     }
 
+    /// The notary starts: every line at or below `stamped_through` is covered. While the tail
+    /// already ends there (a fresh feed and a notary starting from 0), the writer's `first_ms` is
+    /// exact and stays. Otherwise the lines past the mark were published before it was known, so
+    /// their first line's `linked_ms` was never kept; the newest line's stands in for it then.
+    pub(super) fn start_tail(&self, stamped_through: u64) {
+        let mut tail = self.tail();
+        if stamped_through == tail.paged {
+            return;
+        }
+        let last = self.cell.read().1;
+        tail.paged = stamped_through;
+        tail.first_ms = (last.seq > stamped_through).then_some(last.wall_ms);
+    }
+
+    /// TAKE THE TAIL into a page, under the tail's lock: `page` sees the newest published line and
+    /// answers `Some` when a page ends there. The tail is then empty (the next line starts it) and
+    /// the page carries the first line's `linked_ms`.
+    pub(super) fn page_tail<T>(
+        &self,
+        page: impl FnOnce(Head) -> Option<T>,
+    ) -> Option<(Head, Option<u64>, T)> {
+        let mut tail = self.tail();
+        let head = self.cell.read().1;
+        let made = page(head)?;
+        tail.paged = tail.paged.max(head.seq);
+        Some((head, tail.first_ms.take(), made))
+    }
+
+    /// The `linked_ms` of the first line no page covers yet, while there is one.
+    pub(super) fn unpaged_first_ms(&self) -> Option<u64> {
+        self.tail().first_ms
+    }
+
     pub(super) fn publish_original(
         &self,
         head: Head,
         witness: Option<&original::OriginalLineWitness>,
     ) {
         self.original.publish(head, witness);
-        if self.cell.publish(&head) {
-            self.wake.notify_one();
-        }
+        self.publish_line(&head);
     }
 
     /// Bind to the Bootstrap key itself (`key_cert = 0` pages): the fixtures' signer layout.
@@ -273,8 +343,9 @@ impl NotaryTask {
 /// A page being signed.
 #[derive(Clone)]
 struct Page {
-    to: u64,
-    to_node_seq: u64,
+    /// The line the page ends at (its `seq`, WAL `node_seq` and fingerprint): the one copy a
+    /// retry signs again.
+    endpoint: Head,
     first_ms: Option<u64>,
     original: Option<OriginalPageTarget>,
     upper: Option<u64>,
@@ -336,7 +407,6 @@ struct Notary {
     sign_retry_at: Option<Instant>,
     signer_alerted: bool,
     store_alerted: bool,
-    tail_first_ms: Option<u64>,
     seen_version: u64,
     parked: bool,
     halted: Option<String>,
@@ -422,6 +492,7 @@ pub(crate) fn spawn_with_boot(
     progress
         .stamped_node_seq
         .store(start.stamped_node_seq, Ordering::Relaxed);
+    feed.start_tail(start.stamped_through);
     let (stop, mut stop_rx) = watch::channel(false);
     let mut notary = Notary {
         cfg,
@@ -441,7 +512,6 @@ pub(crate) fn spawn_with_boot(
         sign_retry_at: None,
         signer_alerted: false,
         store_alerted: false,
-        tail_first_ms: None,
         seen_version: 0,
         parked: false,
         halted: None,
@@ -472,10 +542,11 @@ pub(crate) fn spawn_with_boot(
                         }
                         answer = &mut preparation => break answer,
                         _ = watch.tick() => {
-                            let head = notary.feed.head();
-                            if head.seq > notary.stamped_through {
-                                let _ = notary.progress.oldest_unstamped_ms.compare_exchange(
-                                    0, head.wall_ms, Ordering::Relaxed, Ordering::Relaxed);
+                            if let Some(first_ms) = notary.feed.unpaged_first_ms() {
+                                notary
+                                    .progress
+                                    .oldest_unstamped_ms
+                                    .store(first_ms, Ordering::Relaxed);
                             }
                         }
                     }
@@ -799,12 +870,6 @@ impl Notary {
         let now = Instant::now();
         let (version, head) = self.feed.cell.read();
         self.seen_version = version;
-        // The tail starts after the last line a page in hand covers: a page being funded or
-        // signed holds its own `first_ms`, so its lines never re-arm the tail (else the gauge
-        // keeps counting from them after they are stamped: BUSBAR-2050 on an idle node).
-        if head.seq > self.paged_through() && self.tail_first_ms.is_none() {
-            self.tail_first_ms = Some(head.wall_ms);
-        }
         if self.signing.as_ref().is_some_and(|s| now >= s.deadline) {
             if let Some(gone) = self.signing.take() {
                 self.funding = Some(Funding::retry(gone.page, gone.credit));
@@ -829,8 +894,8 @@ impl Notary {
                     self.inflight = Some(inflight);
                     return false;
                 }
-                self.stamped_through = inflight.page.to;
-                self.stamped_node_seq = inflight.page.to_node_seq;
+                self.stamped_through = inflight.page.endpoint.seq;
+                self.stamped_node_seq = inflight.page.endpoint.node_seq;
                 self.cut_due = !matches!(self.cut, CutSeat::None);
                 if self.store_alerted {
                     self.store_alerted = false;
@@ -970,21 +1035,29 @@ impl Notary {
             self.sign_failed(SignFailure::Busy, now);
             return;
         }
+        // A new page ends at the newest published line, taken with the tail, so the page's
+        // endpoint and its `first_ms` name the same line; a retried page keeps its own endpoint.
         let mut funding = match self.funding.take() {
             Some(funding) => funding,
             None => {
-                let original = self
-                    .feed
-                    .original
-                    .page(self.committed_through.saturating_add(1), *head);
-                if self.feed.original.is_bound() && original.is_none() {
+                let from = self.committed_through.saturating_add(1);
+                let original = &self.feed.original;
+                let Some((last, first_ms, original)) = self.feed.page_tail(|last| {
+                    if last.seq < from {
+                        return None;
+                    }
+                    let page = original.page(from, last);
+                    if original.is_bound() && page.is_none() {
+                        return None;
+                    }
+                    Some(page)
+                }) else {
                     return;
-                }
+                };
                 Funding {
                     page: Page {
-                        to: head.seq,
-                        to_node_seq: head.node_seq,
-                        first_ms: self.tail_first_ms.take(),
+                        endpoint: last,
+                        first_ms,
                         original,
                         upper: None,
                     },
@@ -1061,12 +1134,15 @@ impl Notary {
             None
         };
         let page = funding.page;
-        let endpoint = page.original.as_ref().map_or(*head, |target| target.head());
+        let endpoint = page
+            .original
+            .as_ref()
+            .map_or(page.endpoint, |target| target.head());
         let submitted_ms = busbar_kernel::store::now_ms();
         let stamp = Stamp {
             node: self.cfg.node,
             from: self.committed_through.saturating_add(1),
-            to: page.to,
+            to: endpoint.seq,
             fingerprint: Fingerprint(endpoint.fp),
             kind: StampKind::Live,
             sealer: self.cfg.node,
@@ -1137,7 +1213,7 @@ impl Notary {
         };
         match self.journal.stage_run(&[entry]) {
             Ok(run) => {
-                self.committed_through = signing.page.to;
+                self.committed_through = signing.page.endpoint.seq;
                 // The next request confirm carries it; only if none does within a tick does
                 // step 3 drive it alone (§3.3 step 5, r17).
                 let cursor = signing.page.upper.map(OriginalPageCursor::start);
@@ -1232,15 +1308,6 @@ impl Notary {
         }
     }
 
-    /// The last line a page covers: the page being signed or funded, else the last one staged.
-    fn paged_through(&self) -> u64 {
-        self.signing
-            .as_ref()
-            .map(|signing| signing.page.to)
-            .or_else(|| self.funding.as_ref().map(|funding| funding.page.to))
-            .unwrap_or(self.committed_through)
-    }
-
     fn publish_progress(&self) {
         let p = &self.progress;
         p.stamped_through
@@ -1257,7 +1324,7 @@ impl Notary {
             .and_then(|f| f.page.first_ms)
             .or_else(|| self.signing.as_ref().and_then(|s| s.page.first_ms))
             .or_else(|| self.funding.as_ref().and_then(|s| s.page.first_ms))
-            .or(self.tail_first_ms)
+            .or_else(|| self.feed.unpaged_first_ms())
             .unwrap_or(0);
         p.oldest_unstamped_ms.store(oldest, Ordering::Relaxed);
     }
