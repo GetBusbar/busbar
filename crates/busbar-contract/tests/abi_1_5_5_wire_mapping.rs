@@ -48,19 +48,20 @@ const BUDGET_BUCKET_PROBE: &str = r#"{"bucket_id":"b","budget_group":"g","pool":
 
 /// The 1.6.0 budget-bucket keys, each at its position in the serialized bucket object.
 fn budget_bucket_keys() -> Vec<(&'static str, i64)> {
+    use busbar_contract::json::JsonValueTrait as _;
     let bucket: BudgetBucketState =
-        serde_json::from_str(BUDGET_BUCKET_PROBE).expect("the probe reads as a bucket");
-    let text = serde_json::to_string(&bucket).expect("a bucket serializes");
-    let value: serde_json::Value = serde_json::from_str(&text).expect("its JSON");
+        busbar_contract::json::parse_str(BUDGET_BUCKET_PROBE).expect("the probe reads as a bucket");
+    let text = busbar_contract::json::to_string(&bucket).expect("a bucket serializes");
+    let value = busbar_contract::json::parse_value(text.as_bytes()).expect("its JSON");
     let mut keys: Vec<(usize, String)> = value
         .as_object()
         .expect("a bucket is an object")
-        .keys()
-        .map(|key| {
+        .iter()
+        .map(|(key, _)| {
             let at = text
                 .find(&format!("\"{key}\":"))
                 .expect("every key is in the text");
-            (at, key.clone())
+            (at, key.to_owned())
         })
         .collect();
     keys.sort();
