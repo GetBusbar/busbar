@@ -663,3 +663,30 @@ fn a_current_store_with_pre_release_custody_is_refused_by_the_boot_book_before_a
         "the custody row reads as it was written"
     );
 }
+
+/// TRIPWIRE (designer 1A-switch d1, FORMATS2): 1.6.0 has no record-format step, so the switch's
+/// pre-step guards were deleted from `boot::admit_format` with nothing to guard. This fails the
+/// moment a production step exists, naming what the step must restore before it ships.
+#[test]
+fn a_production_record_format_step_restores_the_pre_step_guards_first() {
+    let format = busbar_migrate::records::RECORD_FORMAT;
+    for from in 0..=format.saturating_add(1) {
+        assert!(
+            !busbar_migrate::records::has_step(from)
+                && busbar_migrate::records::initial_cursor(from).is_none(),
+            "TRIPWIRE: a production record-format step from format {from} exists. Before it \
+             ships, restore in crates/busbar/src/root/boot.rs `admit_format` what FORMATS2 d1 \
+             deleted (see `git show 5792a3e9e5:crates/busbar/src/root/boot.rs`, \
+             `refuse_older_format_custody`): SW-BRICK's BUSBAR-9029 pre-release custody scan of \
+             the store as it is, BEFORE the step opens \
+             (`custody_leftover::leftover_custody_before_admission`, refused through \
+             `boot_app::refuse_leftover_custody`, nothing written); freeze bar 1's refusal while \
+             another node's lease is live (`principal_transition::node_leases_before_admission`, \
+             FORMAT_MIGRATION_WAITING); LEASE's re-read of the node registry after the scan \
+             (`NodeLeases::same_rows`) and its lease rows as the opening's exact predicates \
+             (`Startup::with_opening_predicates`, refused when `Startup::opening_refused`); and \
+             their tests, retired by name in parity rows FORMATS (`git show \
+             3f08bce042:crates/busbar/src/root/tests/format_admission.rs`). Then change this test."
+        );
+    }
+}
