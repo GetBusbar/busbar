@@ -894,7 +894,9 @@ mod run_book_commit {
         }
 
         // The work store hangs from the tick that commits the binding on: the lane's step, beside
-        // the writer, parks on its first call. The money ticks go on past the stall limit.
+        // the writer, parks on its first call. The money ticks go on past the stall limit. The work
+        // store's own startup writes are behind it: `applied` counts the lane's rows only.
+        rows.clear_observations();
         rows.pause(true);
         let latch = Arc::clone(book.latch().expect("bound"));
         let limit = latch.limit();
