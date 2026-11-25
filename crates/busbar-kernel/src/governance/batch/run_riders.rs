@@ -161,7 +161,7 @@ pub async fn after_commit(book: &mut RunBook, lane: &RunWorkLane) {
 
 /// [`after_commit`] for EVERY live generation's lane (designer 1A-switch 17:17 on the run-once
 /// wiring, CHANGE 3): a reload's draining generation keeps its own StoreWork, whose waiting run
-/// rows only it can write, so the node queues the same decisions on each lane until that
+/// rows only it can write, so the node queues the same outcomes on each lane until that
 /// generation is gone. The book's ends are drained ONCE; each lane writes only its own waiting
 /// rows (the bound snapshot is a filter), a refused close is handed back to every lane's expiry
 /// (a no-op where it is not held), and each receipted run is settled by each lane (idempotent:

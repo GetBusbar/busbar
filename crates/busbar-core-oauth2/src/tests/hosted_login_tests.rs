@@ -1361,8 +1361,8 @@ const MINTED_KEY: &str = "bb_live_MINTED-KEY-8c1f";
 
 fn issued() -> SelfKeyIssue {
     SelfKeyIssue::Issued {
-        subject: "github|4242".into(),
-        group: "user:github|4242".into(),
+        subject: "idp|4242".into(),
+        group: "user:idp|4242".into(),
         secret: busbar_contract::redacted::Secret::new(MINTED_KEY.to_owned()),
     }
 }
@@ -1533,8 +1533,8 @@ fn a_minted_key_is_audited_without_the_key() {
             key_issued_row("idp", refresh, &issued()).expect("an issued key writes one audit row");
         assert_eq!(row.action, "self_serve.mint");
         assert_eq!(row.outcome, OUTCOME_APPLIED);
-        assert_eq!(row.principal, "github|4242");
-        assert_eq!(row.resource, "subject:github|4242");
+        assert_eq!(row.principal, "idp|4242");
+        assert_eq!(row.resource, "subject:idp|4242");
         assert!(
             row.message.contains(verb) && row.message.contains("login:idp"),
             "{row:?}"

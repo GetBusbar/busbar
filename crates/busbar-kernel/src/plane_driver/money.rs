@@ -89,7 +89,7 @@ pub struct UnitEnd {
 }
 
 /// Whether a caller answered `caller_status` was given its answer: a 2xx head, or the 101 that
-/// commits an upgraded session (a live WebSocket session is answered by its switch of protocols;
+/// commits an upgraded session (such a session is answered by its switch of protocols;
 /// what it states after it is the session, cut or not). The ONE rule for every fact it decides: the
 /// unit is one metered request (`settle_removed`, the cold ordinary terminal) and a caller-status
 /// fee is kept ([`FeeRefund::CallerStatus`]).

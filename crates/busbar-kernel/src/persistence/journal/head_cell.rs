@@ -14,7 +14,7 @@
 //! ordered: whichever runs second sees the store made before the first, so either the reader sees
 //! the new version (and does not sleep), or the writer sees `parked` (and the caller wakes it).
 //! Fences, not `SeqCst` accesses: loom treats a `SeqCst` load or store as `AcqRel` (README,
-//! "unsupported features"), so the access form cannot be model-checked; the fence form can, at the
+//! "unsupported features"), so the access form cannot be checked by loom; the fence form can, at the
 //! same one full barrier per publish on x86. [`HeadCell::publish`] returns that answer; the caller
 //! owns the wake mechanism (a `tokio::sync::Notify`, whose stored permit covers a wake issued
 //! before the reader awaits).

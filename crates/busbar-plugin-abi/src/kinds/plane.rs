@@ -1504,7 +1504,7 @@ crate::kind! {
             0x0160, 0x0161, 0x0162, 0x0163, 0x0164, 0x0198,
         }
         // Plane revision 2 (ABI-CHANGE-FLOW 2 A-C; the first routine ADDED item after the interface move, 2A-sec
-        // DESIGN-RULING XD-MCP-4): hashed into ADDITIONS_FP, never FP, so images built at revision 1 keep loading
+        // ruling on UP_ORIGIN_PATH): hashed into ADDITIONS_FP, never FP, so images built at revision 1 keep loading
         // and never state it.
         added {
             tags {
@@ -1520,11 +1520,11 @@ crate::kind! {
                 /// never leaves the member's origin. Absent = the path joins under the member's url, as always.
                 UP_ORIGIN_PATH = 0x0205, since = 2, absent = not_stated;
             }
-            // Plane revision 3 (2A-sec RULING S-LLM-PROVIDER-MISMATCH 25 Nov, PT1 item 35; NEXT-INTERFACE-OWED row
-            // S-LLM-PROVIDER-MISMATCH): a routine ADDED want, hashed into ADDITIONS_FP, never FP.
+            // Plane revision 3 (2A-sec ruling on W_PROVIDER 25 Nov, PT1 item 35; NEXT-INTERFACE-OWED row
+            // W_PROVIDER): a routine ADDED want, hashed into ADDITIONS_FP, never FP.
             consts {
                 /// Plane revision 3, a want (FACT_TEXT): the configured provider the request names (the provider
-                /// word of the ad-hoc route `/{provider}/{model}/...`), a MEMBER-SELECTION CONSTRAINT on the walk.
+                /// word an ad-hoc route names, its first path segment), a MEMBER-SELECTION CONSTRAINT on the walk.
                 /// Core walks only the members whose configured provider (their `providers:` entry; a registration
                 /// is its own) is exactly this text, on every pick, retry and fallback, and shows the hooks only
                 /// those; when no member of the walk's member set is served by it the request is refused before
@@ -1674,8 +1674,8 @@ crate::kind! {
             /// below it cannot state the want (the loader judges it by the image's `Additions::revision`).
             pub const W_PROVIDER_SINCE: u32 = ADDED_CONST_SINCE[0];
 
-            /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2; 2A-sec
-            /// DESIGN-RULING XD-MCP-4): path-absolute (it begins with `/`), so it names no scheme and no authority;
+            /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2, as 2A-sec
+            /// ruled): path-absolute (it begins with `/`), so it names no scheme and no authority;
             /// printable ASCII only (no space, control or non-ASCII byte); no `\` and no `#`; nowhere `//` or
             /// `..`; and in its path (before any `?`) no `.` or `..` segment (each `%2e` read as `.`) and no
             /// encoded `/` or `\` (`%2f`, `%5c`), in any letter case. The plane states only such a path with

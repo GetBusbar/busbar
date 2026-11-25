@@ -965,11 +965,11 @@ impl Measured {
 
 // ---- side effects: build, disassemble, write -----------------------------------------------------
 
-/// The disassembler: `OBJDUMP`, else the active toolchain's `llvm-objdump` (llvm-tools), else
+/// The disassembler: `OBJDUMP`, else the active toolchain's `llvm-objdump` (rustup's LLVM component), else
 /// `llvm-objdump` or `objdump` on PATH.
-fn objdump_tool() -> Result<PathBuf, String> {
-    if let Some(tool) = std::env::var_os("OBJDUMP").filter(|t| !t.is_empty()) {
-        return Ok(PathBuf::from(tool));
+fn disassembler() -> Result<PathBuf, String> {
+    if let Some(program) = std::env::var_os("OBJDUMP").filter(|t| !t.is_empty()) {
+        return Ok(PathBuf::from(program));
     }
     if let Ok(output) = Command::new("rustc").args(["--print", "sysroot"]).output() {
         let sysroot = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -979,24 +979,24 @@ fn objdump_tool() -> Result<PathBuf, String> {
                 let mut found: Vec<PathBuf> = entries
                     .filter_map(Result::ok)
                     .map(|entry| entry.path().join("bin/llvm-objdump"))
-                    .filter(|tool| tool.is_file())
+                    .filter(|program| program.is_file())
                     .collect();
                 found.sort();
-                if let Some(tool) = found.into_iter().next() {
-                    return Ok(tool);
+                if let Some(program) = found.into_iter().next() {
+                    return Ok(program);
                 }
             }
         }
     }
-    for tool in ["llvm-objdump", "objdump"] {
-        let works = Command::new(tool)
+    for program in ["llvm-objdump", "objdump"] {
+        let works = Command::new(program)
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
         if works {
-            return Ok(PathBuf::from(tool));
+            return Ok(PathBuf::from(program));
         }
     }
     Err("no disassembler: set OBJDUMP, or install llvm-objdump (rustup component llvm-tools) or binutils".to_owned())
@@ -1004,24 +1004,24 @@ fn objdump_tool() -> Result<PathBuf, String> {
 
 /// Disassembles `binary` and walks every line.
 fn disassemble(binary: &Path, walk: &mut Walk<'_>) -> Result<(), String> {
-    let tool = objdump_tool()?;
-    let mut child = Command::new(&tool)
+    let program = disassembler()?;
+    let mut child = Command::new(&program)
         .args(["-d", "--no-show-raw-insn"])
         .arg(binary)
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("{}: {error}", tool.display()))?;
+        .map_err(|error| format!("{}: {error}", program.display()))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| format!("{}: no stdout", tool.display()))?;
+        .ok_or_else(|| format!("{}: no stdout", program.display()))?;
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
         line.clear();
         let read = reader
             .read_line(&mut line)
-            .map_err(|error| format!("{}: {error}", tool.display()))?;
+            .map_err(|error| format!("{}: {error}", program.display()))?;
         if read == 0 {
             break;
         }
@@ -1029,9 +1029,9 @@ fn disassemble(binary: &Path, walk: &mut Walk<'_>) -> Result<(), String> {
     }
     let status = child
         .wait()
-        .map_err(|error| format!("{}: {error}", tool.display()))?;
+        .map_err(|error| format!("{}: {error}", program.display()))?;
     if !status.success() {
-        return Err(format!("{} failed: {status}", tool.display()));
+        return Err(format!("{} failed: {status}", program.display()));
     }
     Ok(())
 }
