@@ -1205,6 +1205,67 @@ fn rng_failure_never_offers_a_fabricated_delivery_and_can_recover() {
     assert_eq!(door.delivered(), 1);
 }
 
+/// Pins PT1 ruling (c) on EXPORT-EVENTS-REFUSED: an `events` line set answered REFUSED, F_LIMIT or an id-mint
+/// failure is dropped and counted as `refused` (never kept or re-offered: the audit row was stored first, so the
+/// export loses a copy, not the record), and the instance's one queue and pump still deliver the next set of
+/// another stream.
+#[test]
+fn a_refused_events_set_is_dropped_counted_and_the_next_stream_still_delivers() {
+    use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
+    let events = x::STREAM_EVENTS as u8;
+    let (port, calls) = Double::new(&[x::STREAM_EVENTS, x::STREAM_LOGS]);
+    port.answer(Err(denied()));
+    port.answer(Err(failed(busbar_plugin_abi::fail::failed::F_LIMIT)));
+    let (door, observer) = observed(port, Disk::at(0).bound());
+    // An id-mint failure: the set is never offered.
+    let minted = [super::Line {
+        stream: events,
+        bytes: SecureVec::from(b"{\"e\":\"mint\"}".to_vec()),
+        _hold: Box::new(()),
+    }];
+    door.shared
+        .deliver_set_with(events, &minted, || Err(busbar_contract::crypto::RngError));
+    assert!(calls.try_recv().is_err(), "no offer without a delivery id");
+    door.start().expect("the pump starts");
+    // REFUSED, then F_LIMIT: each is offered once and never again.
+    send(&door, x::STREAM_EVENTS, "{\"e\":\"refused\"}");
+    let refused = next(&calls);
+    assert_eq!((refused.stream, refused.attempt), (x::STREAM_EVENTS, 1));
+    send(&door, x::STREAM_EVENTS, "{\"e\":\"limit\"}");
+    let limited = next(&calls);
+    assert_eq!((limited.stream, limited.attempt), (x::STREAM_EVENTS, 1));
+    assert_eq!(limited.lines, vec![b"{\"e\":\"limit\"}".to_vec()]);
+    // The next set of another stream goes through the same queue and pump.
+    send(&door, x::STREAM_LOGS, "after");
+    let after = next(&calls);
+    assert_eq!(after.stream, x::STREAM_LOGS);
+    assert_eq!(after.lines, vec![b"after".to_vec()]);
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+    assert!(calls.try_recv().is_err(), "no refused set is re-offered");
+    assert_eq!(door.dropped(), 3, "each refused events line is counted");
+    assert_eq!(door.delivered(), 1);
+    assert_eq!(door.custody_total(x::STREAM_LOGS, x::CUSTODY_ACCEPTED), 1);
+    assert_eq!(door.custody_total(x::STREAM_EVENTS, x::CUSTODY_ACCEPTED), 0);
+    let drops: Vec<_> = observer
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event, ExportObservation::Dropped { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        drops,
+        vec![
+            ExportObservation::Dropped {
+                reason: ExportDropReason::Refused,
+                lines: 1,
+            };
+            3
+        ]
+    );
+}
+
 #[test]
 fn observer_records_exact_accepted_prefixes_and_terminal_remainder() {
     use busbar_contract::export_calls::{ExportCustodyLevel, ExportDropReason, ExportObservation};
