@@ -150,7 +150,7 @@ pub struct LimitsCfg {
     pub idle_conn_timeout_secs: u64,
     /// Data requests in flight; the admin listener keeps up to 32 more (one per 16 data places, at
     /// least 1), so an operator is still served while data is full. As in 1.5.5, where the cap
-    /// wrapped the data router alone. Omission uses 8192. At most `Semaphore::MAX_PERMITS - 32`.
+    /// wrapped the data router alone. Omission uses 8192. At most `Semaphore::MAX_PERMITS`.
     /// Set `0` for unlimited request count.
     #[serde(default = "default_max_inbound_concurrent")]
     pub max_inbound_concurrent: usize,

@@ -18,8 +18,8 @@ use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 pub const BODY_BYTES: u32 = 256 * 1024 * 1024;
 /// The part of BODY_BYTES unavailable to data listeners.
 pub const OPERATOR_BODY_BYTES: u32 = 32 * 1024 * 1024;
-/// Most count places the Operator reserve adds above the Data limit; configuration keeps
-/// `max_inbound_concurrent + OPERATOR_RESERVE_MAX` within `Semaphore::MAX_PERMITS`.
+/// Most count places the Operator reserve adds above the Data limit (clipped only where the total
+/// would pass `Semaphore::MAX_PERMITS`).
 pub const OPERATOR_RESERVE_MAX: usize = 32;
 /// Most Data credit one core draws from the process budget at once (BYTE-CREDIT).
 const CREDIT_BATCH: u32 = 64 * 1024;
@@ -70,10 +70,10 @@ pub struct ProcessAdmission {
 
 impl ProcessAdmission {
     /// `max_requests` is the Data requests in flight (`limits.max_inbound_concurrent`, as in 1.5.5,
-    /// where it capped the data router alone); configuration validated `max_requests +
-    /// OPERATOR_RESERVE_MAX <= Semaphore::MAX_PERMITS`. The Operator reserve sits above it, never
-    /// inside it: the total is `max_requests + operator_reserve(max_requests)`. Zero leaves count
-    /// unlimited.
+    /// where it capped the data router alone); configuration validated it against
+    /// Semaphore::MAX_PERMITS (1.5.5's ceiling). The Operator reserve sits above it, never inside
+    /// it: the total is `max_requests + operator_reserve(max_requests)`, clipped to
+    /// Semaphore::MAX_PERMITS at the extreme. Zero leaves count unlimited.
     #[must_use]
     pub fn new(max_requests: usize) -> Arc<Self> {
         Self::build(max_requests, BODY_BYTES, OPERATOR_BODY_BYTES)
@@ -93,8 +93,11 @@ impl ProcessAdmission {
     fn build(max_requests: usize, byte_limit: u32, operator_bytes: u32) -> Arc<Self> {
         assert!(byte_limit > 0 && operator_bytes <= byte_limit);
         let counts = (max_requests != 0).then(|| {
-            // The reserve is added above the Data limit, never carved out of it.
-            let total_limit = max_requests + operator_reserve(max_requests);
+            // The reserve is added above the Data limit, never carved out of it; only a Data
+            // limit within 32 of Semaphore::MAX_PERMITS clips it.
+            let total_limit = max_requests
+                .saturating_add(operator_reserve(max_requests))
+                .min(Semaphore::MAX_PERMITS);
             Counts {
                 total: Arc::new(Semaphore::new(total_limit)),
                 #[cfg(any(test, feature = "test-support"))]
