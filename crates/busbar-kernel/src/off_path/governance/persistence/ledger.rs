@@ -222,9 +222,9 @@ pub(crate) fn receipt_row_address(op: OpId) -> RecordStoreResult<Address> {
 pub(crate) fn receipt_row(digest: [u8; 32], result: u8) -> RecordStoreResult<Secret<Vec<u8>>> {
     Ok(Secret::new(encode(&Receipt { digest, result })?))
 }
-/// The intent digest a stored logical receipt holds.
-pub(crate) fn receipt_digest(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<[u8; 32]> {
-    let found: Receipt = decode(bytes)?;
+/// The intent digest a stored logical receipt holds, from its exposed bytes (the caller exposes).
+pub(crate) fn receipt_digest(bytes: &[u8]) -> RecordStoreResult<[u8; 32]> {
+    let found: Receipt = decode_exposed(bytes)?;
     if found.result > 1 {
         return Err(corrupt().into());
     }
@@ -395,7 +395,10 @@ impl Canonical for MeteringRow {
 // the original bytes into i128; JSON object order and whitespace are immaterial.
 fn decode<T: DeserializeOwned + Canonical>(bytes: &Secret<Vec<u8>>) -> Result<T> {
     let seal = crate::seal::lend();
-    let bytes = bytes.expose(&seal);
+    decode_exposed(bytes.expose(&seal))
+}
+/// [`decode`] over bytes the caller already exposed.
+fn decode_exposed<T: DeserializeOwned + Canonical>(bytes: &[u8]) -> Result<T> {
     let record = T::SHAPE;
     let metadata = Level {
         allowed: Allowed::List(&["version", "record"]),
