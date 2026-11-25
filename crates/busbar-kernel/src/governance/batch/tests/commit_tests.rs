@@ -245,7 +245,7 @@ async fn writer(faults: &Arc<Faults>) -> Arc<CoreStore> {
 }
 
 fn latch() -> Arc<MoneyLatch> {
-    MoneyLatch::new(Duration::from_millis(100), 1_000_000, Instant::now())
+    MoneyLatch::new(1_000_000, Instant::now())
 }
 
 async fn open(store: &Arc<CoreStore>, node: u64) -> MoneyWriter {
@@ -1170,9 +1170,14 @@ fn the_stall_limit_is_max_two_seconds_or_three_intervals() {
     );
     assert_eq!(stall_limit(Duration::from_secs(1)), Duration::from_secs(3));
     let start = Instant::now();
-    let latch = MoneyLatch::new(Duration::from_millis(100), 10, start);
+    let latch = MoneyLatch::new(10, start);
     assert_eq!(latch.limit(), Duration::from_secs(2));
-    latch.set_interval(Duration::from_secs(5));
+    // A config apply publishes a 5 s interval (here: a building scope on this thread).
+    let _reloaded =
+        crate::config::limits::BuildScope::enter(&crate::config::limits::LimitsResolved {
+            usage_flush_interval_ms: 5_000,
+            ..crate::config::limits::LimitsResolved::default()
+        });
     assert_eq!(
         latch.limit(),
         Duration::from_secs(15),
@@ -1187,7 +1192,7 @@ fn the_stall_limit_is_max_two_seconds_or_three_intervals() {
 #[test]
 fn the_money_latch_stalls_past_the_limit_and_clears_on_the_next_commit() {
     let start = Instant::now();
-    let latch = MoneyLatch::new(Duration::from_millis(100), 10, start);
+    let latch = MoneyLatch::new(10, start);
     assert!(
         !latch.observe(start + Duration::from_millis(9_000)),
         "nothing unsaved: an idle node never stalls"
@@ -1221,7 +1226,7 @@ fn the_money_latch_stalls_past_the_limit_and_clears_on_the_next_commit() {
 /// committed (or refused) tail returns its place.
 #[test]
 fn the_outbox_bound_refuses_past_it_and_counts() {
-    let latch = MoneyLatch::new(Duration::from_millis(100), 2, Instant::now());
+    let latch = MoneyLatch::new(2, Instant::now());
     latch.publish_outbox(1);
     assert!(latch.admit());
     latch.publish_outbox(2);
@@ -1242,7 +1247,7 @@ async fn a_store_that_commits_nothing_stalls_the_money_latch_and_the_next_commit
     let faults = Faults::new(None);
     let store = writer(&faults).await;
     let start = Instant::now();
-    let latch = MoneyLatch::new(Duration::from_millis(100), 8, start);
+    let latch = MoneyLatch::new(8, start);
     let mut money = MoneyWriter::open(Arc::clone(&store), 191, Arc::clone(&latch))
         .await
         .unwrap();

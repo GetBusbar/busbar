@@ -409,11 +409,7 @@ async fn a_request_the_cold_terminal_releases_while_a_child_lives_is_never_erase
     // The flusher drew a batch between the two ends: the owner's tails commit first, each in a
     // tick of its own, and another node's below-zero repair runs after every tick.
     let store = rig.gov.core_store_handle().unwrap();
-    let latch = MoneyLatch::new(
-        std::time::Duration::from_millis(100),
-        1 << 20,
-        tokio::time::Instant::now(),
-    );
+    let latch = MoneyLatch::new(1 << 20, tokio::time::Instant::now());
     let mut writer = MoneyWriter::open(Arc::clone(&store), 1, latch)
         .await
         .expect("a fresh node opens its money writer");

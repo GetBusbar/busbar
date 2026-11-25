@@ -1279,11 +1279,7 @@ async fn money_writer(g: &GovState) -> MoneyWriter {
     MoneyWriter::open(
         g.core_store_handle().expect("the store"),
         KERNEL_TEST_NODE,
-        MoneyLatch::new(
-            std::time::Duration::from_millis(100),
-            1_000_000,
-            tokio::time::Instant::now(),
-        ),
+        MoneyLatch::new(1_000_000, tokio::time::Instant::now()),
     )
     .await
     .expect("a fresh node opens")

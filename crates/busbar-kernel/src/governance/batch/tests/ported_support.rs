@@ -20,7 +20,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use busbar_contract::caps::OriginKind;
 use busbar_contract::count::Count;
@@ -233,11 +232,7 @@ pub(super) enum Flushed {
 
 /// The latch the writer runs under (the tests never let it stall).
 fn latch() -> Arc<MoneyLatch> {
-    MoneyLatch::new(
-        Duration::from_millis(100),
-        1_000_000,
-        tokio::time::Instant::now(),
-    )
+    MoneyLatch::new(1_000_000, tokio::time::Instant::now())
 }
 
 /// Every tail gets a handle unique in the test binary.

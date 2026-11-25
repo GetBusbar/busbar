@@ -1807,11 +1807,7 @@ async fn join_node(
     crate::governance::batch::final_flush::commit::MoneyWriter,
 ) {
     use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter};
-    let latch = MoneyLatch::new(
-        std::time::Duration::from_millis(100),
-        1_000_000,
-        tokio::time::Instant::now(),
-    );
+    let latch = MoneyLatch::new(1_000_000, tokio::time::Instant::now());
     let money = MoneyWriter::open(Arc::clone(core), node, latch)
         .await
         .expect("a fresh node opens");

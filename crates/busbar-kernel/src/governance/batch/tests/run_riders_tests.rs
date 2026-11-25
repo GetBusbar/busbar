@@ -147,11 +147,7 @@ async fn store(seen: &Arc<Seen>) -> Arc<CoreStore> {
 }
 
 async fn writer(store: &Arc<CoreStore>, node: u64) -> MoneyWriter {
-    let latch = MoneyLatch::new(
-        Duration::from_millis(100),
-        1_000_000,
-        tokio::time::Instant::now(),
-    );
+    let latch = MoneyLatch::new(1_000_000, tokio::time::Instant::now());
     MoneyWriter::open(Arc::clone(store), node, latch)
         .await
         .expect("a fresh node opens")
@@ -865,11 +861,7 @@ async fn a_hung_work_store_never_delays_the_money_commit_and_the_run_keeps_its_o
     let reference = opening.run();
     let id = RunId::new(INSTANCE, reference).unwrap();
 
-    let latch = MoneyLatch::new(
-        Duration::from_millis(100),
-        1_000_000,
-        tokio::time::Instant::now(),
-    );
+    let latch = MoneyLatch::new(1_000_000, tokio::time::Instant::now());
     let mut money = MoneyWriter::open(Arc::clone(&money_store), 7, Arc::clone(&latch))
         .await
         .expect("a fresh node opens");

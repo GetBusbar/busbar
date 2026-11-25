@@ -31,7 +31,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use busbar_contract::count::Count;
 use busbar_contract::persistence::PersistenceBackend;
@@ -303,7 +302,7 @@ async fn gov_over(store: &Arc<CoreStore>) -> GovState {
 /// The cold path's persistence of one process: every tail the seam built, committed by MW's money
 /// writer as `node`'s own rows in one tick.
 async fn commit(store: &Arc<CoreStore>, node: u64, built: Vec<Built>) {
-    let latch = MoneyLatch::new(Duration::from_millis(100), 1 << 20, Instant::now());
+    let latch = MoneyLatch::new(1 << 20, Instant::now());
     let mut writer = MoneyWriter::open(Arc::clone(store), node, latch)
         .await
         .expect("a fresh node opens its money writer");
