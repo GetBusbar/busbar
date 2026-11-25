@@ -850,9 +850,13 @@ pub struct AdmitGrant {
     /// M10 net at end: the charge was reported into a tail already (by the admission's last unit
     /// end, [`Self::end_charge_in_tail`]); the drop then reports nothing.
     charge_reported: std::sync::atomic::AtomicBool,
-    /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
-    /// which is after its unit's terminal checkpoint is staged.
-    hold: Option<drain::GateHold>,
+    /// The governed admission gate's count (SHUTDOWN-HANG F4a), released with the concurrency
+    /// slots ([`Self::settled`]): once the admission's last unit is settled (its counts posted and
+    /// its charge in the end tail), or by the drop on every other end. THE SWITCH (designer SWA
+    /// condition 2, M10-SW-Q1 binding 2): an owner that keeps the grant while its tail waits for
+    /// its batch to commit holds no admission place, so a slow store does not shrink serving
+    /// capacity before the stall limit says so.
+    hold: std::sync::Mutex<Option<drain::GateHold>>,
     /// The unit of work's hold on the capped windows of its budgets of a unit (design d): its
     /// estimate, reserved at admission inside the all-or-nothing critical section. `None` holds
     /// nothing (no estimate, or no budget of a unit it reaches). Given back after the unit's
@@ -900,16 +904,31 @@ impl AdmitGrant {
             .is_some_and(|hold| !hold.is_empty())
     }
 
-    /// THE ADMISSION SETTLED: its `concurrent` slots are free from now. Called only by the money
-    /// owner once the admission's last unit (the unit and every child sharing its grant) is
-    /// settled, never earlier: a slot freed before settlement would let the group run over its
-    /// cap. Once only: a second call, or the drop after it, gives nothing back.
+    /// THE ADMISSION SETTLED: its `concurrent` slots and its governed admission place are free
+    /// from now. Called only by the money owner once the admission's last unit (the unit and every
+    /// child sharing its grant) is settled, never earlier: a slot freed before settlement would
+    /// let the group run over its cap. Once only: a second call, or the drop after it, gives
+    /// nothing back.
     pub(crate) fn settled(&self) {
         if !self.freed.swap(true, Ordering::AcqRel) {
             for g in &self.gauges {
                 g.fetch_sub(1, Ordering::Relaxed);
             }
+            let hold = self
+                .hold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            drop(hold);
         }
+    }
+
+    /// The governed admission place this grant holds, set once at admission.
+    pub(crate) fn hold_place(&mut self, hold: drain::GateHold) {
+        *self
+            .hold
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hold);
     }
 
     #[cfg(test)]
@@ -925,10 +944,13 @@ impl Drop for AdmitGrant {
         // only: skipped when the last unit's end already reported it. Reported before the live
         // counts are left, so no cell is let go while its charge is in no tail.
         self.end_charge_in_tail();
-        self.settled();
+        // A grant dropped unsettled (a refusal, a cancel, a drain) leaves its live counts before
+        // its admission place is given back, the order its field drop kept before the place
+        // moved to `settled`.
         for live in self.live_cells.drain(..) {
             live.leave();
         }
+        self.settled();
     }
 }
 
