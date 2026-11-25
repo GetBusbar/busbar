@@ -17,7 +17,7 @@ use crate::guard::{canonical, Guard};
 pub struct EgressTargets {
     guard: Arc<Guard>,
     class_of: Arc<dyn Fn(u32) -> u32 + Send + Sync>,
-    audit: Arc<dyn DatagramAudit>,
+    audit: Arc<DatagramAudit>,
 }
 
 impl EgressTargets {
@@ -26,7 +26,7 @@ impl EgressTargets {
     pub fn new(
         guard: Arc<Guard>,
         class_of: Arc<dyn Fn(u32) -> u32 + Send + Sync>,
-        audit: Arc<dyn DatagramAudit>,
+        audit: Arc<DatagramAudit>,
     ) -> Self {
         EgressTargets {
             guard,
@@ -78,6 +78,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use busbar_contract::conn::codes::EGRESS_DEFAULT;
+    use busbar_kernel::audit::auditlog::AuditRowInput;
 
     use super::EgressTargets;
     use crate::datagram::{DatagramAudit, PathRefusal, TargetJudge};
@@ -85,22 +86,31 @@ mod tests {
 
     const ROUTE: u32 = 7;
 
-    /// The audit rows the judge wrote: every `target_denied` call, in order.
+    /// The audit rows the judge wrote: every `datagram_target_denied` row's route and address, in order.
     #[derive(Default)]
     struct Rows(Mutex<Vec<(u32, SocketAddr)>>);
 
-    impl DatagramAudit for Rows {
-        fn target_denied(&self, route: u32, addr: SocketAddr) {
+    impl Rows {
+        /// A `datagram_target_denied` row's message (`route=<route> target=<addr>`) as its route and address.
+        fn push(&self, row: &AuditRowInput) {
+            if row.action != "datagram_target_denied" {
+                return;
+            }
+            let (route, target) = row.message.split_once(' ').expect("route and target");
+            let route = route
+                .strip_prefix("route=")
+                .and_then(|r| r.parse::<u32>().ok())
+                .expect("the row names the route");
+            let target = target
+                .strip_prefix("target=")
+                .and_then(|t| t.parse::<SocketAddr>().ok())
+                .expect("the row names the address");
             self.0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((route, addr));
+                .push((route, target));
         }
-        fn fingerprint_mismatch(&self, _: u32) {}
-        fn session_ended(&self, _: u32, _: &'static str) {}
-    }
 
-    impl Rows {
         fn taken(&self) -> Vec<(u32, SocketAddr)> {
             std::mem::take(
                 &mut *self
@@ -114,7 +124,11 @@ mod tests {
     /// The judge over `guard`, every route in the default egress class.
     fn judge(guard: Guard) -> (EgressTargets, Arc<Rows>) {
         let rows = Arc::new(Rows::default());
-        let audit: Arc<dyn DatagramAudit> = Arc::clone(&rows) as Arc<dyn DatagramAudit>;
+        let seen = Arc::clone(&rows);
+        let audit = Arc::new(DatagramAudit::with_sink(
+            Arc::from("calls"),
+            Arc::new(move |row: AuditRowInput| seen.push(&row)),
+        ));
         let targets = EgressTargets::new(Arc::new(guard), Arc::new(|_: u32| EGRESS_DEFAULT), audit);
         (targets, rows)
     }
