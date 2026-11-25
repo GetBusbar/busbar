@@ -168,20 +168,24 @@ impl Probe {
         }
     }
 
-    /// The probe's call returned `result`: an answer (whatever its status) closes the instance, a FAULT was
-    /// already charged (it reopened the cell), anything else is no verdict.
+    /// The call returned `result`. An answer (whatever its status) goes back to its judge, the kind's decode or
+    /// walk, and is reported to the slot table as answered, not yet served: a judge that refuses it charges the
+    /// instance ([`Instance::charge`], the verdict on that answer), and only an answer no judge refused clears a
+    /// streak or closes the instance (designer 2A-sec-B M1). A FAULT of the call itself was charged on the FAULT
+    /// path; anything else is no verdict.
     #[cold]
     fn settle<T>(mut self, result: Result<T, CallError>) -> Result<T, CallError> {
         self.settled = true;
+        if result.is_ok() {
+            crate::instance::answered(self.slot, self.epoch, self.streak);
+            return result;
+        }
         if self.streak {
             // A FAULT was already charged on the fault path; any other error leaves the streak as it is.
-            if result.is_ok() {
-                crate::instance::returned(self.slot, self.epoch);
-            }
             return result;
         }
         let probed = match &result {
-            Ok(_) => crate::instance::Probed::Served,
+            Ok(_) => crate::instance::Probed::NoVerdict,
             Err(CallError::Fault(_)) => crate::instance::Probed::Faulted,
             Err(_) => crate::instance::Probed::NoVerdict,
         };
@@ -270,7 +274,7 @@ fn plain_entered<
     record::back(inst, method, status, buf.bytes());
     envelope
         .judge(status, buf.bytes())
-        .map_err(|reason| inst.charge(reason))
+        .map_err(|reason| inst.fault(reason))
 }
 
 /// Shim 2: a call that opens a session. The session exists if and only if the answer is OK with a
@@ -350,7 +354,7 @@ fn opens_entered<
             answer,
         )),
         // `session` drops here: the boundary crate cancels the token the plugin minted.
-        Err(reason) => Err(inst.charge(reason)),
+        Err(reason) => Err(inst.fault(reason)),
     }
 }
 
@@ -424,7 +428,7 @@ fn on_entered<
     record::back(inst, method, status, buf.bytes());
     envelope
         .judge(status, buf.bytes())
-        .map_err(|reason| inst.charge(reason))
+        .map_err(|reason| inst.fault(reason))
 }
 
 /// Shim 3 on caller-owned fixed storage: exactly one call, no shared buffer, no growth, no replay. The caller has
@@ -479,11 +483,11 @@ fn on_fixed_entered<
     .ok_or_else(host_fault)?;
     let bytes = buf
         .get(..len)
-        .ok_or_else(|| inst.charge(FaultReason::BadInstance))?;
+        .ok_or_else(|| inst.fault(FaultReason::BadInstance))?;
     record::back(inst, method, status, bytes);
     Answer::parse(status, bytes)
         .map(|answer| (answer, len))
-        .map_err(|reason| inst.charge(reason))
+        .map_err(|reason| inst.fault(reason))
 }
 
 /// Shim 4: the call that ends a session. It consumes the handle: the plugin removes the session
@@ -555,7 +559,7 @@ fn ends_entered<
     record::back(inst, method, status, buf.bytes());
     envelope
         .judge(status, buf.bytes())
-        .map_err(|reason| inst.charge(reason))
+        .map_err(|reason| inst.fault(reason))
 }
 
 /// Shim 5: an async method, to its terminal answer. `req` holds the method's one byte argument

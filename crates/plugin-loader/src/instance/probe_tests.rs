@@ -230,3 +230,78 @@ fn a_store_is_probed_by_the_flusher_never_by_a_request() {
         ]
     );
 }
+
+/// Designer 2A-sec-B M1 (b): a recovery probe answered malformed is a failed probe. Its answer closes nothing; its
+/// judge's refusal reopens the instance one rung up the ladder, and no later tick closes it.
+#[test]
+fn a_probe_answered_malformed_reopens_one_rung_up_and_never_closes() {
+    let table = Arc::new(SlotTable::new());
+    let lease = tripped(&table, KindCode::Hook, "m1-probe");
+    let (cell, epoch) = (Arc::clone(lease.cell()), lease.epoch());
+    let first = cooldown_left(&table, &lease);
+    table.tend(unix_now() + 3_600);
+    assert!(cell.claim_probe(epoch), "the probe is admitted");
+    table.answered(lease.slot(), epoch, false);
+    table.refused(lease.slot(), FaultReason::MissingFail);
+    assert_eq!(
+        cell.state(epoch),
+        Some(SlotCell::OPEN),
+        "a probe answered malformed closes nothing"
+    );
+    let second = cooldown_left(&table, &lease);
+    assert!(
+        second > first + 5,
+        "the refused probe reopened with a longer cooldown: {second} s after {first} s"
+    );
+    table.tend(unix_now());
+    table.tend(unix_now());
+    assert_eq!(cell.state(epoch), Some(SlotCell::OPEN), "no tick closes it");
+    assert_eq!(
+        reports_for("m1-probe")
+            .iter()
+            .map(|(_, state, cause)| (*state, *cause))
+            .collect::<Vec<_>>(),
+        vec![
+            (HealthState::Open, HealthCause::Fault),
+            (HealthState::Probing, HealthCause::Cooldown),
+            (HealthState::Open, HealthCause::Fault),
+        ],
+        "never a closed row"
+    );
+}
+
+/// M1: a probe whose answer no judge refused closes the instance at the watchdog's second tick after it.
+#[test]
+fn a_probe_answer_no_judge_refused_closes_the_instance() {
+    let table = Arc::new(SlotTable::new());
+    let lease = tripped(&table, KindCode::Hook, "m1-probe-ok");
+    let (cell, epoch) = (Arc::clone(lease.cell()), lease.epoch());
+    table.tend(unix_now() + 3_600);
+    assert!(cell.claim_probe(epoch));
+    table.answered(lease.slot(), epoch, false);
+    table.tend(unix_now());
+    table.tend(unix_now());
+    assert!(lease.is_live(), "the accepted probe closed the instance");
+    let view = table.breaker(lease.slot()).expect("leased");
+    assert_eq!((view.state, view.ok), ("closed", 1));
+}
+
+/// Designer 2A-sec-B M2: a probe whose call ended in a host fault nobody reported (`Fault(BadInstance)` from the
+/// boundary crate's nesting bound or an empty driver step: no fault reached the slot table) is released, so the
+/// watchdog's next tick arms it again; the instance never waits on an operator.
+#[test]
+fn a_probe_ended_by_an_unreported_host_fault_is_rearmed_on_the_next_tick() {
+    let table = Arc::new(SlotTable::new());
+    let lease = tripped(&table, KindCode::Hook, "m2-host-fault");
+    let (cell, epoch) = (Arc::clone(lease.cell()), lease.epoch());
+    table.tend(unix_now() + 3_600);
+    assert!(cell.claim_probe(epoch), "the probe is admitted");
+    table.settle_probe(lease.slot(), epoch, Probed::Faulted);
+    assert_eq!(cell.state(epoch), Some(SlotCell::OPEN));
+    table.tend(unix_now() + 3_600);
+    assert_eq!(
+        cell.state(epoch),
+        Some(SlotCell::PROBE),
+        "the next tick arms the probe again"
+    );
+}

@@ -769,4 +769,20 @@ impl SlotTable {
         breaker.cell.record_success(unix_now());
         cell.shift(epoch, SlotCell::FAULTED, SlotCell::LIVE);
     }
+
+    /// The call gate let a call of the instance in `slot` (lease `epoch`) through its cold side, a FAULTED
+    /// instance's call (`streak`) or the recovery probe, and it returned an answer its judge has not yet decided.
+    pub(crate) fn answered(&self, slot: u32, epoch: u32, streak: bool) {
+        if streak {
+            self.returned(slot, epoch);
+        } else {
+            self.settle_probe(slot, epoch, Probed::Served);
+        }
+    }
+
+    /// A judge (the kind's decode or walk) refused an answer of the instance in `slot` the gate let through
+    /// (`driver::set_refusal_sink`): the contract break is charged on the instance's one fault path.
+    pub(crate) fn refused(&self, slot: u32, reason: FaultReason) {
+        self.fault(slot, false, reason);
+    }
 }
