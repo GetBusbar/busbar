@@ -1172,9 +1172,19 @@ fn priced_classes(
         .filter(|c| !d.fee_units.contains(c))
 }
 
-/// The refusal for lanes a PRESENT rate sheet does not name, with a paste-ready zero stub.
-/// `missing` is sorted (it comes from a BTreeSet), so the stub order is the 1.5.5 order.
+/// The BUSBAR-3118 refusal for lanes a PRESENT rate sheet does not name, with a paste-ready zero
+/// stub: the one line of that fact (designer 1A review 22:12, r5: the declared-units judge says
+/// nothing of a lane this judge sees). `missing` is sorted (it comes from a BTreeSet), so the stub
+/// order is the 1.5.5 order.
 fn unnamed_lanes_refusal(
+    d: &crate::plane_driver::registry::PlaneDeclaration,
+    missing: &[&str],
+) -> String {
+    coded::config_rate_card_invalid(unnamed_lanes_detail(d, missing)).into()
+}
+
+/// The words of [`unnamed_lanes_refusal`]: 1.5.5's sentence and its stub.
+fn unnamed_lanes_detail(
     d: &crate::plane_driver::registry::PlaneDeclaration,
     missing: &[&str],
 ) -> String {
@@ -1605,7 +1615,13 @@ fn judge_completeness(
         let gaps = judge_plane_rate_card(d, rate_card, flat_rate_card, lanes, errors);
         raise_unpriced(d, gaps, advisories);
     }
-    declared_units::judge_declared_units(admitted(), rate_card, lanes, errors);
+    // The rate card keys whose lanes `judge_plane_rate_card` judged above (a plane's key; the
+    // fallback plane's also the unqualified lanes): one judge per fact (designer 1A review 22:12,
+    // r1 and r5), so the declared-units judge leaves exactly these to it and judges every other.
+    let judged: std::collections::BTreeSet<&str> = (decls.iter())
+        .flat_map(|d| std::iter::once(d.key).chain(d.fallback.then_some("")))
+        .collect();
+    declared_units::judge_declared_units(admitted(), &judged, rate_card, lanes, errors);
 }
 
 fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
