@@ -96,23 +96,32 @@ impl AuditGate {
     #[cold]
     pub(crate) fn take_expired(&mut self, now: u64) -> Vec<(String, String, u64)> {
         let mut owed = Vec::new();
+        // The earliest end of a keyed latch kept: the gate's next sweep is due then (`evict_at`).
+        let mut evict_at = u64::MAX;
         for (action, subjects) in &mut self.latches {
             subjects.retain(|subject, latch| {
                 let open = now / latch.secs <= latch.window;
                 if !open && latch.owed > 0 {
                     owed.push((action.clone(), subject.clone(), latch.owed));
                 }
+                if open && !subject.is_empty() {
+                    evict_at = evict_at.min(latch.ends());
+                }
                 open
             });
         }
         self.latches.retain(|_, subjects| !subjects.is_empty());
         self.latched = self.latches.values().map(|subjects| subjects.len()).sum();
+        self.evict_at = evict_at;
         owed
     }
 
     /// The first latch of `subject` under `action`.
     #[cold]
     pub(crate) fn first_latch(&mut self, action: &str, subject: &str, latch: Latch) {
+        if !subject.is_empty() {
+            self.evict_at = self.evict_at.min(latch.ends());
+        }
         match self.latches.get_mut(action) {
             Some(subjects) => {
                 subjects.insert(owned_name(subject), latch);
