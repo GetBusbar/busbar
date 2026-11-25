@@ -459,15 +459,12 @@ pub(crate) fn set_recovery_ready(booted: &Booted, ready: bool) {
     booted.work.set_recovery_ready(ready);
 }
 
-/// One recovery pass over the MIN-3 plane seats (IF §12.24 step 3), on the scheduler's cadence: per seat with a
-/// ROUTE_RECOVERY route, the live rows no recovery session holds (`DurableWork::recoverable`); for each whose binding
-/// still restores (`restore_for_app` + `standing_over`, today's standing and expiry rules) one poll as the restored
-/// principal (`PortSeat::recover`), the row held for the poll's life. Core never infers settlement: a row stays live
-/// until the plane settles it. Answers how many polls were attempted.
 /// THE RUN-ONCE JOIN's work (IX-J): the published generation's durable WORK and the node's
 /// governance, attached to the node's money tail book so its money tick expires, rides, ends and
-/// settles runs (`TailBook::commit`). Called on the recovery scheduler's cadence with the
-/// published generation, so a reload's new StoreWork replaces the old one. No governance: nothing.
+/// settles runs (`TailBook::commit`). Decided once at config PUBLICATION (SW-ATTACH): the boot
+/// generation when it is published (`min3_candidate::Workers::start`) and every later publication
+/// (`Workers::activate`, the publication callback), so a reload's new StoreWork replaces the old
+/// one as it is published; never on the recovery scheduler's cadence. No governance: nothing.
 pub(crate) fn attach_run_work(booted: &Booted, app: &busbar_kernel::state::App) {
     if let Some(gov) = app.governance.as_ref() {
         super::plane_node::node()
@@ -477,6 +474,11 @@ pub(crate) fn attach_run_work(booted: &Booted, app: &busbar_kernel::state::App) 
     }
 }
 
+/// One recovery pass over the MIN-3 plane seats (IF §12.24 step 3), on the scheduler's cadence: per seat with a
+/// ROUTE_RECOVERY route, the live rows no recovery session holds (`DurableWork::recoverable`); for each whose binding
+/// still restores (`restore_for_app` + `standing_over`, today's standing and expiry rules) one poll as the restored
+/// principal (`PortSeat::recover`), the row held for the poll's life. Core never infers settlement: a row stays live
+/// until the plane settles it. Answers how many polls were attempted.
 pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state::App>) -> usize {
     if app.governance.is_none() {
         return 0;
