@@ -96,21 +96,40 @@ async fn stored_fees(store: &CoreStore, bucket: &str, window: u64) -> (i128, i12
 /// commits them once with the request and its fee, and the day's metering bills the request and
 /// the last report's widgets once (the source's usage AND metering operations).
 ///
-/// NOT EXERCISED HERE (B9B, RULED-CHANGE-ASKED): the bound itself. The cold path's report revision
-/// (`plane_driver/money.rs` `Open::rev`, a u32 that wraps) is reached only after 2^32 changed
-/// reports, and no test seam sets it; the wrap is exercised once that file grows a test-only
-/// setter (NEEDS filed to its owner).
+/// THE BOUND ITSELF (B9B's RULED-CHANGE-ASKED, exercised by FX-SWEEP): the cold path's report
+/// revision (`plane_driver/money.rs` `Open::rev`, a u32 bumped by `wrapping_add` per replacing
+/// report) is set just below its wrap after the first report
+/// (`PlaneMoney::set_revision_for_test`), so the reports run THROUGH the wrap (and through
+/// revision 0); after every report the unit's last counts (the fold the revision caches) are that
+/// report's, and the end still bills the last report once.
 #[tokio::test]
 async fn a_unit_whose_reports_run_on_is_still_counted_and_billed_its_last_report_once() {
     const REPORTS: u64 = 1_000;
+    /// Reports 2..=501 bump the revision to u32::MAX; report 502 wraps it to 0.
+    const WRAP_AFTER: u32 = 500;
     let r = priced_rig().await;
     let capture = seam::capture();
     let charge = admit(&r, 0x60, LANE);
     nothing_at_admission(&capture);
+    let unit = UnitKey::new(0x60);
     for widgets in 1..=REPORTS {
         let _ = r.money.checkpoint(&ctx(0x60), &[reported(0, widgets)]);
+        if widgets == 1 {
+            assert!(
+                r.money.set_revision_for_test(unit, u32::MAX - WRAP_AFTER),
+                "the unit is open"
+            );
+        }
+        assert_eq!(
+            r.money
+                .last_counts(unit)
+                .and_then(|counts| counts.into_iter().find(|(class, _)| *class == 0))
+                .map(|(_, count)| count),
+            Some(Count::from(widgets)),
+            "report {widgets}: the unit's last counts are this report's, across the revision's wrap"
+        );
     }
-    r.money.settle_end(UnitKey::new(0x60), 200);
+    r.money.settle_end(unit, 200);
     let tails = vec![one_end_tail(&capture, 0x60)];
     let buckets = buckets_of(&charge);
     assert_eq!(
