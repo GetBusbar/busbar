@@ -155,7 +155,6 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
         caller_fields: None,
-        caller_refusals: Default::default(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -178,11 +177,10 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         deadline: None,
         log: None,
         subject: None,
-        admitted: None,
     };
     let token = walk.token();
     let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
-        walk.far_end(&facts, wants, receipt)
+        walk.far_end(&facts, None, wants, receipt)
     };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
     let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
@@ -244,7 +242,6 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
         caller_fields: None,
-        caller_refusals: Default::default(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -265,13 +262,12 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         deadline: None,
         log: None,
         subject: None,
-        admitted: None,
     };
     // Every member the bound walk picks under `wants`, until it has none left.
     let picks = |wants: Wants| -> Vec<String> {
         let token = walk.token();
         let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
-            walk.far_end_bound(&facts, Some("alpha"), wants, receipt)
+            walk.far_end_bound(&facts, None, Some("alpha"), wants, receipt)
         };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
         let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);

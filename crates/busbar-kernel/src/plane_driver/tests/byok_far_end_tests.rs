@@ -125,7 +125,8 @@ pub(crate) fn admitted_route(route: UnitRoute) -> UnitRoute {
 fn caller_rig(answers: &[(&'static str, Script)]) -> (Rig, Vec<Arc<NativePort>>) {
     let mut rig = rig(answers, OnExhausted::Status503, None);
     rig.table.secured.store(true, Ordering::SeqCst);
-    rig.egress.caller_fields = Some(Arc::from([Box::<str>::from("x-api-key")]));
+    let source = caller_source();
+    rig.egress.caller_fields = crate::plane_driver::CallerRoutes::of([(POOL, &source)]);
     let mut ports = Vec::new();
     for index in 0..answers.len() {
         let (binding, port) = caller_binding(index);
@@ -373,7 +374,8 @@ async fn rig_control_401() -> Vec<(DestinationId, Outcome)> {
     observed
 }
 
-/// The breaker table's row itself: (Caller, 401/403 hard) reads as the caller's fault; every other row as stated.
+/// The breaker table's row itself: (Caller, 401/403 hard) and (Caller, 429 rate limit, P3) read as the caller's fault; every
+/// other row as stated.
 #[test]
 fn phase_b_the_breaker_table_owner_column() {
     use busbar_kernel_breaker::classify::{owned_fault, CredentialOwner};
@@ -385,10 +387,18 @@ fn phase_b_the_breaker_table_owner_column() {
         owned_fault(Some(WireFault::Hard), CredentialOwner::Operator),
         Some(WireFault::Hard)
     );
+    assert_eq!(
+        owned_fault(Some(WireFault::RateLimit), CredentialOwner::Caller),
+        Some(WireFault::Caller),
+        "P3: a 429 to the caller's own key is the caller's, never the shared member's"
+    );
+    assert_eq!(
+        owned_fault(Some(WireFault::RateLimit), CredentialOwner::Operator),
+        Some(WireFault::RateLimit)
+    );
     for fault in [
         None,
         Some(WireFault::Transient),
-        Some(WireFault::RateLimit),
         Some(WireFault::Caller),
         Some(WireFault::Healthy),
     ] {
@@ -398,7 +408,7 @@ fn phase_b_the_breaker_table_owner_column() {
 
 /// INTERFACE-MOVE row 15 (b): EVERY caller carrier a plane declares, chosen or not, is withheld from the head
 /// the plane is lent (so from every upstream request the plane builds); the admitted head the one resolution
-/// point reads keeps them, as the head held them.
+/// point reads holds the chosen carrier's first line only (P1).
 #[test]
 fn phase_b_every_declared_caller_carrier_is_withheld_from_the_plane() {
     use crate::plane_driver::port::{HttpHead, HttpIn};
@@ -431,18 +441,26 @@ fn phase_b_every_declared_caller_carrier_is_withheld_from_the_plane() {
         vec![("content-type".to_owned(), b"application/json".to_vec())],
         "no declared caller carrier is lent to the plane"
     );
-    let captured = http.caller_lines(&[Box::from("x-byok-chosen")]);
+    let captured = http.caller_head(&[Box::from("x-byok-chosen")]);
+    let carrier = |field: &str| {
+        crate::auth_bindings::caller_source::choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: field.into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .unwrap()
+    };
     assert_eq!(
-        captured
-            .get_all("x-byok-chosen")
-            .iter()
-            .map(|v| v.as_bytes().to_vec())
-            .collect::<Vec<_>>(),
-        vec![b"sk-chosen".to_vec(), b"sk-duplicate".to_vec()],
-        "the chosen carrier's lines, in order, duplicates kept"
+        captured.presented(&carrier("x-byok-chosen")),
+        Some(&b"sk-chosen"[..]),
+        "the chosen carrier's first line, the one the gate's grammar reads (P1: a later line is never held)"
     );
-    assert!(captured.get("x-byok-unchosen").is_none());
-    assert!(captured.get("content-type").is_none());
+    assert_eq!(captured.presented(&carrier("x-byok-unchosen")), None);
+    assert_eq!(captured.presented(&carrier("content-type")), None);
 }
 
 /// Owed: doubled spaces and duplicate carrier lines have one defined reading (the gate's grammar): the first
@@ -631,7 +649,15 @@ async fn t7_the_dialled_head_of_a_caller_member_never_holds_the_lane_key() {
 fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
     use crate::auth_bindings::caller_source::caller_work;
     use crate::plane_driver::port::{HttpHead, HttpIn};
-    use crate::plane_driver::port_egress::{PortEgress, PortUpstream, Targets};
+    // What a walk of the seat's set `POOL` captures, as the seat's route making reads it (`PortEgress`: the route's
+    // carriers fixed at assembly, `CallerRoutes::fields`, captured by `HttpIn::caller_head`).
+    let captured = |egress: &Egress, http: &HttpIn| {
+        egress
+            .caller_fields
+            .as_deref()
+            .and_then(|routes| routes.fields(POOL))
+            .map(|fields| http.caller_head(fields))
+    };
     let http = || {
         HttpIn::new(
             HttpHead::Parts {
@@ -643,17 +669,6 @@ fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
             1,
         )
     };
-    let seat = |egress: Egress| {
-        let targets: Targets = Arc::new(|_: &str, _: &str| None);
-        PortEgress::new(
-            Arc::new(egress),
-            Arc::new(crate::teller::Kernel::new()),
-            POOL.into(),
-            busbar_plugin_abi::host_side::caller::Accept::default(),
-            targets,
-            crate::plane_driver::verify_step::SeatVerify::new(None, POOL),
-        )
-    };
     let operator = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
@@ -663,11 +678,10 @@ fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
         operator.egress.caller_fields.is_none(),
         "assembly fixed no carrier"
     );
-    let operator = seat(operator.egress);
     let before = caller_work();
     for _ in 0..3 {
         assert!(
-            operator.caller_head(&http()).is_none(),
+            captured(&operator.egress, &http()).is_none(),
             "nothing is captured"
         );
     }
@@ -677,9 +691,8 @@ fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
         "a seat with no Caller member does none of this"
     );
     let (caller, _) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
-    let caller = seat(caller.egress);
     let before = caller_work();
-    assert!(caller.caller_head(&http()).is_some());
+    assert!(captured(&caller.egress, &http()).is_some());
     assert_eq!(
         caller_work() - before,
         1,

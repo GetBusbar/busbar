@@ -33,13 +33,17 @@ pub enum CredentialOwner {
 }
 
 /// The fault the table reads for `fault`, an answer to an attempt that presented `owner`'s credential.
-/// The row "Caller/Connection source + upstream auth refusal (401/403) = not a member fault": the
-/// upstream refusing the caller's own credential is the caller's fault, never the member's, so one
-/// caller's key never benches a member every tenant shares. Every other row reads as stated.
+/// The rows "Caller/Connection source + upstream auth refusal (401/403) = not a member fault" and
+/// "Caller/Connection source + rate limit (429) = not a member fault": the upstream refusing or
+/// throttling the caller's own credential is that caller's, never the member's, so one caller's bad or
+/// exhausted key never benches a member every other caller of the set shares. Every other row reads as
+/// stated.
 #[must_use]
 pub const fn owned_fault(fault: Option<WireFault>, owner: CredentialOwner) -> Option<WireFault> {
     match (owner, fault) {
-        (CredentialOwner::Caller, Some(WireFault::Hard)) => Some(WireFault::Caller),
+        (CredentialOwner::Caller, Some(WireFault::Hard | WireFault::RateLimit)) => {
+            Some(WireFault::Caller)
+        }
         (_, fault) => fault,
     }
 }
