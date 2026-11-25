@@ -790,4 +790,30 @@ mod tests {
             );
         }
     }
+
+    /// INTERFACE-MOVE R4: the common record tags (0x00xx: D_ENDPOINT_PATH, PAIR, the describe items) are
+    /// understood by every image of every kind, so `knows` answers true for them. A consumer that asked
+    /// `knows` before sending a common record would otherwise stop sending them.
+    #[test]
+    fn knows_answers_true_for_a_common_record_tag() {
+        use crate::records::tag;
+        for kind in [
+            KindCode::Store,
+            KindCode::Secret,
+            KindCode::Auth,
+            KindCode::Hook,
+            KindCode::Export,
+            KindCode::Plane,
+            KindCode::Transport,
+        ] {
+            let set = additions_of(kind, revision_of(kind));
+            for common in [tag::D_ENDPOINT_PATH, tag::PAIR, tag::D_METRIC] {
+                assert!(
+                    set.knows(common),
+                    "{}: common tag {common:#06x} is known to every image",
+                    kind.word()
+                );
+            }
+        }
+    }
 }
