@@ -33,6 +33,7 @@ use busbar_plugin_abi::plane::{
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
 use busbar_ports::codec::plane::{encode_refusal, encode_upstream_head};
+use busbar_ports::plane::wants::STICKY_KEY_MAX;
 use busbar_ports::plane::TargetIn;
 use busbar_ports::{FactVal, PortError};
 
@@ -45,8 +46,11 @@ use super::port_session::{
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
 
-/// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
-const STICKY_MAX: usize = 256;
+/// Test support: how many times this thread read a FORWARD's wants ([`Wants::from_facts`]).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FROM_FACTS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
 /// key core does not read, is ignored. Core reads names only: what a member is to the plane (a wire name, a
@@ -176,6 +180,8 @@ impl Wants {
 
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
+        #[cfg(test)]
+        FROM_FACTS_READS.with(|reads| reads.set(reads.get() + 1));
         let mut wants = Wants::default();
         // The older names count only where the plane states no new one, whatever their order.
         let mut legacy_sticky = None;
@@ -191,10 +197,10 @@ impl Wants {
                         wants.raise(need);
                     }
                 }
-                (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
+                (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_KEY_MAX => {
                     wants.sticky = Some(t.clone());
                 }
-                (W_AFFINITY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
+                (W_AFFINITY, FactVal::Text(t)) if t.len() <= STICKY_KEY_MAX => {
                     legacy_sticky = Some(t.clone());
                 }
                 _ => {}

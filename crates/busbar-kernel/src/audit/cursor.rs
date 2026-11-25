@@ -455,6 +455,7 @@ pub(crate) fn refuse_into(
         REFUSED_ACTION,
         principal,
         REFUSAL_WINDOW_SECS,
+        crate::auth::login_limits::node::AuditBudget::Shared,
         now,
     );
     if let Some(count) = decision.summary {

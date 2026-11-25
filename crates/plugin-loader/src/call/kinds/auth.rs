@@ -11,9 +11,9 @@ use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::HostOut;
+use busbar_plugin_abi::types::Bytes;
 use zerocopy::{Immutable, IntoBytes};
 
-use crate::call::frame::pairs;
 use crate::call::{self, Frame, Mono};
 
 pub const VERIFY: u8 = 0;
@@ -53,13 +53,9 @@ pub(crate) fn verify_frame<'a>(req: &AuthReq<'a>) -> Frame<'a, VerifyHead, 5, 4>
             now_s: req.now_s,
         },
         [req.method, req.path, req.query, req.authority, req.peer],
-        [
-            pairs(req.headers.get()),
-            req.tls_peer_cert,
-            req.body,
-            req.issued,
-        ],
+        [Bytes::EMPTY, req.tls_peer_cert, req.body, req.issued],
     )
+    .pairs_at(0, req.headers.get())
 }
 
 super::proxy!(Auth);

@@ -506,3 +506,51 @@ fn every_live_catalog_code_has_an_emitter() {
         unemitted.join("\n")
     );
 }
+
+/// BND-OPERATOR-HOSTS (designer 2A-sec 20:27, the :3164 text): the private-reach remedy states that only an
+/// http, https, ws or wss URL may leave its port to the scheme's default (any other URL states its port), and
+/// the published pages say the same.
+#[test]
+fn the_private_reach_remedy_states_that_only_a_web_url_may_leave_its_default_port() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(3164)
+        .expect("BUSBAR-3164 is catalogued");
+    assert!(
+        entry.action.contains("state the port")
+            && entry
+                .action
+                .contains("only an http, https, ws or wss URL may leave its default port"),
+        "3164 names the remedy and the four web schemes: {}",
+        entry.action
+    );
+    assert!(
+        !entry.action.contains("or its scheme's default port"),
+        "3164 no longer offers any scheme's default port: {}",
+        entry.action
+    );
+    let published: Vec<busbar_contract::json::Value> =
+        busbar_contract::json::parse_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/diagnostics.json"
+        )))
+        .unwrap();
+    let rendered: Vec<busbar_contract::json::Value> =
+        busbar_contract::json::parse_str(&render_json_for(&[entry])).unwrap();
+    assert_eq!(
+        published
+            .iter()
+            .find(|published| published["number"] == entry.code)
+            .expect("BUSBAR-3164 is published"),
+        &rendered[0],
+        "docs/diagnostics.json drifted from the catalog for {}",
+        entry.banner()
+    );
+    let page = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/errors/1.6/BUSBAR-3164.md"
+    ));
+    assert!(
+        page.contains(entry.action),
+        "docs/errors/1.6/BUSBAR-3164.md drifted"
+    );
+}

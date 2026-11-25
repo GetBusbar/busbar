@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use busbar_plugin_abi::auth::{self, AuthReq};
 use busbar_plugin_abi::fail::refused::R_CONFIG;
 use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{Hash, Host, HostExt};
+use busbar_plugin_abi::host::{Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag as record, Out, Records, Reply, Writer};
@@ -133,9 +133,14 @@ impl Auth for RefAuth {
         };
         let id = header(ID_HEADER).unwrap_or_default();
         // The message is two borrowed parts: the id where the header lies, the body where the host lent it.
-        let expected = h
-            .hmac_parts(Hash::Sha256, &self.key, &[id, req.body.get()])
-            .map_err(Fail::from)?;
+        let mut expected = Digest::empty();
+        h.hmac_parts_into(
+            Hash::Sha256,
+            &self.key,
+            &[id, req.body.get()],
+            &mut expected,
+        )
+        .map_err(Fail::from)?;
         match tag_of(presented.trim_ascii()) {
             Some(tag) if expected.ct_eq(&tag) => out
                 .put_text(record::ID_SUBJECT, &self.subject)
@@ -146,8 +151,8 @@ impl Auth for RefAuth {
 
     /// `hmac-chain`: the head carries the seed in hex, and CHAIN_SEED starts the held stream's chain.
     async fn outbound(&self, h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
-        let seed = h
-            .hmac_parts(Hash::Sha256, &self.key, &[b"seed".as_slice()])
+        let mut seed = Digest::empty();
+        h.hmac_parts_into(Hash::Sha256, &self.key, &[b"seed".as_slice()], &mut seed)
             .map_err(Fail::from)?;
         let mut hex = Vec::with_capacity(seed.as_slice().len() * 2);
         for byte in seed.as_slice() {
@@ -189,13 +194,14 @@ impl Auth for RefAuth {
             if payload.is_empty() != last {
                 return Err(Fail::refused(auth::BAD_CREDENTIAL));
             }
-            let next = h
-                .hmac_parts(
-                    Hash::Sha256,
-                    &self.key,
-                    &[chain, payload, &[u8::from(last)]],
-                )
-                .map_err(Fail::from)?;
+            let mut next = Digest::empty();
+            h.hmac_parts_into(
+                Hash::Sha256,
+                &self.key,
+                &[chain, payload, &[u8::from(last)]],
+                &mut next,
+            )
+            .map_err(Fail::from)?;
             let mut reply = Reply::new();
             reply
                 .put_parts(auth::tag::FR_OUT, &[next.as_slice(), payload])

@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-4036: Client address unknown: per-source login limits skipped"
+title: "BUSBAR-4036: Client address unknown: one shared per-source login budget"
 description: "What Busbar error BUSBAR-4036 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4036
 ---
@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-4036
 
 ## What it means
 
-busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Per-source limits are skipped for such requests; the per-account limiter still applies. Warned once, then at debug.
+busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Every such request is judged in one shared per-source bucket (sign-in begins, callbacks and credential form submissions of every unknown client together), so behind an ingress all users share one budget; the per-account limiter still applies. Warned once, then at debug.
 
 ## How to fix it
 

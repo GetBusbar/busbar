@@ -171,6 +171,49 @@ fn a_placed_call_reaches_the_provider_with_its_minted_secret_and_never_the_ticke
     );
 }
 
+/// SDP-NO-TICKET-WALK (INTERFACE-MOVE row 25): a key holder's own call (no ticket, the member
+/// chosen by `?model=`) answers its caller first, so its walk's member is admitted with the
+/// request from what the plane states beside its accept (W_MEMBER): the call is answered as a
+/// placed call (never the silent 502 of a walk admitted unpinned), connects, and reaches the
+/// provider once.
+#[test]
+fn a_key_holders_own_call_names_its_model_and_reaches_the_provider() {
+    let provider = provider();
+    let node = boot("keyed-call", &provider);
+    let key = node
+        .mint(&json!({ "name": "e2e-keyed-call", "allowed_streams": ["test-model"] }))
+        .token;
+    let mut caller = Caller::new(CHANNEL);
+    let authorization = e2e_support::bearer(&key);
+    let offer = caller.offer();
+
+    let placed = e2e_support::send(
+        node.data,
+        "POST",
+        &format!("{CALLS}?model=test-model"),
+        &[
+            ("Content-Type", "application/sdp"),
+            ("Authorization", authorization.as_str()),
+        ],
+        offer.as_bytes(),
+    );
+
+    assert!(
+        (200..300).contains(&placed.status),
+        "a key holder's own call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, &provider, 1);
+    let heads = provider.post_heads(CALLS);
+    assert_eq!(heads.len(), 1, "the provider is dialled once: {heads:?}");
+    assert!(
+        !heads[0].contains(&key),
+        "the caller's key reached the provider: {}",
+        heads[0]
+    );
+}
+
 /// The `Authorization` values of a request head, in order.
 fn authorizations(head: &str) -> Vec<String> {
     head.lines()

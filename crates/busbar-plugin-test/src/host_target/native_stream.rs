@@ -767,6 +767,9 @@ impl Batch {
             }
             TransportOut::StreamFull(s) => Output::Full(s),
             TransportOut::StreamWritable(s) => Output::Writable(s),
+            // Row 18: what the session consumed of its input (the adapter judged it); this host does
+            // not act on a leftover.
+            TransportOut::Taken(_) => return,
             // WIRE_SEALED included: this host gives no sealed value, so no part can name one.
             _ => {
                 self.failure = Some(Failure::Shape);

@@ -79,6 +79,8 @@ impl Open for RefSink {
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#);
         d.ref_path("/url");
+        // INTERFACE-MOVE row 17: `/url` is the endpoint setting whose host the loopback-class FETCH dials.
+        d.endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url");
         d.secret_path("/auth_header/value");
         d.secret_path("/auth_header/1");
         d.methods(export::M_DELIVER);

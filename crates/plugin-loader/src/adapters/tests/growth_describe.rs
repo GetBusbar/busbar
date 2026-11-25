@@ -276,7 +276,7 @@ fn legacy_classes_and_group_paths_are_accepted_and_kept() {
     route(&mut r, p::CALLER_HOLDER);
     let class = p::UsageClassRec {
         unit: p::UNIT_COUNT,
-        _r: 0,
+        flags: 0,
         expected_units: f64::NAN,
     };
     r.put_pod_tail(t::D_USAGE_CLASS, &class, b"stuff").unwrap();

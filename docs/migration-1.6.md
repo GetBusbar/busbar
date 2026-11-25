@@ -874,12 +874,28 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   it. `POST /api/v1/admin/keys/{id}/rotate` rotates the bearer credential of a minted virtual key.
 - **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
   authorized administrator or through `POST /auth/token` for an eligible IdP identity.
-- **Native auth providers require `browser_login` to be absent.** When preparing the 1.6
-  configuration, carry any `client_id` or `client_secret` required by the provider into its
-  `settings`, then remove `browser_login`, including empty blocks. The kernel refuses boot or
-  reload with the block, even for a plugin that declares `M_LOGIN`. For inbound identity and
-  self-serve exchange, use a plugin that verifies IdP bearer tokens and include its provider
-  name in `auth.chain`. [Token exchange](token-exchange.md)
+- **Hosted sign-in runs through native auth plugins that declare login.** When preparing the
+  1.6 configuration, carry any `client_id` or `client_secret` required by the provider into its
+  `settings` (the upgrade does this). Keep `browser_login` for a provider whose plugin declares
+  login (GitHub and OIDC redirect, LDAP credential form): it serves hosted sign-in at
+  `/auth/token`. Hosted sign-in needs top-level `public_url` set to an `https` URL (`http` only
+  for a loopback host); boot and reload are refused otherwise, and for a provider whose plugin
+  declares no login while it has `browser_login`. For inbound identity and self-serve exchange,
+  use a plugin that verifies IdP bearer tokens and include its provider name in `auth.chain`.
+  [Token exchange](token-exchange.md)
+- **LDAP subjects change form, and LDAP users get a new key.** The LDAP plugin's subject is now
+  `ldap-v2:<b64url(host/base_dn)>:<attr>:<id>`, where `<attr>` is the directory attribute that
+  holds the stable id and `<id>` its value. `subject_attribute` defaults to `auto`: the first
+  present of `entryUUID`, `objectGUID` and `nsUniqueId`, read in the same directory operation that
+  already resolves the user, so a 1.5.5 Active Directory configuration signs in with no new
+  setting. An attribute you set explicitly is never skipped. There is no legacy alias for
+  `ldap:<dn>`: a 1.6 sign-in does not match a 1.5.5 subject. 1.5.5 self-serve keys stay valid
+  until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
+  across the change, use the cold [principal transition](operations/principal-transition.md) with
+  a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
+  built from `busbar-auth-ldap` commit `9c55b021b4` (the commit this release's
+  `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
+  produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
   configuration that sets it is refused with a named error.
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket
@@ -895,6 +911,17 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   to re-enable a revoked key answers `409` with `BUSBAR-4044`. Deleting the key lets the user
   mint a new one on the next exchange.
 - **The hosted sign-in page at `/auth/token` is no longer byte-identical to 1.5.5.** Its copy button's fallback now removes the temporary element that held your key on every path, including when the browser refuses the copy; status, headers and the sign-in form are unchanged, and the page length grows by 96 bytes.
+- **A carried self-serve key is bound to the provider that minted it, when the upgrade can tell.**
+  A 1.6.0 self-serve key names the identity provider it was issued through; a 1.5.5 key named
+  none. When the 1.5.5 configuration names exactly one identity provider able to mint self keys
+  (one in `auth.chain` other than `keys`, or one with a `browser_login` block), the upgrade
+  writes that provider's name on every carried self-serve key. When it names more than one, the
+  carried keys name no provider, and the first token exchange for a key's subject adopts the key
+  for the provider that verified the caller: the admin audit log records `self_serve.adopt` /
+  `applied` on `subject:<subject>#provider:<provider>`, and the node logs `BUSBAR-4072` at WARN
+  naming the subject and the provider, never the key. Every other provider is then refused for
+  that subject (`BUSBAR-4043`). If a provider adopted a key that was not its user's, delete the
+  key; the subject's next sign-in issues a new one.
 - **Admin authentication failures are rate limited.** Repeated failures from a source can
   trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
@@ -1001,6 +1028,17 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   in that form. Update log matching.
 - A URL-userinfo credential is sent only over a secured connection; http userinfo to a private
   host is refused at dial time and audited.
+- **A plugin's private endpoint URL states its port.** A plugin instance that reaches operator
+  infrastructure or loopback (a store, a directory, a secret store) is admitted only when the URL
+  you wrote at one of its module's endpoint settings names that host and port. Only an `http`,
+  `https`, `ws` or `wss` URL may leave its port to the scheme's default; any other URL with no
+  port (`redis://cache.internal/0`, `ldaps://dir.internal/`) is refused at load with "state the
+  port" ([BUSBAR-3164](errors/1.6/BUSBAR-3164.md)). The upgrade keeps a 1.5.5 configuration
+  booting: at each endpoint setting an installed plugin declares, it writes the port the module
+  dialled into such a URL, right after the host (`redis://cache.internal:6379/0`), keeping the
+  userinfo, an IPv6 address's brackets and the rest of the URL as written, with one report line
+  naming the setting, the scheme and the port, never the URL. A URL written with `${VAR}` is not
+  rewritten; its report line names the setting, and you state the port yourself.
 - **The `busbar-transport-tcp` and `busbar-transport-stdio` plugins are gone; nothing you configured
   changes.** Busbar itself now listens on and dials every TCP socket and runs and frames
   `transport: stdio` child-process servers, so the two plugins had no work left and are not in
@@ -1092,6 +1130,13 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | hook-signal | `response_tokens_out` | `response_units_out` | 8 | renamed |
 | hook-reply | `messages` | `messages` | 0 | unchanged |
 | hook-reply | `tools` | `definitions` | 1 | renamed: rewrite reply key; a reply still carrying the old key is refused, never ignored |
+| hook-budget | `bucket_id` | `bucket_id` | 0 | unchanged |
+| hook-budget | `budget_group` | `budget_group` | 1 | unchanged |
+| hook-budget | `pool` | `member_set` | 2 | renamed: the budget bucket's member-set scope in the hook routing context (`context.budget[]`); absent on a group-wide bucket, as in 1.5.5 |
+| hook-budget | `spend_micros_at_current_rate` | `spend_micros_at_current_rate` | 3 | unchanged |
+| hook-budget | `remaining_micros` | `remaining_micros` | 4 | unchanged |
+| hook-budget | `window_start` | `window_start` | 5 | unchanged |
+| hook-budget | `budget_period` | `budget_period` | 6 | unchanged |
 
 #### Requests and callers
 
@@ -1303,6 +1348,56 @@ core's migration path; a store supplies its native inspection and bootstrap adap
 A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and field bits do not move: `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` is `STREAM_REQUEST_CONTENT` (7), `STREAM_COMPLETIONS` is `STREAM_RESPONSE_CONTENT` (8). Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field. A hook that answers with a `rewrite` reply names its injected definitions array `definitions`, not `tools`: the reply may carry only `messages` and `definitions`, and a 1.5.5 image that still writes `tools` (even `"tools": []`) has its whole rewrite refused, so the hook's failure policy applies. Rebuild such a hook before upgrading.
 
 The full 1.5.5 to 1.6.0 name table is [Hook signal, export stream and export field names](#hook-signal-export-stream-and-export-field-names) above: every 1.5.5 name has exactly one row there.
+
+#### The interface move: what a plugin edits, per row
+
+The 1.6.0 interface changed once, in one prepared move, and is then frozen. Each line names what a plugin
+built against an earlier 1.6.0 development SDK changes; the identifiers and values are in
+[plugin interface 1.6 growth](plugin-interface-1.6-growth.md), "The interface move: one line per row".
+
+- Row 2: delete every use of `plane::tag::OBS_*`, `ObsScopeRec`, `ObsScopeAns`, `ObserveRec`, `ObsReceipt` and
+  the `OBS_*` constants (and `FakeNeeds::observe` in tests). A plane that bills a background run states its final
+  usage once with `RUN_USAGE` (nested `WK_REF`, then `RU_EVIDENCE`), and every `WORK_OPEN` states `WK_LIFETIME`.
+- Row 3: `section::POOL_MEMBER_NAME_KEY` and `section::POOL_MEMBER_MODEL_KEY` are gone; a plane that read those keys
+  names its own.
+- Row 4: `F_TOOL` is `F_NAMED_UNIT`.
+- Row 5: import `RefusalCode` from `busbar_contract::caps`, not `busbar_contract::plane::codes`.
+- Row 6: `BudgetBucketState.pool` is `member_set`.
+- Row 7: a conformance `shapes.tsv` names its first column `protocol`, and the kit's `ShapeRow.dialect` is
+  `ShapeRow.protocol`.
+- Row 8: delete `SIGN`, `SIGNED`, `SG_*`, `SignRec`, `SignedRec` and `SIGN_JWS_*` (tests too: `tag::SIGN`,
+  `PlaneOut::Sign`); a plane stating them is refused.
+- Row 9: a plane that pushes on a caller's behalf states `plane::held_push(d)` and sets the target once with
+  `PUSH_TARGET` (`PushTargetRec`, `PT_DELETE` to remove it); a later push names the reference core answered, never
+  a URL or a header. A DATA unit's push that carries its own address is refused (BUSBAR-7120).
+- Row 10: `UsageClassRec { _r }` is `UsageClassRec { flags }`: 0 (the price is required) unless the class may be
+  unpriced (`UC_PRICE_OPTIONAL`).
+- Row 11: usage a plane cannot read is one `USAGE_UNREAD` record (`UR_UNREADABLE` or `UR_TRUNCATED`).
+- Row 12: a store states `FB_ATOMIC_COMMIT` in its one `facts` call (`facts(.. | store::FB_ATOMIC_COMMIT)`) and its
+  conformance subject implements `Subject::interrupt_next_commit`, so the kit's crash case
+  (`interrupted_commit_is_all_or_nothing`) runs natively. A store without the bit is refused at open (BUSBAR-3180).
+- Row 14: a C plugin initialises the `bb_call` `pairs` word and reads pair lists only through `bb_call_pairs`.
+- Row 15: a plane whose protocol can carry the caller's credential states it with
+  `plane::protocol_caller_carrier(d, word, field, scheme)`; the scheme is `Bearer`, on the `authorization` field only.
+- Row 16: no code change; a running `USAGE` report is cumulative and never lower than the last one.
+- Row 17: every config position whose operator-written value names a host core dials is declared with
+  `Describe::endpoint_path(records::endpoint_purpose::FETCH, "/pointer")`; a browser-login target with
+  `BROWSER_REDIRECT`. Never declare a position core writes (a plane's `public_url_path`: admission refuses an
+  endpoint path at, above or under it) and never a position that is only compared.
+- Row 18: a transport's `ingest` and `timer` answers start with one `transport::tag::TAKEN` record: the bytes it
+  actually framed (0 on a timer). Bytes it will never frame are not taken: core closes on the residue.
+- Row 19: delete any `LendCredential` impl.
+- Row 20: `SRC_ESTIMATED` and `SRC_FLOOR` are gone: usage is `SRC_REPORTED` or `USAGE_UNREAD`, never a guess stated
+  as reported usage; `EXPECT`'s `source` is 0.
+- Row 21: an export plugin that is an audit destination states `D_AUDIT` and answers `deliver(STREAM_AUDIT)`. In
+  1.6.0 no plugin is an audit destination (the audit feature is not in 1.6.0); `busbar-export-file` takes only the pin.
+- Row 22: `h.digest(..)?` becomes `let mut d = Digest::empty(); h.digest_into(.., &mut d)?` (the same for `hmac`,
+  `hmac_parts`, `pbkdf2_sha256`); `d.clone()` becomes `d.copy_into(&mut e)`. No plugin function returns a `Digest`
+  or 32-byte key material by value.
+- Row 24: Rust plugins change nothing (the stamp takes `<kind>::REVISION`); a C plugin sets
+  `.kind_revision = BB_SECRET_REVISION` (a stamp stating 0 is refused).
+- Row 25: a plane states `W_MEMBER` right after `rendezvous(RV_ACCEPT)` in the same answer, and the later FORWARD
+  restates the same walk (every want equal), or it is refused.
 
 #### Build and test
 

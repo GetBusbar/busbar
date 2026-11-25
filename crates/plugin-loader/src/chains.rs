@@ -375,6 +375,62 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
+    // INTERFACE-MOVE row 17: the endpoint positions are decoded and judged once, here, and kept on the Described.
+    let endpoint_paths = busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
+        items.iter().map(|(t, b)| (*t, b.as_slice())),
+    )
+    .map_err(|_| {
+        invalid(
+            "describe.endpoint_path",
+            "an invalid endpoint-path declaration",
+            "at most 16 RFC 6901 pointers, none overlapping another, never \"\" and never a D_TRUST_PATH \
+             position, each of at most 8 tokens and 256 bytes with a literal first token and `*` in at most one \
+             token, with purpose fetch (1) or browser-redirect (2) and a zero reserved field",
+        )
+    })?;
+    // Designer 2A-move E6 + 17:19 RC1 (row 26 R10) + 20:28 j1: core writes its own values into a bag before `check`
+    // and `open` at every `instance::CORE_WRITTEN` position of the image's kind (an export's D_SCOPES_PATH; a
+    // plane's D_PUBLIC_URL_PATH and D_ROUTE_AUTH_PATH) and at a plane's D_CALLER_UPSTREAMS_PATH (its own write and
+    // restore), so no declared endpoint position may overlap one (the one overlap function): a core-written value
+    // is never read as an operator host or pin, and settle exempts nothing. The walk is that one list, never a
+    // second copy of it here. A core pointer that is not UTF-8 or not an RFC 6901 member pointer is refused here,
+    // never dropped from the comparison.
+    for (_, core_tag, what) in crate::instance::CORE_WRITTEN
+        .iter()
+        .map(|&(core_kind, core_tag, what, _)| (core_kind, core_tag, what))
+        .chain([(
+            KindCode::Plane,
+            busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
+            "caller upstreams",
+        )])
+        .filter(|(core_kind, ..)| *core_kind == kind)
+    {
+        for (_, body) in items.iter().filter(|(t, _)| *t == core_tag) {
+            let Ok(pointer) = core::str::from_utf8(body) else {
+                return Err(invalid(
+                    "describe.core_written_path",
+                    format!("a {what} pointer that is not UTF-8"),
+                    "an RFC 6901 pointer to a member",
+                ));
+            };
+            if busbar_ports::codec::endpoint_paths::pointer_tokens(pointer).is_none() {
+                return Err(invalid(
+                    "describe.core_written_path",
+                    format!("a {what} pointer that is not an RFC 6901 pointer to a member"),
+                    "an RFC 6901 pointer to a member",
+                ));
+            }
+            if busbar_ports::codec::endpoint_paths::overlaps_endpoint_path(&endpoint_paths, pointer)
+            {
+                return Err(invalid(
+                    "describe.endpoint_path",
+                    format!("an endpoint path overlapping the position core writes its {what} at"),
+                    "no endpoint position at, above or under a position core writes (an export's \
+                     D_SCOPES_PATH; a plane's D_PUBLIC_URL_PATH, D_ROUTE_AUTH_PATH, D_CALLER_UPSTREAMS_PATH)",
+                ));
+            }
+        }
+    }
     if kind == KindCode::Auth {
         style_schemas(&items)?;
         judge_credentials(&items)?;
@@ -400,6 +456,7 @@ pub(crate) fn decode_described(
         items,
         schema,
         metrics,
+        endpoint_paths,
     })
 }
 
@@ -1088,6 +1145,11 @@ impl Registry {
             unresolved,
         };
         self.judge_operator_reach(s, bind, &declared).await?;
+        // INTERFACE-MOVE row 26: `--validate` (which opens nothing) shows where each auth instance takes its
+        // browser-login origin.
+        if unresolved == Unresolved::Defer {
+            self.note_authorization_origins(s);
+        }
         let id = p.id;
         let endpoints: Vec<_> = declared
             .iter()
@@ -1521,7 +1583,7 @@ impl Registry {
         let Some(out) = for_purpose(
             answer.records(),
             s.purpose == OpenPurpose::ConvertUnstamped,
-            described.kind == KindCode::Export,
+            described.kind,
         )
         .map_err(|_| {
             plan_error(format!(
@@ -1580,18 +1642,25 @@ impl Registry {
                 })?,
                 None => config_json,
             };
-        // R1-CHECK-ENDPOINTS 3a: the bag written back is the operator's bag on the next boot, where it decides
-        // private reach (`judge_operator_reach`): it may name no host the operator's bag did not write.
-        let opaque: Vec<&str> = described
-            .paths(tag::D_SECRET_PATH)
-            .chain(described.paths(tag::D_TRUST_PATH))
-            .collect();
-        let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
-        if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
+        // R1-CHECK-ENDPOINTS 3a in the row-17 form: the bag written back is the operator's bag on the next boot,
+        // where it decides private reach (`judge_operator_reach`, the same reading): a value at a declared `fetch`
+        // endpoint position may name only a host the operator's own bag already names at one.
+        // Core's `public_url` (a plane's D_PUBLIC_URL_PATH) is never at a fetch position (admission refuses an
+        // endpoint path overlapping it, designer 2A-move E6), so its echo is never judged and nothing is exempted.
+        if let Some(pointer) = crate::instance::operator_hosts::settled_unwritten_host(
             operator.as_ref(),
             &settled,
-            &opaque,
-            &ref_paths,
+            described.endpoint_paths(),
+            &secret_paths,
+        ) {
+            return Err(introduced_host_refused(s.name, &pointer));
+        }
+        // INTERFACE-MOVE row 26 (2A R1): the same rule at the browser-redirect positions, where a value pins the
+        // instance's login origin on the next boot: moved from the operator's bag, never new.
+        if let Some(pointer) = crate::instance::authorization::settled_unwritten_origin(
+            operator.as_ref(),
+            &settled,
+            &described.endpoint_paths(),
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }
@@ -2270,6 +2339,7 @@ mod tests {
             items: vec![(rec.tag, rec.body.to_vec())],
             schema: None,
             metrics: Vec::new(),
+            endpoint_paths: Box::default(),
         }
     }
 

@@ -6,13 +6,18 @@
 //! against it ONCE, at config apply and at boot, from this one row: never a scan of the sealed
 //! rows themselves.
 //!
-//! - Written when sealing starts under a key: each time a signing key is installed as the at-rest
-//!   key on a node with a store (from then on any owner may seal under it). A re-wrap pass that
-//!   completed drops the previous key the config names and adds the current one; ids its keys do
-//!   not open stay named (it re-sealed nothing under them). Otherwise the current key and the
-//!   previous key are added to what it already names (a pending pass names its previous key
-//!   again, Designer 2A-sec 21:45 F2). A pass completes only when EVERY owner of sealed state
-//!   answered with nothing left on the previous key (Designer 2A-sec-A 16:17 B1, asked of the owners): the
+//! - Written BEFORE sealing starts under a key: each time a signing key is to be installed as the
+//!   at-rest key on a node with a store (from then on any owner may seal under it), the marker
+//!   first names it and the previous key, and a write that fails refuses the apply or the boot
+//!   (Designer 2A-sec 22:02 P1); then the keys are installed and re-wrapped. An apply names them
+//!   as its build's last fallible step, and a boot that fails before it installs them restores
+//!   what the marker named (Designer 2A-sec 22:17 c1): a key a failed build never installed is
+//!   not left named. An apply whose built candidate is not published restores it at its config
+//!   transaction's one exit (Designer 2A-sec 22:34 g2). A re-wrap pass that completed drops the previous key the config names and
+//!   adds the current one; ids its keys do not open stay named (it re-sealed nothing under them).
+//!   Otherwise the current key and the previous key are added to what it already names (a pending
+//!   pass names its previous key again, Designer 2A-sec 21:45 F2). A pass completes only when
+//!   EVERY owner of sealed state answered with nothing left on the previous key (Designer 2A-sec-A 16:17 B1, asked of the owners): the
 //!   identity credential rows; the deployment keyset row (`busbar.keyset.v1`), which is the seal
 //!   of the audit chain's live key certificate (the certificate is signed by keys derived from that
 //!   keyset); and the issuer's kept signing key (`IssuerSeam::rewrap`).
@@ -76,11 +81,11 @@ pub fn judge(marked: &[String], held: &[String]) -> Result<(), String> {
 
 /// The refusal (BUSBAR-8040 `signing-key-in-use`) and its remedy.
 pub const REFUSAL: &str = "BUSBAR-8040 signing-key-in-use: this configuration removes \
-     auth.signing_key, or replaces it without naming the old key as previous, while state in the \
-     store is sealed under the at-rest key derived from the key in use; it is refused and the \
-     running keys are unchanged. Rotate instead: set the new key as auth.signing_key with the old \
-     key first in auth.signing_keys_verify_only, apply it so the sealed state is re-sealed under \
-     the new key, then remove the old key";
+     auth.signing_key, or replaces it without naming the old key as previous, while the store \
+     records that the key in use was installed for sealing (state may rest under the at-rest key \
+     derived from it); it is refused and the running keys are unchanged. Rotate instead: set the \
+     new key as auth.signing_key with the old key first in auth.signing_keys_verify_only, apply it \
+     so the sealed state is re-sealed under the new key, then remove the old key";
 
 /// The log line of a completed rotation ([`AtRestMarker::keep`] answered `true`): what the
 /// documented rotation waits for before it removes the previous key. Fixed text, no key, no id.
@@ -162,6 +167,100 @@ impl AtRestMarker {
         Err(refusal)
     }
 
+    /// Name the keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
+    /// previous key's) BEFORE they are installed for sealing (Designer 2A-sec 22:02 P1): the new
+    /// key and the previous one are added to what the marker names (as a pending pass adds them),
+    /// so nothing is ever sealed under a key the marker does not name. An error is the refusal the
+    /// apply or the boot answers with: the keys are then not installed. The re-seal pass and the
+    /// completed [`Self::keep`] follow the install as before. Nothing is written when the marker
+    /// already names the current key (Designer 2A-sec 22:17 (b)).
+    ///
+    /// `Some` when this call wrote the marker: what it named before and after, for
+    /// [`Self::unname`] should the build fail before the keys are installed (Designer 2A-sec 22:17
+    /// c1).
+    pub async fn name_before_sealing(&self, kids: &[String]) -> Result<Option<Named>, String> {
+        let Some((current, previous)) = kids.split_first() else {
+            return Ok(None);
+        };
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        loop {
+            let (held, marked) = self.read().await?;
+            // No write when the current key is already named (Designer 2A-sec 22:17 (b)): the
+            // previous key is not named again, so a completed rotation is not reported again.
+            if marked.contains(current) {
+                return Ok(None);
+            }
+            let mut next = marked.clone();
+            for kid in std::iter::once(current).chain(previous.first()) {
+                if !next.contains(kid) {
+                    next.push(kid.clone());
+                }
+            }
+            let before = held.is_some().then_some(marked);
+            if self.put(held, Some(next.as_slice())).await? {
+                return Ok(Some(Named {
+                    before,
+                    after: next,
+                }));
+            }
+        }
+    }
+
+    /// A build that named its keys ([`Self::name_before_sealing`]) and then failed before they
+    /// were installed for sealing restores what the marker named before (Designer 2A-sec 22:17
+    /// c1), so the unchanged running config is not refused at its next boot. Only while the
+    /// marker still names exactly what that call wrote: a later write (a re-seal pass, another
+    /// node's naming) is left as it is. `true` when it restored.
+    pub async fn unname(&self, named: Named) -> Result<bool, String> {
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        loop {
+            let (held, marked) = self.read().await?;
+            if held.is_none() || marked != named.after {
+                return Ok(false);
+            }
+            if self.put(held, named.before.as_deref()).await? {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// One compare-and-set write of the marker row over `held` (what [`Self::read`] answered):
+    /// `next` the ids it names, `None` removes the row. `false` when the row moved since `held`.
+    async fn put(
+        &self,
+        held: Option<Secret<Vec<u8>>>,
+        next: Option<&[String]>,
+    ) -> Result<bool, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the at-rest key marker write was refused (test fault)".to_owned());
+        }
+        let expected = held.map_or(Expected::Absent, Expected::Exact);
+        let mutation = match next {
+            Some(next) => Mutation::Put {
+                schema: AT_REST_KID_SCHEMA.into(),
+                key: KIDS_KEY.to_vec(),
+                value: Secret::new(encode(next)),
+            },
+            None => Mutation::Delete {
+                schema: AT_REST_KID_SCHEMA.into(),
+                key: KIDS_KEY.to_vec(),
+            },
+        };
+        self.records
+            .decide(
+                vec![Predicate {
+                    schema: AT_REST_KID_SCHEMA.into(),
+                    key: KIDS_KEY.to_vec(),
+                    expected,
+                }],
+                vec![mutation],
+            )
+            .await
+    }
+
     /// Record that sealing runs under `current` (the at-rest id of the signing key just installed):
     /// `previous` is the id of the previous key the config names (the first verify-only key).
     /// After a `completed` re-wrap the marker drops `previous` and names `current`; an id neither
@@ -205,27 +304,35 @@ impl AtRestMarker {
             if held.is_some() && next == marked {
                 return Ok(false);
             }
-            let expected = held.map_or(Expected::Absent, Expected::Exact);
-            let applied = self
-                .records
-                .decide(
-                    vec![Predicate {
-                        schema: AT_REST_KID_SCHEMA.into(),
-                        key: KIDS_KEY.to_vec(),
-                        expected,
-                    }],
-                    vec![Mutation::Put {
-                        schema: AT_REST_KID_SCHEMA.into(),
-                        key: KIDS_KEY.to_vec(),
-                        value: Secret::new(encode(&next)),
-                    }],
-                )
-                .await?;
-            if applied {
+            if self.put(held, Some(next.as_slice())).await? {
                 return Ok(marked.iter().any(|kid| !next.contains(kid)));
             }
         }
     }
+}
+
+/// What one [`AtRestMarker::name_before_sealing`] wrote (Designer 2A-sec 22:17 c1): the ids the
+/// marker named before it (`None`: there was no marker row) and the ids it named after.
+#[derive(Debug)]
+pub struct Named {
+    before: Option<Vec<String>>,
+    after: Vec<String>,
+}
+
+/// A failing marker store, for tests (Designer 2A-sec 22:02 P1): while [`fault::REFUSE_WRITES`]
+/// is set every marker write is refused before it reaches the store; reads still answer. It is
+/// process-global (nextest runs each test in its own process); a test that sets it clears it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fault {
+    /// Refuse every marker write while set.
+    pub static REFUSE_WRITES: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// While set, a configuration build fails right after its governance step (after a reload
+    /// judged, and a boot named, the signing keys), as any later step of the build may fail
+    /// (Designer 2A-sec 22:17 c1).
+    pub static FAIL_BUILD_AFTER_GOVERNANCE: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 }
 
 /// Where a refusal's one audit row goes: `(resource, principal)`, the action being [`REFUSED_ACTION`].

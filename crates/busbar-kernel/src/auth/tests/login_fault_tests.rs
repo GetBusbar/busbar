@@ -7,10 +7,17 @@ use std::sync::{Arc, Mutex};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::Layer;
 
-type Fields = BTreeMap<String, String>;
+pub(super) type Fields = BTreeMap<String, String>;
 
 #[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<Fields>>>);
+pub(super) struct Events(Arc<Mutex<Vec<Fields>>>);
+
+impl Events {
+    /// Every warn captured so far, its fields by name.
+    pub(super) fn warns(&self) -> Vec<Fields> {
+        self.0.lock().unwrap().clone()
+    }
+}
 
 impl<S: tracing::Subscriber> Layer<S> for Events {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {

@@ -20,6 +20,7 @@ pub(crate) fn base_data_router_scoped(
     >,
     doors: Vec<busbar_kernel::plane_routes::PlaneRouteSpec>,
     root_surface: bool,
+    logins: crate::auth::login::LoginRoutes,
 ) -> crate::core_routes::CoreRouter {
     use busbar_contract::route::{RouteAuth, RouteMethod};
 
@@ -45,19 +46,46 @@ pub(crate) fn base_data_router_scoped(
                 endpoints::readyz_route,
             );
 
-        router
-            .route(
+        // ASSEMBLED, not judged per request: the generation's bound methods were read once
+        // (`LoginRoutes::of`, after the bind). A generation with a bound method serves the hosted
+        // flow at GET; one with none answers the no-login page rendered for it then. Only a
+        // generation with a bound credential login puts the credential-form seam in front of the
+        // headless exchange.
+        let router = match logins.browser {
+            crate::auth::login::BrowserRoute::Flow => router.route(
                 crate::auth::exchange::AUTH_TOKEN_PATH,
                 RouteMethod::Get,
                 RouteAuth::None,
                 crate::auth::login::seam::browser,
+            ),
+            crate::auth::login::BrowserRoute::NoLogin(page) => router.route(
+                crate::auth::exchange::AUTH_TOKEN_PATH,
+                RouteMethod::Get,
+                RouteAuth::None,
+                move |axum::extract::State(handle): axum::extract::State<
+                    std::sync::Arc<crate::state::AppHandle>,
+                >,
+                      req: axum::extract::Request| {
+                    crate::auth::login::seam::no_login(handle, req, std::sync::Arc::clone(&page))
+                },
+            ),
+        };
+        let router = if logins.credential_form {
+            router.route(
+                crate::auth::exchange::AUTH_TOKEN_PATH,
+                RouteMethod::Post,
+                RouteAuth::None,
+                crate::auth::exchange::exchange_or_credential_form,
             )
-            .route(
+        } else {
+            router.route(
                 crate::auth::exchange::AUTH_TOKEN_PATH,
                 RouteMethod::Post,
                 RouteAuth::None,
                 crate::auth::exchange::exchange,
             )
+        };
+        router
             .route(
                 crate::auth::delegate::AUTH_DELEGATE_PATH,
                 RouteMethod::Post,
@@ -205,6 +233,7 @@ impl PreparedListener {
                 },
                 doors,
                 root_surface,
+                crate::auth::login::LoginRoutes::of(app),
             )
             .into_parts()
         }))

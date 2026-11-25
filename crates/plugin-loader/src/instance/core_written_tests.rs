@@ -17,6 +17,7 @@ fn image(kind: KindCode, wanted: u16) -> Described {
         items: vec![(wanted, b"/at".to_vec())],
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 
