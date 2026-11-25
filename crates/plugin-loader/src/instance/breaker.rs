@@ -616,6 +616,11 @@ impl SlotTable {
             if rec.kind != kind || &*rec.name != name {
                 continue;
             }
+            // Designer 2A-sec-A S2: a slot the image still owns holds no instance (a reload's new lease whose open
+            // hung sits OPEN until the registry's check refuses it at adopt): the verb never moves it.
+            if e.image.load(Ordering::Relaxed) {
+                continue;
+            }
             let epoch = cell.epoch();
             match cell.state(epoch) {
                 Some(SlotCell::STOPPED) => {
