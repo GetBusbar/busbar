@@ -64,6 +64,7 @@
 # pt1/round-n42: total 419259 -> 420029, the exact count at the round tip, no headroom; +770 = X6A-NODEID 635af67678 +432 (kernel persistence/node_identity.rs +245, persistence/boot_identity.rs +126, config/node.rs +19, diagnostics/mod.rs +16, root boot.rs +11, rest +15; 1B 11:53 ~600 prod lines, none on the request path), N1-MEMBER-SIGNALS cd21c44a42 +314 (kernel-egress ports.rs +104, root adapters.rs +82, plane_seats.rs +38, plane_driver port_hooks +32, rest +58; 1B whole 11:56 +314), X4R-ROW28 85124fca30 +24 (plugin-abi records.rs +21, host_side/out_bufs.rs +3; handoff said core 0, the count rule takes crates/*/src; 1B 13:18 in term). A12-DOCS 7fc4c81d89 (test wire-up under #[cfg(test)] + docs, 0; 1B 13:17) and its cite fix df21e0aa25: 0.
 # pt1/round-n43: total 420029 -> 420111, the exact count at the round tip, no headroom; +82 = Aikido fixes (1B standing term, approved fixes): AIKIDO-dos-caps 1bc999d5e6 +28 (busbar root/units_admin/mod.rs +17, kernel trust/book.rs +7, host_services.rs +4; 2A-sec 14:47, r1 14:50), AIKIDO-public-url-userinfo 93d1aa8b30 +15 (core-admin config.rs; 2A-sec 14:47), AIKIDO-rewrite-fallback d6e6fcd53d +23 (kernel plane_driver port_hooks/call.rs +13, stage.rs +10; 2A-sec 14:54), AIKIDO-dimpl-090 ba2f011983 +13 (core-connector datagram/secure.rs; 2A-sec + 2A-move 14:53), AIKIDO-481 20e218ae4c +3 (contract conn/codes.rs; 2A-sec 14:54). AIKIDO-paste 7ca96c4983 (third_party + deny, 0).
 # pt1/round-n44: total 420111 -> 420114, the exact count at the round tip, no headroom; +3 = AIKIDO-PENTEST-968 654a21dacd (plugin-loader adapters/hook.rs +3; 2A-sec 15:11; 1B standing term, approved fix). RAM-CGU32 505069b391 (dist/default/Cargo.toml test profile, 0; 1B + 2A-move 15:10/15:11).
+# pt1/round-n45: total 420114 -> 420115, the exact count at the round tip, no headroom; +1 = N42-TAKE-NODE-EXPOSE cd41675f80 (kernel persistence/boot_identity.rs; 2A-sec 15:19; 1B standing term, approved fix). N42-NODEID-KNOWN-FIELDS ff0c802380 and N42-MEMBER-BUDGETS 7d918ebca3: tests only, 0. (Re-hand without pentest-970: its red test did not compile, preland 40966.)
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -90,4 +91,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	420114
+total	420115
