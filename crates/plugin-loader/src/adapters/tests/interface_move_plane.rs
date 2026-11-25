@@ -24,6 +24,9 @@ const USAGE_UNREAD: u16 = 0x0202;
 // Row 2: the run-usage answer record and its nested evidence digest; the run id rides WK_REF.
 const RUN_USAGE: u16 = 0x0201;
 const RU_EVIDENCE: u16 = 0x0203;
+// J1a: the run id is a work reference (32 lowercase hex digits).
+const RUN_A: &str = "00112233445566778899aabbccddeeff";
+const RUN_B: &str = "ffeeddccbbaa99887766554433221100";
 // Row 2: the run lifetime nested in WORK_OPEN (U32Rec seconds).
 const WK_LIFETIME: u16 = 0x0204;
 // Row 20: the usage sources the move retires.
@@ -150,13 +153,13 @@ fn run_usage(r: &mut Reply, run: &str, evidence: &[u8]) {
 #[test]
 fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     let mut r = Reply::new();
-    run_usage(&mut r, "run-1", &[7u8; 32]);
+    run_usage(&mut r, RUN_A, &[7u8; 32]);
     usage(&mut r, t::USAGE, p::SRC_REPORTED);
     assert_eq!(decoded(Call::Piece(p::FROM_UPSTREAM), &r), Ok(2));
 
     let mut twice = Reply::new();
-    run_usage(&mut twice, "run-1", &[7u8; 32]);
-    run_usage(&mut twice, "run-2", &[7u8; 32]);
+    run_usage(&mut twice, RUN_A, &[7u8; 32]);
+    run_usage(&mut twice, RUN_B, &[7u8; 32]);
     assert_eq!(
         decoded(Call::Piece(p::FROM_UPSTREAM), &twice),
         Err(FaultReason::BadRecords(RecErr::Unknown(RUN_USAGE))),
@@ -164,8 +167,8 @@ fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     );
     for (run, evidence) in [
         ("", &[7u8; 32][..]),
-        ("run-1", &[7u8; 31][..]),
-        ("run-1", &[7u8; 33][..]),
+        (RUN_A, &[7u8; 31][..]),
+        (RUN_A, &[7u8; 33][..]),
     ] {
         let mut bad = Reply::new();
         run_usage(&mut bad, run, evidence);

@@ -314,6 +314,7 @@ The thousands digit is the area.
 | [BUSBAR-7114](/docs/1.6/errors/BUSBAR-7114/) | A plane instance is past its JUDGE lookup rate (lookups past it are refused) | 1.6.0 |
 | [BUSBAR-7115](/docs/1.6/errors/BUSBAR-7115/) | A plane stated a word the plugin interface retired (its answer is refused) | 1.6.0 |
 | [BUSBAR-7116](/docs/1.6/errors/BUSBAR-7116/) | A plane opened work without a valid run lifetime (its answer is refused) | 1.6.0 |
+| [BUSBAR-7117](/docs/1.6/errors/BUSBAR-7117/) | A plane's final-usage statement for a run was refused (nothing is billed for it) | 1.6.0 |
 | [BUSBAR-7120](/docs/1.6/errors/BUSBAR-7120/) | A data unit's plane stated a push with its own address (the session is refused) | 1.6.0 |
 | [BUSBAR-7121](/docs/1.6/errors/BUSBAR-7121/) | A held push named a target reference this node does not hold (refused) | 1.6.0 |
 | [BUSBAR-7122](/docs/1.6/errors/BUSBAR-7122/) | A held push named a task its target was not set for (refused) | 1.6.0 |
