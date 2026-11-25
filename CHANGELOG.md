@@ -497,6 +497,13 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
   must be non-empty` to `... resolved to an EMPTY or whitespace-only (BLANK) value; a secret must
   have content`. The admin-token refusal text is unchanged.
 
+- **A secret source's own refusal text reached errors and logs.** When a secret did not resolve, the
+  boot, `busbar validate` and the plugin error printed the source's own text after `cannot resolve:`,
+  and a source can put the value or part of it in that text. Every source (env, file, vault and
+  `kind: secret` plugins) is now stated by core's fixed text for the refusal kind: an unset `env:`
+  variable reads `secret env:VAR cannot resolve: not found (the source cannot resolve it)` where
+  1.5.5 read `... environment variable 'VAR' is unset`.
+
 - **A plugin's settings schema could hang the packaging tool.** `busbar-plugin-pack`'s `$ref`/`allOf`
   resolver had a cycle guard and no depth bound, and the walk that calls it advances its own depth
   counter only between levels, never inside a resolve. A non-cyclic chain — 200 `$defs` entries each

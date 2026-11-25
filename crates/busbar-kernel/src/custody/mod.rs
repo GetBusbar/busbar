@@ -39,8 +39,8 @@ pub enum CustodyDenied {
 }
 
 /// A kernel-internal resolve's refusal ([`Custody::resolve_ref_reasoned`]): the denial and, when the secret
-/// source itself answered REFUSED or FAILED, that answer's kind and its scrubbed, value-free text (the host
-/// passes a secret plugin's refusal text through unchanged, `busbar_contract::secret::SecretRefused`). It
+/// source itself answered REFUSED or FAILED, that answer's kind and the fixed core text of its class (the source's own text is dropped, SA-14;
+/// `busbar_contract::secret::SecretRefused::class_text`). It
 /// never reaches a plugin: a plugin-facing resolve keeps only [`Self::denied`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceRefusal {
@@ -1052,17 +1052,18 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 }
 
 /// Every refusal maps to a variant with no text (step 4): nothing names the source to a plugin. A REFUSED or
-/// FAILED answer also keeps its kind and its text, already scrubbed by the secret adapter and value-free by
-/// the secret contract, for a kernel-internal reader only ([`SourceRefusal`]); a call fault keeps none.
+/// FAILED answer also keeps its kind and the fixed core text of its class, never the source's own text (SA-14), for a kernel-internal reader only ([`SourceRefusal`]); a call fault keeps none.
 fn denied(error: PortError) -> SourceRefusal {
     use busbar_contract::secret::codes::{
         ERROR_KIND_DENIED, ERROR_KIND_INTERNAL, ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND,
     };
     use busbar_plugin_abi::fail::refused::{R_CONFIG, R_DENIED, R_INVALID};
-    let reason = |error_kind: u32, text: Box<str>| {
+    // The source's own free text is dropped: it is source-authored and a source that echoes the value would
+    // print it. Only the class survives, as fixed core text (SA-14).
+    let reason = |error_kind: u32, _text: Box<str>| {
         Some(busbar_contract::secret::SecretRefused {
             error_kind,
-            text: text.into_string(),
+            text: busbar_contract::secret::SecretRefused::class_text(error_kind).to_owned(),
         })
     };
     match error {
