@@ -281,6 +281,31 @@ mod grow_class_tests {
         assert!(!grow(lease.arm(), max_out + 1));
         assert_eq!(lease.raw.cap(), max_out);
     }
+
+    /// A lent block larger than max_out (a pooled 1 MiB block under a 128 KiB bound) is writable only up to
+    /// max_out: the lease's window is min(cap, max_out), so a write past it asks `grow`, which refuses it
+    /// (refused, not truncated), and the block itself goes back whole.
+    #[test]
+    fn a_lent_block_larger_than_max_out_is_writable_only_to_max_out() {
+        let max_out = 128 << 10;
+        let mut lease = OutLease::new(vec![0u8; 1 << 20], max_out).expect("a lease");
+        assert_eq!(lease.raw.cap(), max_out, "the window is max_out");
+        {
+            let mut out = Out::new(lease.arm(), &HOST);
+            assert!(out.append(&vec![0xA5u8; 120 << 10]), "under max_out");
+            assert!(
+                !out.append(&vec![0xA5u8; 60 << 10]),
+                "past max_out though the block holds 1 MiB"
+            );
+        }
+        assert_eq!(lease.len(), 120 << 10, "the refused write wrote nothing");
+        let (buf, len) = lease.into_buf();
+        assert_eq!(
+            (buf.len(), len),
+            (1 << 20, 120 << 10),
+            "the block goes back whole"
+        );
+    }
 }
 
 std::thread_local! {
