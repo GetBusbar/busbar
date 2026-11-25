@@ -265,6 +265,59 @@ pub fn installed_exporter_role_rows(manifest: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The manifest table where each plugin's distribution entry states the default port of its URL schemes as
+/// migration data (DEFAULT-PORTS, 2A-move 22:38): what the upgrade writes into a portless URL of the scheme.
+pub const SCHEME_PORTS_TABLE: &str = "package.metadata.busbar.scheme-ports";
+
+/// THE SCHEME PORT TABLE: `(identity, scheme, port)` for each `<scheme>:<port>` of each row of
+/// [`SCHEME_PORTS_TABLE`], in manifest order. A row is `<identity> = "<scheme>:<port> ..."`: the plugin's identity
+/// and, for each URL scheme its entry states, the port its 1.5.5 module dialled when a URL of that scheme stated
+/// none. Refused: an empty identity or pair list, a pair that is not `<scheme>:<port>` (a scheme as RFC 3986
+/// spells one, in lower case; a port 1-65535 in decimal digits), and one scheme stated twice.
+pub fn scheme_port_rows(manifest: &str) -> Vec<(String, String, u16)> {
+    let mut out: Vec<(String, String, u16)> = Vec::new();
+    for (identity, stated) in metadata_map(manifest, SCHEME_PORTS_TABLE) {
+        assert!(
+            !identity.is_empty(),
+            "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` has a row with no identity"
+        );
+        let pairs: Vec<&str> = stated.split_whitespace().collect();
+        assert!(
+            !pairs.is_empty(),
+            "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states no scheme port"
+        );
+        for pair in pairs {
+            let (scheme, port) = pair.split_once(':').unwrap_or_else(|| {
+                panic!("Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states `{pair}`, not `<scheme>:<port>`")
+            });
+            let spelled = scheme
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase())
+                && scheme.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
+                });
+            assert!(
+                spelled,
+                "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states `{scheme}`, not a lower-case URL scheme"
+            );
+            let port = Some(port)
+                .filter(|port| !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|port| port.parse::<u16>().ok())
+                .filter(|port| *port != 0)
+                .unwrap_or_else(|| {
+                    panic!("Cargo.toml: `[{SCHEME_PORTS_TABLE}]` plugin `{identity}` states `{pair}`, its port not 1-65535")
+                });
+            assert!(
+                !out.iter().any(|(_, known, _)| known == scheme),
+                "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` states the scheme `{scheme}` twice"
+            );
+            out.push((identity.clone(), scheme.to_string(), port));
+        }
+    }
+    out
+}
+
 /// The manifest table that names the plugins this distribution RETIRED (decision 16): what they did is now the
 /// engine's own, so a deployment that still names one is told so and is otherwise unaffected.
 pub const RETIRED_TABLE: &str = "package.metadata.busbar.retired-plugins";
@@ -627,6 +680,18 @@ pub fn linked_source(
     );
     for (role, word) in installed_exporter_role_rows(manifest) {
         out.push_str(&format!("    ({role:?}, {word:?}),\n"));
+    }
+    out.push_str("];\n");
+
+    // THE SCHEME PORT TABLE: in every build (a 1.5.5 config may write a portless URL of a scheme whatever this
+    // build links): the default port each plugin's distribution entry states for its URL schemes.
+    out.push_str(
+        "/// The default port each plugin's distribution entry states for its URL schemes\n\
+         /// (`[package.metadata.busbar.scheme-ports]`): each scheme and the port the upgrade writes.\n\
+         static SCHEME_PORTS: &[(&str, u16)] = &[\n",
+    );
+    for (_, scheme, port) in scheme_port_rows(manifest) {
+        out.push_str(&format!("    ({scheme:?}, {port}),\n"));
     }
     out.push_str("];\n");
 

@@ -526,3 +526,124 @@ fn required_min3_row_has_its_axis_and_section_without_a_cargo_feature() {
         assert!(cfgs.contains(&(cfg.to_owned(), true)));
     }
 }
+
+const SCHEME_PORT_MANIFEST: &str = r#"
+[package.metadata.busbar.scheme-ports]
+neutral-a = "alpha:1 beta+x.y-z:65535"
+neutral-b = "gamma2:2"
+"#;
+
+/// DEFAULT-PORTS (2A-move 22:38): the scheme ports are each plugin's distribution entry data, read into the one
+/// `SCHEME_PORTS` table the root hands the upgrade, in manifest order.
+#[test]
+fn the_generator_reads_each_plugin_entrys_scheme_ports() {
+    assert_eq!(
+        generator::scheme_port_rows(SCHEME_PORT_MANIFEST),
+        vec![
+            ("neutral-a".to_owned(), "alpha".to_owned(), 1),
+            ("neutral-a".to_owned(), "beta+x.y-z".to_owned(), 65535),
+            ("neutral-b".to_owned(), "gamma2".to_owned(), 2),
+        ]
+    );
+    let (source, _) = linked_source(SCHEME_PORT_MANIFEST, &|_| false);
+    assert!(
+        source.contains(
+            "static SCHEME_PORTS: &[(&str, u16)] = &[\n    (\"alpha\", 1),\n    (\"beta+x.y-z\", 65535),\n    \
+             (\"gamma2\", 2),\n];\n"
+        ),
+        "{source}"
+    );
+    let (none, _) = linked_source("", &|_| false);
+    assert!(
+        none.contains("static SCHEME_PORTS: &[(&str, u16)] = &[\n];\n"),
+        "no table: no scheme has a port, {none}"
+    );
+}
+
+#[test]
+fn the_generator_refuses_a_bad_scheme_port_row() {
+    for (why, broken) in [
+        (
+            "no port",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "gamma2"),
+        ),
+        (
+            "port 0",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "gamma2:0"),
+        ),
+        (
+            "a port past 65535",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "gamma2:65536"),
+        ),
+        (
+            "a port that is not digits",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "gamma2:+2"),
+        ),
+        (
+            "an upper-case scheme",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "Gamma2:2"),
+        ),
+        (
+            "a scheme that does not start with a letter",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "2gamma:2"),
+        ),
+        (
+            "a scheme stated twice",
+            SCHEME_PORT_MANIFEST.replace("gamma2:2", "alpha:2"),
+        ),
+        (
+            "a row stating no pair",
+            SCHEME_PORT_MANIFEST.replace("\"gamma2:2\"", "\"\""),
+        ),
+    ] {
+        let refused = std::panic::catch_unwind(|| generator::scheme_port_rows(&broken));
+        assert!(refused.is_err(), "{why} must be refused:\n{broken}");
+    }
+}
+
+/// DEFAULT-PORTS (2A-move 22:38, 2A-sec approved): "Each store/ldap plugin's distribution entry states its scheme
+/// and default port as migration data". plugins.yaml `scheme_ports:` (each entry's data) and this distribution's
+/// `[package.metadata.busbar.scheme-ports]` (what the build hands the upgrade) state the same pairs per plugin.
+#[test]
+fn the_distribution_states_the_scheme_ports_each_plugin_entry_states() {
+    use std::collections::BTreeMap;
+    let mut entries: BTreeMap<String, Vec<(String, u16)>> = BTreeMap::new();
+    let mut repo = String::new();
+    for line in read("../../plugins.yaml").lines() {
+        if let Some(name) = line.strip_prefix("  - repo: ") {
+            repo = name.trim().to_owned();
+            continue;
+        }
+        let Some(list) = line.strip_prefix("    scheme_ports: ") else {
+            continue;
+        };
+        let list = list
+            .trim()
+            .strip_prefix('[')
+            .and_then(|list| list.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("plugins.yaml {repo}: scheme_ports is an inline list"));
+        for pair in list.split(',') {
+            let pair = pair.trim().trim_matches('"');
+            let (scheme, port) = pair.split_once(':').unwrap_or_else(|| {
+                panic!("plugins.yaml {repo}: `{pair}` is not `<scheme>:<port>`")
+            });
+            entries.entry(repo.clone()).or_default().push((
+                scheme.to_owned(),
+                port.parse()
+                    .unwrap_or_else(|_| panic!("plugins.yaml {repo}: `{pair}` has no port")),
+            ));
+        }
+    }
+    let mut stated: BTreeMap<String, Vec<(String, u16)>> = BTreeMap::new();
+    for (identity, scheme, port) in generator::scheme_port_rows(&read("Cargo.toml")) {
+        stated.entry(identity).or_default().push((scheme, port));
+    }
+    assert!(
+        !entries.is_empty(),
+        "plugins.yaml: no plugin entry states scheme_ports"
+    );
+    assert_eq!(
+        stated, entries,
+        "[package.metadata.busbar.scheme-ports] and plugins.yaml scheme_ports differ"
+    );
+}
