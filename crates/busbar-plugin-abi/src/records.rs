@@ -612,11 +612,12 @@ pub trait Writer {
     fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full>;
     fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full>;
     /// Appends every record of an already-built `Reply` as one step: room for ALL is checked first, then one
-    /// append. On Full the destination is byte-identical to before. Every writer implements it itself (no default
-    /// that loops over `put`, which could leave a partial append). Same limits as `put` (max_out, reply cap).
+    /// append. On Full the destination is byte-identical to before. Same limits as `put` (max_out, reply cap).
+    /// Every host writer overrides it (the SDK's `Out`, `Fixed`, `Reply`, `Nested` and the host's pooled
+    /// buffer). The default fails closed: a writer that does not override it refuses with Full and writes
+    /// nothing, never a loop over `put` that could leave a partial append.
     fn put_records(&mut self, _records: &Reply) -> Result<(), Full> {
-        // RED stub: a default that claims success and writes nothing.
-        Ok(())
+        Err(Full)
     }
     fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full>;
     fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full>;
