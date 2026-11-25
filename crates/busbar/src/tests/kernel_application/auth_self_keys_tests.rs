@@ -1353,6 +1353,8 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         .as_ref()
         .expect("the actual Store supplies governance")
         .clone();
+    // Boot installs the native admin audit owner (`hydrate_all`); this hand-built app does the same.
+    busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
     let (router, _handle) =
         busbar_kernel::router::build_router_with_limits(app, 64 * 1024, 1, false);
     let subject = format!("subject:{SUBJECT_PRINCIPAL}");
