@@ -2266,6 +2266,10 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// The plane instance's refused-FORWARD count and window (MC3), a field of the instance's own intents
     /// ([`super::port_intents::IntentHost::walk_refusals`]); `None` for a session run with no such host.
     walk_refusals: Option<&'k WalkRefusals>,
+    /// 2A-sec XD-REC259 n1: where the session's resolver records a WORK_OPEN core refused
+    /// ([`super::port_intents::Resolver::refused_open`]): a deferred FORWARD stated after it is dropped
+    /// ([`Self::piece`]). `None` for a session run with no resolver.
+    refused_open: Option<&'k std::sync::OnceLock<u32>>,
     session: Option<K::Session>,
     once: Once,
     usage: SessionUsage,
@@ -2320,16 +2324,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
     /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
     /// no session outlives the refusal.
-    /// `walk_refusals`: the plane instance's refused-FORWARD count and window, from its intents.
+    /// `resolver`: the session's resolver: its instance's refused-FORWARD count and window, from its intents, and
+    /// where it records a WORK_OPEN core refused.
     pub fn begin_booked(
         calls: &'k K,
         req: &PlaneIn<'_>,
         body: &[u8],
         effects: &dyn Effects,
         books: &dyn super::port_serve::Books,
-        walk_refusals: Option<&'k WalkRefusals>,
+        resolver: &'k super::port_intents::Resolver<'_>,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, Some(books), walk_refusals)
+        Self::begin_in(calls, req, body, effects, Some(books), Some(resolver))
     }
 
     fn begin_in(
@@ -2338,7 +2343,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
         books: Option<&dyn super::port_serve::Books>,
-        walk_refusals: Option<&'k WalkRefusals>,
+        resolver: Option<&'k super::port_intents::Resolver<'_>>,
     ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
@@ -2457,7 +2462,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
-            walk_refusals,
+            walk_refusals: resolver.and_then(|resolver| resolver.walk_refusals()),
+            refused_open: resolver.map(|resolver| resolver.refused_open()),
             session: Some(session),
             once,
             usage,
@@ -2521,6 +2527,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             invocation,
             calls,
             walk_refusals: None,
+            refused_open: None,
             session: Some(session),
             once,
             usage,
@@ -2886,10 +2893,20 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let called = calls.piece(session, from, exchange, flags, bytes, &mut |out| {
             answer.take(&out, origin, once, &buffered);
         });
-        if answer.forward.is_some() && !forward_carries(&answer.intents, self.once.responded) {
-            answer
-                .violation
-                .get_or_insert(Violation::ForwardBesideIntent);
+        if answer.forward.is_some() {
+            if !forward_carries(&answer.intents, self.once.responded) {
+                answer
+                    .violation
+                    .get_or_insert(Violation::ForwardBesideIntent);
+            } else if self
+                .refused_open
+                .and_then(std::sync::OnceLock::get)
+                .is_some()
+            {
+                // 2A-sec XD-REC259 n1: a deferred FORWARD after a WORK_OPEN core refused is still that work's
+                // FORWARD: dropped, it ends unwalked on the work's refusal, as one beside it (`Resolver::works`).
+                answer.forward = None;
+            }
         }
         let mut answer = self.settle(called, answer)?;
         buffered.release_for(&mut answer, &mut self.emits);

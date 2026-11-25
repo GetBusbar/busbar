@@ -994,8 +994,8 @@ pub struct Resolver<'h> {
     judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
     /// GEMLEAK: the run this session's WORK_OPEN opened (its WK_REF text), set once when core answered it.
     opened_run: std::sync::OnceLock<Box<str>>,
-    /// The refusal code of the WORK_OPEN core refused beside this session's FORWARD, set once as that FORWARD is
-    /// dropped ([`Self::works`]): the end of its walk ([`Self::work_refused`]).
+    /// The refusal code of every WORK_OPEN core refused on this session, set once ([`Self::works`]): the end of its
+    /// FORWARD, beside it or deferred ([`Task::piece`]) ([`Self::work_refused`]).
     refused_open: std::sync::OnceLock<u32>,
     /// GEMLEAK: this session's walk dialled the far end ([`Self::reached`]): its create may be running there.
     reached: std::sync::atomic::AtomicBool,
@@ -1297,10 +1297,17 @@ impl<'h> Resolver<'h> {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 2A-sec ruling XD-REC259 c2: the end of a FORWARD core dropped at the WORK_OPEN it refused beside it (core
-    /// decides, never the plane's decline): no member is dialled, the walk ends unsent on the work's refusal code.
+    /// 2A-sec ruling XD-REC259 c2, n1: the end of a FORWARD core dropped at a WORK_OPEN it refused, beside it or
+    /// before it (core decides, never the plane's decline): no member is dialled, the walk ends unsent on the work's
+    /// refusal code.
     pub(super) fn work_refused(&self) -> Option<u32> {
         self.refused_open.get().copied()
+    }
+
+    /// 2A-sec XD-REC259 n1: where this session's refused WORK_OPEN is recorded, lent to its task, which drops a
+    /// deferred FORWARD stated after it (`Task::piece`).
+    pub(super) fn refused_open(&self) -> &std::sync::OnceLock<u32> {
+        &self.refused_open
     }
 
     /// GEMLEAK, decided ONCE at the session's end: `unserved` = every end but a served one (the walk exhausted,
@@ -2262,9 +2269,10 @@ impl<'h> Resolver<'h> {
             } else {
                 self.host.work(&asked).await
             };
-            // 2A-sec ruling XD-REC259 c2: a WORK_OPEN core refused ends the FORWARD beside it unwalked: dropped
-            // here, its end (the work's refusal) recorded for the session (`Self::work_refused`).
-            if *op == WORK_OPEN && outcome.status != 0 && forward.take().is_some() {
+            // 2A-sec ruling XD-REC259 c2, n1: every WORK_OPEN core refused is recorded for the session; the FORWARD
+            // beside it is dropped here, a deferred one where it is stated (`Task::piece`), both ending unwalked.
+            if *op == WORK_OPEN && outcome.status != 0 {
+                *forward = None;
                 let _ = self.refused_open.set(outcome.status);
             }
             let answer = WorkAnswer {
