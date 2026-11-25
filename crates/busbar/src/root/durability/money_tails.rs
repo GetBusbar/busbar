@@ -862,3 +862,7 @@ mod binding_read_tests;
 #[cfg(test)]
 #[path = "../tests/money_tails_unit_order.rs"]
 mod unit_order_tests;
+
+#[cfg(test)]
+#[path = "../tests/run_once_wire.rs"]
+mod run_once_wire_tests;
