@@ -2269,7 +2269,7 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// 2A-sec XD-REC259 n1: where the session's resolver records a WORK_OPEN core refused
     /// ([`super::port_intents::Resolver::refused_open`]): a deferred FORWARD stated after it is dropped
     /// ([`Self::piece`]). `None` for a session run with no resolver.
-    refused_open: Option<&'k std::sync::OnceLock<u32>>,
+    refused_open: Option<&'k super::port_intents::RefusedOpen>,
     session: Option<K::Session>,
     once: Once,
     usage: SessionUsage,
@@ -2898,14 +2898,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer
                     .violation
                     .get_or_insert(Violation::ForwardBesideIntent);
-            } else if self
-                .refused_open
-                .and_then(std::sync::OnceLock::get)
-                .is_some()
-            {
-                // 2A-sec XD-REC259 n1: a deferred FORWARD after a WORK_OPEN core refused is still that work's
-                // FORWARD: dropped, it ends unwalked on the work's refusal, as one beside it (`Resolver::works`).
-                answer.forward = None;
+            } else if let Some(open) = self.refused_open {
+                // 2A-sec XD-REC259 n1, n1b: a deferred FORWARD after a WORK_OPEN core refused is still that work's
+                // FORWARD: dropped and recorded as dropped, it ends unwalked on the work's refusal, as one beside it
+                // (`Resolver::works`).
+                open.drop_on(&mut answer.forward);
             }
         }
         let mut answer = self.settle(called, answer)?;
