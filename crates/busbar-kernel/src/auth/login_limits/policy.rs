@@ -143,6 +143,18 @@ impl LoginLimitsPolicy {
         self.begin_ceiling_per_minute()
     }
 
+    /// THE NODE-WIDE CREDENTIAL CEILINGS: the most credential sign-in begins, and apart from them
+    /// the most credential form submissions, this node takes in one minute, whatever their sources
+    /// and also with the per-source limiter disabled: the same cap as
+    /// [`Self::begin_ceiling_per_minute`] (600 by default), each counted apart from the redirect
+    /// begins and callbacks. Each submission reaches the single-use claim (a core store call)
+    /// before the limiter's per-source step; this bounds a credential login cookie posted again
+    /// and again.
+    #[must_use]
+    pub fn credential_ceiling_per_minute(&self) -> u32 {
+        self.begin_ceiling_per_minute()
+    }
+
     /// The `Retry-After` of EVERY throttled answer for `method`, whichever limiter tripped: its
     /// account window rounded up to whole minutes, within 60..=900. One value per method, so the
     /// answer says neither which limiter tripped nor when anyone else's failures happened.
