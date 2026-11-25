@@ -189,7 +189,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
     // and the third admission's charge (its grant ended at once). The opening and first
     // admissions are still open: their charges are in memory only until their grants end
     // (net at end), below. The metering read and the corrections below read committed rows.
-    node.commit().await;
+    node.commit(&gov).await;
     gov.refund_charge(opening_grant.charge());
     assert_eq!(
         reads(&gov).await,
@@ -264,7 +264,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
     // commits both charges and the refund, so what the restart reads is durable.
     drop(opening_grant);
     drop(first_grant);
-    node.commit().await;
+    node.commit(&gov).await;
     drop(gov);
     let restarted = GovState::new_with_core(store.clone(), None, None)
         .await
@@ -321,7 +321,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
         TOTAL_CENTS - OPENING_FEE + 30
     );
     // THE COLD COMMIT (DATEDRAW): the legacy-zero count is committed before this process ends.
-    node.commit().await;
+    node.commit(&restarted).await;
     drop(restarted);
     let mixed = GovState::new_with_core(store, None, None).await.unwrap();
     mixed
@@ -414,7 +414,7 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
     // THE COLD COMMIT (DATEDRAW): both admissions ended above (each grant reported its charge
     // into a tail at its end, net at end; the first one's refund was handed when it ran), and
     // one money tick commits them with both days' counts, so the restart below reads them.
-    node.commit().await;
+    node.commit(&gov).await;
     assert_spend(&gov, 39).await;
     drop(gov);
 
@@ -606,7 +606,7 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
     // THE COLD COMMIT (DATEDRAW): every unit has ended (none open) and every admission's grant
     // ended with its loop turn (its charge reported into a tail at its end, net at end), so one
     // money tick commits all of it. The metering read is the one reader over committed rows.
-    node.commit().await;
+    node.commit(&gov).await;
     let rows = gov
         .metering_for_async(metering_bucket(arrived))
         .await
@@ -731,7 +731,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     // admission is still open (its charge in memory until its grant ends, net at end). The
     // metering read is the one reader over committed rows, and the correction below debits
     // committed counts (a debit leaning on counts still in memory waits for their commit).
-    node.commit().await;
+    node.commit(&gov).await;
     confirm(
         holder,
         busbar_kernel::store::now_ms().saturating_sub(1),
@@ -802,7 +802,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     // at its end (net at end); its refund was handed when it ran. One money tick commits both,
     // so the restart reads the request and no fee. The correction is its own committed rows.
     drop(charged);
-    node.commit().await;
+    node.commit(&gov).await;
     drop(gov);
     let restarted = GovState::new_with_core(store, None, None).await.unwrap();
     restarted
