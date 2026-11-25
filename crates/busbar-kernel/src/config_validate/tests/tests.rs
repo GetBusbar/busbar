@@ -1728,29 +1728,31 @@ fn plane_card(
     .into()
 }
 
+/// INTERFACE-MOVE row 10 (RULING, lane 1A money, 24 Nov 20:5x): a present card naming a lane that
+/// leaves a price-required class unpriced is refused (BUSBAR-3118), no longer an advisory: a required
+/// class nobody priced is never served at no charge. (The upgrade writes every class a 1.5.5 lane left
+/// unstated at an explicit 0, so an upgraded card is complete.)
 #[test]
-fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
+fn a_card_missing_a_declared_required_class_is_refused_not_advised() {
     let mut cfg = make_root_cfg(HashMap::new());
-    // A 1.5.5 lane that priced only its input, at 3, as the upgrade writes it: the tiers it omitted
-    // at the figures 1.5.5 billed them (0, and cache writes at the input rate).
     cfg.rate_card = Some(models_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3 } }\n",
     ));
     let (result, warnings) =
         capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&MODELS_PLANE]));
-    assert!(result.is_ok(), "{result:?}");
-    assert!(
-        warnings.contains("WARN") && warnings.contains("BUSBAR-3026"),
-        "{warnings}"
+    let errors = result.expect_err("a required class nobody priced refuses the card");
+    assert_eq!(
+        errors,
+        vec![crate::diagnostics::coded::config_rate_card_invalid(
+            "pools.rate_card['m'] leaves price-required class(es) search_units, images unpriced: \
+             a present rate card is AUTHORITATIVE and COMPLETE, and plane `models` requires a \
+             price for each of them, so their usage is never served at no charge unless you say \
+             so. Configure a rate for each class (0 explicitly makes it free), or remove the rate \
+             card to turn usage pricing off"
+        )
+        .to_string()]
     );
-    assert!(
-        warnings.contains("lane 'm' billable class(es) search_units, images"),
-        "{warnings}"
-    );
-    assert!(
-        warnings.contains("these classes remain unpriced"),
-        "{warnings}"
-    );
+    assert!(!warnings.contains("BUSBAR-3026"), "{warnings}");
 }
 
 #[test]
@@ -1779,18 +1781,20 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
     let (_, warnings) = capture_rate_warnings(|| {
         validate_plane_rate_card(&CLASS_PLANE, &card, false, &lanes, &mut errors)
     });
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    // Lane `b` has an entry that leaves out a declared (price-required) class: refused, no longer
+    // an advisory (INTERFACE-MOVE row 10, RULING lane 1A money, 24 Nov 20:5x).
     assert!(
-        errors[0].starts_with("tools.rate_card is present but 1 class thing has no rate entry")
-            && errors[0].ends_with("\n    c: { units: { calls: 0, bytes: 0 } }\n"),
+        errors[0].contains("tools.rate_card['b'] leaves price-required class(es) bytes unpriced"),
+        "the named lane leaving a required class unpriced is refused: {errors:?}"
+    );
+    assert!(
+        errors[1].starts_with("tools.rate_card is present but 1 class thing has no rate entry")
+            && errors[1].ends_with("\n    c: { units: { calls: 0, bytes: 0 } }\n"),
         "the unnamed lane is refused with a stub: {errors:?}"
     );
     assert!(!warnings.contains("lane 'a'"), "{warnings}");
-    // Lane `b` has an entry that leaves out a declared class: advisory only.
-    assert!(
-        warnings.contains("lane 'b' billable class(es) bytes"),
-        "{warnings}"
-    );
+    assert!(!warnings.contains("BUSBAR-3026"), "{warnings}");
 
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
@@ -1930,10 +1934,14 @@ fn a_named_lane_without_token_rates_is_accepted_as_in_1_5_5() {
     let mut cfg = make_root_cfg(HashMap::new());
     // 1.5.5 accepted this card (rc=0): token fields default to 0; only an UNNAMED model refuses.
     // The 1.5.5 card whose `a` priced only output at 1 and whose `b` priced input and output at 1,
-    // as the upgrade writes it (omitted tiers at 0, cache writes at the input rate).
+    // as the upgrade writes it (omitted tiers at 0, cache writes at the input rate, and every other
+    // class 1.5.5 billed at nothing at an explicit 0: INTERFACE-MOVE row 10, RULING lane 1A money,
+    // 24 Nov 20:5x, item 3).
     cfg.rate_card = Some(models_card(
-        "a: { units: { input: 0, output: 1, cache_read: 0, cache_write: 0 } }\n\
-         b: { units: { input: 1, output: 1, cache_read: 0, cache_write: 1 } }",
+        "a: { units: { input: 0, output: 1, cache_read: 0, cache_write: 0, search_units: 0, \
+         images: 0 } }\n\
+         b: { units: { input: 1, output: 1, cache_read: 0, cache_write: 1, search_units: 0, \
+         images: 0 } }",
     ));
     assert!(validate_cost_metadata(
         &cfg,
@@ -2012,11 +2020,14 @@ fn parent_classes_do_not_supply_prices_for_raw_child_counts() {
     let (_, warnings) = capture_rate_warnings(|| {
         validate_plane_rate_card(&declaration, &card, false, &[], &mut errors)
     });
-    assert!(errors.is_empty(), "{errors:?}");
+    // The unpriced child is a price-required class the named lane leaves unpriced: refused, not
+    // advised (INTERFACE-MOVE row 10, RULING lane 1A money, 24 Nov 20:5x).
+    assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        warnings.contains("lane 'a' billable class(es) detail"),
-        "{warnings}"
+        errors[0].contains("tools.rate_card['a'] leaves price-required class(es) detail unpriced"),
+        "{errors:?}"
     );
+    assert!(!warnings.contains("BUSBAR-3026"), "{warnings}");
 }
 
 #[test]
@@ -2052,8 +2063,10 @@ fn missing_rate_diagnostic_matches_published_docs() {
 }
 
 /// The CHANGELOG upgrade promise for `rate_card` must describe what the validator does: a
-/// present card that leaves out a configured model or lane refuses, a named entry missing an
-/// open class only warns, and a hit on that unpriced class makes usage reads answer 409.
+/// present card that leaves out a configured model or lane refuses, and so does a named entry leaving a
+/// price-required class unpriced (INTERFACE-MOVE row 10, RULING lane 1A money, 24 Nov 20:5x: it
+/// replaces the promise that such an entry only warns and a hit answers 409); a price-optional
+/// class is free; the upgrade states 0 for what a 1.5.5 entry left unstated.
 #[test]
 fn changelog_rate_card_promise_matches_the_validator() {
     let changelog = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../CHANGELOG.md"))
@@ -2066,14 +2079,20 @@ fn changelog_rate_card_promise_matches_the_validator() {
     );
     assert!(
         changelog.contains(
-            "usage and cost reads that cover it refuse with 409 `unpriced_class` until a rate \
-             is configured"
+            "A named entry must also price every class the plane requires, or boot refuses \
+             (BUSBAR-3118"
         ),
-        "the CHANGELOG must state the runtime 409 an operator sees for a hit unpriced class"
+        "the CHANGELOG must promise the required-class refusal the validator enforces"
     );
     assert!(
-        !changelog.contains("must price every billable class the build declares, or boot refuses"),
-        "a missing open class only warns (BUSBAR-3026); the CHANGELOG must not promise a refusal"
+        changelog.contains(
+            "A class the plane declares price-optional may stay unpriced and costs nothing"
+        ),
+        "the CHANGELOG must state that an optional class is free"
+    );
+    assert!(
+        !changelog.contains("only warns (BUSBAR-3026)"),
+        "a required class left unpriced no longer only warns"
     );
 }
 
@@ -2111,11 +2130,16 @@ fn a_door_planes_fee_unit_is_no_class_its_card_must_price() {
         "srv_read",
         "units: { calls: 2 }",
     ));
-    let (result, warnings) =
-        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], declarations));
-    assert!(result.is_ok(), "{result:?}");
-    assert!(warnings.contains("billable class(es) bytes"), "{warnings}");
-    assert!(!warnings.contains("per_request"), "{warnings}");
+    // The lane leaves the price-required class bytes unpriced: refused (INTERFACE-MOVE row 10, RULING
+    // lane 1A money, 24 Nov 20:5x), naming bytes and never the fee unit.
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
+        .expect_err("a required class nobody priced refuses the card");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].contains("leaves price-required class(es) bytes unpriced")
+            && !errs[0].contains("per_request"),
+        "{errs:?}"
+    );
 
     cfg.rate_card = Some(plane_card(
         "door-fee-plane",
@@ -2150,12 +2174,14 @@ fn a_dropped_in_planes_declared_classes_are_honoured() {
     let declarations = &[dropped];
     let mut cfg = make_root_cfg(HashMap::new());
     cfg.rate_card = Some(plane_card("dropped-plane", "a", "units: { frames: 1 }"));
-    let (result, warnings) =
-        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], declarations));
-    assert!(result.is_ok(), "{result:?}");
+    // Its declared class widgets is price-required: the lane leaving it unpriced is refused
+    // (INTERFACE-MOVE row 10, RULING lane 1A money, 24 Nov 20:5x).
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
+        .expect_err("a required class nobody priced refuses the card");
     assert!(
-        warnings.contains("lane 'a' billable class(es) widgets"),
-        "{warnings}"
+        errs.iter().any(|e| e
+            .contains("agents.rate_card['a'] leaves price-required class(es) widgets unpriced")),
+        "{errs:?}"
     );
 
     let full = "units: { frames: 1, widgets: 0 }";

@@ -1154,11 +1154,14 @@ body bytes an A2A hop relayed both ways), and
 its plugin declares the units it measures, and the host checks its configured lanes against
 those declarations. A present card must carry an entry for every configured
 lane (for example every agent under `agents:`); one silent about a lane fails boot and every apply
-with a paste-ready stub. Missing unit rates on a named lane produce warnings naming the lane and
-units. A missing card disables usage-based pricing for that plane; a named lane missing a unit
-rate leaves that unit unpriced. Neither case discards recorded quantities. An explicit zero rate makes a unit
-free. Spend-budget admission and complete cost calculations still require the relevant rates;
-a warning does not authorize treating an unknown cost as zero. `GET /usage`, `/groups/{name}/usage` and `/keys/{id}/usage` surface that refusal as
+with a paste-ready stub. A named lane must also price every unit the plane requires: one that leaves a
+price-required unit unpriced fails boot, every apply and every reload with BUSBAR-3118, naming the
+lane and the units (the running configuration keeps serving). A unit the plane declares
+price-optional (`UC_PRICE_OPTIONAL`) may stay unpriced on a named lane and costs nothing. A missing
+card disables usage-based pricing for that plane (a BUSBAR-3026 warning per lane); recorded
+quantities are never discarded. An explicit zero rate makes a unit free. Spend-budget admission
+and complete cost calculations still require the relevant rates; nothing treats an unknown cost
+as zero. `GET /usage`, `/groups/{name}/usage` and `/keys/{id}/usage` surface that refusal as
 `409 unpriced_class` (`{"error":{"code":"unpriced_class","message":"usage cannot be priced: the
 rate card in force names no price for class \`<class>\` of \`<lane>\`"}}`) instead of a bare `500
 internal`; no figure moves, only the status and code the caller sees change.

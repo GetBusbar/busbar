@@ -135,7 +135,9 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
         at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
         Some(7)
     );
-    assert_eq!(report.len(), 2, "{report:?}");
+    // The card line, the fee line and one line per class written at 0 (a, b, in, w: INTERFACE-MOVE
+    // row 10, RULING lane 1A money, 24 Nov 20:5x, item 3).
+    assert_eq!(report.len(), 6, "{report:?}");
 }
 
 /// INTERFACE-MOVE row 10 (RULING, lane 1A money, 24 Nov 20:5x, item 3): 1.6.0 refuses a present card
