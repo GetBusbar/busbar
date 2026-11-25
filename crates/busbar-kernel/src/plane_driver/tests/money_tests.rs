@@ -2790,6 +2790,44 @@ async fn a_child_keeps_the_admission_live_until_both_have_ended() {
     assert!(exit_evidence(&r).is_empty());
 }
 
+/// R10-LEASE (designer 1A FLEET-FIRST-LEASE (iii), review c-d): the admission's governed place
+/// (`admissions().live()`, the count the drain's Settle wait reads) is released by `settled()`
+/// only AFTER the unit's tail is handed: when the unit end closes and its tail is finished, the
+/// admission still holds its place; once the settlement returned, it holds none. RED before the
+/// move: `settled()` ran inside the end's scope, so the place was gone before the tail was handed
+/// and the drain's final pass could start ahead of the last tail.
+#[tokio::test]
+async fn the_admission_place_is_released_after_the_units_tail_is_handed() {
+    use crate::governance::batch::seam::TailEvent;
+    let r = rig(None, 0).await;
+    let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
+    r.money
+        .open_admitted(UnitKey::new(2), r.unit.clone(), grant);
+    assert_eq!(r.gov.admissions().live(), 1);
+    let gov = Arc::clone(&r.gov);
+    let at_hand = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&at_hand);
+    crate::governance::batch::seam::on_finish(move |built| {
+        if built.event == (TailEvent::UnitEnd { unit: 2 }) {
+            seen.lock()
+                .expect("the hook's record")
+                .push(gov.admissions().live());
+        }
+    });
+    r.money.settle_end(UnitKey::new(2), 200);
+    crate::governance::batch::seam::on_finish(|_| {});
+    assert_eq!(
+        *at_hand.lock().expect("the hook's record"),
+        [1],
+        "the unit's tail is handed while its admission still holds its place"
+    );
+    assert_eq!(
+        r.gov.admissions().live(),
+        0,
+        "once settled, the admission holds no place"
+    );
+}
+
 /// SHUTDOWN-HANG F4 (PROOF-007, PROOF-102): a unit still open at shutdown is reported by
 /// `open_at_exit` exactly once, with its principal, lane, arrival and last reported counts and its
 /// admission counted; reporting it ledgers nothing; once it has ended it is reported no more.
