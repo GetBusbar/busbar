@@ -693,6 +693,21 @@ impl SlotTable {
         due
     }
 
+    /// The single-flight probe generation of the instance leasing `slot` now: what a call that just won its
+    /// recovery probe holds as the probe it won (designer 2A-sec-B M3). Cold: read only by that call; 0 = no lease.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn probe_won(&self, slot: u32) -> u64 {
+        self.entry(slot)
+            .and_then(|e| e.breaker.load_full())
+            .map_or(0, |breaker| breaker.cell.probe_epoch())
+    }
+
+    /// RED STUB (M3): the probe `won` is not consulted yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn settle_probe_won(&self, slot: u32, epoch: u32, _won: u64, probed: Probed) {
+        self.settle_probe(slot, epoch, probed);
+    }
+
     /// A recovery probe of the instance leasing `slot` in `epoch` came to `probed`. Cold: takes the table's mutex.
     pub(crate) fn settle_probe(&self, slot: u32, epoch: u32, probed: Probed) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
