@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::ported_support::*;
 use crate::governance::batch::seam::{self, Built};
-use crate::governance::batch::{MoneyTail, Segment, TailEvent};
+use crate::governance::batch::{metering_totals, MoneyTail, Segment, TailEvent};
 use crate::governance::state::ledger_adjust::{AdjustRefused, Adjustment};
 use crate::governance::{
     cohort_lane, cohort_tag, metering_bucket, BudgetEra, LimitBlocked, ERA_FEE_UNIT,
@@ -93,12 +93,17 @@ async fn stored_fees(store: &CoreStore, bucket: &str, window: u64) -> (i128, i12
 /// its revision wraps (no bound that could end a unit without its counts). 1,000 cumulative
 /// reports, then the end: the admission builds no tail and the reports none either; the end's ONE
 /// tail carries the last report's 1,000 widgets, which the in-memory cell holds; the real writer
-/// commits them once with the request and its fee (the source's usage AND metering: the request
-/// and the fee are what the admission meters).
+/// commits them once with the request and its fee, and the day's metering bills the request and
+/// the last report's widgets once (the source's usage AND metering operations).
+///
+/// NOT EXERCISED HERE (B9B, RULED-CHANGE-ASKED): the bound itself. The cold path's report revision
+/// (`plane_driver/money.rs` `Open::rev`, a u32 that wraps) is reached only after 2^32 changed
+/// reports, and no test seam sets it; the wrap is exercised once that file grows a test-only
+/// setter (NEEDS filed to its owner).
 #[tokio::test]
 async fn a_unit_whose_reports_run_on_is_still_counted_and_billed_its_last_report_once() {
     const REPORTS: u64 = 1_000;
-    let r = rig().await;
+    let r = priced_rig().await;
     let capture = seam::capture();
     let charge = admit(&r, 0x60, LANE);
     nothing_at_admission(&capture);
@@ -137,6 +142,30 @@ async fn a_unit_whose_reports_run_on_is_still_counted_and_billed_its_last_report
             "bucket {bucket}: billed its last report, once"
         );
     }
+    let meter_rows: Vec<_> = metering_totals(&r.store, metering_bucket(NOW))
+        .await
+        .expect("the day's metering reads")
+        .into_iter()
+        .filter(|row| row.key_id == KEY)
+        .collect();
+    assert_eq!(
+        meter_rows.iter().map(|row| row.requests).sum::<u64>(),
+        1,
+        "the request is metered once: {meter_rows:?}"
+    );
+    let billed: i128 = meter_rows
+        .iter()
+        .filter_map(|row| {
+            row.usage_units
+                .get("widgets")
+                .map(|n| Count::from_stored(*n, row.scale).expect("a count").micros())
+        })
+        .sum();
+    assert_eq!(
+        billed,
+        i128::from(REPORTS) * 1_000_000,
+        "the metering bills the last report, not the sum, once: {meter_rows:?}"
+    );
 }
 
 /// unit_checkpoint_book_tests:619: `close()` racing 32 threads of real governed admissions: every
