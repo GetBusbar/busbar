@@ -135,3 +135,28 @@ fn a_calls_own_fault_after_an_answered_call_starts_a_new_streak() {
         "every fault had an accepted answer before it: a streak of one"
     );
 }
+
+/// Designer 2A-sec-A S1: the breaker settings installed when a generation comes into force reach the instances
+/// already running, not only the leases after them. The bootstrap's store and secret instances serve on into the
+/// serving generation (leased before boot installs the judged `plugins.breakers` blocks), and an apply's
+/// publication installs its settings over instances already leased: each running cell keeps its state and trips
+/// at the installed count from its next fault.
+#[test]
+fn installed_breaker_settings_reach_a_running_instances_cell() {
+    let table = Arc::new(SlotTable::new());
+    let lease = leased(&table, "s1-running");
+    let epoch = lease.epoch();
+    table.set_breaker_cfgs(Arc::new(|kind: KindCode, name: &str| {
+        let mut cfg = busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::kind_of(kind));
+        if name == "s1-running" {
+            cfg.trip.consecutive_n = 1;
+        }
+        cfg
+    }));
+    table.fault(lease.slot(), false, FaultReason::Panic);
+    assert_eq!(
+        lease.cell().state(epoch),
+        Some(SlotCell::OPEN),
+        "the running instance's cell trips at the installed count (1), not the kind default it was leased with"
+    );
+}
