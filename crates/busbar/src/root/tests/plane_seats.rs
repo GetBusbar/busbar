@@ -2665,6 +2665,41 @@ mod breaker_across_applies {
         set
     }
 
+    /// N1b (MEMBER-SIGNALS): what the operator writes of a set's member (its tags and its tier)
+    /// reaches the ordering hooks' candidates, and so the tag restrict, through the production
+    /// egress, as 1.5.5 fed every candidate its member's tier and tags (v1.5.5
+    /// crates/busbar/src/proxy/hooks.rs:1032-1034).
+    #[test]
+    fn a_members_written_tags_and_tier_reach_the_hooks_candidates() {
+        let section = "pools:\n  tagged:\n    members:\n      - { name: alpha, tags: [baa], tier: gold }\n      - beta\n";
+        let read = read_pools("mcp", section).expect("the pools read");
+        let mut set = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
+        extend_sections("mcp", &mut set, &read["mcp"]).expect("the pools walk");
+        let egress = generation(&set, None, &RetainedBreaker::new());
+        let far = egress.unit(UnitRoute {
+            member_set: "tagged".into(),
+            ..UnitRoute::default()
+        });
+        let token = busbar_contract::caps::Pass::<Route>::mint(&busbar_kernel::seal::acquire());
+        let mut shown = Vec::new();
+        assert!(
+            far.candidates(&token, Default::default(), &mut |facts, _| shown
+                .push(facts))
+        );
+        let written: Vec<(Vec<String>, Option<String>)> = shown
+            .iter()
+            .map(|c| (c.tags.to_vec(), c.tier.as_deref().map(str::to_owned)))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (vec!["baa".to_owned()], Some("gold".to_owned())),
+                (Vec::new(), None)
+            ],
+            "alpha's written tags and tier; beta wrote none"
+        );
+    }
+
     fn destination_of(set: &SeatMemberSet, upstream: &str) -> DestinationId {
         set.members
             .iter()
