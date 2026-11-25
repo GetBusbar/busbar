@@ -1293,3 +1293,60 @@ fn path_claim_plane_patterns_pass_the_claim_form() {
     )
     .is_ok());
 }
+
+/// P3: a refusal shows each pattern bounded and escaped, never raw: an overlong pattern is cut, and a
+/// quote or control character in it is written escaped, so the text an operator reads is the
+/// path's, not a forged line.
+#[test]
+fn path_claim_refusal_text_bounds_and_escapes_patterns() {
+    let long = format!("/zz-path-claims-p3/{}", "a".repeat(600));
+    let err = expect_err(build_route_table_beside(
+        vec![data_free("prom", &long)],
+        &[plane("chat", &long, GET_BIT)],
+    ));
+    assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+    assert!(!err.contains(&long), "an overlong pattern is cut: {err}");
+    assert!(err.len() < 1024, "{err}");
+
+    let malformed = format!("/zz-path-claims-p3//{}", "a".repeat(600));
+    let err = expect_err(build_route_table_beside(
+        Vec::new(),
+        &[plane("chat", &malformed, GET_BIT)],
+    ));
+    assert!(err.starts_with("BUSBAR-3176: "), "{err}");
+    assert!(err.len() < 1024, "{err}");
+
+    let quoted = "/zz-path-claims-p3/q\"x";
+    let err = expect_err(build_route_table_beside(
+        vec![data_free("prom", quoted)],
+        &[plane("chat", quoted, GET_BIT)],
+    ));
+    assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+    assert!(!err.contains("q\"x"), "a quote is escaped: {err}");
+    assert!(err.contains("q\\\"x"), "{err}");
+}
+
+/// P3: one instance makes at most [`MAX_CLAIMS_PER_INSTANCE`] route claims (the overlap rule
+/// compares every pair): one more is refused under BUSBAR-3176 naming the instance, before any
+/// pair is compared. The bound itself is admitted.
+#[test]
+fn path_claim_an_instance_makes_at_most_the_bounded_claims() {
+    let patterns = |n: usize| -> Vec<String> {
+        (0..n)
+            .map(|at| format!("/zz-path-claims-p3/n{at}"))
+            .collect()
+    };
+    let over = patterns(MAX_CLAIMS_PER_INSTANCE + 1);
+    let claims: Vec<PlaneRoute<'_>> = over
+        .iter()
+        .map(|pattern| plane("chat", pattern, GET_BIT))
+        .collect();
+    let err = expect_err(build_route_table_beside(Vec::new(), &claims));
+    assert!(err.starts_with("BUSBAR-3176: "), "{err}");
+    assert!(err.contains("\"chat\""), "{err}");
+    assert!(err.contains(&MAX_CLAIMS_PER_INSTANCE.to_string()), "{err}");
+    assert!(
+        build_route_table_beside(Vec::new(), &claims[..MAX_CLAIMS_PER_INSTANCE]).is_ok(),
+        "the bound itself is admitted"
+    );
+}
