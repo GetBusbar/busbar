@@ -102,7 +102,6 @@ fn dated_era() -> RawRateEra {
 
 fn limit(metric: LimitMetric, amount: u64) -> LimitCfg {
     LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,

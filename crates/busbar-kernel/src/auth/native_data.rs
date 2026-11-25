@@ -2083,11 +2083,6 @@ impl NativeDataAllocation {
             )
             .ok_or(DataRefused::Binding)?;
         let budget = seat.channel_budget.unit();
-        let rates = self
-            .authorization
-            .binding
-            .handle()
-            .selected_rate_admission();
         Ok(self.into_pending_using(
             move |receipt, ()| commit(receipt),
             move |allocation, routes, commit| {
@@ -2095,12 +2090,7 @@ impl NativeDataAllocation {
                     commit(receipt, ())
                 })
             },
-            move |pending| {
-                pending
-                    .with_route(route)
-                    .with_channel_budget(budget)
-                    .with_current_rates(rates)
-            },
+            move |pending| pending.with_route(route).with_channel_budget(budget),
         ))
     }
 

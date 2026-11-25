@@ -58,8 +58,6 @@ pub mod recovery;
 use exact_debt::{BudgetFlushFlight, BudgetFlushRunner, ExactUsageDelta};
 mod metering_flush;
 pub(crate) mod raw_recovery;
-pub mod selected_policy;
-pub(crate) mod selected_resource;
 pub mod unit_checkpoint;
 mod unit_checkpoint_counts;
 pub mod unit_window;
@@ -1065,8 +1063,6 @@ pub struct GovState {
 
     /// This node's credit on the fleet's hard caps (BUDGET-FLEET-CAP); off unless enabled.
     pub(crate) fleet: fleet_cap::FleetCaps,
-
-    selected_rates: Arc<selected_resource::SelectedRates>,
 
     /// The process's live holds on capped unit windows (design d), kept across configuration
     /// reloads as the governor is: a reload never forgets a unit in flight.

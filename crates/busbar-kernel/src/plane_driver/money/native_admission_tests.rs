@@ -30,7 +30,6 @@ async fn fixture() -> (Arc<GovState>, PlaneMoney, UnitMoney) {
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 8,

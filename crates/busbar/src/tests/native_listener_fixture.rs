@@ -500,7 +500,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     let reservation = observers
         .reserve(serving.export_names())
         .expect("reserve the fixture's export observers");
-    let (startup, mut workers, exports, native, selected) = root::min3_boot::finish(
+    let (startup, mut workers, exports, native) = root::min3_boot::finish(
         serving,
         startup,
         services.kernel(),
@@ -520,9 +520,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     )
     .expect("compose the fixture's export projections");
     let mut app = Arc::unwrap_or_clone(app);
-    selected
-        .install_initial(&mut app)
-        .expect("install the selected policy");
     app.secret_resolver = Arc::clone(&native.resolver);
     // `/stats` and the admin member-set rows read the served path through the breakers these
     // seats record into (D5008), as the boot does.

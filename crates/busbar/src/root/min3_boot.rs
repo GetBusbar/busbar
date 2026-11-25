@@ -2731,7 +2731,6 @@ pub(crate) struct ServingReady {
     images: Arc<super::boot::images::FileImages>,
     channel_accounts: Arc<ChannelAccounts>,
     hook_plan: hooks::Plan,
-    selected_policy: Option<super::min3_selected_policy::CapturedSelectedPolicy>,
     provider_plan: super::min3_provider_plan::Plan,
     provider_catalogs: busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs,
     implicit_auth: std::collections::BTreeSet<String>,
@@ -3225,18 +3224,6 @@ fn prepare_serving_owned(
                 .map(|seat| (name.clone(), seat))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
-    let selected_policy = (!converting)
-        .then(|| {
-            super::min3_selected_policy::capture(
-                &effective_images,
-                cfg,
-                &instances,
-                catalogs,
-                &declared,
-                &registrations,
-            )
-        })
-        .transpose()?;
     let mut next_destination = registrations
         .values()
         .flat_map(|seat| seat.members.iter().map(|member| member.destination.get()))
@@ -3432,7 +3419,6 @@ fn prepare_serving_owned(
         images: effective_images,
         channel_accounts,
         hook_plan,
-        selected_policy,
         provider_plan,
         provider_catalogs: catalogs.clone(),
         implicit_auth,
@@ -3498,14 +3484,13 @@ pub(crate) async fn finish(
         super::boot::workers::PreparedWorkers,
         super::exports::ports::Exports,
         Arc<Booted>,
-        busbar_kernel::governance::selected_policy::PendingSelectedPolicy,
     ),
     String,
 > {
     let store = startup
         .store()
         .ok_or("S6 did not retain the admitted Store")?;
-    let (startup, workers, exports, native, policy) = finish_with_store(
+    let (startup, workers, exports, native) = finish_with_store(
         ready,
         store,
         Some(startup),
@@ -3520,7 +3505,6 @@ pub(crate) async fn finish(
         workers,
         exports,
         native,
-        policy,
     ))
 }
 
@@ -3540,7 +3524,6 @@ pub(super) async fn finish_with_store(
         super::boot::workers::PreparedWorkers,
         super::exports::ports::Exports,
         Arc<Booted>,
-        busbar_kernel::governance::selected_policy::PendingSelectedPolicy,
     ),
     String,
 > {
@@ -3573,7 +3556,6 @@ pub(super) async fn finish_with_store(
         images,
         channel_accounts,
         hook_plan,
-        selected_policy,
         provider_plan,
         mut provider_catalogs,
         implicit_auth,
@@ -3603,18 +3585,11 @@ pub(super) async fn finish_with_store(
         audiences,
         plane_facts,
     } = ready;
-    let selected_policy = match (selected_policy, environment.as_ref()) {
-        (Some(policy), Some(environment)) => Some(
-            policy
-                .compile(
-                    Arc::clone(&environment.app.cost),
-                    environment.app.selected_predecessor(),
-                )
-                .map_err(|errors| errors.join("\n"))?,
-        ),
-        (None, None) if converting => None,
-        _ => return Err("serving composition lost its selected policy authority".into()),
-    };
+    // A serving composition has a candidate environment; only a configuration conversion runs
+    // without one.
+    if environment.is_some() == converting {
+        return Err("serving composition lost its candidate authority".into());
+    }
     let hook_environment = environment
         .as_ref()
         .map(|environment| hooks::Environment::new(hook_plan, environment.app))
@@ -4112,8 +4087,6 @@ pub(super) async fn finish_with_store(
     protected_resources.dedup();
     busbar_kernel::issuer::seam::settle(environment.app.issuer(), protected_resources).await?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
-    let selected_policy =
-        selected_policy.ok_or("serving composition lost its captured selected policy")?;
     let owners = super::min3_admin_auth::owners(
         environment.app,
         &auth_policy,
@@ -4411,7 +4384,6 @@ pub(super) async fn finish_with_store(
         workers,
         super::exports::ports::Exports::new(export_doors)?,
         booted,
-        selected_policy,
     ))
 }
 

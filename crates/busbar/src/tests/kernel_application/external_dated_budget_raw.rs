@@ -32,7 +32,6 @@ fn raw_cost_in(
         busbar_kernel::config::GroupCfg {
             enabled: true,
             limits: vec![busbar_kernel::config::groups::LimitCfg {
-                selected: None,
                 of: None,
                 metric: busbar_kernel::config::groups::LimitMetric::Budget,
                 amount: 1_000,
@@ -615,7 +614,6 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let limit = |pool: Option<&str>| LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Budget,
         amount: 1_000,

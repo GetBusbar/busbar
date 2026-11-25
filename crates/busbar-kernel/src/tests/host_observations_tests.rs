@@ -46,7 +46,6 @@ fn cost(rate: u64) -> Arc<CostBasis> {
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount: 1,
