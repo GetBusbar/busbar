@@ -215,7 +215,7 @@ impl RunWork {
         self.lane.work()
     }
 
-    /// After [`run_riders::after_commit`] queued this tick's decisions: wake the lane (spawned once).
+    /// After [`run_riders::after_commit`] queued this tick's verdicts: wake the lane (spawned once).
     /// A retired lane (a later generation attached while this tick ran) gets one last step of its
     /// own, so nothing it was handed waits for a server that left.
     fn wake(&self) {
@@ -697,7 +697,7 @@ impl TailBook {
         // has not handed out is closed into THIS book before its lane goes (nothing scans it
         // again: its generation and its recovery scan are gone). A run it already handed over is
         // in this book already: its receipt settles the row through the published lane (settle is
-        // by instance on the store, idempotent), and this tick's decisions still reach the leaving
+        // by instance on the store, idempotent), and this tick's verdicts still reach the leaving
         // lane (below). A run whose close time is still ahead is closed by the run book's
         // `expire_bound` on the published StoreWork's clock (its binding committed here), or, for
         // a row only an earlier process bound, by the expiry scan of the generation serving its
@@ -765,7 +765,7 @@ impl TailBook {
             // every live generation's lane: each lane, beside the writer, writes its own waiting
             // rows whose binding committed (their creates wake) and settles every receipted run
             // (IX-J REVIEW 15:53 CHANGE 5; wiring CHANGE 1 + 3). Work rows are not money.
-            // A generation leaving this tick is told this tick's decisions too (W1): a close of
+            // A generation leaving this tick is told this tick's verdicts too (W1): a close of
             // its run committed now settles on its lane's last step (a retired lane's wake runs
             // one step of its own).
             let lanes: Vec<&RunWorkLane> = run_works
