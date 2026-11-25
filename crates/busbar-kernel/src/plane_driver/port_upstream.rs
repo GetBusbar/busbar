@@ -47,6 +47,16 @@ use crate::retry::{Retry, RetryPolicy, RetrySite};
 /// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
 const STICKY_MAX: usize = 256;
 
+/// The most W_NEEDS the walk an RV_ACCEPT states may carry ([`Wants::stated`]; the plugin loader holds the same
+/// bound at decode): past it the statement is the plane's fault.
+pub const ACCEPT_NEEDS_MAX: usize = 16;
+
+/// Whether `key` is a W_* want key (0x100..=0x1FF, §8.6: the wants a FORWARD, or an RV_ACCEPT, states).
+#[must_use]
+pub(crate) fn is_want(key: u32) -> bool {
+    (0x100..0x200).contains(&key)
+}
+
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
 /// key core does not read, is ignored. Core reads names only: what a member is to the plane (a wire name, a
 /// server, a peer) it never learns.
@@ -201,6 +211,43 @@ impl Wants {
         }
         wants.sticky = wants.sticky.or(legacy_sticky);
         wants
+    }
+
+    /// The walk an answer states beside its RV_ACCEPT (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25): its W_* wants,
+    /// read as [`Self::from_facts`] reads a FORWARD's, each once and only as core reads it. `None` when a want other
+    /// than W_NEEDS is stated twice (another value or the same again), when a W_* key is one core does not read or
+    /// is stated in another shape (a text where a number is read, or the reverse), when a need is not
+    /// `<want-key>=<decimal u64>`, when more than [`ACCEPT_NEEDS_MAX`] needs are stated, or when a sticky key is
+    /// longer than 256 bytes: the plane's fault, never a walk resolved from part of what it stated. Facts that are
+    /// not wants are not read.
+    #[must_use]
+    pub fn stated(facts: &[(u32, FactVal)]) -> Option<Self> {
+        let mut seen = 0_u32;
+        let mut needs = 0_usize;
+        for (key, value) in facts.iter().filter(|(key, _)| is_want(*key)) {
+            let read = match (*key, value) {
+                (W_NEEDS, FactVal::Text(need)) => {
+                    needs += 1;
+                    needs <= ACCEPT_NEEDS_MAX && Need::read(need).is_some()
+                }
+                (W_STREAM | W_SIGHT, FactVal::U(_))
+                | (W_MEMBER | W_CAPABILITY | W_UPSTREAM, FactVal::Text(_)) => true,
+                (W_STICKY | W_AFFINITY, FactVal::Text(sticky)) => sticky.len() <= STICKY_MAX,
+                _ => false,
+            };
+            if !read {
+                return None;
+            }
+            if *key == W_NEEDS {
+                continue;
+            }
+            let bit = 1_u32 << (key & 0x1F);
+            if seen & bit != 0 {
+                return None;
+            }
+            seen |= bit;
+        }
+        Some(Self::from_facts(facts))
     }
 
     /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
