@@ -251,3 +251,43 @@ fn dated_unit_refund_falls_back_only_to_undated_capacity_of_the_same_lane_and_un
         -1
     );
 }
+
+#[test]
+fn undated_cover_holds_the_oldest_day_first_in_numeric_not_text_order() {
+    // Day tags are text: day 2 (":172800:") sorts before day 1 (":86400:"), and day 10
+    // (":864000:") between them. The short undated cover must serve the OLDEST day first, after
+    // the undated refund itself, whatever order the tags sort in.
+    let capacity = segments(&[(fee(None), 6), (units("model", "input", None), 4)]);
+    let mut refund = segments(&[
+        (fee(None), -1),
+        (fee(Some(10)), -2),
+        (fee(Some(2)), -4),
+        (fee(Some(1)), -3),
+        (units("model", "input", Some(2)), -3),
+        (units("model", "input", Some(1)), -3),
+    ]);
+    let held = refund.take_negatives_with_undated_cover(&capacity);
+    assert_eq!(
+        at(&held, &fee(None)),
+        -1,
+        "the undated refund is served first"
+    );
+    assert_eq!(at(&held, &fee(Some(1))), -3, "then the oldest day, in full");
+    assert_eq!(
+        at(&held, &fee(Some(2))),
+        -2,
+        "then the next day, from what is left"
+    );
+    assert_eq!(
+        at(&held, &fee(Some(10))),
+        0,
+        "the newest day finds no cover"
+    );
+    assert_eq!(at(&held, &units("model", "input", Some(1))), -3);
+    assert_eq!(at(&held, &units("model", "input", Some(2))), -1);
+    assert_eq!(at(&refund, &fee(Some(1))), 0);
+    assert_eq!(at(&refund, &fee(Some(2))), -2);
+    assert_eq!(at(&refund, &fee(Some(10))), -2);
+    assert_eq!(at(&refund, &units("model", "input", Some(1))), 0);
+    assert_eq!(at(&refund, &units("model", "input", Some(2))), -2);
+}
