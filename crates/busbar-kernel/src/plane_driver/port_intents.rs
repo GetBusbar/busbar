@@ -2161,6 +2161,12 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// plane session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
+    ///
+    /// The rule (designer 2A-move ~02:35; the interface states it in its next change): an accept
+    /// (RV_ACCEPT) sharing a pre-admission answer with a read (LOOKUP, ENTITLE, JUDGE, TRUST, a
+    /// WORK find) is refused as `Violation::BadRecords` (502, the image uncharged), never as a hook
+    /// prerequisite: nothing is asked, no money is judged and nothing is dialled. The hooked
+    /// screens keep `SessionError::HookPrerequisite` for the same answer.
     pub async fn resolve_before_admission(
         &mut self,
         first: Answer,
@@ -2228,6 +2234,13 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                     && answer.client.is_empty()
                 {
                     return Err(SessionError::HookPrerequisite);
+                }
+                // ACCEPT-BADRECORDS (designer 2A-move ~02:35): on a hook-less route an accept
+                // sharing a pre-admission answer with a read is the plane's bad records, not a
+                // hook prerequisite (no hook waits here to be shown anything): refused as
+                // `Violation::BadRecords` (502, uncharged) before any read is asked.
+                if screen == Screen::Admission && reads && intents.iter().any(accepts) {
+                    return Err(SessionError::Violation(Violation::BadRecords));
                 }
                 // This answer's writes are held with every earlier one before its reads are
                 // weighed: the resolver applies an answer's writes before its reads, so a read
@@ -2457,6 +2470,11 @@ fn prerequisite(intent: &Intent) -> bool {
             | Intent::MemberSetHealth { .. }
             | Intent::Work { op: WORK_FIND, .. }
     ) || verifies_destination(intent)
+}
+
+/// An RV_ACCEPT: the caller's offer accepted, a port bound ahead of any walk.
+fn accepts(intent: &Intent) -> bool {
+    matches!(intent, Intent::Rendezvous { flags, .. } if *flags == RV_ACCEPT)
 }
 
 /// HANDLE: the scope the anonymous caller's intents in the same answer run in. It reads nothing
