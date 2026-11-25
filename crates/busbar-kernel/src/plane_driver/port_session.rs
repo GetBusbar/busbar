@@ -492,12 +492,37 @@ pub enum ToClient {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forward {
     pub stream: bool,
-    pub wants: Vec<(u32, FactVal)>,
+    /// The wants stated after the FORWARD, in order: private (MCa), so they grow only through [`Self::want`],
+    /// which drops a walk read before them; read them through [`Self::wants`].
+    wants: Vec<(u32, FactVal)>,
     /// What `wants` say, read once on first ask ([`Self::walk`]): a FORWARD's wants are read once, whoever asks.
     walk: std::sync::OnceLock<super::port_upstream::Wants>,
 }
 
 impl Forward {
+    /// A FORWARD that states no want yet.
+    #[must_use]
+    pub fn new(stream: bool) -> Self {
+        Self {
+            stream,
+            wants: Vec::new(),
+            walk: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The wants stated after the FORWARD, in order.
+    #[must_use]
+    pub fn wants(&self) -> &[(u32, FactVal)] {
+        &self.wants
+    }
+
+    /// One more want stated after the FORWARD. A walk read before it no longer says every want, so it is
+    /// dropped and the next [`Self::walk`] reads them all (MCa): the walk is always the whole answer's.
+    fn want(&mut self, key: u32, value: FactVal) {
+        self.wants.push((key, value));
+        self.walk = std::sync::OnceLock::new();
+    }
+
     /// The walk this FORWARD's wants state ([`super::port_upstream::Wants::from_facts`], once). Asked only of a
     /// whole answer: its wants are all stated by then.
     #[must_use]
@@ -1617,11 +1642,7 @@ impl Answer {
             }
             PlaneOut::Forward { stream } => {
                 once.forward(origin, self)?;
-                self.forward = Some(Forward {
-                    stream,
-                    wants: Vec::new(),
-                    walk: std::sync::OnceLock::new(),
-                });
+                self.forward = Some(Forward::new(stream));
             }
             PlaneOut::Want(key, value) => {
                 // The one want an upstream reply's answer may state is W_NEEDS: the need a failure that
@@ -1632,7 +1653,7 @@ impl Answer {
                 }
                 let value = fact_val(value);
                 match self.forward.as_mut() {
-                    Some(forward) => forward.wants.push((key, value)),
+                    Some(forward) => forward.want(key, value),
                     None => self.facts.push((key, value)),
                 }
             }
