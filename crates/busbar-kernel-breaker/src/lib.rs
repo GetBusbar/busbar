@@ -49,6 +49,10 @@ pub const DEFAULT_HARD_DOWN_COOLDOWN_SECS: u64 = 1800;
 /// The default absolute ceiling on an honored upstream requested wait (1.5.5's
 pub const DEFAULT_MAX_HONORED_RETRY_AFTER_SECS: u64 = 86_400;
 
+/// The window a cell's recent error rate is read over for the ordering hooks: 1.5.5's fixed
+/// window (`DEFAULT_ERROR_RATE_WINDOW_S`, v1.5.5 crates/busbar/src/store/in_memory/mod.rs:605).
+pub const RECENT_ERROR_WINDOW_S: u64 = 30;
+
 /// Lifetime counters saturate at their largest representable value. Keep increments atomic
 /// so concurrent reports do not lose counts before reaching that limit.
 fn increment_lifetime_count(counter: &AtomicU64) {
@@ -427,6 +431,27 @@ impl BreakerUnit {
                 )
             },
         ))
+    }
+
+    /// The `(member set, destination)` cell as the ordering hooks' opt-in signals read it, in ONE
+    /// reading that creates nothing: its state when `state` (closed for a cell never recorded,
+    /// as 1.5.5 read a fresh cell), and when `outcomes` its `(outcomes, errors)` over the
+    /// [`RECENT_ERROR_WINDOW_S`] seconds to `now` (`None` for a cell never recorded).
+    pub fn reading(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        now: u64,
+        state: bool,
+        outcomes: bool,
+    ) -> (Option<CellState>, Option<(usize, usize)>) {
+        let read = self.read();
+        let cell = read.get(&destination).and_then(|d| d.cell(member_set));
+        (
+            state.then(|| cell.map_or(CellState::Closed, |cell| cell.state())),
+            cell.filter(|_| outcomes)
+                .map(|cell| cell.outcomes_in_window(now, RECENT_ERROR_WINDOW_S)),
+        )
     }
 
     /// Release the cells and counters of a destination whose owner retired its final binding.

@@ -389,6 +389,11 @@ pub struct Egress {
     /// and the set's own refusal latch. `None`: the seat has no Caller-source member, and no walk on it captures
     /// anything (rule 9).
     pub caller_fields: Option<Arc<CallerRoutes>>,
+
+    /// What the operator wrote of each member set's members for the ordering hooks (their tags and
+    /// tier), by set, then by member name: what a walk of the set shows its hooks and its tag
+    /// restrict narrows on. A set none of whose members wrote either is absent.
+    pub described: foldhash::HashMap<Text, Arc<foldhash::HashMap<String, MemberFacts>>>,
 }
 
 /// One route's caller-credential refusals (CALLER-KEY rule 8): the minute its last audit row was written and the
@@ -756,7 +761,6 @@ impl Egress {
             }),
             probe_of: None,
             described: None,
-            signals: None,
             constraint: Mutex::new(None),
             needs: Mutex::new(Needs::default()),
             scratch: Mutex::new(Vec::new()),
@@ -842,7 +846,6 @@ impl Egress {
             }),
             probe_of: Some(destination),
             described: None,
-            signals: None,
             constraint: Mutex::new(None),
             needs: Mutex::new(Needs::default()),
             scratch: Mutex::new(Vec::new()),
@@ -871,6 +874,9 @@ struct Live {
 
     anchor_ms: u128,
     attempt_start_ms: u128,
+    /// The dial step's monotonic reading, in microseconds (0 = not dialled): what the answer head's
+    /// own reading measures the member's head time from ([`Breaker::record_head_time`]).
+    attempt_start_us: u128,
     journaled: bool,
 
     answered: bool,
@@ -1187,6 +1193,12 @@ impl Drop for Reading {
     }
 }
 
+/// The free slots an uncapped member shows the ordering hooks: the candidate record's ceiling
+/// (`CandidateRec.available_concurrency` is a u32). 1.5.5 realised an uncapped lane as an unbounded
+/// one and fed its free permits (v1.5.5 crates/busbar/src/store/in_memory/availability.rs:687,
+/// crates/busbar/src/proxy/hooks.rs:1036): more than any cap, so the record's ceiling.
+const UNCAPPED_FREE: usize = u32::MAX as usize;
+
 pub struct EgressFarEnd<'e> {
     egress: &'e Egress,
 
@@ -1197,8 +1209,6 @@ pub struct EgressFarEnd<'e> {
     probe_of: Option<DestinationId>,
 
     described: Option<Arc<foldhash::HashMap<String, MemberFacts>>>,
-
-    signals: Option<Arc<dyn MemberSignals>>,
 
     constraint: Mutex<Option<Constraint>>,
 
@@ -1214,30 +1224,6 @@ pub struct EgressFarEnd<'e> {
     /// The tiers of a pick under a preferred set (`Constraint::prioritize`), each (outside the set,
     /// configured tier) once in order: reused pick to pick.
     tiers: Mutex<Vec<(bool, u32)>>,
-}
-
-/// ONE MEMBER'S LIVE STANDING, as the ordering hooks read it (1.5.5 fed every candidate these from
-/// the lane store, and the ones a deployment declares as catalog signals): its latency signal, its
-/// free concurrency, its remaining lifetime budget, and its breaker state, recent error rate and
-/// p95 latency in the routing member set.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct MemberStanding {
-    /// The latency signal (milliseconds), once a sample is recorded.
-    pub latency_ms: Option<f64>,
-    /// The free concurrency.
-    pub available_concurrency: usize,
-    /// The remaining lifetime request budget; `None` = unlimited.
-    pub budget_remaining: Option<i64>,
-    /// The breaker state in the member set (`closed` | `open` | `half_open`).
-    pub breaker_state: Option<&'static str>,
-    /// The recent error rate in the member set, once an outcome is in its window.
-    pub error_rate: Option<f64>,
-    /// The p95 latency (whole milliseconds), once a sample is held.
-    pub latency_p95_ms: Option<u64>,
-}
-
-pub trait MemberSignals: Send + Sync {
-    fn standing(&self, member_set: &str, destination: DestinationId) -> MemberStanding;
 }
 
 /// What the operator states of one member for the hooks: its tags, its tier and its cost.
@@ -1275,12 +1261,6 @@ impl EgressFarEnd<'_> {
         self
     }
 
-    #[must_use]
-    pub fn signals(mut self, signals: Arc<dyn MemberSignals>) -> Self {
-        self.signals = Some(signals);
-        self
-    }
-
     /// Judges every dial of this far end under the plane instance's core-held `accept` ([`UnitRoute::accept`]).
     #[must_use]
     pub fn accepting(mut self, accept: busbar_plugin_abi::host_side::caller::Accept) -> Self {
@@ -1288,9 +1268,18 @@ impl EgressFarEnd<'_> {
         self
     }
 
+    /// What the operator wrote of `member`: the facts this far end was described with, else the
+    /// egress's for the set the unit routes over ([`Egress::described`]). Read only where a hook
+    /// reads them (its candidates, its restrict), so a walk no hook reaches looks nothing up.
     fn facts_of(&self, member: &Member) -> Option<&MemberFacts> {
         self.described
-            .as_ref()
+            .as_deref()
+            .or_else(|| {
+                self.egress
+                    .described
+                    .get(self.route.member_set.as_str())
+                    .map(|d| &**d)
+            })
             .and_then(|d| d.get(member.name.as_str()))
     }
 
@@ -2001,6 +1990,7 @@ impl EgressFarEnd<'_> {
             owner,
             anchor_ms: 0,
             attempt_start_ms: 0,
+            attempt_start_us: 0,
             journaled: false,
             answered: false,
             plane_fault: false,
@@ -2774,6 +2764,7 @@ impl EgressFarEnd<'_> {
                 return false;
             };
             live.attempt_start_ms = now.millis;
+            live.attempt_start_us = u128::from(now.mono_ns / 1_000);
         }
         let head_ms = self.attempt_cap(now.millis);
         if head_ms == 0 {
@@ -4066,13 +4057,17 @@ impl EgressFarEnd<'_> {
         let e = self.egress;
         let far_status = Some((piece.status_code.unwrap_or(0), class_code(piece.status)));
         let success = self.successful_head(piece);
-        let (target, owner) = {
+        let (target, owner, dialled_us) = {
             let mut w = self.lock();
             let Some(live) = w.live.as_mut() else {
                 return fail_over();
             };
             live.answered = true;
-            ((live.record.attempt, live.member.destination), live.owner)
+            (
+                (live.record.attempt, live.member.destination),
+                live.owner,
+                live.attempt_start_us,
+            )
         };
         // The transport's reading, through the breaker table's owner column (CALLER-KEY rule 6): the upstream
         // refusing the caller's own credential is the caller's fault, never the member's.
@@ -4155,6 +4150,13 @@ impl EgressFarEnd<'_> {
                 token,
             );
             reading.probe = None;
+            // The member's time to this answer head: the head's own reading less the dial's, the
+            // signal the ordering hooks rank on (1.5.5 folded it in at the same point).
+            if dialled_us != 0 {
+                let micros = at.micros.saturating_sub(dialled_us);
+                self.breaker()
+                    .record_head_time(target.1, u64::try_from(micros).unwrap_or(u64::MAX));
+            }
             let spent = self.breaker().spend_budget(target.1);
             let committed = {
                 let mut w = self.lock();
@@ -4586,11 +4588,19 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(
         &self,
         _token: &Pass<Route>,
+        signals: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(CandidateFacts, &Text),
     ) -> bool {
+        use busbar_contract::signal::Signal;
         let Some(member_set) = self.egress.member_sets.get(&self.route.member_set) else {
             return false;
         };
+        // The opt-in signals are read only for a hook that declared them (§E, #459), and the
+        // clock only for a reading of the breaker.
+        let state = signals.wants(Signal::CandidateBreakerState);
+        let error_rate = signals.wants(Signal::CandidateErrorRate);
+        let p95 = signals.wants(Signal::CandidateLatencyP95Ms);
+        let now = (state || error_rate).then(|| secs_of(self.egress.clock.now()));
         let needs = self.held_needs();
         // Indexes are stable positions in this exact admissible member set, including filtered gaps.
         for (idx, m) in member_set.admissible_members().iter().enumerate() {
@@ -4598,11 +4608,10 @@ impl FarEnd for EgressFarEnd<'_> {
                 continue;
             }
             let facts = self.facts_of(m);
-            let standing = self
-                .signals
-                .as_ref()
-                .map(|s| s.standing(&member_set.name, m.destination))
-                .unwrap_or_default();
+            let reading = now.map_or_else(Default::default, |now| {
+                self.breaker
+                    .member_reading(&member_set.name, m.destination, now, state, error_rate)
+            });
             // Every text is shared: the operator's facts, the member's name, its route's provider.
             each(
                 CandidateFacts {
@@ -4623,12 +4632,19 @@ impl FarEnd for EgressFarEnd<'_> {
                     cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
                     route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
-                    latency_ms: standing.latency_ms,
-                    available_concurrency: standing.available_concurrency,
-                    budget_remaining: standing.budget_remaining,
-                    breaker_state: standing.breaker_state,
-                    error_rate: standing.error_rate,
-                    latency_p95_ms: standing.latency_p95_ms,
+                    latency_ms: self.breaker.head_time_ms(m.destination),
+                    // An uncapped member shows the record's ceiling, as 1.5.5's unbounded lane did.
+                    available_concurrency: self
+                        .egress
+                        .capacity
+                        .available(m.destination)
+                        .unwrap_or(UNCAPPED_FREE),
+                    budget_remaining: self.breaker.budget_remaining(m.destination),
+                    breaker_state: reading.state,
+                    error_rate: reading.error_rate,
+                    latency_p95_ms: p95
+                        .then(|| self.breaker.head_time_p95_ms(m.destination))
+                        .flatten(),
                 },
                 &m.name,
             );

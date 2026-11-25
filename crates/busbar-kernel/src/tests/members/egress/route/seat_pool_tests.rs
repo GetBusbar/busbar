@@ -155,6 +155,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
         caller_fields: None,
+        described: Default::default(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -242,6 +243,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
         caller_fields: None,
+        described: Default::default(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -347,6 +349,7 @@ fn a_walk_with_no_pending_admission_captures_no_caller_key() {
             error_body_max: DEFAULT_ERROR_BODY_MAX,
             request_body_max: crate::config::limits::default_request_body_max_bytes(),
             caller_fields: crate::plane_driver::CallerRoutes::of([(caller_set, &caller)]),
+            described: Default::default(),
         };
         PortEgress::new(
             Arc::new(egress),
