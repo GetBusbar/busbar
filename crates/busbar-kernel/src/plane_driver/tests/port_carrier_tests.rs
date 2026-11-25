@@ -1772,19 +1772,24 @@ fn carry_mid_flight(body_held: bool, revoked: bool) -> (Carried, Vec<u32>, bool,
         send: &mut far,
         member: &member,
     });
-    let out = finish(tokio::time::timeout(
-        Duration::from_secs(5),
-        super::CarrierSession::carry(
-            &mut task,
-            &mut ran,
-            &resolver,
-            effects,
-            &NoBooks,
-            &mut follow,
-            vec![further(2), further(3)],
-            Some(&cut),
-        ),
-    ));
+    // The bound is made inside the runtime `finish` builds: a `timeout` made outside it has no timer to register
+    // with. Were the carry unraced, the bound elapses (`Err(Elapsed)`) and the callers' assertions fail.
+    let out = finish(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            super::CarrierSession::carry(
+                &mut task,
+                &mut ran,
+                &resolver,
+                effects,
+                &NoBooks,
+                &mut follow,
+                vec![further(2), further(3)],
+                Some(&cut),
+            ),
+        )
+        .await
+    });
     drop(follow);
     let handed = std::mem::take(&mut *plane.log.lock().unwrap());
     (out, far.sent, dropped.load(Ordering::SeqCst), handed)
