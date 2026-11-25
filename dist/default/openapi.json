@@ -151,7 +151,7 @@
             "type": "string"
           },
           "recovery": {
-            "const": "reconcile_ledger_recovery"
+            "const": "read_usage"
           }
         },
         "required": [
@@ -163,7 +163,7 @@
         "type": "object"
       },
       "AdjustmentActionView": {
-        "description": "Durable caller-action receipt. A known rejection can have a non-2xx status with this body; unknown is HTTP 409. Effect and recovery are authoritative, not the HTTP status alone. applied is true exactly when effect=applied. Unknown effects require ledger recovery and never authorize a second delta. This projection intentionally does not echo raw counts or reason.",
+        "description": "Durable caller-action receipt. A known rejection can have a non-2xx status with this body; unknown is HTTP 409. Effect and recovery are authoritative, not the HTTP status alone. applied is true exactly when effect=applied. An unknown effect is reconciled by reading the target's usage (GET /usage, which includes adjustments) before any new action; it never authorizes a second delta. This projection intentionally does not echo raw counts or reason.",
         "properties": {
           "actor": {
             "type": "string"
@@ -209,7 +209,7 @@
             "x-busbar-extensible-enum": true,
             "x-busbar-known-values": [
               "receipt",
-              "reconcile_ledger_recovery"
+              "read_usage"
             ]
           },
           "retry": {
