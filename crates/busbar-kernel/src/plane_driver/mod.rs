@@ -114,6 +114,18 @@ pub trait AuditSink: Send + Sync {
     ) {
         self.record(row.action(), row.resource(), row.outcome(), row.principal());
     }
+    /// One row about unit `unit` the chain takes AT ONCE, never kept back in the unit's custody:
+    /// a row an operator reads while its unit still lasts (a held media session's open, which may
+    /// outlive its request by hours). Queued or held in order, never dropped (the unit class); a
+    /// root that keeps units names the unit's request id on it. By default it is written as
+    /// [`Self::record`] writes it.
+    fn record_unit_now(
+        &self,
+        _unit: busbar_contract::UnitKey,
+        row: crate::audit::auditlog::UnitAuditRow,
+    ) {
+        self.record(row.action(), row.resource(), row.outcome(), row.principal());
+    }
 }
 
 /// THE KERNEL'S OWN AUDIT CHAIN (`audit::journal`, read by `GET /audit`): the sink a unit's audit
