@@ -1384,7 +1384,7 @@ impl<'h> Resolver<'h> {
     /// Applies `intents` in answer order and returns the pieces to deliver, in the IF order. `reads` is the
     /// task's read buffer: what a LOOKUP, a TRUST_STATE or a TRUST_VERIFY reads from the host lies there until
     /// it is encoded. With the pieces: whether every STORE, DELETE and COMMIT of `intents` was applied (a
-    /// COMMIT that answered a conflict was not), which the answer's EMITs wait on (`HeldEmits::after_writes`).
+    /// COMMIT that answered a conflict was not), which the answer's EMITs wait on (`EmitQueue::after_writes`).
     pub async fn resolve<'i>(
         &self,
         intents: &[Intent],
@@ -2536,7 +2536,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                     continue;
                 }
             }
-            let emits = answer.held_emits();
+            let ticket = answer.emit_ticket();
             out.push(answer);
             if intents.is_empty() {
                 continue;
@@ -2585,9 +2585,9 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             let (pieces, written) = resolver
                 .resolve(&intents, &lent, &mut self.held, &mut self.reads)
                 .await;
-            // DESIGN-RULING EMIT-AFTER-WRITES: the answer's EMITs leave now its writes are applied, before
-            // any answer they provoke; a failed write keeps them from ever leaving.
-            emits.after_writes(written, effects);
+            // DESIGN-RULING EMIT-AFTER-WRITES: the answer's EMITs, and every later one queued behind them, leave
+            // now its writes are applied, before any answer they provoke; a failed write keeps its own from leaving.
+            self.emits.after_writes(ticket, written, effects);
             for piece in pieces {
                 let next = self.piece(
                     FROM_CORE,
