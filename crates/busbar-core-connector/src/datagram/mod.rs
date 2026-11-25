@@ -39,6 +39,10 @@ pub mod secure;
 pub mod session;
 pub mod target;
 
+/// The real transport sessions the session and carrier tests' scripted transports hand back.
+#[cfg(test)]
+mod framer_tests;
+
 pub use paths::{Path, Paths};
 
 /// A path id: the number a session's EV_PATH and SEND_TO name. Never 0 (0 = "none" in PathReqRec.from).
