@@ -604,7 +604,7 @@ busbar-migrate = { path = "../../crates/busbar-migrate", features = ["counted"] 
 str0m = { version = "=0.24.1", default-features = false }
 str0m-proto = { version = "=0.7.0", default-features = false }
 sctp-proto = { version = "=0.10.8", default-features = false }
-dimpl = { version = "=0.7.6", default-features = false }
+dimpl = { version = "=0.9.0", default-features = false }
 
 # The root tests' counting allocator (UNSAFE-MIN §4.4, 4793e7b460). Not tikv-jemalloc-ctl: the distribution
 # graph carries no `paste` (f47845ac8b); the root tests read allocations through this allocator.
@@ -1056,7 +1056,7 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa5
 # The data channel stack's random source (busbar-transport-webrtc#9): sctp-proto without its default `rand`, the
 # revision the webrtc repository's own manifest carries (crates.io 0.10.8 has no host fill: `set_fill`).
 sctp-proto = { git = "https://github.com/MattJackson/sctp-proto", rev = "660c47ff8244567b0ea215feffe7a80b9b657987" }
-# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.7.6 as published plus one change, every random byte (handshake
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
 # SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
 # a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.

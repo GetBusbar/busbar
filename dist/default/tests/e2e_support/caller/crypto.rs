@@ -597,11 +597,11 @@ impl std::fmt::Debug for Endpoint {
     }
 }
 
-/// The engine's error as str0m's provider error: its two control categories kept, any other the engine's own
-/// (str0m's `dtls-dimpl` adapter, which this build does not turn on).
+/// The engine's error as str0m's provider error: its control category kept, any other the engine's own
+/// (str0m's `dtls-dimpl` adapter, which this build does not turn on). dimpl 0.8 dropped its
+/// `HandshakePending` error: a send it cannot take yet is now `Ok(0)` ([`Endpoint::send_application_data`]).
 fn dtls_error(error: dimpl::Error) -> DtlsImplError {
     match error {
-        dimpl::Error::HandshakePending => DtlsImplError::HandshakePending,
         dimpl::Error::ConnectionClosed => DtlsImplError::ConnectionClosed,
         other => DtlsImplError::Other(Box::new(other)),
     }
@@ -647,8 +647,14 @@ impl DtlsInstance for Endpoint {
         self.0.handle_timeout(now).map_err(dtls_error)
     }
 
+    /// dimpl takes the whole slice or none of it; none (an auto-sense endpoint not yet on a version) is
+    /// str0m's `HandshakePending`, which it retries, as dimpl 0.7's error was.
     fn send_application_data(&mut self, data: &[u8]) -> Result<(), DtlsImplError> {
-        self.0.send_application_data(data).map_err(dtls_error)
+        let accepted = self.0.send_application_data(data).map_err(dtls_error)?;
+        if accepted < data.len() {
+            return Err(DtlsImplError::HandshakePending);
+        }
+        Ok(())
     }
 
     fn is_active(&self) -> bool {
