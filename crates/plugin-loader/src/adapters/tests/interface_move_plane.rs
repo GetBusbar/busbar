@@ -36,6 +36,8 @@ const SELECTED_SESSION_RECORDS: [u16; 5] = [0x0160, 0x0161, 0x0162, 0x0163, 0x01
 const D_ATTEMPT_CLASS: u16 = 0x0198;
 const FB_ATTEMPT_USAGE: u32 = 1 << 1;
 const FB_PREPARED_ESTIMATES: u32 = 1 << 2;
+/// The fault of a record the plane decoders refuse by its shape or bounds: FAULT BadRecords(Size).
+const SIZE: FaultReason = FaultReason::BadRecords(RecErr::Size);
 
 /// The number of items `r` decodes to as an answer of `call`, or the fault.
 fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_abi::fail::FaultReason> {
@@ -74,8 +76,9 @@ fn a_sign_intent_is_refused_as_retired() {
     body.extend_from_slice(&1u32.to_le_bytes());
     body.extend_from_slice(b"payload");
     r.put(SIGN, &body).unwrap();
-    assert!(
-        decoded(Call::Request, &r).is_err(),
+    assert_eq!(
+        decoded(Call::Request, &r),
+        Err(FaultReason::UnknownTag(SIGN)),
         "SIGN left the plane interface: a plane stating it is refused, never signed for"
     );
 }
@@ -85,8 +88,9 @@ fn usage_stating_a_retired_source_is_refused() {
     for source in [ESTIMATED, FLOOR] {
         let mut r = Reply::new();
         usage(&mut r, t::USAGE, source);
-        assert!(
-            decoded(Call::End, &r).is_err(),
+        assert_eq!(
+            decoded(Call::End, &r),
+            Err(SIZE),
             "source {source} is retired: usage is reported or it is marked unread"
         );
     }
@@ -105,7 +109,7 @@ fn an_expectation_states_source_zero_and_nothing_else() {
     };
     assert_eq!(expect(0), Ok(2), "EXPECT's source is reserved: 0");
     for source in [p::SRC_REPORTED, ESTIMATED, FLOOR] {
-        assert!(expect(source).is_err(), "EXPECT source {source}");
+        assert_eq!(expect(source), Err(SIZE), "EXPECT source {source}");
     }
 }
 
@@ -123,13 +127,17 @@ fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
     assert_eq!(unread(&[&[1]]), Ok(1), "unreadable");
     assert_eq!(unread(&[&[2]]), Ok(1), "truncated");
     for reason in [3u8, 4, 5] {
-        assert!(unread(&[&[reason]]).is_err(), "no wire reason {reason}");
+        assert_eq!(unread(&[&[reason]]), Err(SIZE), "no wire reason {reason}");
     }
-    assert!(unread(&[&[1], &[1]]).is_err(), "twice in one answer");
-    assert!(unread(&[&[0]]).is_err(), "no reason");
-    assert!(unread(&[&[6]]).is_err(), "a closed set");
-    assert!(unread(&[&[1, 0]]).is_err(), "one byte exactly");
-    assert!(unread(&[&[]]).is_err(), "one byte exactly");
+    assert_eq!(
+        unread(&[&[1], &[1]]),
+        Err(FaultReason::BadRecords(RecErr::Unknown(USAGE_UNREAD))),
+        "twice in one answer"
+    );
+    assert_eq!(unread(&[&[0]]), Err(SIZE), "no reason");
+    assert_eq!(unread(&[&[6]]), Err(SIZE), "a closed set");
+    assert_eq!(unread(&[&[1, 0]]), Err(SIZE), "one byte exactly");
+    assert_eq!(unread(&[&[]]), Err(SIZE), "one byte exactly");
 }
 
 fn run_usage(r: &mut Reply, run: &str, evidence: &[u8]) {
@@ -149,8 +157,9 @@ fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     let mut twice = Reply::new();
     run_usage(&mut twice, "run-1", &[7u8; 32]);
     run_usage(&mut twice, "run-2", &[7u8; 32]);
-    assert!(
-        decoded(Call::Piece(p::FROM_UPSTREAM), &twice).is_err(),
+    assert_eq!(
+        decoded(Call::Piece(p::FROM_UPSTREAM), &twice),
+        Err(FaultReason::BadRecords(RecErr::Unknown(RUN_USAGE))),
         "at most one per answer"
     );
     for (run, evidence) in [
@@ -160,15 +169,20 @@ fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     ] {
         let mut bad = Reply::new();
         run_usage(&mut bad, run, evidence);
-        assert!(
-            decoded(Call::Piece(p::FROM_UPSTREAM), &bad).is_err(),
+        assert_eq!(
+            decoded(Call::Piece(p::FROM_UPSTREAM), &bad),
+            Err(SIZE),
             "run {run:?}, evidence {} bytes",
             evidence.len()
         );
     }
     let mut long = Reply::new();
     run_usage(&mut long, &"r".repeat(129), &[7u8; 32]);
-    assert!(decoded(Call::Piece(p::FROM_UPSTREAM), &long).is_err());
+    assert_eq!(
+        decoded(Call::Piece(p::FROM_UPSTREAM), &long),
+        Err(SIZE),
+        "a run id is at most 128 bytes"
+    );
 }
 
 #[test]
@@ -178,7 +192,10 @@ fn an_observation_scope_is_refused_as_retired() {
     body.extend_from_slice(&1u32.to_le_bytes());
     body.extend_from_slice(&1u32.to_le_bytes());
     r.put(OBS_SCOPE, &body).unwrap();
-    assert!(decoded(Call::Request, &r).is_err());
+    assert_eq!(
+        decoded(Call::Request, &r),
+        Err(FaultReason::UnknownTag(OBS_SCOPE))
+    );
 }
 
 #[test]
@@ -206,10 +223,11 @@ fn a_work_open_states_its_run_lifetime_within_thirty_days() {
     };
     assert_eq!(open(Some(3_600)), Ok(1));
     assert_eq!(open(Some(THIRTY_DAYS_S)), Ok(1));
-    assert!(open(None).is_err(), "every run states its lifetime");
-    assert!(open(Some(0)).is_err(), "0 is no lifetime");
-    assert!(
-        open(Some(THIRTY_DAYS_S + 1)).is_err(),
+    assert_eq!(open(None), Err(SIZE), "every run states its lifetime");
+    assert_eq!(open(Some(0)), Err(SIZE), "0 is no lifetime");
+    assert_eq!(
+        open(Some(THIRTY_DAYS_S + 1)),
+        Err(SIZE),
         "past core's 30 days"
     );
 }
