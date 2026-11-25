@@ -251,10 +251,14 @@ const KEY_ID: &[u8] = b"busbar audit-cursor key id";
 
 type CursorKey = std::sync::Arc<busbar_contract::crypto::HmacSha256Key>;
 
-/// This process's cursor keys.
+/// This process's cursor keys, published whole behind one atomic pointer: every feed page reads
+/// them with one `ArcSwap::load` and no lock; the rare install replaces them copy-on-write
+/// ([`with_keys_mut`]). A copy shares each key's `Arc`, so no key bytes are duplicated; a key a
+/// replace drops is freed (and wiped by its own type) once the last reader of the snapshot that
+/// held it lets go.
 #[cfg(not(test))]
-static KEYS: std::sync::LazyLock<std::sync::RwLock<CursorKeys>> =
-    std::sync::LazyLock::new(|| std::sync::RwLock::new(CursorKeys::new()));
+static KEYS: std::sync::LazyLock<arc_swap::ArcSwap<CursorKeys>> =
+    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(CursorKeys::new()));
 
 // In the kernel's own tests each test thread holds its own keys, as each node does: a test that
 // installs or removes a signing key never changes the keys another test's cursors are minted under.
@@ -265,12 +269,19 @@ thread_local! {
 
 #[cfg(not(test))]
 fn with_keys<R>(f: impl FnOnce(&CursorKeys) -> R) -> R {
-    f(&KEYS.read().unwrap_or_else(|e| e.into_inner()))
+    let keys = KEYS.load();
+    f(&keys)
 }
 
+/// Clone, modify, publish. Two installs that race cannot lose one: `rcu` publishes only over the
+/// snapshot it copied and otherwise reruns `f` on the newer one (so `f` must be repeatable).
 #[cfg(not(test))]
-fn with_keys_mut<R>(f: impl FnOnce(&mut CursorKeys) -> R) -> R {
-    f(&mut KEYS.write().unwrap_or_else(|e| e.into_inner()))
+fn with_keys_mut(f: impl Fn(&mut CursorKeys)) {
+    drop(KEYS.rcu(|held| {
+        let mut next = CursorKeys::clone(held);
+        f(&mut next);
+        next
+    }));
 }
 
 #[cfg(test)]
@@ -279,8 +290,8 @@ fn with_keys<R>(f: impl FnOnce(&CursorKeys) -> R) -> R {
 }
 
 #[cfg(test)]
-fn with_keys_mut<R>(f: impl FnOnce(&mut CursorKeys) -> R) -> R {
-    KEYS.with(|keys| f(&mut keys.borrow_mut()))
+fn with_keys_mut(f: impl Fn(&mut CursorKeys)) {
+    KEYS.with(|keys| f(&mut keys.borrow_mut()));
 }
 
 /// A node's cursor keys (Designer 2A 14:22 B2). With a signing key installed a cursor is minted
@@ -290,6 +301,9 @@ fn with_keys_mut<R>(f: impl FnOnce(&mut CursorKeys) -> R) -> R {
 /// are dropped) the node mints under its own random key, which no other node holds: that serves a
 /// single node's walk, and where more than one node serves, the fleet read is refused
 /// ([`Self::serves_fleet`]) rather than handing out cursors another node rejects for ever.
+///
+/// `Clone` copies the key ids and shares each key's `Arc`: it never duplicates key bytes.
+#[derive(Clone)]
 pub struct CursorKeys {
     /// This process's own key: it mints while no signing key is installed, and this process keeps
     /// reading the cursors it minted under it (no other process holds it).

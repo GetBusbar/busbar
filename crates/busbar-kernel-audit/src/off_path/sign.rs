@@ -27,11 +27,16 @@ impl AuditSigningKey {
     /// derives (`records.user`'s `K_user`, ADMIN-API-1.6 §3.5); the caller holds the result as a
     /// secret and never serves it.
     #[must_use]
-    pub fn derived_key(&self, salt: &[u8], info: &[u8]) -> [u8; 32] {
-        let mut out = [0u8; 32];
+    pub fn derived_key(
+        &self,
+        salt: &[u8],
+        info: &[u8],
+    ) -> busbar_contract::secure::SecureArray<32> {
+        // Written straight into storage that is wiped when it drops.
+        let mut out = busbar_contract::secure::SecureArray::<32>::zeroed();
         // PANIC: HKDF-SHA256 with a 32-byte key and a 32-byte output is inside every backend's
         // bounds; only a backend refusing HKDF outright can fail here.
-        busbar_contract::crypto::hkdf_sha256(salt, self.seed_bytes(), info, &mut out)
+        busbar_contract::crypto::hkdf_sha256(salt, self.seed_bytes(), info, &mut out[..])
             .unwrap_or_else(|e| panic!("crypto backend refused HKDF-SHA256: {e}"));
         out
     }

@@ -208,11 +208,11 @@ impl Node {
             key,
             call,
         };
-        let mut book = self
+        let mut lost = self
             .lost
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let book = book.as_mut().ok_or_else(|| failure(InputError::Invalid))?;
+        let book = lost.as_mut().ok_or_else(|| failure(InputError::Invalid))?;
         book.insert(
             class,
             key,
@@ -250,9 +250,22 @@ impl Node {
             .owner
             .as_mut()
             .expect("the just-installed entry holds its live owner");
-        owner
+        if owner
             .enter(&self.inflight, &self.door, arrived.ms())
-            .map_err(|_| held(InputError::Invalid))?;
+            .is_err()
+        {
+            // PLACE B2: INSTALL IS ALL OR NOTHING. An owner the in-flight table refused never
+            // entered, so no terminal can ever be elected on its entry (`freeze` asks for an
+            // entered owner) and the pulse would never retire it: the entry, and the request's
+            // place its lease holds, would be held for ever. The just-made entry is taken out
+            // again under this same lock and no handle is handed out; it is dropped after the
+            // lock, as a retired entry is: its lease and reserved bytes go back. Nothing was
+            // admitted (the money gate opens only after the install), so nothing bills.
+            let removed = book.remove(class, key);
+            drop(lost);
+            drop(removed);
+            return Err(failure(InputError::Invalid));
+        }
         let unit = billing
             .allocated_data_audited(allocation, owner, classes)
             .map_err(|_| held(InputError::Invalid))?;
@@ -491,7 +504,8 @@ impl MoneyJoin {
 /// Wired at SW in place of [`MoneyJoin`] in `join_native`:
 /// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
 /// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
-/// then, as the dead-code escape ratchet admits no new `expect(dead_code)` (the C1 form).
+/// then, as the dead-code escape ratchet admits no new item-level escape of the dead-code lint
+/// (the C1 form).
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColdMoneyJoin {
@@ -670,8 +684,17 @@ impl NativeNodeHandle {
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the
-    /// joined Task is the physical proof. No payload reached the client.
-    pub(crate) fn unregistered(&self, work_ran: bool, work_failed: bool) -> Result<(), InputError> {
+    /// joined Task is the physical proof. No payload reached the client. `answered`: the answer the
+    /// request was given once its head came (its status and timing) and the dials its walk made,
+    /// recorded onto the unit's record-to-be before its line seals (`None`: no head came, nothing
+    /// was answered). One answer, measured once: a delivery's readings, and a line already frozen,
+    /// stay as they are.
+    pub(crate) fn unregistered(
+        &self,
+        work_ran: bool,
+        work_failed: bool,
+        answered: Option<(super::Measured, u32)>,
+    ) -> Result<(), InputError> {
         let outcome = if work_failed || !work_ran {
             Outcome::Failed(StepName::Route, ReasonCode::DestinationUnreachable)
         } else {
@@ -679,7 +702,16 @@ impl NativeNodeHandle {
                 reason: ReasonCode::ClientGone,
             })
         };
-        self.with_native(|native| native.freeze_terminal(outcome, false))
+        self.with_native(|native| {
+            native.freeze_terminal(outcome, false)?;
+            // Lock order Node entry -> post, as the seal takes them.
+            if let Some((measured, attempts)) = answered {
+                if !native.delivered && native.frozen.is_none() {
+                    native.post.answered(self.key, measured, attempts);
+                }
+            }
+            Ok(())
+        })
     }
 }
 

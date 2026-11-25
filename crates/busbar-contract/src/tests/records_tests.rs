@@ -332,6 +332,29 @@ fn debug_redacts_secret_equivalents() {
     assert!(cred_dbg.contains("AKIA_TEST"));
 }
 
+/// A serialized `SecureString` (the type behind `CredentialSecret::secret`) never holds the secret:
+/// the fixed marker stands in for it. `CredentialSecret` itself carries no serde.
+#[test]
+fn secure_string_serialization_never_holds_the_value() {
+    let json = crate::json::to_string(&sample_credential().secret).unwrap();
+    assert!(
+        !json.contains("s3cr3t-signing-key"),
+        "serialized SecureString leaked the secret: {json}"
+    );
+    assert!(json.contains("<redacted>"), "the marker stands in: {json}");
+}
+
+/// The marker reads back as ordinary text (a config scalar may be spelled so); a secret position
+/// asks `is_serialized_marker` and refuses it.
+#[test]
+fn secure_string_reads_the_marker_as_text_and_names_it() {
+    let marker = crate::json::parse_str::<crate::secure::SecureString>("\"<redacted>\"").unwrap();
+    assert!(marker.is_serialized_marker());
+    let kept = crate::json::parse_str::<crate::secure::SecureString>("\"tok-1\"").unwrap();
+    assert_eq!(kept.as_str(), "tok-1");
+    assert!(!kept.is_serialized_marker());
+}
+
 /// The `Serialize`/`Deserialize` on `VirtualKey` is a load-bearing PERSISTENCE contract (a
 #[test]
 fn serialize_roundtrip_is_faithful_for_persistence() {
@@ -343,15 +366,6 @@ fn serialize_roundtrip_is_faithful_for_persistence() {
     );
     let back: VirtualKey = crate::json::parse_str(&json).unwrap();
     assert_eq!(key, back);
-
-    let cred = sample_credential();
-    let json = crate::json::to_string(&cred).unwrap();
-    assert!(
-        json.contains("s3cr3t-signing-key"),
-        "persistence must keep the secret material"
-    );
-    let back: CredentialSecret = crate::json::parse_str(&json).unwrap();
-    assert_eq!(cred, back);
 }
 
 /// The minimal pure-auth JSON round-trips, and the optional fields default: a row with no

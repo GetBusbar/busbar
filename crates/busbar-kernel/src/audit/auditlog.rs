@@ -376,11 +376,14 @@ fn entry_of(
 /// `action=` matches these names and their nouns (the part before the first dot, or the whole name
 /// when it has none), and `components.x-busbar-audit-actions` publishes it. Sorted by byte order.
 /// `audit_action_catalogue_closed` reads every emitter in the engine's sources and holds this list
-/// equal to what they write. `plugin.health`, `plugin.reloaded`, `store.connected` and
-/// `store.disconnected` are the engine events section 17 writes; they are published ahead of their
-/// emitters. `keyset.rotated` is not: 1.6.0 has no keyset rotation, so nothing could write it
+/// equal to what they write.
+/// `store.disconnected` and `store.connected` are the audit flusher's stall and recovery,
+/// `plugin.health` one breaker transition of a plugin instance (section 17 engine events; never coalesced).
+/// `keyset.rotated` is not listed: 1.6.0 has no keyset rotation, so nothing could write it
 /// (DES-I-3-376); nor is `signing_key.report`, whose writer left with `POST /signing-key/rotate`
-/// (#306). Outside the set are the rows a plane names itself: an AUDIT frame's action, a plane admin
+/// (#306); nor `plugin.reloaded`, which no released version wrote (1.5.5 had no such row): every
+/// plugin reload is the operator's `plugin.reload`, `config.reload` or `config.apply` row.
+/// Outside the set are the rows a plane names itself: an AUDIT frame's action, a plane admin
 /// verb's `<audit_kind>.<verb>` and a plane-owned named map's `<admin_noun>.<verb>`, whose nouns the
 /// plane declares.
 pub const AUDIT_ACTIONS: &[&str] = &[
@@ -492,8 +495,8 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plugin.open",
     "plugin.refusals",
     "plugin.reload",
-    "plugin.reloaded",
     "plugin.remove",
+    "plugin.reopen",
     "plugin.rollback",
     "plugin.trust",
     "principal_held",
@@ -3186,6 +3189,15 @@ pub async fn flush_pending() -> RecordStoreResult<()> {
     drain_native(&PENDING_AUDIT, &AUDIT_LOG, native).await
 }
 
+/// The core flusher's tick (`advanced.usage_flush_interval_ms`, and its stop pass): start the
+/// drain of rows queued where no runtime could start one, such as the plugin watchdog's thread
+/// (`plugin.health`, cause `hung`), so such a row is written within one flush interval of being
+/// queued rather than on the next row some runtime thread writes. Nothing queued, or a drain
+/// already running: returns at once. Never awaits, never calls the Store itself.
+pub fn drain_queued_audit() {
+    drain_pending_audit();
+}
+
 /// Recheck after producers have stopped and `flush_pending` has succeeded.
 pub fn has_unsettled_audit() -> bool {
     let queue = PENDING_AUDIT
@@ -3299,15 +3311,18 @@ pub fn emit_unit_row_now(action: &str, resource: &str, outcome: &str, principal:
 }
 
 /// ONE AUDIT ROW ABOUT A UNIT, IN THAT UNIT'S CUSTODY (PERF-1-AUDIT C.2): its facts and the
-/// second it was written are final when it is made, so the row it becomes when the unit's
-/// retirement hands it to the queue is the row it would have been at once.
+/// moment it was written are final when it is made, so the row it becomes when the unit's
+/// retirement hands it to the queue is the row it would have been at once. It is sealed under
+/// scheme 4 with the unit's id as its `request_id` (ADMIN-API-1.6 §3.4 C5: the unit id IS the
+/// request id), stamped once by the root that keeps the unit ([`Self::of_unit`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitAuditRow {
-    ts: u64,
+    at_ms: u64,
     action: String,
     resource: String,
     outcome: &'static str,
     principal: String,
+    request_id: Option<String>,
 }
 
 impl UnitAuditRow {
@@ -3315,12 +3330,21 @@ impl UnitAuditRow {
     #[must_use]
     pub fn new(action: &str, resource: &str, outcome: &'static str, principal: &str) -> Self {
         Self {
-            ts: busbar_kernel::store::now(),
+            at_ms: busbar_kernel::store::now_ms(),
             action: action.into(),
             resource: resource.into(),
             outcome,
             principal: principal.into(),
+            request_id: None,
         }
+    }
+
+    /// The row as the unit `request_id` wrote it: the root that keeps the unit names it once,
+    /// when it takes the row into the unit's custody (`None`: no node seals the unit yet).
+    #[must_use]
+    pub fn of_unit(mut self, request_id: Option<String>) -> Self {
+        self.request_id = request_id;
+        self
     }
 
     #[must_use]
@@ -3346,16 +3370,23 @@ impl UnitAuditRow {
     /// The bytes the row keeps in its unit's custody.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.action.len() + self.resource.len() + self.principal.len()
+        self.action.len()
+            + self.resource.len()
+            + self.principal.len()
+            + self.request_id.as_ref().map_or(0, String::len)
     }
 
     fn original(&self) -> PendingAudit {
-        let (suffix, _) = admin_suffix(
-            self.ts,
-            &self.action,
-            &self.resource,
-            self.outcome,
-            &self.principal,
+        let suffix = row4_suffix(
+            self.at_ms,
+            &AuditRowInput {
+                action: self.action.clone(),
+                resource: self.resource.clone(),
+                outcome: self.outcome.to_string(),
+                principal: self.principal.clone(),
+                request_id: self.request_id.clone(),
+                ..Default::default()
+            },
         );
         pending_audit_of(ADMIN_LOG, suffix, EventOrigin::Mutation, AuditClass::Unit)
     }

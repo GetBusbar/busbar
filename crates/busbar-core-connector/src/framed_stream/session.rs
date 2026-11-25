@@ -1786,6 +1786,36 @@ enum Flow {
     Upgrade(Name, Payload, Option<(u64, mpsc::Receiver<Piece>)>),
 }
 
+/// An answer the delivery driver placed ([`Task::placed`]): taken already, or left to carry.
+enum Placed {
+    /// Taken on the caller's stack (it asked nothing of the connection), or refused.
+    Taken(Flow),
+    /// It writes or shuts: [`Task::carry`] gives it to the connection.
+    Carry(delivery::Answered),
+}
+
+/// What one act of a placed answer leaves to do ([`Task::take`]).
+enum Then {
+    Next,
+    /// Shut the connection's write side (END_SHUTDOWN), then take the next act.
+    Shut,
+    /// Shut the connection's write side, then the session is closed (a graceful CLOSE).
+    ShutThenClosed,
+    Done(Flow),
+}
+
+/// Whether `act` can ask for the connection's write side to be shut ([`Then::Shut`],
+/// [`Then::ShutThenClosed`]): such an answer is carried, never taken on the caller's stack.
+fn shuts(act: &Act) -> bool {
+    matches!(
+        act,
+        Act::WireEnd {
+            how: records::END_SHUTDOWN,
+            ..
+        } | Act::Close { abort: false }
+    )
+}
+
 /// The loop's state beside the session.
 struct Task {
     slots: Slots,
@@ -1821,27 +1851,59 @@ impl Task {
         write_timeout: Duration,
         clock: &mut Option<(Instant, u64)>,
     ) -> Flow {
-        if acts.is_empty() {
-            return Flow::Go;
-        }
-        // Boxed, made only for an answer and let go once it is carried: the write's state is not
-        // part of the session task, which an idle connection holds whole.
-        let flow = Box::pin(self.apply_acts(acts, io, write_timeout, clock)).await;
+        let flow = match self.placed(acts, io, clock) {
+            Placed::Taken(flow) => flow,
+            // Boxed, made only for an answer that writes or shuts and let go once it is carried:
+            // the write's state is not part of the session task, which an idle connection holds
+            // whole.
+            Placed::Carry(answered) => {
+                Box::pin(self.apply_acts(answered, acts, io, write_timeout, clock)).await
+            }
+        };
         acts.clear();
         flow
     }
 
+    /// ONE ANSWER, PLACED: handed to the delivery driver, checked whole and its parts placed. An
+    /// answer that asks nothing of the connection (no byte to write, no shutdown: `begin`'s
+    /// statement of the session alone, a head read) is taken here, on the caller's stack, so
+    /// nothing is made for it (owner's allocation ruling: an accepted connection waiting for its
+    /// first byte makes nothing); any other is left to [`Self::carry`]. The caller clears `acts`.
+    fn placed<S>(
+        &mut self,
+        acts: &mut Actions,
+        io: &mut DeliveryIo<S>,
+        clock: &mut Option<(Instant, u64)>,
+    ) -> Placed {
+        if acts.is_empty() {
+            return Placed::Taken(Flow::Go);
+        }
+        let answered = match io.answered(acts) {
+            Ok(answered) => answered,
+            Err(fault) => return Placed::Taken(Flow::Rejected(fault)),
+        };
+        if answered.wrote() || acts.iter().any(shuts) {
+            return Placed::Carry(answered);
+        }
+        acts.handed_over();
+        for act in acts.drain() {
+            // No act here shuts (`shuts` sent every one that can to `carry` above): each is taken
+            // whole, and only an end of the session stops the answer.
+            if let Then::Done(flow) = self.take(act, clock) {
+                return Placed::Taken(flow);
+            }
+        }
+        Placed::Taken(Flow::Go)
+    }
+
     async fn apply_acts<S: AsyncWrite + Unpin>(
         &mut self,
+        answered: delivery::Answered,
         acts: &mut Actions,
         io: &mut DeliveryIo<S>,
         write_timeout: Duration,
         clock: &mut Option<(Instant, u64)>,
     ) -> Flow {
-        let answered = match io.answered(acts) {
-            Ok(answered) => answered,
-            Err(fault) => return Flow::Rejected(fault),
-        };
         self.carry(
             std::slice::from_ref(&answered),
             acts,
@@ -1963,82 +2025,96 @@ impl Task {
         // taken in order.
         acts.handed_over();
         for act in acts.drain() {
-            match act {
-                // The driver's: checked, placed, written and recorded above.
-                Act::Session(_)
-                | Act::Busy
-                | Act::NoNewLanes
-                | Act::WirePart { .. }
-                | Act::WireSealed(_)
-                | Act::Opened(_) => {}
-                Act::WireEnd { stream, how, .. } => {
-                    // Nothing more is emitted on a stream whose output ended.
-                    self.slots.by_stream.remove(&stream);
-                    if how == records::END_SHUTDOWN && !self.shut {
-                        if let Err(error) = io.shut(deadline).await {
-                            return Flow::Lost(error);
-                        }
-                        self.shut = true;
-                    }
-                }
-                Act::Close { abort } => {
-                    if abort {
-                        return Flow::Aborted;
-                    }
-                    if !self.shut {
-                        if let Err(error) = io.shut(deadline).await {
-                            return Flow::Lost(error);
-                        }
-                        self.shut = true;
-                    }
-                    return Flow::Closed;
-                }
-                Act::Wake(ns) => {
-                    let (now, mono) = wake_clock(clock);
-                    self.wake_at = Some(now + Duration::from_nanos(ns.saturating_sub(mono)));
-                }
-                Act::Upgrade { protocol, leftover } => {
-                    return Flow::Upgrade(protocol, leftover, self.slots.take_only());
-                }
-                Act::Head {
-                    stream,
-                    end_stream,
-                    head,
-                } => self.pending.push_back(Inbound::Head {
-                    stream,
-                    end_stream,
-                    head,
-                }),
-                Act::Body {
-                    stream,
-                    flags,
-                    bytes,
-                } => self.pending.push_back(Inbound::Body {
-                    stream,
-                    flags,
-                    bytes,
-                }),
-                Act::End(stream) => self.pending.push_back(Inbound::End(stream)),
-                Act::Trailers { stream, pairs } => {
-                    self.pending.push_back(Inbound::Trailers { stream, pairs });
-                }
-                Act::Reset { stream, code, .. } => {
-                    self.slots.by_stream.remove(&stream);
-                    self.pending.push_back(Inbound::Reset { stream, code });
-                }
-                Act::Full(stream) => {
-                    if let Some(slot) = self.slots.by_stream.get_mut(&stream) {
-                        slot.held = true;
-                    }
-                }
-                Act::Writable(stream) => {
-                    if let Some(slot) = self.slots.by_stream.get_mut(&stream) {
-                        slot.held = false;
-                    }
-                }
+            let then_closed = match self.take(act, clock) {
+                Then::Next => continue,
+                Then::Done(flow) => return flow,
+                Then::Shut => false,
+                Then::ShutThenClosed => true,
+            };
+            if let Err(error) = io.shut(deadline).await {
+                return Flow::Lost(error);
+            }
+            self.shut = true;
+            if then_closed {
+                return Flow::Closed;
             }
         }
         Flow::Go
+    }
+
+    /// ONE ACT of an answer whose runs the connection took, taken in order: what it asks of core,
+    /// and whether the connection's write side is to be shut now (the only act that waits on the
+    /// connection; [`shuts`] names the acts that can ask it).
+    fn take(&mut self, act: Act, clock: &mut Option<(Instant, u64)>) -> Then {
+        match act {
+            // The driver's: checked, placed, written and recorded already.
+            Act::Session(_)
+            | Act::Busy
+            | Act::NoNewLanes
+            | Act::WirePart { .. }
+            | Act::WireSealed(_)
+            | Act::Opened(_) => {}
+            Act::WireEnd { stream, how, .. } => {
+                // Nothing more is emitted on a stream whose output ended.
+                self.slots.by_stream.remove(&stream);
+                if how == records::END_SHUTDOWN && !self.shut {
+                    return Then::Shut;
+                }
+            }
+            Act::Close { abort } => {
+                if abort {
+                    return Then::Done(Flow::Aborted);
+                }
+                if !self.shut {
+                    return Then::ShutThenClosed;
+                }
+                return Then::Done(Flow::Closed);
+            }
+            Act::Wake(ns) => {
+                let (now, mono) = wake_clock(clock);
+                self.wake_at = Some(now + Duration::from_nanos(ns.saturating_sub(mono)));
+            }
+            Act::Upgrade { protocol, leftover } => {
+                return Then::Done(Flow::Upgrade(protocol, leftover, self.slots.take_only()));
+            }
+            Act::Head {
+                stream,
+                end_stream,
+                head,
+            } => self.pending.push_back(Inbound::Head {
+                stream,
+                end_stream,
+                head,
+            }),
+            Act::Body {
+                stream,
+                flags,
+                bytes,
+            } => self.pending.push_back(Inbound::Body {
+                stream,
+                flags,
+                bytes,
+            }),
+            Act::End(stream) => self.pending.push_back(Inbound::End(stream)),
+            Act::Trailers { stream, pairs } => {
+                self.pending.push_back(Inbound::Trailers { stream, pairs });
+            }
+            Act::Reset { stream, code, .. } => {
+                self.slots.by_stream.remove(&stream);
+                self.pending.push_back(Inbound::Reset { stream, code });
+            }
+            Act::Full(stream) => {
+                if let Some(slot) = self.slots.by_stream.get_mut(&stream) {
+                    slot.held = true;
+                }
+            }
+            Act::Writable(stream) => {
+                if let Some(slot) = self.slots.by_stream.get_mut(&stream) {
+                    slot.held = false;
+                }
+            }
+        }
+        Then::Next
     }
 
     /// Whether nothing is left for this session to carry after EOF.
@@ -2065,22 +2141,28 @@ impl Task {
 /// twice. A credit's own answer can owe more (it is applied before the next is taken).
 async fn applied<S: AsyncWrite + Unpin>(
     task: &mut Task,
+    answered: delivery::Answered,
     conn: &mut TransportConn,
     io: &mut DeliveryIo<S>,
     write_timeout: Duration,
     clock: &mut Option<(Instant, u64)>,
 ) -> Flow {
-    match task.apply(conn.actions(), io, write_timeout, clock).await {
+    let flow = task
+        .apply_acts(answered, conn.actions(), io, write_timeout, clock)
+        .await;
+    conn.actions().clear();
+    match flow {
         Flow::Go => owed(task, conn, io, write_timeout, clock).await,
         flow => flow,
     }
 }
 
-/// [`applied`] as the driver's write turn. A turn's future exists only while the turn runs: kept
-/// inline it would reserve its largest frame in the connection's driver even while the connection
-/// is idle, so it is boxed, and only when there is an answer to apply or a credit owed. With
-/// neither, [`applied`] does nothing, and an accepted connection waiting for its first byte makes
-/// nothing (owner's allocation ruling).
+/// The driver's write turn: the session's answer placed ([`Task::placed`]), then [`applied`]. A
+/// turn's future exists only while the turn runs: kept inline it would reserve its largest frame in
+/// the connection's driver even while the connection is idle, so it is boxed, and only when the
+/// answer writes or shuts, or a credit is owed. An answer that asks nothing of the connection
+/// (`begin`'s statement of the session alone) is taken without it, and an accepted connection
+/// waiting for its first byte makes nothing (owner's allocation ruling).
 async fn turn<S: AsyncWrite + Unpin>(
     task: &mut Task,
     conn: &mut TransportConn,
@@ -2088,10 +2170,19 @@ async fn turn<S: AsyncWrite + Unpin>(
     write_timeout: Duration,
     clock: &mut Option<(Instant, u64)>,
 ) -> Flow {
-    if conn.actions().is_empty() && !io.ledger().owes() {
-        return Flow::Go;
+    let flow = match task.placed(conn.actions(), io, clock) {
+        Placed::Taken(flow) => flow,
+        Placed::Carry(answered) => {
+            return Box::pin(applied(task, answered, conn, io, write_timeout, clock)).await
+        }
+    };
+    conn.actions().clear();
+    match flow {
+        Flow::Go if io.ledger().owes() => {
+            Box::pin(owed(task, conn, io, write_timeout, clock)).await
+        }
+        flow => flow,
     }
-    Box::pin(applied(task, conn, io, write_timeout, clock)).await
 }
 
 /// Every credit the driver says is owed after an answer was applied (see [`applied`]), each

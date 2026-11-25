@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-PANIC (ABI-MIN3-INTERFACE §14): A plugin panic in any entry is FAULT and quarantine, never an abort.
+//! C-PANIC (ABI-MIN3-INTERFACE §14): A plugin panic in any entry is FAULT, never an abort. PLUGIN-FAULT-POLICY v3
+//! (owner-approved, supersedes "FAULT and quarantine"): the panic fails only its call; the instance's breaker
+//! counts it and opens only on three in a row.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
@@ -245,22 +247,24 @@ fn still_serves(h: &Harness, name: &str) {
     }
 }
 
-/// After a FAULT the instance is quarantined: every later call, of either kind, is refused before the plugin.
-fn assert_quarantined(h: &Harness, port: &dyn ExportPort, what: &str) {
+/// PLUGIN-FAULT-POLICY v3: a panic caught at the boundary is a `Transient` failure of its one call. The
+/// instance's breaker counts it and the instance keeps serving: every later call, of either kind, enters the
+/// plugin and is answered (one panic is below the trip count of three in a row).
+fn assert_still_serving(h: &Harness, port: &dyn ExportPort, what: &str) {
     let rendered = render(port, SCOPE_OK);
     assert!(
-        matches!(&rendered, Err(e) if is_quarantined(e)),
-        "{what}: a later render must be Quarantined, got {rendered:?}"
+        !matches!(&rendered, Err(e) if is_quarantined(e)),
+        "{what}: a panic fails only its call; a later render must be served, got {rendered:?}"
     );
-    let delivered = deliver(h, port, ATTEMPT_OK);
-    assert!(
-        matches!(&delivered, Err(e) if is_quarantined(e)),
-        "{what}: a later deliver must be Quarantined, got {delivered:?}"
-    );
+    assert_eq!(rendered.ok().as_deref(), Some(&b"ok"[..]), "{what}: render");
+    match deliver(h, port, ATTEMPT_OK) {
+        Ok(Delivered::Acked { accepted, .. }) => assert_eq!(accepted, 1, "{what}"),
+        other => panic!("{what}: a panic fails only its call; a later deliver answered {other:?}"),
+    }
 }
 
 #[test]
-fn a_panic_in_a_sync_method_faults_and_quarantines_the_instance() {
+fn a_panic_in_a_sync_method_faults_only_its_call() {
     let h = harness();
     let port = open(&h, "sync");
     let got = render(&*port, SCOPE_PANIC);
@@ -268,12 +272,12 @@ fn a_panic_in_a_sync_method_faults_and_quarantines_the_instance() {
         matches!(&got, Err(e) if is_panic_fault(e)),
         "a panicking render is FAULT Panic, got {got:?}"
     );
-    assert_quarantined(&h, &*port, "sync");
+    assert_still_serving(&h, &*port, "sync");
     still_serves(&h, "sync-after");
 }
 
 #[test]
-fn a_panic_in_an_async_start_step_faults_and_quarantines_the_instance() {
+fn a_panic_in_an_async_start_step_faults_only_its_call() {
     let h = harness();
     let port = open(&h, "start");
     let got = deliver(&h, &*port, ATTEMPT_START_PANIC);
@@ -281,12 +285,12 @@ fn a_panic_in_an_async_start_step_faults_and_quarantines_the_instance() {
         matches!(&got, Err(e) if is_panic_fault(e)),
         "a deliver panicking in its start step is FAULT Panic, got {got:?}"
     );
-    assert_quarantined(&h, &*port, "start");
+    assert_still_serving(&h, &*port, "start");
     still_serves(&h, "start-after");
 }
 
 #[test]
-fn a_panic_in_a_resume_faults_and_quarantines_the_instance() {
+fn a_panic_in_a_resume_faults_only_its_call() {
     let h = harness();
     let port = open(&h, "resume");
     let got = deliver(&h, &*port, ATTEMPT_RESUME_PANIC);
@@ -294,7 +298,7 @@ fn a_panic_in_a_resume_faults_and_quarantines_the_instance() {
         matches!(&got, Err(e) if is_panic_fault(e)),
         "a deliver panicking in its resume is FAULT Panic, got {got:?}"
     );
-    assert_quarantined(&h, &*port, "resume");
+    assert_still_serving(&h, &*port, "resume");
     still_serves(&h, "resume-after");
 }
 

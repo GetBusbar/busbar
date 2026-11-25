@@ -489,3 +489,29 @@ fn migration_does_not_synthesize_host_global_private_authority() {
         "private authority belongs to the declared registration"
     );
 }
+
+/// The 1.5.5 shipped sample's comment `allowed_pools omitted = ALL pools` is false in 1.6 (omitted
+/// = no pools); the upgrade rewrites that exact phrase, inside a comment only. An operator's
+/// differently worded comment, and the phrase inside a quoted value, stay byte for byte.
+#[test]
+fn only_the_shipped_pools_comment_is_rewritten() {
+    let source = "listen: x\n\
+                  store: {module: m, token: \"x # allowed_pools omitted = ALL pools\"}\n\
+                  # allowed_pools omitted = all my pools\n\
+                  # shipped:  { group: acme }   # allowed_pools omitted = ALL pools\n";
+    let (written, _) = upgrade(source, &facts());
+    assert!(
+        written.contains("token: \"x # allowed_pools omitted = ALL pools\"}\n"),
+        "a quoted value is not a comment: {written}"
+    );
+    assert!(
+        written.contains("\n# allowed_pools omitted = all my pools\n"),
+        "an operator's own comment is his: {written}"
+    );
+    assert!(
+        written.contains(
+            "\n# shipped:  { group: acme }   # allowed_pools omitted = NO pools (write [\"*\"] for all)\n"
+        ),
+        "the shipped sample's comment is corrected, the text before it untouched: {written}"
+    );
+}

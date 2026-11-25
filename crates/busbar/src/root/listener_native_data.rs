@@ -196,6 +196,338 @@ fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     end
 }
 
+/// PLACE, THE PRE-HEAD GUARD (designer 1A-reds 16:28): from the moment its unit is installed in the
+/// Node's book until its [`DataSettlement`] takes it over, the unit's end is this value's. It holds
+/// what that end needs as the preparation makes it: the unit's node handle and stream owner, its
+/// money slot, its pending authority, its session's cut and task.
+pub(super) struct PreHead {
+    node: NativeNodeHandle,
+    stream: Arc<StreamOwner>,
+    billing: Option<PortBilling>,
+    ordinary: Option<Arc<NativeOrdinaryTerminalSlot>>,
+    pending: Option<Arc<NativeDataPending>>,
+    cut: Option<tokio_util::sync::CancellationToken>,
+    work: Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+    /// Whether the unit's session ran, once its preparation joined it.
+    ran: bool,
+    /// The unit's node handle goes to its connection's slot (the preparation failed with it,
+    /// `DataPrepareError::HeldNode`): the slot's supervisor sends the carrier receipt.
+    handed: bool,
+    armed: bool,
+}
+
+impl PreHead {
+    /// The guard of the unit just installed as `node`, of the request whose stream owner is
+    /// `stream`; its money slot `ordinary` settled through `billing` where the install made one.
+    pub(super) fn new(
+        node: NativeNodeHandle,
+        stream: Arc<StreamOwner>,
+        billing: Option<PortBilling>,
+        ordinary: Option<Arc<NativeOrdinaryTerminalSlot>>,
+    ) -> Self {
+        Self {
+            node,
+            stream,
+            billing,
+            ordinary,
+            pending: None,
+            cut: None,
+            work: None,
+            ran: false,
+            handed: false,
+            armed: true,
+        }
+    }
+
+    /// The unit's pending authority, once made: what names its admission, if its session made one.
+    pub(super) fn holds_pending(&mut self, pending: Arc<NativeDataPending>) {
+        self.pending = Some(pending);
+    }
+
+    /// The unit's cut, once made.
+    pub(super) fn holds_cut(&mut self, cut: tokio_util::sync::CancellationToken) {
+        self.cut = Some(cut);
+    }
+
+    /// The unit's session task, once spawned.
+    pub(super) fn holds_work(
+        &mut self,
+        work: tokio::task::JoinHandle<Result<NativeServed, ServeError>>,
+    ) {
+        self.work = Some(work);
+    }
+
+    /// Join the unit's session in place: a guard dropped while it waits here still holds the
+    /// session for its drop to join. What the session served, if it served.
+    pub(super) async fn joined(&mut self) -> Option<NativeServed> {
+        let work = self.work.as_mut()?;
+        let joined = work.await;
+        self.work = None;
+        joined.ok().and_then(Result::ok)
+    }
+
+    /// The unit's node handle goes to its connection's slot with the preparation's failure.
+    pub(super) fn handed_out(&mut self) {
+        self.handed = true;
+    }
+
+    /// Whether the unit's session ran, as the preparation read it from what it joined.
+    pub(super) fn session_ran(&mut self, ran: bool) {
+        self.ran = ran;
+    }
+
+    /// THE HEADLESS END: no head came because the request was cut or its deadline passed. The
+    /// session is joined in place (a preparation dropped while it waits here leaves the session
+    /// to the guard's drop), then the unit ends here through [`end_unverdicted`], the one end of
+    /// a unit with no verdict, with its node handle going to the connection's slot with the
+    /// preparation's failure (`HeldNode`). The guard is disarmed only once that end returned: a
+    /// panic in it leaves the end to the guard's drop, whose every step is first-wins.
+    pub(super) async fn end_headless(&mut self) -> Result<(), InputError> {
+        let joined = join_session(&mut self.work).await;
+        let (ran, failed) = joined
+            .as_ref()
+            .map_or((self.ran, false), |joined| (joined.ran, joined.failed));
+        self.ran = ran;
+        let ended = end_unverdicted(&Unverdicted {
+            node: &self.node,
+            stream: &self.stream,
+            handed: true,
+            pending: self.pending.as_deref(),
+            money: self.ordinary.as_ref().zip(self.billing.as_ref()),
+            ran,
+            failed,
+            answered: None,
+        });
+        self.armed = false;
+        // The session's retirement is held until the unit's end is sealed.
+        drop(joined);
+        ended
+    }
+
+    /// The unit's [`DataSettlement`] takes its end over, with the session still to be joined (if
+    /// it is): the guard is disarmed in the same step, so the end is never nobody's.
+    pub(super) fn taken_over(
+        &mut self,
+    ) -> Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>> {
+        self.armed = false;
+        self.work.take()
+    }
+}
+
+/// PLACE: a guard dropped armed (the preparation's future dropped while it waits for the head or
+/// its session, a panic in it, or an early error after the install) ends its unit here, once, as
+/// [`DataSettlement`]'s drop does: it awaits nothing and takes no lock, fires the unit's cut and
+/// moves the parts into one task on the drained detached set. The task joins the session and ends
+/// the unit through [`end_unverdicted`], the one end of a unit with no verdict.
+impl Drop for PreHead {
+    fn drop(&mut self) {
+        if !std::mem::take(&mut self.armed) {
+            return;
+        }
+        if let Some(cut) = &self.cut {
+            cut.cancel();
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            tracing::error!(
+                "a DATA unit was dropped before its head with no runtime to settle it: its unit \
+                 is left to boot recovery"
+            );
+            return;
+        }
+        let end = PreHeadEnd {
+            node: self.node.clone(),
+            stream: Arc::clone(&self.stream),
+            billing: self.billing.take(),
+            ordinary: self.ordinary.take(),
+            pending: self.pending.take(),
+            work: self.work.take(),
+            ran: self.ran,
+            handed: self.handed,
+        };
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::TaskSpawn);
+        drop(busbar_kernel::detached::spawn_detached(end.settle()));
+    }
+}
+
+/// What a dropped [`PreHead`] settles its unit with, in its own task.
+struct PreHeadEnd {
+    node: NativeNodeHandle,
+    stream: Arc<StreamOwner>,
+    billing: Option<PortBilling>,
+    ordinary: Option<Arc<NativeOrdinaryTerminalSlot>>,
+    pending: Option<Arc<NativeDataPending>>,
+    work: Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+    ran: bool,
+    handed: bool,
+}
+
+impl PreHeadEnd {
+    async fn settle(mut self) {
+        let joined = join_session(&mut self.work).await;
+        let (ran, failed) = joined
+            .as_ref()
+            .map_or((self.ran, false), |joined| (joined.ran, joined.failed));
+        // Its failures are logged by the end itself; nothing is left to fail here.
+        if end_unverdicted(&Unverdicted {
+            node: &self.node,
+            stream: &self.stream,
+            handed: self.handed,
+            pending: self.pending.as_deref(),
+            money: self.ordinary.as_ref().zip(self.billing.as_ref()),
+            ran,
+            failed,
+            answered: None,
+        })
+        .is_err()
+        {
+            tracing::debug!("a DATA unit dropped before its head ended with a refused step");
+        }
+        // The session's retirement is held until the unit's end is sealed.
+        drop(joined);
+    }
+}
+
+/// A unit's session, joined: whether it ran (it reported a ran end) or failed (it ended in an
+/// error or a panic), what it ran (its dials, its labels) and its retirement.
+struct Joined {
+    ran: bool,
+    failed: bool,
+    attempts: u32,
+    labels: busbar_kernel::plane_driver::port_serve::Labels,
+    retirement: Option<NativeTaskRetirement>,
+}
+
+/// Join a unit's session `work` once, in place: a caller dropped while it waits here still holds
+/// the session (in `work`) for its own drop to join. `None` when there is no session to join.
+/// Every join of a unit's session reads what it served through here.
+async fn join_session(
+    work: &mut Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+) -> Option<Joined> {
+    let joined = work.as_mut()?.await;
+    *work = None;
+    Some(match joined {
+        Ok(Ok(served)) => {
+            let (mut served, retirement) = served.into_parts();
+            let (attempts, labels) = match &mut served {
+                Served::Ran(ran) => (ran.attempts, std::mem::take(&mut ran.labels)),
+                _ => (0, Vec::new()),
+            };
+            Joined {
+                ran: matches!(served, Served::Ran(_)),
+                failed: false,
+                attempts,
+                labels,
+                retirement: Some(retirement),
+            }
+        }
+        Ok(Err(_)) | Err(_) => Joined {
+            ran: false,
+            failed: true,
+            attempts: 0,
+            labels: Vec::new(),
+            retirement: None,
+        },
+    })
+}
+
+/// What a unit with no delivery verdict is ended with ([`end_unverdicted`]): its node handle and
+/// its request's original stream owner, whether that handle went to its connection's slot (whose
+/// supervisor then sends the carrier receipt), its pending authority (what names its admission,
+/// if its session made one), its money slot and billing (where its install made them), what
+/// its joined session reported, and what the request was answered once its head came.
+struct Unverdicted<'a> {
+    node: &'a NativeNodeHandle,
+    stream: &'a Arc<StreamOwner>,
+    handed: bool,
+    pending: Option<&'a NativeDataPending>,
+    money: Option<(&'a Arc<NativeOrdinaryTerminalSlot>, &'a PortBilling)>,
+    ran: bool,
+    failed: bool,
+    /// The answer of a unit whose head came (a [`DataSettlement`]'s: its status and timing) and
+    /// the dials its walk made, sealed on its line; `None` before a head (the [`PreHead`] guard's
+    /// end): nothing was answered.
+    answered: Option<(crate::root::plane_node::Measured, u32)>,
+}
+
+/// PLACE B1 (designer 1A-reds 19:06): THE ONE END OF A UNIT THAT HAS NO VERDICT. Its answer never
+/// reached a delivery verdict (no head came, its preparation was dropped or failed after the
+/// install, its answer never registered or was dropped before its delivery's verdict): every such
+/// end is this function's, with the same inputs, called by the pre-head guard's drop
+/// ([`PreHead`]), the preparation's headless end ([`PreHead::end_headless`]), a dropped
+/// settlement with no verdict ([`DataSettlement::settle_dropped`]) and a failed registration
+/// ([`DataSettlement::registration_failed`]). Called once the unit's session is joined, so its
+/// admission is read after the session can no longer admit; it awaits nothing.
+///
+/// 1. The end is elected unregistered (failed unless the session reported a ran end), with the
+///    answer the request was given once its head came, so its line seals that answer's status.
+/// 2. A node handle never handed to a slot means nothing was fed to a writer: this is the
+///    carrier's one receipt.
+/// 3. Money: an admitted unit (not a selected one, whose money is not the ordinary callback's)
+///    closes as the 502 cut it is ([`cut_end`]), transferred and sealed together under the entry,
+///    its transfer result at the one site of this end, [`SITE_LISTENER_NO_HEAD`]; a unit nothing
+///    admitted bills nothing and has its line sealed only.
+///
+/// Every step is first-wins (the terminal, the receipt, the money intent), so a second end of the
+/// same unit settles nothing twice. Each refused step is logged here; the first refusal is
+/// returned (a refused stage leaves the entry its custody for the Node pulse).
+///
+/// [`SITE_LISTENER_NO_HEAD`]: crate::root::money_result::SITE_LISTENER_NO_HEAD
+fn end_unverdicted(end: &Unverdicted<'_>) -> Result<(), InputError> {
+    let elected = end.node.unregistered(end.ran, end.failed, end.answered);
+    if let Err(error) = &elected {
+        tracing::warn!(
+            error = %error,
+            "a DATA unit with no verdict found no entry to elect its end on"
+        );
+    }
+    if !end.handed {
+        if let Err(error) = end
+            .node
+            .carrier_retired(super::NativeCarrierRetired::never_handed(Arc::clone(
+                end.stream,
+            )))
+        {
+            tracing::warn!(
+                error = %error,
+                "a DATA unit with no verdict found no entry to retire its carrier on"
+            );
+        }
+    }
+    let admitted = end
+        .pending
+        .and_then(NativeDataPending::admitted)
+        .filter(|admitted| admitted.selected.is_none());
+    let settled = match (admitted, end.money) {
+        // The session admitted the unit: its money closes as the cut it is (502, cut).
+        (Some(admitted), Some((ordinary, billing))) => ordinary
+            .request_terminal(&admitted.request, cut_end(end.ran))
+            .map_err(|_| InputError::Invalid)
+            .and_then(|()| match end.node.seal_ended() {
+                Ok(true) => Ok(()),
+                // The entry was not reachable: the money transfers alone.
+                Ok(false) => {
+                    crate::root::money_result::money_result(
+                        &crate::root::money_result::SITE_LISTENER_NO_HEAD,
+                        admitted.request.unit(),
+                        ordinary.money_refusals_logged(),
+                        &billing.drive_ordinary_terminal(ordinary),
+                    );
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }),
+        // Nothing admitted (no session, or one that admitted nothing): no bill, the line only.
+        _ => end.node.seal_ended().map(drop),
+    };
+    if let Err(error) = &settled {
+        tracing::warn!(
+            error = %error,
+            "a DATA unit with no verdict was not sealed: the Node pulse retries its stage"
+        );
+    }
+    elected.and(settled)
+}
+
 /// SETTLE-ON-DROP (pm/designs/SPAWN-GEN.md): a settlement dropped before its unit's terminal was
 /// elected (its finish torn down while it waits, an early error of its finish or its
 /// registration's, a panic in its delivery, a prepared answer that found no feed) ends its unit
@@ -357,26 +689,40 @@ impl DataSettlement {
     /// holds the session for its drop to join. Whether the session failed; what it ran (its
     /// dials, its labels) and its retirement are kept.
     async fn join_work(&mut self) -> bool {
-        let Some(work) = self.work.as_mut() else {
+        let Some(joined) = join_session(&mut self.work).await else {
             return false;
         };
-        let joined = work.await;
-        self.work = None;
-        match joined {
-            Ok(Ok(served)) => {
-                let (mut served, retirement) = served.into_parts();
-                if let Served::Ran(ran) = &mut served {
-                    self.attempts = ran.attempts;
-                    self.labels = std::mem::take(&mut ran.labels);
-                }
-                self.ran = matches!(served, Served::Ran(_));
-                self.retirement = Some(retirement);
-                false
-            }
-            Ok(Err(_)) | Err(_) => {
-                self.ran = false;
-                true
-            }
+        self.ran = joined.ran;
+        if joined.ran {
+            self.attempts = joined.attempts;
+            self.labels = joined.labels;
+        }
+        if joined.retirement.is_some() {
+            self.retirement = joined.retirement;
+        }
+        joined.failed
+    }
+
+    /// This settlement's unit as [`end_unverdicted`] ends it: its node handle `handed` to its
+    /// connection's slot or not, its session `failed` or not. A settlement exists once its head
+    /// came: the request was answered its status, timed to now, as a delivered answer is.
+    fn unverdicted(&self, handed: bool, failed: bool) -> Unverdicted<'_> {
+        let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
+        let answered = crate::root::plane_node::Measured::of(
+            self.status,
+            self.arrived_ns,
+            (first_write != 0).then_some(first_write),
+            busbar_kernel::store::monotonic_ns(),
+        );
+        Unverdicted {
+            node: &self.node,
+            stream: &self.stream,
+            handed,
+            pending: Some(&*self.authority),
+            money: Some((&self.ordinary, &self.billing)),
+            ran: self.ran,
+            failed,
+            answered: Some((answered, self.attempts)),
         }
     }
 
@@ -388,40 +734,29 @@ impl DataSettlement {
     /// money terminal already requested is not requested again.
     async fn settle_dropped(mut self) {
         let failed = self.join_work().await;
-        let elected = match self.verdict {
-            Some(verdict) => {
-                let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
-                let answered = crate::root::plane_node::Measured::of(
-                    self.status,
-                    self.arrived_ns,
-                    (first_write != 0).then_some(first_write),
-                    busbar_kernel::store::monotonic_ns(),
+        let Some(verdict) = self.verdict else {
+            // No verdict: the one end of a unit with no verdict. SETTLE-ON-DROP-2: a node handle
+            // that never reached its connection's slot gets no supervisor receipt and nothing of
+            // the answer was fed to a writer, so that end sends its carrier's one receipt.
+            let handed = self.handed.load(std::sync::atomic::Ordering::Relaxed);
+            if end_unverdicted(&self.unverdicted(handed, failed)).is_err() {
+                tracing::debug!(
+                    plane = %self.plane,
+                    "a dropped DATA settlement with no verdict ended with a refused step"
                 );
-                self.node
-                    .delivered(&verdict, None, answered, self.attempts, self.ran, failed)
             }
-            None => {
-                let elected = self.node.unregistered(self.ran, failed);
-                // SETTLE-ON-DROP-2: its node handle never reached its connection's slot, so no
-                // supervisor receipt will ever come and nothing of the answer was fed to a writer:
-                // this is its carrier's one receipt (a receipt already held stays, first wins).
-                if !self.handed.load(std::sync::atomic::Ordering::Relaxed) {
-                    if let Err(error) =
-                        self.node
-                            .carrier_retired(super::NativeCarrierRetired::never_handed(Arc::clone(
-                                &self.stream,
-                            )))
-                    {
-                        tracing::warn!(
-                            plane = %self.plane,
-                            error = %error,
-                            "a dropped DATA settlement found no entry to retire its carrier on"
-                        );
-                    }
-                }
-                elected
-            }
+            return;
         };
+        let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
+        let answered = crate::root::plane_node::Measured::of(
+            self.status,
+            self.arrived_ns,
+            (first_write != 0).then_some(first_write),
+            busbar_kernel::store::monotonic_ns(),
+        );
+        let elected =
+            self.node
+                .delivered(&verdict, None, answered, self.attempts, self.ran, failed);
         if let Err(error) = elected {
             tracing::warn!(
                 plane = %self.plane,
@@ -461,21 +796,22 @@ impl DataSettlement {
         (ended, self.node.clone())
     }
 
-    /// [`Self::registration_failed`]'s end of the unit: its session joined, its end elected as
-    /// unregistered, its money settled as the cut it is.
+    /// [`Self::registration_failed`]'s end of the unit: its session joined, then the one end of a
+    /// unit with no verdict ([`end_unverdicted`]: elected unregistered, its money settled as the
+    /// cut it is). Never registered: the node handle goes to the connection's slot with this end's
+    /// result, so W04's carrier receipt is the physical half of its terminal. Fails unless the
+    /// unit was billed (an ordinary admitted unit) and its session did not fail.
     async fn end_unregistered(&mut self) -> Result<(), InputError> {
         let failed = self.join_work().await;
-        // Never registered: W04's carrier receipt is the physical half of this terminal.
-        self.node.unregistered(self.ran, failed)?;
-        let admitted = self.authority.admitted().ok_or(InputError::Invalid)?;
-        if admitted.selected.is_some() {
-            return Err(InputError::Invalid);
-        }
-        let settled = self.ordinary_terminal(&admitted.request, cut_end(self.ran));
-        // The money terminal ran: a refused stage is the Node pulse's to retry, not the drop's.
+        let ended = end_unverdicted(&self.unverdicted(true, failed));
+        // The end ran: a refused stage is the Node pulse's to retry, not the drop's.
         self.armed = false;
-        settled?;
-        if failed {
+        ended?;
+        let billed = self
+            .authority
+            .admitted()
+            .is_some_and(|admitted| admitted.selected.is_none());
+        if failed || !billed {
             Err(InputError::Invalid)
         } else {
             Ok(())
@@ -1299,9 +1635,24 @@ pub(super) async fn prepare_for(
             classes.clone(),
         )
         .map_err(|(error, handle)| match handle {
-            Some(handle) => DataPrepareError::HeldNode { error, handle },
+            Some(handle) => {
+                // PLACE: the entry was made and its install refused after: its end is the guard's,
+                // its handle goes to the connection's slot with the failure.
+                let mut guard = PreHead::new(handle.clone(), Arc::clone(&stream_owner), None, None);
+                guard.handed_out();
+                drop(guard);
+                DataPrepareError::HeldNode { error, handle }
+            }
             None => DataPrepareError::Input(error),
         })?;
+    // PLACE: from here until its settlement takes it over, the unit's end is this guard's: a
+    // preparation dropped or failed in between ends its unit once, place and entry included.
+    let mut guard = PreHead::new(
+        native_node.clone(),
+        Arc::clone(&stream_owner),
+        Some(billing.clone()),
+        Some(ordinary.clone()),
+    );
     unit.money.bind_charges(charges);
     // The id the unit's sealed record carries: every answer of this unit is stamped with it.
     let unit_id = node.unit_id(unit.ctx.key);
@@ -1355,6 +1706,7 @@ pub(super) async fn prepare_for(
                 })
                 .map_err(|_| InputError::Invalid)?,
         );
+        guard.holds_pending(Arc::clone(&pending));
         native_node.bind_pending(pending.clone())?;
         let snapshot = pending.snapshot();
         let header_extent = snapshot
@@ -1384,6 +1736,7 @@ pub(super) async fn prepare_for(
         // The unit's own cut under the request's: the request's end fires it, and so does a failed
         // delivery (`DataSettlement::finish`) without ending the request's other waiters.
         let cut = binding.cancellation().child_token();
+        guard.holds_cut(cut.clone());
         let sink = Arc::new(Sink {
             ending: Some(binding.ending()),
             source: lease.storage().clone(),
@@ -1426,7 +1779,7 @@ pub(super) async fn prepare_for(
         let measured = timing.clone();
         // DIAG-XD (B5): the request's own cancellation, read when its session ends with no head.
         let request_cut = binding.cancellation();
-        let mut work = tokio::spawn(async move {
+        let work = tokio::spawn(async move {
             let _header_credit = header_credit;
             let serving = async move {
                 seat.driver
@@ -1483,6 +1836,9 @@ pub(super) async fn prepare_for(
             state.body.take();
             served
         });
+        // The guard holds the session from its spawn: a preparation dropped while it waits for
+        // the head or for the session leaves the session to the guard's drop to cut and join.
+        guard.holds_work(work);
         // The listener retains this future until completion. On cancellation we close the
         // unpublished response receivers, then join the session's task before settling.
         // Dropping a JoinHandle cannot establish that an upstream effect stopped.
@@ -1495,36 +1851,20 @@ pub(super) async fn prepare_for(
         let Some(head) = head else {
             drop(head_rx);
             drop(body_rx);
-            let ran = work
+            // No response was published: the unit ends here, once, by the one end of a unit with
+            // no verdict (its money, when admitted, closes as the 502 cut it is). The
+            // preparation fails either way; a refused step of the end is the one it fails with.
+            return Err(guard
+                .end_headless()
                 .await
-                .ok()
-                .and_then(Result::ok)
-                .is_some_and(|served| matches!(served.into_parts().0, Served::Ran(_)));
-            // No response was published: freeze the original terminal for the Node join.
-            native_node.unregistered(ran, false)?;
-            if let Some(admitted) = pending.admitted() {
-                // Record the original intent; the Node-owned slot transfers the exact Open.
-                ordinary
-                    .request_terminal(&admitted.request, end_of(502, ran))
-                    .map_err(|_| InputError::Invalid)?;
-                // Transferred and sealed together: the checkpoint never waits on its line. A refused
-                // stage leaves the reached entry its custody (this path fails below either way).
-                if matches!(native_node.seal_ended(), Ok(false)) {
-                    crate::root::money_result::money_result(
-                        &crate::root::money_result::SITE_LISTENER_NO_HEAD,
-                        admitted.request.unit(),
-                        ordinary.money_refusals_logged(),
-                        &billing.drive_ordinary_terminal(&ordinary),
-                    );
-                }
-            }
-            return Err(InputError::Invalid);
+                .err()
+                .unwrap_or(InputError::Invalid));
         };
         let mut output_authority = None;
         let mut refused = None;
         let first_write = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut attempts = 0;
-        let (mut response, status, ran, work, retirement) = match head {
+        let (mut response, status, ran, retirement) = match head {
             Ok((status, headers, credit)) => {
                 let mut response = Response::new(Body::new(DataBody {
                     receiver: body_rx,
@@ -1542,14 +1882,10 @@ pub(super) async fn prepare_for(
                 if let Some(pipe) = pipe.as_ref().filter(|pipe| pipe.switched()) {
                     response.extensions_mut().insert(pipe.kinds());
                 }
-                (response, status.as_u16(), false, Some(work), None)
+                (response, status.as_u16(), false, None)
             }
             Err(_) => {
-                let result = (&mut work)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(NativeServed::into_parts);
+                let result = guard.joined().await.map(NativeServed::into_parts);
                 match result {
                     // A REFUSAL DECIDED AFTER MONEY: the unit was admitted and is executing (a
                     // checkpoint's cut, a plane's or core's refusal after the walk), and its session
@@ -1581,7 +1917,7 @@ pub(super) async fn prepare_for(
                             data_route.challenge(),
                         );
                         let status = response.status().as_u16();
-                        (response, status, false, None, Some(retirement))
+                        (response, status, false, Some(retirement))
                     }
                     Some((Served::Refused(decided), retirement)) => {
                         refused = Some(refused_outcome(&decided));
@@ -1597,7 +1933,7 @@ pub(super) async fn prepare_for(
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));
-                        (response, status, false, None, None)
+                        (response, status, false, None)
                     }
                     result => {
                         let (ran, retirement) = match result {
@@ -1609,6 +1945,7 @@ pub(super) async fn prepare_for(
                             }
                             None => (false, None),
                         };
+                        guard.session_ran(ran);
                         // DIAG-XD (B5): the empty 502, logged nowhere else.
                         tracing::warn!(
                             plane = %serving_plane,
@@ -1619,7 +1956,7 @@ pub(super) async fn prepare_for(
                         );
                         let mut response = Response::new(Body::empty());
                         *response.status_mut() = StatusCode::BAD_GATEWAY;
-                        (response, 502, ran, None, retirement)
+                        (response, 502, ran, retirement)
                     }
                 }
             }
@@ -1645,7 +1982,7 @@ pub(super) async fn prepare_for(
             settlement: Some(DataSettlement {
                 authority: pending,
                 billing,
-                work,
+                work: guard.taken_over(),
                 cut,
                 retirement,
                 ran,
@@ -1668,9 +2005,16 @@ pub(super) async fn prepare_for(
         })
     }
     .await;
-    result.map_err(|error| DataPrepareError::HeldNode {
-        error,
-        handle: native_node,
+    result.map_err(|error| {
+        // An early error after the install: the handle goes to the connection's slot with the
+        // failure (its supervisor sends the carrier receipt), and the guard, still armed unless the
+        // preparation elected the end itself, ends the unit as it is dropped here.
+        guard.handed_out();
+        drop(guard);
+        DataPrepareError::HeldNode {
+            error,
+            handle: native_node,
+        }
     })
 }
 

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use busbar_contract::persistence::cells::{self, Cell, IMPORT_NS};
 use busbar_contract::persistence::{Address, NamespaceId};
 use busbar_contract::records::{AuditRecord, LaneTokens, MeteringRow, UsageLedger};
-use busbar_contract::secure::SecureVec;
+use busbar_contract::secure::{SecureArray, SecureVec};
 use busbar_kernel::persistence::facade::CoreStore;
 use busbar_kernel::persistence::format_migration::MigrationOwner;
 use busbar_kernel::persistence::import_target::r0::{Access, Commit, Outcome};
@@ -598,7 +598,8 @@ fn now() -> u64 {
 /// The at-rest key and signing key the store bootstrap resolved, for the step's two closures.
 pub(crate) struct Keys {
     pub(crate) at_rest: Option<busbar_kernel::governance::at_rest::AtRestKeys>,
-    pub(crate) seed: Option<[u8; 32]>,
+    /// The root signing seed, copied once into wiped custody: it is wiped when the keys drop.
+    pub(crate) seed: Option<SecureArray<32>>,
 }
 
 impl Keys {
@@ -606,10 +607,12 @@ impl Keys {
     pub(crate) fn from_core(core: &crate::root::min3_boot::CoreSecrets) -> Result<Self, String> {
         let keys = busbar_kernel::appbuild::records_keys_from(core.signing_key.as_deref())?;
         Ok(Self {
-            seed: keys
-                .signer
-                .as_ref()
-                .map(busbar_kernel::governance::signing::TokenSigner::secret_bytes),
+            seed: keys.signer.as_ref().map(|signer| {
+                // Copied straight from the signer's borrow into storage wiped on drop: no plain copy.
+                let mut seed = SecureArray::<32>::zeroed();
+                seed.copy_from_slice(signer.secret_bytes());
+                seed
+            }),
             at_rest: keys.at_rest,
         })
     }
@@ -688,7 +691,7 @@ fn run_blocking_renamed(
     };
     let self_id = |sub: &str, epoch: u64| {
         busbar_kernel::governance::self_subject_id(
-            keys.seed.as_ref().unwrap_or(&[0; 32]),
+            keys.seed.as_deref().unwrap_or(&[0; 32]),
             sub,
             epoch,
         )
@@ -801,7 +804,7 @@ mod key_handoff_tests {
             ..CoreSecrets::default()
         };
         let supplied = Keys::from_core(&core).unwrap();
-        assert_eq!(supplied.seed, Some([7u8; 32]));
+        assert_eq!(supplied.seed.as_deref(), Some(&[7u8; 32]));
         assert!(supplied.at_rest.is_some());
         let invalid = CoreSecrets {
             signing_key: Some(SecureVec::from(&[7u8; 3][..])),
