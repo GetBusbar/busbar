@@ -175,9 +175,18 @@ impl SlotTable {
         }
     }
 
-    /// The breaker a new lease of `(kind, name)` is built with.
-    pub(crate) fn new_breaker(&self, kind: KindCode, name: &str) -> PluginBreaker {
-        PluginBreaker::new(self.breaker_cfg(kind, name))
+    /// The breaker a new lease of `(kind, name)` is built with: from `own` when the leasing registry carries
+    /// its generation's own source ([`super::Registry::set_breaker_cfgs`]), else the installed one.
+    pub(crate) fn new_breaker(
+        &self,
+        kind: KindCode,
+        name: &str,
+        own: Option<&BreakerCfgs>,
+    ) -> PluginBreaker {
+        PluginBreaker::new(match own {
+            Some(cfgs) => cfgs(kind, name),
+            None => self.breaker_cfg(kind, name),
+        })
     }
 
     /// Hold the lock every transition takes, for a test that proves the call gate takes none.

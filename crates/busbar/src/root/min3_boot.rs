@@ -1045,17 +1045,24 @@ pub(crate) fn plugin_breaker_refusals(cfg: &RootCfg) -> Result<(), Vec<String>> 
     plugin_breakers(cfg, &planes, &transports).map(drop)
 }
 
-/// Install `breakers` as where every instance leased from here on takes its breaker cell configuration
-/// (`plugins.breakers.<instance>` over its kind's default, judged by [`plugin_breakers`]).
-fn install_plugin_breakers(
-    process: &busbar_plugin_loader::process::ProcessResources,
+/// The breaker source of `breakers` (judged by [`plugin_breakers`]): `(kind, configured name)` to the cell
+/// configuration its block resolved to over its kind's default.
+fn breaker_cfgs_of(
     breakers: busbar_kernel::config::PluginBreakers,
+) -> busbar_plugin_loader::instance::BreakerCfgs {
+    Arc::new(move |kind, name: &str| {
+        breakers.cell_cfg(busbar_plugin_loader::boot::kind_of(kind), name)
+    })
+}
+
+/// Install `cfgs` as the process's breaker source: where every instance leased from here on through a registry
+/// that carries none of its own takes its cell configuration. Boot installs its own at once; an apply's comes
+/// into force only when that apply is published ([`ServingReady::breaker_cfgs`]), never from a refused one.
+pub(crate) fn install_plugin_breakers(
+    process: &busbar_plugin_loader::process::ProcessResources,
+    cfgs: busbar_plugin_loader::instance::BreakerCfgs,
 ) {
-    process
-        .slots()
-        .set_breaker_cfgs(Arc::new(move |kind, name: &str| {
-            breakers.cell_cfg(busbar_plugin_loader::boot::kind_of(kind), name)
-        }));
+    process.slots().set_breaker_cfgs(cfgs);
 }
 
 /// The boot's configured upstreams (IF §12.1): one table, shared by every plane seat's egress walk and carrier,
@@ -2750,7 +2757,6 @@ impl BootstrapSources {
         // Bootstrap protects the sources, not the previous generation's resolved values.
         let core = Arc::new(core_secrets_of(cfg, secrets.prefix()).await?);
         prepare_serving_owned(
-            process,
             BootstrapReady {
                 sources: Arc::clone(self),
                 core,
@@ -2858,9 +2864,18 @@ pub(crate) struct ServingReady {
     audiences: std::collections::BTreeMap<String, String>,
     plane_facts: PlaneConfigFacts,
     _bootstrap_registry: Arc<MinRegistry>,
+    /// This generation's judged breaker source (N3 point 3): its own registry's leases already take it; it becomes
+    /// the process's source only when this generation is published ([`Self::breaker_cfgs`]).
+    breaker_cfgs: busbar_plugin_loader::instance::BreakerCfgs,
 }
 
 impl ServingReady {
+    /// This generation's judged breaker source (N3 point 3): what the process's source becomes when the
+    /// generation is published ([`install_plugin_breakers`]), never for one refused before.
+    pub(crate) fn breaker_cfgs(&self) -> busbar_plugin_loader::instance::BreakerCfgs {
+        Arc::clone(&self.breaker_cfgs)
+    }
+
     pub(crate) fn resolver(&self) -> Arc<busbar_kernel::config::secret::SecretResolver> {
         Arc::clone(self.candidate_secrets.resolver())
     }
@@ -3014,7 +3029,10 @@ pub(crate) async fn prepare_bootstrap_over(
     // resolved to over its kind's default, judged by the one enumerator before anything opens.
     install_plugin_breakers(
         process,
-        plugin_breakers(cfg, &planes, &transport_images).map_err(|refused| refused.join("\n"))?,
+        breaker_cfgs_of(
+            plugin_breakers(cfg, &planes, &transport_images)
+                .map_err(|refused| refused.join("\n"))?,
+        ),
     );
     let converting = !super::migrate::stamped();
     let normalization_source = super::migrate::normalization_source()?;
@@ -3188,8 +3206,7 @@ pub(crate) async fn prepare_serving(
         process,
     )?;
     ready.core = Arc::new(core_secrets_of(cfg, candidate_secrets.prefix()).await?);
-    prepare_serving_owned(
-        process,
+    let serving = prepare_serving_owned(
         ready,
         effective_images,
         cfg,
@@ -3197,11 +3214,14 @@ pub(crate) async fn prepare_serving(
         guard,
         candidate_secrets,
         None,
-    )
+    )?;
+    // Boot's serving generation is the one that serves (a refusal ends the boot): its judged breaker source is
+    // the process's from here on. An apply's waits for its publication (`min3_candidate::install_prepared`).
+    install_plugin_breakers(process, serving.breaker_cfgs());
+    Ok(serving)
 }
 
 fn prepare_serving_owned(
-    process: &busbar_plugin_loader::process::ProcessResources,
     ready: BootstrapReady,
     effective_images: super::boot::images::FileImages,
     cfg: &RootCfg,
@@ -3225,16 +3245,20 @@ fn prepare_serving_owned(
     // lists `plugin_breakers` judges a `plugins.breakers` block over.
     let transports = admitted_transports(&images);
     let planes = admitted_planes(&images, &effective_images.aliases);
-    // PLUGIN-FAULT-POLICY v3, N3 point 3: boot's serving step and every apply judge each block over the
-    // instances this generation opens, then every instance it leases gets the cell its block resolved to.
-    install_plugin_breakers(
-        process,
-        plugin_breakers(cfg, &planes, &transports).map_err(|refused| refused.join("\n"))?,
-    );
     let sugars = candidate_secrets.sugars().clone();
     let binder = Arc::clone(candidate_secrets.binder());
     let prefix = Arc::clone(candidate_secrets.prefix());
     let registry = Arc::clone(candidate_secrets.registry());
+    // PLUGIN-FAULT-POLICY v3, N3 point 3: boot's serving step and every apply judge each block over the
+    // instances this generation opens. Every instance this generation's own registry leases gets the cell its
+    // block resolved to; the process's source is left as it is until this generation is published (boot at
+    // once, `prepare_serving`; an apply at its publication, `ServingReady::breaker_cfgs`).
+    let breaker_cfgs = breaker_cfgs_of(
+        plugin_breakers(cfg, &planes, &transports).map_err(|refused| refused.join("\n"))?,
+    );
+    if !registry.set_breaker_cfgs(Arc::clone(&breaker_cfgs)) {
+        return Err("this generation's registry already carries a breaker source".into());
+    }
     let mut instances = configured(cfg, &planes)?;
     let authored_auth: std::collections::BTreeSet<_> = instances
         .iter()
@@ -3538,6 +3562,7 @@ fn prepare_serving_owned(
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
         plane_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
+        breaker_cfgs,
     })
 }
 
@@ -3658,6 +3683,7 @@ pub(super) async fn finish_with_store(
         reserved,
         provisioning,
         _bootstrap_registry,
+        breaker_cfgs: _,
         core: core_secrets,
         public_url,
         prefix,
