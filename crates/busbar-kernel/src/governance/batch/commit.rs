@@ -1907,7 +1907,7 @@ fn addressed(cause: InvalidCandidate) -> bool {
 /// one below it is misfiled. A new kind must name its own id range here.
 fn rider_misfiled(rider: &Rider) -> bool {
     match rider.kind {
-        RiderKind::Receipt => rider.id.0 < super::run_tail::RUN_RIDER_IDS,
+        RiderKind::Receipt => rider.id.0 < crate::governance::batch::run_tail::RUN_RIDER_IDS,
     }
 }
 

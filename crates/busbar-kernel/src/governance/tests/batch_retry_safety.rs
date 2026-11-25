@@ -53,8 +53,8 @@ use busbar_kernel_wal::{Entry, JournalRecord, RecordClass};
 
 use crate::off_path::governance::persistence::custody_leftover::leftover_custody;
 use busbar_contract::count::Count;
+use busbar_contract::count::COUNT_SCALE;
 use busbar_contract::records::{MeteringDelta, OpId, VirtualKey};
-use busbar_contract::COUNT_SCALE;
 
 use crate::governance::metering_bucket;
 use crate::governance::state::ledger_adjust::Adjustment;

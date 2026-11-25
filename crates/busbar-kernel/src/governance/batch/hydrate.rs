@@ -79,11 +79,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::count::Count;
+use busbar_contract::count::COUNT_SCALE;
 use busbar_contract::kinds::StoreError;
 use busbar_contract::records::{
     LaneTokens, MeteringRow, RecordStoreError, RecordStoreResult, UsageLedger,
 };
-use busbar_contract::COUNT_SCALE;
 use busbar_kernel_ledger::usage::FeeEras;
 
 use super::Segment;

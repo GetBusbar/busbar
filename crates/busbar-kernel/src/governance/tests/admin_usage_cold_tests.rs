@@ -16,7 +16,7 @@ use busbar_contract::persistence::{
     Candidate, Decision, Mutation, PreparedCandidate, CANDIDATE_VERSION,
 };
 use busbar_contract::records::{MeteringDelta, UsageLedger};
-use busbar_contract::{Secret, COUNT_SCALE};
+use busbar_contract::{count::COUNT_SCALE, Secret};
 
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
