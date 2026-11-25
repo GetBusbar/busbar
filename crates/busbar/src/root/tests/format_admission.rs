@@ -203,6 +203,87 @@ fn a_record_readable_before_is_readable_after_admission_under_a_declared_commit_
     assert_eq!(rows.len(), 1, "scanned after");
 }
 
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE: 1.6.0 is 1.5.5 plus one, so its one native record format
+/// is 1, with no step; 1.5.5 data enters by import). Every pre-release (1.6.0 development) build
+/// kept its manifest in the namespace `busbar.format1`, at the format it wrote (1 before the dev
+/// chain's 1 -> 2 step, 2 after it). A dev store at format 1 read by this build as its own format
+/// 1 would be misread silently, so the manifest moved to a namespace no build wrote before, and a
+/// store whose manifest is still in the retired one is refused at boot, whatever its format,
+/// saying a pre-release build wrote it, before any write: the dev manifest stays as it was, no
+/// manifest is written beside it, its rows are untouched and the old process is not fenced.
+#[test]
+fn a_store_a_pre_release_build_wrote_is_refused_at_boot() {
+    const RETIRED_MANIFEST_NS: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
+    for written in [2u32, 1] {
+        let rt = runtime();
+        let backend = rt.block_on(crate::root::real_store::native_backend());
+        let old = Store::new(
+            rt.block_on(crate::root::real_store::core_over(backend.clone())),
+            rt.handle().clone(),
+        );
+        let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+        let ns = NamespaceId(manifest.namespace);
+        let mut dev_manifest = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
+        for at in [8, 12, 16, 20] {
+            dev_manifest[at..at + 4].copy_from_slice(&written.to_le_bytes());
+        }
+        // The store as a dev build left it: its manifest only in the retired namespace, its first
+        // start published, a business row beside it.
+        let mut moved = Candidate::default();
+        moved.delete.push((ns, manifest.key.clone()));
+        moved
+            .delete
+            .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
+        assert_eq!(old.commit(moved).unwrap(), Committed::Applied);
+        let mut dev = Candidate::default();
+        dev.put.push((
+            RETIRED_MANIFEST_NS,
+            b"active".to_vec(),
+            SecureVec::from(dev_manifest.clone()),
+        ));
+        dev.put
+            .push((DATA_NS, vec![1], SecureVec::from(b"v".to_vec())));
+        assert_eq!(old.commit(dev).unwrap(), Committed::Applied);
+
+        let refused = match rt.block_on(crate::root::boot::admit_format(backend, false)) {
+            Ok(_) => panic!("a store a pre-release build wrote at format {written} was admitted"),
+            Err(refused) => refused,
+        };
+        for part in ["pre-release", "nothing was written"] {
+            assert!(
+                refused.contains(part),
+                "format {written}: {part:?} missing from {refused}"
+            );
+        }
+        assert_eq!(
+            old.read(RETIRED_MANIFEST_NS, b"active")
+                .unwrap()
+                .map(|m| m.to_vec()),
+            Some(dev_manifest),
+            "format {written}: the dev manifest is as the dev build wrote it"
+        );
+        assert_eq!(
+            old.read(ns, &manifest.key).unwrap().map(|m| m.to_vec()),
+            None,
+            "format {written}: no manifest was written beside it"
+        );
+        assert_eq!(
+            old.read(RETIRED_MANIFEST_NS, b"step")
+                .unwrap()
+                .map(|c| c.to_vec()),
+            None
+        );
+        assert_eq!(
+            old.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
+            Some(b"v".to_vec())
+        );
+        let mut late = Candidate::default();
+        late.put
+            .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+        assert_eq!(old.commit(late).unwrap(), Committed::Applied);
+    }
+}
+
 /// The record format the one record-format step converts (VERSIONS-ARE-155-PLUS-ONE: 1 -> 2, the
 /// switch's 2 -> 3 step folded into it): the format every SW-BRICK and LEASE fixture is written at.
 const OLDER: u32 = busbar_migrate::records::RECORD_FORMAT - 1;
