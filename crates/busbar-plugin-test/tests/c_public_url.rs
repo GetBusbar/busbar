@@ -202,3 +202,284 @@ fn public_url_at_its_declared_path_only() {
         .map(drop)
         .expect("core wrote nothing into a plane that declared no public_url_path");
 }
+
+/// PUBLIC-URL-ECHO-PERSISTED: a plane that answers CONFIG on every open with its bag as received (core's
+/// `public_url` written at its D_PUBLIC_URL_PATH `/public_url` included). Its operator's bag with `"settle":
+/// "other"` settles another URL on the same host at that position instead.
+mod echo {
+    use super::*;
+    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_plugin_abi::plane::{PlaneReq, Target};
+    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_abi::records::settled;
+    use busbar_plugin_abi::types::Bytes;
+
+    /// The other value the fixture settles at `/public_url` when its bag asks it to.
+    pub const OTHER: &str = "https://gateway.example/elsewhere";
+
+    pub struct Fixture(Vec<u8>);
+
+    impl Open for Fixture {
+        async fn open(_: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let bag = config.to_vec();
+            let mut value =
+                json::parse_value(&bag).map_err(|_| Fail::refused(refused::R_CONFIG))?;
+            if value.get("settle").and_then(|s| s.as_str()) != Some("other") {
+                return Ok(Self(bag));
+            }
+            let at = json::pointer_mut(&mut value, "/public_url")
+                .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
+            *at = json::Value::from(OTHER);
+            json::to_vec(&value)
+                .map(Self)
+                .map_err(|_| Fail::refused(refused::R_CONFIG))
+        }
+
+        fn check(_: &Host, _: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            use busbar_plugin_abi::plane::tag as pt;
+            use busbar_plugin_abi::records::tag as rt;
+            d.schema(r#"{"type":"object"}"#)
+                .public_url_path("/public_url");
+            d.item_text(pt::D_PROVIDER_PROTOCOL, "fixture-dialect")
+                .item_nested(pt::D_PROTOCOL_AUTH, |n| {
+                    n.put_text(rt::TEXT, "fixture-dialect")?;
+                    n.put_text(rt::TEXT, "api-key")?;
+                    n.put_text(rt::TEXT, r#"{"header":"x-fixture-key"}"#)
+                });
+        }
+
+        fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
+            settled::config(out, &self.0)
+        }
+    }
+
+    impl busbar_plugin_abi::Plane for Fixture {
+        type Session = ();
+        fn request(
+            &self,
+            _: &Host,
+            _: &PlaneReq<'_>,
+            _: Bytes<'_>,
+            _: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Err(Fail::unsupported())
+        }
+        fn upstream(
+            &self,
+            _: &Host,
+            _: &mut (),
+            _: &Target<'_>,
+            _: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn piece(
+            &self,
+            _: &Host,
+            _: &mut (),
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Bytes<'_>,
+            _: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn end(&self, _: &Host, _: (), _: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    busbar_plugin_abi::plugin!(Plane, Fixture, name: "fixture-public-url-echo");
+}
+
+/// The deployment's public URL after the operator changed only the top-level value.
+const URL_AFTER: &str = "https://gateway-after.example/base";
+
+/// Open the echoing plane as instance `name` on `bag` with core's `public_url`: the open's outcome and the bag
+/// the write-back keeps (the next boot's operator bag), if any.
+fn echo_open(
+    h: &Harness,
+    name: &str,
+    bag: &[u8],
+    public_url: &str,
+) -> (Result<(), OpenError>, Option<busbar_contract::json::Value>) {
+    let mut spec = h.spec(name, bag);
+    spec.public_url = Some(public_url);
+    let opened = h.open_spec(&spec).map(drop);
+    let kept = h.settled(name).map(|s| {
+        busbar_contract::json::parse_value(s.config_json.as_slice()).expect("the kept bag is JSON")
+    });
+    (opened, kept)
+}
+
+fn json_of(bytes: &[u8]) -> busbar_contract::json::Value {
+    busbar_contract::json::parse_value(bytes).expect("the fixture bag is JSON")
+}
+
+/// (a) The bag written back holds what the operator wrote, not core's `public_url` the plane echoed.
+#[test]
+fn an_echoed_public_url_is_not_written_back_into_the_section() {
+    let h = harness(echo::PLUGIN.plugin());
+    let operator = br#"{"label":"kept"}"#;
+    let (opened, kept) = echo_open(&h, "agents", operator, URL);
+    opened.expect("the echoing plane opens");
+    let kept = kept.expect("the plane's CONFIG answer is kept for the write-back");
+    assert!(
+        busbar_contract::json::pointer(&kept, "/public_url").is_none(),
+        "core's public_url is core's value, never written into the plane's section: {kept:?}"
+    );
+    assert_eq!(
+        kept,
+        json_of(operator),
+        "the write-back is the operator's bag"
+    );
+}
+
+/// (b) Boot, change only the top-level `public_url`, boot again on what the first boot wrote: it serves.
+#[test]
+fn a_changed_top_level_public_url_opens_on_the_bag_the_first_boot_wrote() {
+    let h = harness(echo::PLUGIN.plugin());
+    let operator = br#"{"label":"kept"}"#;
+    let (opened, kept) = echo_open(&h, "agents", operator, URL);
+    opened.expect("the first boot opens");
+    let reboot = kept.map_or_else(
+        || operator.to_vec(),
+        |kept| busbar_contract::json::to_vec(&kept).expect("re-encode"),
+    );
+    let (opened, _) = echo_open(&h, "agents", &reboot, URL_AFTER);
+    assert!(
+        opened.is_ok(),
+        "a top-level public_url change refuses the next boot: {opened:?}"
+    );
+}
+
+/// (c) An operator who wrote the same value in the section himself keeps booting, the key as he wrote it.
+#[test]
+fn an_operator_written_identical_public_url_stays_as_he_wrote_it() {
+    let h = harness(echo::PLUGIN.plugin());
+    let operator = format!(r#"{{"label":"kept","public_url":"{URL}"}}"#);
+    let (opened, kept) = echo_open(&h, "agents", operator.as_bytes(), URL);
+    opened.expect("the operator's identical value opens");
+    assert_eq!(
+        kept.expect("the answer is kept"),
+        json_of(operator.as_bytes()),
+        "the operator's own key stays as he wrote it"
+    );
+}
+
+/// (d) A plane that settles another value at its D_PUBLIC_URL_PATH is refused naming the pointer, nothing
+/// written back, never echoing the value.
+#[test]
+fn a_plane_settling_another_public_url_is_refused_naming_the_pointer() {
+    let h = harness(echo::PLUGIN.plugin());
+    let (opened, kept) = echo_open(&h, "agents", br#"{"settle":"other"}"#, URL);
+    let text = match opened {
+        Err(OpenError::Config { code, text, .. }) if code == refused::R_CONFIG => text,
+        other => panic!("a plane changing core's public_url must refuse CONFIG: {other:?}"),
+    };
+    assert!(
+        text.contains("open CONFIG changed core's public_url at /public_url"),
+        "the refusal names the pointer: {text}"
+    );
+    assert!(
+        !text.contains(echo::OTHER) && !text.contains(URL),
+        "the refusal never echoes a value: {text}"
+    );
+    assert!(kept.is_none(), "nothing is kept for the write-back");
+}
+
+/// (f) The operator wrote a differing value in the section himself: refused, saying so.
+#[test]
+fn an_operator_public_url_differing_from_the_top_level_is_refused_naming_the_section() {
+    let h = harness(echo::PLUGIN.plugin());
+    let (opened, kept) = echo_open(
+        &h,
+        "agents",
+        br#"{"label":"kept","public_url":"https://old.example"}"#,
+        URL,
+    );
+    let text = match opened {
+        Err(OpenError::Config { code, text, .. }) if code == refused::R_CONFIG => text,
+        other => panic!("two answers to one fact must refuse CONFIG: {other:?}"),
+    };
+    assert!(
+        text.contains(
+            "agents.public_url differs from the top-level public_url; remove it from the section"
+        ),
+        "the refusal says what the operator wrote twice: {text}"
+    );
+    assert!(
+        !text.contains("old.example") && !text.contains(URL),
+        "the refusal never echoes a value: {text}"
+    );
+    assert!(kept.is_none(), "nothing is kept for the write-back");
+}
+
+/// PUBLIC-URL-ECHO-PERSISTED (g, 19:06 supplement R3): an export that answers CONFIG on every open with its bag as
+/// received, core's pull scopes (written at its D_SCOPES_PATH `/scopes`) included.
+mod scopes_echo {
+    use super::*;
+    use busbar_plugin_abi::export::{tag, M_RENDER, STREAM_METRICS};
+    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_abi::records::settled;
+
+    pub struct Fixture(Vec<u8>);
+
+    impl Open for Fixture {
+        async fn open(_: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self(config.to_vec()))
+        }
+
+        fn check(_: &Host, _: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#)
+                .methods(M_RENDER)
+                .scopes_path("/scopes")
+                .item(tag::D_STREAMS, &[STREAM_METRICS as u8]);
+        }
+
+        fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
+            settled::config(out, &self.0)
+        }
+    }
+
+    impl busbar_plugin_abi::Export for Fixture {}
+
+    busbar_plugin_abi::plugin!(Export, Fixture, name: "fixture-scopes-echo");
+}
+
+/// (g) The pull scopes are a fact of the BINARY: the bag written back holds what the operator wrote, never core's
+/// scopes, so the next open (a later release with another producer set included) writes its own and serves.
+#[test]
+fn echoed_pull_scopes_are_not_written_back_and_the_next_open_serves() {
+    let h = harness(scopes_echo::PLUGIN.plugin());
+    let operator = br#"{"label":"kept"}"#;
+    h.open_spec(&h.spec("prom", operator))
+        .map(drop)
+        .expect("the echoing export opens");
+    let kept = h
+        .settled("prom")
+        .map(|s| busbar_contract::json::parse_value(s.config_json.as_slice()).expect("JSON"))
+        .expect("the export's CONFIG answer is kept for the write-back");
+    assert!(
+        busbar_contract::json::pointer(&kept, "/scopes").is_none(),
+        "core's pull scopes are core's value, never written into the export's section: {kept:?}"
+    );
+    assert_eq!(
+        kept,
+        json_of(operator),
+        "the write-back is the operator's bag"
+    );
+    let reboot = busbar_contract::json::to_vec(&kept).expect("re-encode");
+    h.open_spec(&h.spec("prom", &reboot))
+        .map(drop)
+        .expect("the next open on what the write-back kept serves");
+}
