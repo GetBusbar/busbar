@@ -699,6 +699,10 @@ pub(crate) fn lift_plane_grants(
     }
     for (field, kinds) in grant_fields {
         let value = fields.remove(&field)?;
+        // J-K1: core's own field name is the reserved grant kind's only source; a plane term naming it is refused.
+        if kinds.iter().any(|kind| kind == CALLER_CREDENTIAL_KIND) {
+            return None;
+        }
         if !kinds
             .iter()
             .all(|kind| busbar_kernel::governance::plane_declares_kind(kind))
@@ -725,6 +729,8 @@ pub(crate) fn lift_plane_grants(
         list.sort_by(|a, b| {
             (a.kind.as_str(), a.value.as_str()).cmp(&(b.kind.as_str(), b.value.as_str()))
         });
+        // KC4: one entry per (kind, item), as every view shows it.
+        list.dedup_by(|a, b| a.kind == b.kind && a.value == b.value);
     }
     Some((Value::Object(fields), plane))
 }
