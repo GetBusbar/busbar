@@ -217,8 +217,11 @@ fn original_scan_rejects_changed_horizon_and_nonprogress() {
     }
     .advances(Some(first), Some(130)));
     let page = super::super::Page {
-        to: 2,
-        to_node_seq: 2,
+        endpoint: busbar_kernel::persistence::journal::head_cell::Head {
+            seq: 2,
+            node_seq: 2,
+            ..Default::default()
+        },
         first_ms: None,
         original: None,
         upper: Some(130),

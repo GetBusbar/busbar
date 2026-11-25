@@ -343,8 +343,9 @@ impl NotaryTask {
 /// A page being signed.
 #[derive(Clone)]
 struct Page {
-    to: u64,
-    to_node_seq: u64,
+    /// The line the page ends at (its `seq`, WAL `node_seq` and fingerprint): the one copy a
+    /// retry signs again.
+    endpoint: Head,
     first_ms: Option<u64>,
     original: Option<OriginalPageTarget>,
     upper: Option<u64>,
@@ -893,8 +894,8 @@ impl Notary {
                     self.inflight = Some(inflight);
                     return false;
                 }
-                self.stamped_through = inflight.page.to;
-                self.stamped_node_seq = inflight.page.to_node_seq;
+                self.stamped_through = inflight.page.endpoint.seq;
+                self.stamped_node_seq = inflight.page.endpoint.node_seq;
                 self.cut_due = !matches!(self.cut, CutSeat::None);
                 if self.store_alerted {
                     self.store_alerted = false;
@@ -1034,9 +1035,8 @@ impl Notary {
             self.sign_failed(SignFailure::Busy, now);
             return;
         }
-        // The line a new page ends at: the newest published one, taken with the tail, so the
-        // page's `to`, its fingerprint and its `first_ms` all name the same line.
-        let mut tip = *head;
+        // A new page ends at the newest published line, taken with the tail, so the page's
+        // endpoint and its `first_ms` name the same line; a retried page keeps its own endpoint.
         let mut funding = match self.funding.take() {
             Some(funding) => funding,
             None => {
@@ -1054,11 +1054,9 @@ impl Notary {
                 }) else {
                     return;
                 };
-                tip = last;
                 Funding {
                     page: Page {
-                        to: last.seq,
-                        to_node_seq: last.node_seq,
+                        endpoint: last,
                         first_ms,
                         original,
                         upper: None,
@@ -1136,12 +1134,15 @@ impl Notary {
             None
         };
         let page = funding.page;
-        let endpoint = page.original.as_ref().map_or(tip, |target| target.head());
+        let endpoint = page
+            .original
+            .as_ref()
+            .map_or(page.endpoint, |target| target.head());
         let submitted_ms = busbar_kernel::store::now_ms();
         let stamp = Stamp {
             node: self.cfg.node,
             from: self.committed_through.saturating_add(1),
-            to: page.to,
+            to: endpoint.seq,
             fingerprint: Fingerprint(endpoint.fp),
             kind: StampKind::Live,
             sealer: self.cfg.node,
@@ -1212,7 +1213,7 @@ impl Notary {
         };
         match self.journal.stage_run(&[entry]) {
             Ok(run) => {
-                self.committed_through = signing.page.to;
+                self.committed_through = signing.page.endpoint.seq;
                 // The next request confirm carries it; only if none does within a tick does
                 // step 3 drive it alone (§3.3 step 5, r17).
                 let cursor = signing.page.upper.map(OriginalPageCursor::start);
