@@ -106,8 +106,5 @@
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
   },
-  "admitted": {
-    "crates/busbar-kernel/src/media/mod.rs DatagramCarrier": "crate boundary: core-connector depends on the kernel, so the kernel names the carrier it is handed; the one implementation lives in core-connector",
-    "crates/busbar-kernel/src/media/mod.rs DatagramLeg": "crate boundary: core-connector depends on the kernel, so the kernel names the carrier it is handed; the one implementation lives in core-connector"
-  }
+  "admitted": {}
 }
