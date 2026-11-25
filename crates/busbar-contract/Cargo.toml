@@ -99,3 +99,14 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
+
+# The process-wide allocation counts (stats_alloc) run with no test harness: libtest's main thread
+# allocates while it waits on its test thread, inside the measured window. Each binary's `main` runs
+# its tests on the main thread and answers nextest's `--list` (tests/main_thread/mod.rs).
+[[test]]
+name = "bounded_allocations"
+harness = false
+
+[[test]]
+name = "jsonrpc_producer_allocations"
+harness = false
