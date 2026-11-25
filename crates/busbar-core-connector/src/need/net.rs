@@ -171,6 +171,31 @@ fn io_err(e: &io::Error) -> NeedErr {
     }
 }
 
+/// The trust a need's dial is judged by: its network's store and the need's own anchor (its SHA-256),
+/// the only root the dial trusts when set. Borrowed for the dial; made a record's
+/// [`crate::egress_audit::Judge`] only when a refusal is written.
+pub(super) type Judged<'a> = (&'a Arc<crate::tls::store::TrustStore>, Option<[u8; 32]>);
+
+/// The record's name for the trust `judged` (cold: a refusal only).
+#[cold]
+fn judge_of((store, anchor): Judged<'_>) -> crate::egress_audit::Judge {
+    crate::egress_audit::Judge::Need(Arc::clone(store), anchor)
+}
+
+/// `io_err` of a handshake's error. When the cause is a verification refusal (the rustls error the
+/// connector wraps), the refusal's one BUSBAR-5047 line and durable record are written first, judged
+/// by the need's own trust `judged`, through the native dial's classification
+/// (`crate::cold::tls::audit_refusal`); I/O errors, alerts and protocol faults write nothing.
+fn audit_verification(dest: &str, judged: Judged<'_>, error: &io::Error) -> NeedErr {
+    if let Some(inner) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        crate::cold::tls::audit_refusal(dest, &judge_of(judged), inner);
+    }
+    io_err(error)
+}
+
 /// One connect, begun and settled on the reactor.
 async fn connect_one(
     instance: u64,
@@ -275,11 +300,13 @@ pub(super) async fn handshake(
     net: Net,
     config: Arc<rustls::ClientConfig>,
     name: ServerName<'static>,
+    dest: &str,
+    judged: Judged<'_>,
 ) -> Result<Dialled<Stream>, NeedErr> {
     let tls = TlsConnector::from(config)
         .connect(name, net)
         .await
-        .map_err(|error| io_err(&error))?;
+        .map_err(|error| audit_verification(dest, judged, &error))?;
     let (_, conn) = tls.get_ref();
     let alpn: Box<str> = conn
         .alpn_protocol()
@@ -287,11 +314,21 @@ pub(super) async fn handshake(
         .unwrap_or("")
         .into();
     let resumed = matches!(conn.handshake_kind(), Some(rustls::HandshakeKind::Resumed));
-    let channel_binding = conn
+    let Some(channel_binding) = conn
         .peer_certificates()
         .and_then(<[_]>::first)
         .map(|leaf| crate::tls::client::end_point_binding(leaf.as_ref()))
-        .ok_or(NeedErr::Tls)?;
+    else {
+        // A refusal with no certificate to judge: recorded as such, trigger `other`.
+        crate::egress_audit::tls_refused(
+            dest,
+            "other",
+            "the far end presented no certificate",
+            &judge_of(judged),
+            &mut None,
+        );
+        return Err(NeedErr::Tls);
+    };
     Ok(Dialled {
         conn: Stream::Tls(Box::new(tls)),
         alpn,
@@ -485,8 +522,14 @@ impl ConnectorIo {
         let host = net.logical_dest.clone();
         let instance = net.instance;
         let result = async {
-            let config = self.configs().get(&host, plan, offered)?;
-            handshake(net, config, name).await
+            let configs = self.configs();
+            let config = configs.get(&host, plan, offered)?;
+            // Judged by this network's store and the need's own anchor: what the record names.
+            let judged = (
+                configs.trust(),
+                plan.trust.as_ref().map(|anchor| anchor.sha256),
+            );
+            handshake(net, config, name, &host, judged).await
         };
         let result = timeout_on(self.runtime(), timeout, result)
             .await

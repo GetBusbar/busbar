@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Busbar Inc and contributors
+#
+# Shared YAML security vectors: what busbar's config reader (busbar_contract::yaml, engine) and
+# Console's config reader (rust/crates/console/src/config.rs yaml_options, console) answer for each
+# parser option that is a security decision (YAML-3.0-MOVE ruling 4). The engine checks this file in
+# crates/busbar-contract/tests/yaml_vectors.rs; Console checks a byte-identical copy (see below).
+#
+# Rows, one per line, fields separated by ONE tab:
+#   option <name> <engine> <console>     an Options field and its value (Debug spelling)
+#   limit  <name> <engine> <console>     a Budget or AliasLimits field and its value
+#   case   <name> <target>               a read, then these lines:
+#     engine: <expect>                   what the engine's reader answers
+#     console: <expect>                  what Console's reader answers; "=" means the same as engine
+#     input:                             the document: every following line up to "end", each
+#     ...                                ending in a newline; "\u{hex}" is that character
+#     end
+# <console> "=" means the same value as the engine. A row whose two answers differ is a place where
+# the two readers still disagree (marked DIVERGENT below); it is listed, never hidden.
+#
+# Targets: untyped (the reader's own untyped tree), bool, u64, string, map-u64 (a map of string
+# to u64), struct-list (a struct with one field "list", a sequence of strings).
+#
+# <expect>: "ok <canonical>" or "refused" or "refused <category>". A reader that does not
+# classify its refusals compares "refused" alone. Categories are busbar_contract::yaml's
+# Error::category words (duplicate-key, budget, control-character, ...); Console's mapping of
+# serde-saphyr's error kinds to the same words is the engine's category_of (yaml.rs).
+#
+# Canonical form of an accepted value (one line): null; true/false; integers in decimal; floats
+# as Rust's {:?} of f64, with .inf, -.inf, .nan; strings double-quoted, printable ASCII literal
+# except " and \ (written \" and \), every other character \u{hex} (lowercase, no padding);
+# sequences [a, b]; mappings {k: v, ...} with entries sorted by their canonical key; a tagged node
+# "!tag " before its value; bytes !!binary followed by lowercase hex.
+#
+# How Console loads this file: it vendors it byte-identical under third_party/busbar/yaml_vectors/
+# with a pin file (engine_commit, source path, sha256), as busbar-engine-client/ENGINE-PIN pins the
+# OpenAPI document; a Console test reads every row, checks each "option" and "limit" row against
+# yaml_options() and each "case" with yaml_from_str into the same targets, against the "console"
+# answer; its drift check refuses a copy whose sha256 differs from the pin.
+
+# ---- Security options ----
+option	duplicate_keys	PassThrough	Error
+# DIVERGENT: engine passes repeats to the reader (untyped and struct reads refuse them; a typed map
+# keeps the last, as serde_yaml_ng did for 1.5.5); Console refuses every repeat (serde_yaml_bw).
+option	merge_keys	AsOrdinary	Merge
+# DIVERGENT: engine reads "<<" as an ordinary key (1.5.5); Console expands merges (serde_yaml_bw).
+option	bom_inside_document_as_content	true	false
+# DIVERGENT: engine reads a byte order mark inside a document as content (libyaml); Console refuses it.
+option	strict_booleans	true	=
+option	legacy_octal_numbers	false	=
+option	leading_zero_numbers_as_strings	true	=
+option	underscored_numbers_as_strings	true	=
+option	lowercase_radix_prefixes_only	true	=
+option	quoted_scalars_are_strings	true	=
+option	reject_unsupported_tags	false	=
+option	with_snippet	false	=
+
+# ---- Limits ----
+limit	max_depth	128	=
+limit	max_nodes	250000	=
+limit	max_events	1000000	=
+limit	max_aliases	50000	=
+limit	max_anchors	50000	=
+limit	max_documents	1024	=
+limit	max_total_scalar_bytes	67108864	=
+limit	max_reader_input_bytes	268435456	=
+limit	max_recorded_anchor_events	1000000	=
+limit	max_recorded_anchor_bytes	67108864	=
+limit	flow_nesting_limit	255	=
+limit	simple_key_max_lookahead	1024	=
+limit	max_inclusion_depth	24	=
+limit	max_merge_keys	10000	=
+limit	enforce_alias_anchor_ratio	true	=
+limit	alias_anchor_min_aliases	100	=
+limit	alias_anchor_ratio_multiplier	10	=
+limit	max_total_replayed_events	1000000	=
+limit	max_replay_stack_depth	64	=
+limit	max_alias_expansions_per_anchor	18446744073709551615	=
+
+# ---- Implicit typing ----
+case	yes-untyped	untyped
+engine: ok {"k": "yes"}
+console: =
+input:
+k: yes
+end
+case	on-into-bool	bool
+engine: refused
+console: =
+input:
+on
+end
+case	true-into-bool	bool
+engine: ok true
+console: =
+input:
+true
+end
+case	leading-zero-untyped	untyped
+engine: ok {"mode": "0644"}
+console: =
+input:
+mode: 0644
+end
+case	leading-zero-into-u64	u64
+engine: refused
+console: =
+input:
+0644
+end
+case	underscore-untyped	untyped
+engine: ok {"n": "1_000"}
+console: =
+input:
+n: 1_000
+end
+case	underscore-into-u64	u64
+engine: ok 1000
+console: =
+input:
+1_000
+end
+case	uppercase-radix-untyped	untyped
+engine: ok {"n": "0XFF"}
+console: =
+input:
+n: 0XFF
+end
+case	uppercase-radix-into-u64	u64
+engine: refused
+console: =
+input:
+0XFF
+end
+case	lowercase-radix-into-u64	u64
+engine: ok 255
+console: =
+input:
+0xFF
+end
+case	quoted-into-u64	u64
+engine: refused
+console: =
+input:
+'7'
+end
+case	quoted-into-bool	bool
+engine: refused
+console: =
+input:
+"true"
+end
+case	tilde-into-string	string
+engine: ok "~"
+console: =
+input:
+~
+end
+case	application-tag-untyped	untyped
+engine: ok {"k": !Custom "v"}
+console: =
+input:
+k: !Custom v
+end
+case	empty-into-list	struct-list
+engine: ok {"list": []}
+console: =
+input:
+list:
+end
+
+# ---- Duplicate keys ----
+case	duplicate-untyped	untyped
+engine: refused duplicate-key
+console: =
+input:
+a: 1
+b: 2
+a: 3
+end
+# DIVERGENT (option duplicate_keys).
+case	duplicate-into-map	map-u64
+engine: ok {"k": 2}
+console: refused duplicate-key
+input:
+k: 1
+k: 2
+end
+
+# ---- Merge keys ----
+# DIVERGENT (option merge_keys).
+case	merge-key-untyped	untyped
+engine: ok {"base": {"x": 1}, "user": {"<<": {"x": 1}}}
+console: ok {"base": {"x": 1}, "user": {"x": 1}}
+input:
+base: &b
+  x: 1
+user:
+  <<: *b
+end
+
+# ---- Byte order marks and control characters ----
+# DIVERGENT (option bom_inside_document_as_content).
+case	bom-inside	untyped
+engine: ok {"k": "\u{feff}x"}
+console: refused
+input:
+k: \u{feff}x
+end
+case	bom-leading	untyped
+engine: ok {"k": "v"}
+console: =
+input:
+\u{feff}k: v
+end
+case	control-character	untyped
+engine: refused control-character
+console: refused
+input:
+k: a\u{7}b
+end
+
+# ---- Depth, documents, aliases ----
+case	depth-128	untyped
+engine: ok [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+console: =
+input:
+[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+end
+case	depth-129	untyped
+engine: refused budget
+console: =
+input:
+[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+end
+case	two-documents	untyped
+engine: refused
+console: =
+input:
+a: 1
+---
+b: 2
+end
+case	alias-ratio-under	untyped
+engine: ok {"a": "x", "b": ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]}
+console: =
+input:
+a: &a x
+b: [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+end
+case	alias-ratio-over	untyped
+engine: refused budget
+console: =
+input:
+a: &a x
+b: [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+end
+case	alias-self	untyped
+engine: refused
+console: =
+input:
+&a [*a]
+end
+case	alias-bomb	untyped
+engine: refused budget
+console: =
+input:
+a: &a [x, x, x, x, x, x, x, x, x]
+b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]
+c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]
+d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]
+e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d]
+f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e]
+g: &g [*f, *f, *f, *f, *f, *f, *f, *f, *f]
+h: &h [*g, *g, *g, *g, *g, *g, *g, *g, *g]
+i: &i [*h, *h, *h, *h, *h, *h, *h, *h, *h]
+j: &j [*i, *i, *i, *i, *i, *i, *i, *i, *i]
+k: &k [*j, *j, *j, *j, *j, *j, *j, *j, *j]
+l: &l [*k, *k, *k, *k, *k, *k, *k, *k, *k]
+m: &m [*l, *l, *l, *l, *l, *l, *l, *l, *l]
+n: &n [*m, *m, *m, *m, *m, *m, *m, *m, *m]
+o: &o [*n, *n, *n, *n, *n, *n, *n, *n, *n]
+p: &p [*o, *o, *o, *o, *o, *o, *o, *o, *o]
+q: &q [*p, *p, *p, *p, *p, *p, *p, *p, *p]
+r: &r [*q, *q, *q, *q, *q, *q, *q, *q, *q]
+s: &s [*r, *r, *r, *r, *r, *r, *r, *r, *r]
+t: &t [*s, *s, *s, *s, *s, *s, *s, *s, *s]
+u: &u [*t, *t, *t, *t, *t, *t, *t, *t, *t]
+v: &v [*u, *u, *u, *u, *u, *u, *u, *u, *u]
+w: &w [*v, *v, *v, *v, *v, *v, *v, *v, *v]
+x: &x [*w, *w, *w, *w, *w, *w, *w, *w, *w]
+y: &y [*x, *x, *x, *x, *x, *x, *x, *x, *x]
+z: &z [*y, *y, *y, *y, *y, *y, *y, *y, *y]
+end

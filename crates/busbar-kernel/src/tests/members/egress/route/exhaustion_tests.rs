@@ -4,7 +4,7 @@
 use super::harness::{ok_frames, Health, Script};
 use super::{member, Node, Routed};
 use busbar_contract::caps::Pass;
-use busbar_contract::DestinationId;
+use busbar_contract::dest::DestinationId;
 use busbar_kernel_egress::exhaustion::AT_CAPACITY_RETRY_AFTER_SECS;
 use busbar_kernel_egress::member_set::OnExhausted;
 use busbar_kernel_egress::wire::{DETAIL_OVERLOADED, KIND_OVERLOADED, STATUS_SERVICE_UNAVAILABLE};

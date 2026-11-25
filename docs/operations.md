@@ -163,11 +163,12 @@ Launch variables 1.5.5 read are converted at start, each named in one
 scales with data-plane workers. On unix each worker is a **pinned single-threaded runtime with its
 own `SO_REUSEPORT` listener** on the data port, and the kernel spreads accepted connections across
 them; the admin plane and background tasks run on a separate control-runtime thread. The count is
-[`advanced.worker_threads`](configuration.md#advancedworker_threads) (1 to 65,535, read once at
-start) when the configuration states it; without it Busbar runs **one worker per CPU core the
+[`advanced.worker_threads`](configuration.md#advancedworker_threads) (at most 128 run, read once at
+start) when the configuration states it, with `BUSBAR_WORKER_THREADS` winning over it and
+`TOKIO_WORKER_THREADS` standing in for an unset key, as in 1.5.5 (each said once,
+[BUSBAR-3029](diagnostics.md)); without any of them Busbar runs **one worker per CPU core the
 process may use** (`available_parallelism`, which follows the process's CPU affinity and cpuset
-and, on Linux, the container's CPU limit). `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are
-ignored with one warning ([BUSBAR-3029](diagnostics.md)). Each worker carries a
+and, on Linux, the container's CPU limit). Each worker carries a
 thread stack and, on glibc, its own malloc arena, so idle memory grows slowly with the count; for a
 footprint-sensitive sidecar set `advanced.worker_threads` to 1 or 2. The workers
 are threads named `busbar-core-0` … `busbar-core-N-1`, and `ss -tlnp` shows N listen sockets on the
@@ -525,8 +526,11 @@ A deployment is recoverable only from a complete, consistent set. Back up, in th
    not a backup. The Memory Store holds nothing across a restart and cannot be backed up.
 3. **Signing material and at-rest keys**, by reference: record which secret source and key versions
    the configuration names; each secret source backs up its own keys.
-4. **The exported audit stream.** Keep the audit export's retention covering the Store backup point.
-   It is the only record of what changed in the Store after the backup.
+4. **The exported audit stream.** No shipped `export:` plugin carries audit rows: the copy outside
+   the Store is the one you capture yourself from the admin API (`GET /audit/stream`, or
+   `GET /audit` and `GET /audit/range` read on a schedule) into storage you keep. Keep that copy's
+   retention covering the Store backup point. It is the only record of what changed in the Store
+   after the backup.
 5. **Plugin packages and the release keys document** the deployment runs.
 
 The restore witness (`BUSBAR_RESTORE_WITNESS`, see [restore detection](#restore-detection)) is not

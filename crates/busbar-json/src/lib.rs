@@ -27,7 +27,10 @@
 //! and `Body` (feature `axum`) are built on it and on [`to_vec`]: JSON Schema and axum answers
 //! without our source naming another JSON library.
 //!
-//! [`Error`] reports an input-free reason and the parser position.
+//! [`Error`] reports an input-free reason and the parser position, with one exception: an unknown
+//! key (a typed read's `deny_unknown_fields`) is named, with its document path, escaped and bounded
+//! (``limits.hook_content_max_bytes: unknown field `hook_content_max_bytes`, expected ...``),
+//! as the YAML reader names it (RULING NO-SERDE-JSON-LEFTOVERS (b)).
 //!
 
 #![forbid(unsafe_code)]
@@ -76,10 +79,13 @@ mod schema;
 #[cfg(feature = "schema")]
 pub use schema::SchemaCheck;
 
-/// An input-free JSON diagnostic with the original error category and position.
+/// An input-free JSON diagnostic with the original error category and position. The one reason
+/// that quotes input is an unknown key's, escaped and bounded.
 pub struct Error {
     native: sonic_rs::Error,
     facade_reason: bool,
+    /// The refusal of an unknown key, naming it and its path (escaped, bounded).
+    named_key: Option<String>,
 }
 
 impl Error {
@@ -88,6 +94,7 @@ impl Error {
         Self {
             native: <sonic_rs::Error as serde::de::Error>::custom(message),
             facade_reason: true,
+            named_key: None,
         }
     }
 
@@ -118,6 +125,9 @@ impl Error {
 
     /// The input-free reason without the position suffix printed by [`Display`](fmt::Display).
     pub fn message(&self) -> String {
+        if let Some(named) = &self.named_key {
+            return named.clone();
+        }
         if self.facade_reason {
             return self.native.to_string();
         }
@@ -175,8 +185,144 @@ impl From<sonic_rs::Error> for Error {
         Self {
             native,
             facade_reason: false,
+            named_key: None,
         }
     }
+}
+
+/// How serde begins the refusal of a key a `deny_unknown_fields` type does not have.
+const UNKNOWN_FIELD: &str = "unknown field `";
+
+/// The most bytes of one caller-typed key (escaped) a refusal prints; a longer key is cut there
+/// and marked `...`.
+const NAMED_KEY_MAX: usize = 64;
+
+/// The most bytes of document path a refusal prints; a longer path keeps its tail (which ends in
+/// the key), marked `...`.
+const NAMED_PATH_MAX: usize = 256;
+
+/// The most bytes of serde's `, expected ...` list kept after the key (the type's own field names).
+const EXPECTED_MAX: usize = 512;
+
+/// What a path-tracked reread of the document refused.
+type Tracked = serde_path_to_error::Error<sonic_rs::Error>;
+
+/// `native` as the facade reports it. An unknown key's refusal is retold naming the key and its
+/// document path: `reread` reads the same document again with the path tracked, only on this cold
+/// path, so a read that succeeds pays nothing. Any other refusal keeps its input-free reason.
+#[cold]
+fn with_named_key<T>(
+    native: sonic_rs::Error,
+    reread: impl FnOnce() -> Result<T, Tracked>,
+) -> Error {
+    if native.classify() != Category::TypeUnmatched
+        || !native.to_string().starts_with(UNKNOWN_FIELD)
+    {
+        return Error::from(native);
+    }
+    let tracked = reread().err();
+    let named = tracked
+        .as_ref()
+        .and_then(|tracked| {
+            let path: Vec<&serde_path_to_error::Segment> = tracked.path().iter().collect();
+            named_key(&tracked.inner().to_string(), &path)
+        })
+        // The reread did not refuse the key (it should): name it without its path.
+        .or_else(|| named_key(&native.to_string(), &[]));
+    Error {
+        native,
+        facade_reason: false,
+        named_key: named,
+    }
+}
+
+/// ``<path>: unknown field `<key>`<expected>`` from serde's refusal `text` (its position suffix and
+/// sonic's input excerpt after it are dropped) and the tracked `path`. `None` when `text` is not
+/// that refusal.
+fn named_key(text: &str, path: &[&serde_path_to_error::Segment]) -> Option<String> {
+    use serde_path_to_error::Segment;
+    let body = text.strip_prefix(UNKNOWN_FIELD)?;
+    // The tracker read the key when the type refused it, so it is the path's last step; serde's
+    // text quotes it verbatim (a key may hold a backtick, so the text alone cannot delimit it).
+    let tracked_key = match path.split_last() {
+        Some((Segment::Map { key }, parents)) => body
+            .strip_prefix(key.as_str())
+            .and_then(|after| after.strip_prefix('`'))
+            .map(|after| (key.as_str(), parents, after)),
+        _ => None,
+    };
+    let (key, parents, after) = match tracked_key {
+        Some(found) => found,
+        None => {
+            // A key the tracker did not reach (read from a buffer): it ends where serde's
+            // own wording resumes.
+            let end = ["`, expected ", "`, there are no fields"]
+                .iter()
+                .filter_map(|marker| body.find(marker))
+                .min()?;
+            (&body[..end], path, &body[end + 1..])
+        }
+    };
+    let rest = after
+        .split_once(" at line ")
+        .map_or(after, |(rest, _)| rest);
+    let expected = if (rest.starts_with(", expected ") || rest == ", there are no fields")
+        && rest.len() <= EXPECTED_MAX
+        && rest.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    {
+        rest
+    } else {
+        ""
+    };
+    let key = escaped_key(key);
+    let mut shown = String::new();
+    for segment in parents {
+        match segment {
+            Segment::Seq { index } => {
+                shown.push('[');
+                shown.push_str(&index.to_string());
+                shown.push(']');
+            }
+            Segment::Map { key } => push_step(&mut shown, &escaped_key(key)),
+            Segment::Enum { variant } => push_step(&mut shown, &escaped_key(variant)),
+            Segment::Unknown => push_step(&mut shown, "?"),
+        }
+    }
+    push_step(&mut shown, &key);
+    // Escaped text is ASCII, so any byte offset is a character boundary.
+    if shown.len() > NAMED_PATH_MAX {
+        let keep = NAMED_PATH_MAX - "...".len();
+        shown = format!("...{}", &shown[shown.len() - keep..]);
+    }
+    Some(format!("{shown}: {UNKNOWN_FIELD}{key}`{expected}"))
+}
+
+/// Append one named step to a path, `.`-separated.
+fn push_step(path: &mut String, step: &str) {
+    if !path.is_empty() {
+        path.push('.');
+    }
+    path.push_str(step);
+}
+
+/// A caller-typed key as a refusal prints it: printable ASCII as written, a backtick as `\u{60}`,
+/// everything else (controls, quotes, backslash, any non-ASCII) as Rust's `escape_default` spells
+/// it; at most [`NAMED_KEY_MAX`] bytes, a longer key cut there and marked `...`.
+fn escaped_key(key: &str) -> String {
+    let mut out = String::new();
+    for c in key.chars() {
+        let piece: String = if c == '`' {
+            "\\u{60}".to_owned()
+        } else {
+            c.escape_default().collect()
+        };
+        if out.len() + piece.len() > NAMED_KEY_MAX {
+            out.push_str("...");
+            break;
+        }
+        out.push_str(&piece);
+    }
+    out
 }
 
 impl fmt::Display for Error {
@@ -228,7 +374,7 @@ fn too_deep(bytes: &[u8]) -> Result<(), Error> {
 pub fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
     too_deep(bytes)?;
     match std::str::from_utf8(bytes) {
-        Ok(text) => Ok(sonic_rs::from_str(text)?),
+        Ok(text) => sonic_rs::from_str(text).map_err(|native| exact_refusal::<T>(native, text)),
         Err(_) => {
             // Preserve native diagnostics for existing failures. A byte visitor can
             // accept invalid UTF-8, so obtain the document error independently then.
@@ -245,7 +391,18 @@ pub fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
 /// As [`parse`].
 pub fn parse_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
     too_deep(text.as_bytes())?;
-    Ok(sonic_rs::from_str(text)?)
+    sonic_rs::from_str(text).map_err(|native| exact_refusal::<T>(native, text))
+}
+
+/// The refusal of [`parse`] / [`parse_str`] reading `text` into `T`; the reread that names an
+/// unknown key's path reads as sonic's `from_str` does (numbers kept as lexemes).
+#[cold]
+fn exact_refusal<'de, T: Deserialize<'de>>(native: sonic_rs::Error, text: &'de str) -> Error {
+    with_named_key(native, || {
+        serde_path_to_error::deserialize::<_, T>(
+            &mut sonic_rs::Deserializer::from_str(text).use_rawnumber(),
+        )
+    })
 }
 
 /// Read one JSON document into the tree. Numbers keep their lexemes. Objects keep the last
@@ -352,7 +509,11 @@ pub fn parse_foreign<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
     // No `use_rawnumber`: numbers reach `T` in binary64.
     let mut reader = sonic_rs::Deserializer::from_str(text);
-    let value = T::deserialize(&mut reader)?;
+    let value = T::deserialize(&mut reader).map_err(|native| {
+        with_named_key(native, || {
+            serde_path_to_error::deserialize::<_, T>(&mut sonic_rs::Deserializer::from_str(text))
+        })
+    })?;
     reader.end()?;
     Ok(value)
 }

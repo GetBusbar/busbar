@@ -105,9 +105,9 @@ impl Rig {
         let facts = AuditFacts {
             op_class: OpClassId::new("data"),
             finish: if outcome.is_completed() {
-                busbar_contract::FinishClass::Complete
+                busbar_contract::unit::FinishClass::Complete
             } else {
-                busbar_contract::FinishClass::Error
+                busbar_contract::unit::FinishClass::Error
             },
         };
         let pass = crate::root::durability::tests::audit_pass();
@@ -206,7 +206,7 @@ async fn a_borrowed_unit_seals_its_verified_destination() {
             leg: 0,
             attempt: 1,
             member_set: Text::EMPTY,
-            destination: busbar_contract::DestinationId::new(0),
+            destination: busbar_contract::dest::DestinationId::new(0),
             lane: Some(Text::fixed(DESTINATION)),
             unit: dialled,
         }),
@@ -511,7 +511,7 @@ async fn a_served_unit_seals_the_dials_its_walk_reported() {
             leg: 0,
             attempt: 1,
             member_set: Text::EMPTY,
-            destination: busbar_contract::DestinationId::new(0),
+            destination: busbar_contract::dest::DestinationId::new(0),
             lane: Some(Text::fixed(DESTINATION)),
             unit: seen,
         }),
@@ -591,7 +591,7 @@ async fn an_admitted_unit_that_dialled_nothing_names_its_instance_and_target() {
             leg: 0,
             attempt: 1,
             member_set: Text::EMPTY,
-            destination: busbar_contract::DestinationId::new(0),
+            destination: busbar_contract::dest::DestinationId::new(0),
             lane: Some(Text::fixed("mcp\u{1f}probe-b")),
             unit: dialled,
         }),

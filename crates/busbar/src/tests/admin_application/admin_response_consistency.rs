@@ -79,6 +79,19 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         .expect("serialize the provider definitions"),
     )
     .expect("write the provider definitions");
+    // The desired-overlay fallback reads below go through a named-map section. Core's own `/export`
+    // and `/identity-providers` named-map paths are removed in 1.6.0 (ADMIN-API-1.6 §0.2, CON-6): the
+    // named-map CRUD serves plane-owned sections only, so the reads go through the fixture plane's
+    // section (`admin_served_surface`'s `PROBE`), published before the admin router is built, as
+    // `service_named_defs` does.
+    crate::dist_root_install::install();
+    busbar_kernel::plane_driver::registry::publish_planes(&[
+        &super::admin_application_admin_served_surface::PROBE,
+    ]);
+    assert!(
+        busbar_kernel::config::named_map::NamedMapSection::sections().contains(&probe_section()),
+        "the published plane's named-definition list is a named-map section"
+    );
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -108,9 +121,9 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
                     if replace_pending.swap(false, Ordering::SeqCst) {
                         busbar_kernel::config::overlay::persist_named_map_text_async(
                             later.overlay_path.as_deref(),
-                            busbar_kernel::config::named_map::NamedMapSection::Export,
+                            probe_section(),
                             "pending-entry",
-                            Some(r#"{"module":"pending-after", "settings":[]}"#),
+                            Some(r#"{"module":"pending-after", "timeout":[]}"#),
                         )
                         .await
                         .unwrap();
@@ -344,15 +357,24 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         assert!(!handle.load().groups_registry["snapshot-group"].enabled);
         assert!(!swap_on_capture.load(Ordering::SeqCst));
     }
-    // Even the malformed desired-overlay fallback is captured before the response projects.
-    let section = busbar_kernel::config::named_map::NamedMapSection::Export;
+    // Even the malformed desired-overlay fallback is captured before the response projects. The
+    // group write above rebuilt the serving generation from the disk files, which do not name the
+    // fixture plane: its section is configured on the live generation here. An entry whose
+    // `timeout:` is not a duration is one the section cannot read (`judge_entry_timeout`).
+    let section = probe_section();
+    let mut configured = (*handle.load()).clone();
+    configured
+        .plane_sections
+        .get_or_insert_with(Default::default)
+        .insert(super::admin_application_admin_served_surface::PROBE_SECTION);
+    handle.swap(Arc::new(configured)).await;
     for item in [false, true] {
         let current = handle.load();
         busbar_kernel::config::overlay::persist_named_map_text_async(
             current.overlay_path.as_deref(),
             section,
             "pending-entry",
-            Some(r#"{"module":"pending-before", "settings":[]}"#),
+            Some(r#"{"module":"pending-before", "timeout":[]}"#),
         )
         .await
         .unwrap();
@@ -398,4 +420,11 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     server.abort();
     let _ = server.await;
     println!("{WITNESS}");
+}
+
+/// The fixture plane's named-map section (`admin_served_surface`'s `PROBE_SECTION`).
+fn probe_section() -> busbar_kernel::config::named_map::NamedMapSection {
+    busbar_kernel::config::named_map::NamedMapSection::Plane(
+        super::admin_application_admin_served_surface::PROBE_SECTION,
+    )
 }
