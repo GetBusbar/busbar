@@ -1546,6 +1546,174 @@ async fn native_member_grants_match_qualified_identity_and_deny_absent_pools() {
     assert!(matches!(denied.member(&t, 1).await, Pick::Exhausted { .. }));
 }
 
+/// The want of plane revision 3 that names the configured provider a request's walk is confined to (W_PROVIDER,
+/// FACT_TEXT, 2A-sec RULING S-LLM-PROVIDER-MISMATCH 25 Nov, PT1 item 35), by number: the FORWARD's wants as
+/// core reads them.
+fn provider_wants(word: Option<&str>) -> crate::plane_driver::port_upstream::Wants {
+    let mut facts = vec![(0x106, busbar_ports::FactVal::Text("model".into()))];
+    if let Some(word) = word {
+        facts.push((0x10A, busbar_ports::FactVal::Text(word.into())));
+    }
+    crate::plane_driver::port_upstream::Wants::from_facts(&facts)
+}
+
+/// The route a session walks under for `wants` (`port_egress::route_of`, as the seat's far end builds it).
+fn wanted_route(wants: &crate::plane_driver::port_upstream::Wants) -> UnitRoute {
+    crate::plane_driver::port_egress::route_of(
+        POOL.into(),
+        busbar_contract::UnitKey::new(35),
+        busbar_plugin_abi::host_side::caller::Accept::default(),
+        wants,
+    )
+}
+
+/// S-LLM-PROVIDER-MISMATCH (PT1 item 35, 2A-sec RULING 25 Nov 03:05): a FORWARD that states the configured
+/// provider its request names (W_PROVIDER) is a MEMBER-SELECTION CONSTRAINT. The walk's candidates, its picks
+/// and its dials are only the members whose configured provider (the member's route's `provider`: `p0` for
+/// `m0`, `p1` for `m1` here) is that word, exactly; the hooks are shown only those, at their own positions.
+#[tokio::test]
+async fn a_provider_constraint_confines_candidates_and_dispatch_to_that_providers_members() {
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"p0"])),
+            ("b.test", Script::Answer(200, None, vec![b"p1"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(wanted_route(&provider_wants(Some("p1"))));
+    let candidates = shown(&far, &t).unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|c| (c.idx, c.provider.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "p1")],
+        "only the member served by the named provider is a candidate"
+    );
+    let Pick::Member { name, provider, .. } = far.member(&t, 1).await else {
+        panic!("the member served by the named provider is picked");
+    };
+    assert_eq!((name.as_str(), provider.as_str()), ("m1", "p1"));
+    assert!(far.send(&t, request()).await);
+    drain(&far, &t).await;
+    assert!(
+        matches!(far.member(&t, 2).await, Pick::Exhausted { .. }),
+        "no member of another provider is walked after it"
+    );
+    {
+        let opened = r.table.opened.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0].0.starts_with("https://b.test/"), "{opened:?}");
+    }
+
+    // A word is matched exactly: no prefix, no case folding.
+    for word in ["p", "P1", "p1 ", ""] {
+        let far = r.egress.unit(wanted_route(&provider_wants(Some(word))));
+        assert!(shown(&far, &t).unwrap().is_empty(), "{word:?}");
+    }
+}
+
+/// S-LLM-PROVIDER-MISMATCH: a provider no member of the walk is served by is refused before any member is
+/// picked or dialled: the walk hands out nothing, states the not-found refusal (`R_NOT_FOUND`, which the plane
+/// renders in its own words), and audits it exactly once (`provider_unserved`), however often it is asked.
+#[tokio::test]
+async fn a_provider_no_member_is_served_by_is_refused_before_any_dial_and_audited_once() {
+    use crate::plane_driver::port_upstream::Members as _;
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"p0"])),
+            ("b.test", Script::Answer(200, None, vec![b"p1"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let audit = Arc::new(crate::trust::plane_book::TrustAudit::recording());
+    let verify = crate::plane_driver::verify_step::SeatVerify {
+        book: None,
+        audit: Arc::clone(&audit),
+        plane: Arc::from(POOL),
+    };
+    let make =
+        |wants: &crate::plane_driver::port_upstream::Wants,
+         _: Option<&crate::plane_driver::request_admission::RequestMemberSetReceipt>| {
+            r.egress.unit(wanted_route(wants))
+        };
+    let targets = |_: &str, _: &str| Some(crate::plane_driver::port_egress::MemberTarget::bare());
+    let walk = crate::plane_driver::port_egress::EgressWalk::new(&make, &t, &targets, &verify);
+    let mut members = walk.members();
+    let wants = provider_wants(Some("elsewhere"));
+    assert!(
+        members.next(&wants).await.is_none(),
+        "no member is handed out for a provider none is served by"
+    );
+    assert!(members.next(&wants).await.is_none(), "nor when asked again");
+    assert_eq!(
+        members.refusal(),
+        Some(busbar_plugin_abi::fail::refused::R_NOT_FOUND)
+    );
+    assert_eq!(audit.actions(), ["provider_unserved".to_owned()]);
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing was dialled"
+    );
+    assert!(
+        r.journal.0.lock().unwrap().is_empty(),
+        "nothing was dispatched"
+    );
+}
+
+/// S-LLM-PROVIDER-MISMATCH: with no provider stated the walk is today's: every member is a candidate, the
+/// first is picked and nothing is refused or audited; a stated provider that serves a member walks it as any
+/// other walk does.
+#[tokio::test]
+async fn with_no_provider_stated_the_walk_is_unchanged() {
+    use crate::plane_driver::port_upstream::Members as _;
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"p0"])),
+            ("b.test", Script::Answer(200, None, vec![b"p1"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(wanted_route(&provider_wants(None)));
+    assert_eq!(
+        shown(&far, &t)
+            .unwrap()
+            .iter()
+            .map(|c| c.provider.as_str())
+            .collect::<Vec<_>>(),
+        ["p0", "p1"]
+    );
+    let audit = Arc::new(crate::trust::plane_book::TrustAudit::recording());
+    let verify = crate::plane_driver::verify_step::SeatVerify {
+        book: None,
+        audit: Arc::clone(&audit),
+        plane: Arc::from(POOL),
+    };
+    let make =
+        |wants: &crate::plane_driver::port_upstream::Wants,
+         _: Option<&crate::plane_driver::request_admission::RequestMemberSetReceipt>| {
+            r.egress.unit(wanted_route(wants))
+        };
+    let targets = |_: &str, _: &str| Some(crate::plane_driver::port_egress::MemberTarget::bare());
+    for (wants, first) in [
+        (provider_wants(None), "m0"),
+        (provider_wants(Some("p0")), "m0"),
+    ] {
+        let walk = crate::plane_driver::port_egress::EgressWalk::new(&make, &t, &targets, &verify);
+        let mut members = walk.members();
+        let picked = members.next(&wants).await.expect("a member is handed out");
+        assert_eq!(&*picked.qualified_member, first);
+        assert_eq!(members.refusal(), None);
+    }
+    assert!(audit.actions().is_empty(), "{:?}", audit.actions());
+}
+
 #[tokio::test]
 async fn one_attempt_end_to_end() {
     let r = rig(
