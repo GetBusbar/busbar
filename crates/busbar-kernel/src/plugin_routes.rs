@@ -511,18 +511,19 @@ pub fn publish_described_plane_routes(routes: &[PlaneRoute<'_>]) {
 
 /// [`build_route_table`] beside the published described plane routes: the configuration check
 /// (boot preflight and `--validate`) judges the claims the boot judges with the seated planes
-/// (`export::plugin::assemble_routes`), so the check and the boot agree. `seated` names the plane
-/// instances the candidate configuration seats (RED STUB: not read yet).
+/// (`export::plugin::assemble_routes`), so the check and the boot agree. Only the instances
+/// `seated` names are judged: the planes the candidate configuration seats. An admitted image the
+/// configuration does not seat mounts nothing, so its routes claim nothing and refuse nothing.
 pub fn build_route_table_beside_described(
     decls: Vec<RouteDecl>,
     seated: &dyn Fn(&str) -> bool,
 ) -> Result<PluginRouteTable, String> {
-    let _ = seated;
     let described = DESCRIBED_PLANE_ROUTES
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let planes: Vec<PlaneRoute<'_>> = described
         .iter()
+        .filter(|(instance, _, _)| seated(&**instance))
         .map(|(instance, pattern, methods)| PlaneRoute {
             instance: &**instance,
             pattern: &**pattern,
