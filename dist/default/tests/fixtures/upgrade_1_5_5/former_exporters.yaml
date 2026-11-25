@@ -9,7 +9,7 @@ providers:
 models:
   test-model:
     provider: mock
-# A keyed deployment as 1.5.5 ran one (docs/upgrade-to-1.5.5.md): the signing key it requires with
+# A keyed deployment as 1.5.5 ran one (docs/migration-1.6.md#older-releases-to-155): the signing key it requires with
 # `keys` and the operator token that mints keys. Without either 1.6.0 refuses it on its own (BUSBAR-3115).
 identity-providers:
   admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
