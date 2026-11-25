@@ -167,6 +167,8 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    // Q4-RELOAD-CRED c3: what config.yaml holds on disk, for the rollback below to re-read.
+    let on_disk = document.clone();
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
@@ -269,6 +271,48 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
         .await
         .unwrap();
     assert_eq!(stale.status().as_u16(), 409);
+
+    // Q4-RELOAD-CRED c3 (2A-sec): a config rollback restores a retained version's hook surface
+    // over the files ON DISK (busbar-core-admin service.rs:1087-1088 build_with_registry ->
+    // read_disk_generation + LoadedConfig::disk_candidate, appbuild.rs:230-237), so it takes the
+    // operator credential from config.yaml as it is now, never from the restored version: with
+    // config.yaml's digest rotated, the rollback applies the rotated credential, the old token is
+    // refused and the new one admitted.
+    let mut rotated = on_disk;
+    rotated["identity-providers"][operator]["settings"]["sha256"] =
+        json::json!(crate::root::test_plugins::sha256(b"admintok-rotated"));
+    std::fs::write(
+        directory.join("config.json"),
+        json::to_vec_pretty(&rotated).unwrap(),
+    )
+    .unwrap();
+    let rolled = admin(client.post(format!("http://{addr}/api/v1/admin/config/rollback")))
+        .header("content-type", "application/json")
+        .body(json::json!({"version": 1}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rolled.status().as_u16(), 200, "{:?}", rolled.text().await);
+    let old = admin(client.get(format!("http://{addr}/api/v1/admin/config/versions")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        old.status().as_u16(),
+        401,
+        "after the rollback re-read config.yaml, the old operator token is refused"
+    );
+    let new = client
+        .get(format!("http://{addr}/api/v1/admin/config/versions"))
+        .header("authorization", "Bearer admintok-rotated")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        new.status().as_u16(),
+        200,
+        "the rollback took the operator credential from config.yaml on disk"
+    );
 
     handle.abort();
     handle.abort();
