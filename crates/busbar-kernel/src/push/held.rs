@@ -97,51 +97,76 @@ const SEAL_INFO: &[u8] = b"busbar.plane-push-target.v1";
 const IV: usize = 16;
 const MAC: usize = 32;
 
-/// Anonymous PUSH_TARGET SETs a DATA unit refused, process-wide (monotonic).
-static ANONYMOUS_SETS: AtomicU64 = AtomicU64::new(0);
-/// The anonymous SETs refused since the last report.
-static ANONYMOUS_UNREPORTED: AtomicU64 = AtomicU64::new(0);
-/// When the last anonymous SET refusal was reported (UNIX ms; 0 = never).
-static ANONYMOUS_REPORTED_AT: AtomicU64 = AtomicU64::new(0);
+/// Anonymous PUSH_TARGET SETs a DATA unit refused: the count and the report window. One process-wide value
+/// (the session holds no instance table); a test makes its own. Atomics only.
+pub(super) struct Anonymous {
+    /// Refused, monotonic.
+    sets: AtomicU64,
+    /// Refused since the last report.
+    unreported: AtomicU64,
+    /// When the last refusal was reported (UNIX ms; 0 = never).
+    reported_at: AtomicU64,
+}
+
+impl Anonymous {
+    pub(super) const fn new() -> Self {
+        Self {
+            sets: AtomicU64::new(0),
+            unreported: AtomicU64::new(0),
+            reported_at: AtomicU64::new(0),
+        }
+    }
+
+    /// One refusal at `now`: counted; reported (its code, the count; a `plane_push_held_refused` row to
+    /// `audit`) at most once per [`REPORT_MS`], with the count of repeats.
+    pub(super) fn refused(&self, now: u64, audit: &dyn Fn(AuditRowInput)) {
+        self.sets.fetch_add(1, Ordering::Relaxed);
+        self.unreported.fetch_add(1, Ordering::Relaxed);
+        let last = self.reported_at.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < REPORT_MS {
+            return;
+        }
+        if self
+            .reported_at
+            .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let repeats = self.unreported.swap(0, Ordering::Relaxed);
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::PUSH_TARGET_NOT_STANDING,
+            why = "anonymous",
+            repeats,
+            "an anonymous caller's push target SET was refused (reported once a minute, with its count)"
+        );
+        audit(AuditRowInput {
+            action: "plane_push_held_refused".to_owned(),
+            resource: "push_target".to_owned(),
+            outcome: "failure".to_owned(),
+            principal: "anonymous".to_owned(),
+            kind: Some("plane".to_owned()),
+            message: format!("not_standing anonymous x{repeats}"),
+            ..AuditRowInput::default()
+        });
+    }
+}
+
+/// The process's anonymous SET refusals.
+static ANONYMOUS: Anonymous = Anonymous::new();
 
 /// Anonymous PUSH_TARGET SETs a DATA unit refused, process-wide (monotonic).
 #[must_use]
 pub fn anonymous_sets_refused() -> u64 {
-    ANONYMOUS_SETS.load(Ordering::Relaxed)
+    ANONYMOUS.sets.load(Ordering::Relaxed)
 }
 
 /// A DATA unit's anonymous caller stated PUSH_TARGET and its session ended (designer 2A B3, L3). The session
 /// holds no instance table, so it is counted process-wide; reported (its code, the count; a
 /// `plane_push_held_refused` row) at most once per [`REPORT_MS`], with the count of repeats. Atomics only.
 pub(crate) fn anonymous_set_refused() {
-    ANONYMOUS_SETS.fetch_add(1, Ordering::Relaxed);
-    ANONYMOUS_UNREPORTED.fetch_add(1, Ordering::Relaxed);
-    let now = crate::store::now_ms();
-    let last = ANONYMOUS_REPORTED_AT.load(Ordering::Relaxed);
-    if last != 0 && now.saturating_sub(last) < REPORT_MS {
-        return;
-    }
-    if ANONYMOUS_REPORTED_AT
-        .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
-    }
-    let repeats = ANONYMOUS_UNREPORTED.swap(0, Ordering::Relaxed);
-    crate::diagnostics::diag_warn!(
-        crate::diagnostics::PUSH_TARGET_NOT_STANDING,
-        why = "anonymous",
-        repeats,
-        "an anonymous caller's push target SET was refused (reported once a minute, with its count)"
-    );
-    crate::audit_ring::AUDIT.record_row(AuditRowInput {
-        action: "plane_push_held_refused".to_owned(),
-        resource: "push_target".to_owned(),
-        outcome: "failure".to_owned(),
-        principal: "anonymous".to_owned(),
-        kind: Some("plane".to_owned()),
-        message: format!("not_standing anonymous x{repeats}"),
-        ..AuditRowInput::default()
+    ANONYMOUS.refused(crate::store::now_ms(), &|row| {
+        crate::audit_ring::AUDIT.record_row(row);
     });
 }
 
