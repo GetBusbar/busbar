@@ -264,40 +264,66 @@ struct Completed {
     redirect_uri: String,
 }
 
-/// A fake generation for the redirect callback: it counts and records every COMPLETE (the only
-/// step that reaches the plugin) and every claim (a store call), answers the claim and the
-/// completion it was given, and keeps the audit rows written. `gated`: the sender's per-source
-/// budget and the audit gate are a real login guard's, at a fixed clock.
-struct FakeDoor {
+/// A scripted generation under the real [`AppDoor`] (`Generation::Scripted`): it stands in for
+/// what the door reaches past core. It counts and records every COMPLETE (the only callback step
+/// that reaches the plugin), every credential begin step, every claim (a store call) and every
+/// credential attempt (the limiter's store calls, then the plugin); it answers the claim and the
+/// completion it was given (a credential begin with the username and password form, an attempt
+/// declined); and it keeps the audit rows the door's gate admitted. The door's throttle and its
+/// audit gate run over a REAL login guard, `guard`, at the clock `now`, for the sender `source`
+/// (`None`: unattributed, never throttled per source, gated as `unattributed`).
+pub(super) struct Scripted {
     bound: bool,
     /// The public URL the bind checked for the bound method.
     public_url: &'static str,
+    /// The bound method's login kind.
+    kind: LoginKind,
     claim: StateClaim,
     answer: LoginJudged,
+    guard: LoginGuard,
+    source: Option<ClientSource>,
+    now: std::sync::atomic::AtomicU64,
     seen: std::sync::Mutex<Vec<Completed>>,
     rows: std::sync::Mutex<Vec<LoginAudit>>,
     claims: std::sync::atomic::AtomicUsize,
-    gated: Option<Gated>,
+    begins: std::sync::atomic::AtomicUsize,
+    attempts: std::sync::atomic::AtomicUsize,
 }
 
-/// A real login guard over the fake door: the sender, and the clock.
-struct Gated {
-    guard: busbar_kernel::auth::login_limits::LoginGuard,
-    source: ClientSource,
-    now: std::sync::atomic::AtomicU64,
-}
-
-impl FakeDoor {
+impl Scripted {
+    /// A redirect method's generation whose COMPLETE answers `answer`, from an unattributed
+    /// sender, over a fresh login guard at [`NOW`].
     fn answering(answer: LoginJudged) -> Self {
         Self {
             bound: true,
             public_url: PUBLIC_URL,
+            kind: LoginKind::Redirect,
             claim: StateClaim::Fresh,
             answer,
+            guard: LoginGuard::with_sink(drop_gate_rows),
+            source: None,
+            now: std::sync::atomic::AtomicU64::new(NOW),
             seen: std::sync::Mutex::default(),
             rows: std::sync::Mutex::default(),
             claims: std::sync::atomic::AtomicUsize::new(0),
-            gated: None,
+            begins: std::sync::atomic::AtomicUsize::new(0),
+            attempts: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+    /// A credential method's generation over `guard`, from [`form_source`], at [`NOW`].
+    fn over(guard: LoginGuard) -> Self {
+        Self {
+            kind: LoginKind::Credential,
+            guard,
+            source: Some(form_source()),
+            ..Self::answering(LoginJudged::NotRun)
+        }
+    }
+    /// The real door over this generation, from its sender.
+    fn door(&self) -> AppDoor<'_> {
+        AppDoor {
+            generation: Generation::Scripted(self),
+            source: self.source,
         }
     }
     fn seen(&self) -> Vec<Completed> {
@@ -312,24 +338,32 @@ impl FakeDoor {
     fn claims(&self) -> usize {
         self.claims.load(std::sync::atomic::Ordering::SeqCst)
     }
-}
+    fn begins(&self) -> usize {
+        self.begins.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn attempts(&self) -> usize {
+        self.attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
 
-impl CallbackDoor for FakeDoor {
-    fn bound(&self, _: &str) -> Option<Arc<str>> {
+    // What the door reads of this generation.
+
+    pub(super) fn bound(&self) -> Option<Arc<str>> {
         self.bound.then(|| Arc::from(self.public_url))
     }
-    fn claim<'a>(&'a self, _: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+    pub(super) fn kind_of(&self) -> Option<(LoginKind, Arc<str>)> {
+        self.bound.then(|| (self.kind, Arc::from(self.public_url)))
+    }
+    pub(super) fn claim(&self) -> StateClaim {
         self.claims
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let claim = self.claim;
-        Box::pin(async move { claim })
+        self.claim
     }
-    fn complete<'a>(
-        &'a self,
-        cookie: &'a LoginCookie,
-        callback_query: &'a str,
-        redirect_uri: &'a str,
-    ) -> DoorFuture<'a, LoginJudged> {
+    pub(super) fn complete(
+        &self,
+        cookie: &LoginCookie,
+        callback_query: &str,
+        redirect_uri: &str,
+    ) -> LoginJudged {
         self.seen.lock().unwrap().push(Completed {
             method: cookie.method.clone(),
             query: callback_query.into(),
@@ -338,28 +372,32 @@ impl CallbackDoor for FakeDoor {
             nonce: cookie.nonce.clone(),
             redirect_uri: redirect_uri.into(),
         });
-        let answer = self.answer.clone();
-        Box::pin(async move { answer })
+        self.answer.clone()
     }
-    fn throttled(&self, method: &str) -> Option<u64> {
-        let gated = self.gated.as_ref()?;
-        let now = gated.now.load(std::sync::atomic::Ordering::SeqCst);
-        gated.guard.callback_throttled(method, gated.source, now)
+    pub(super) fn guard(&self) -> &LoginGuard {
+        &self.guard
     }
-    fn audit(&self, row: &LoginAudit) {
-        if let Some(gated) = &self.gated {
-            let now = gated.now.load(std::sync::atomic::Ordering::SeqCst);
-            if !gate_admits(&gated.guard, Some(gated.source), row, now) {
-                return;
-            }
-        }
+    pub(super) fn now(&self) -> u64 {
+        self.now.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub(super) fn begin(&self) -> LoginOutcome {
+        self.begins
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        LoginOutcome::Prompt(username_password())
+    }
+    pub(super) fn attempt(&self) -> CredentialVerdict {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        CredentialVerdict::Declined
+    }
+    pub(super) fn record(&self, row: &LoginAudit) {
         self.rows.lock().unwrap().push(row.clone());
     }
 }
 
 /// The callback over `door`, with `query` as the browser sent it.
 async fn run_callback(
-    door: &FakeDoor,
+    door: &Scripted,
     cookie: Option<String>,
     query: &str,
 ) -> Result<(LoginCookie, Principal), Box<Response>> {
@@ -370,7 +408,7 @@ async fn run_callback(
 
 /// [`run_callback`], with the public URL the sign-in completed under.
 async fn run_signed_in(
-    door: &FakeDoor,
+    door: &Scripted,
     cookie: Option<String>,
     query: &str,
 ) -> Result<SignedIn, Box<Response>> {
@@ -378,7 +416,7 @@ async fn run_signed_in(
         .into_iter()
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v);
-    redirect_callback(door, &seal(), cookie, query, state.as_deref()).await
+    redirect_callback(&door.door(), &seal(), cookie, query, state.as_deref()).await
 }
 
 #[test]
@@ -407,7 +445,7 @@ fn a_door_login_begins_with_the_plugins_authorize_url() {
 
 #[tokio::test]
 async fn a_door_callback_hands_the_plugin_the_cookies_state_and_nonce() {
-    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     let cookie = door_cookie().encode(&seal());
@@ -1000,25 +1038,30 @@ fn a_redirect_without_a_sealed_state_is_refused() {
 /// (c) P4: a callback whose query state is not the cookie's is refused before the plugin.
 #[tokio::test]
 async fn a_callback_with_a_foreign_state_is_refused_without_a_plugin_call() {
-    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
-        Principal::from_id("alice"),
-    )));
     let cookie = door_cookie().encode(&seal());
+    // One generation per query: the real door's audit gate writes one row per subject a minute,
+    // and the three refusals here share theirs (method, reason, unattributed sender).
+    let (mut completes, mut rows) = (0, Vec::new());
     for query in [
         "code=the-code&state=other",
         "code=the-code",
         "code=the-code&state=",
     ] {
+        let door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+            Principal::from_id("alice"),
+        )));
         let resp = run_callback(&door, Some(cookie.clone()), query)
             .await
             .err()
             .expect("refused");
         assert_eq!(resp.status().as_u16(), 400, "{query}");
         assert_branded_error_page(&body_of(*resp), "Sign-in couldn't be verified");
+        completes += door.completes();
+        rows.extend(door.rows());
     }
-    assert_eq!(door.completes(), 0, "the plugin is never called");
+    assert_eq!(completes, 0, "the plugin is never called");
     assert_eq!(
-        door.rows(),
+        rows,
         vec![
             LoginAudit::Failed {
                 method: "idp".into(),
@@ -1033,7 +1076,7 @@ async fn a_callback_with_a_foreign_state_is_refused_without_a_plugin_call() {
 #[tokio::test]
 async fn a_cookie_with_an_empty_or_tampered_plugin_state_makes_no_plugin_call() {
     use base64::Engine as _;
-    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     let mut empty = door_cookie();
@@ -1069,7 +1112,7 @@ async fn a_cookie_with_an_empty_or_tampered_plugin_state_makes_no_plugin_call() 
 /// (e) The plugin parses its own callback: it gets the query exactly as the browser sent it.
 #[tokio::test]
 async fn the_callback_hands_the_door_the_raw_query_unchanged() {
-    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     let query = "code=a%2Fb+c&state=st&iss=https%3A%2F%2Fidp.example.com&session_state=x%3Dy&&bare";
@@ -1089,7 +1132,7 @@ async fn a_replayed_or_unclaimable_callback_makes_no_plugin_call() {
         (StateClaim::Replayed, 400, FailReason::Replayed),
         (StateClaim::Unavailable, 503, FailReason::Outage),
     ] {
-        let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        let mut door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
             Principal::from_id("alice"),
         )));
         door.claim = claim;
@@ -1117,7 +1160,7 @@ async fn a_replayed_or_unclaimable_callback_makes_no_plugin_call() {
 /// A method no longer bound after a reload completes nothing.
 #[tokio::test]
 async fn a_callback_for_an_unbound_method_makes_no_plugin_call() {
-    let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let mut door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     door.bound = false;
@@ -1138,7 +1181,7 @@ async fn a_callback_for_an_unbound_method_makes_no_plugin_call() {
 /// (a reload removed or replaced it) writes one auth.login_failed row, reason `unbound`.
 #[tokio::test]
 async fn a_callback_for_an_unbound_method_is_audited() {
-    let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let mut door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     door.bound = false;
@@ -1190,7 +1233,7 @@ async fn a_faulted_or_unrun_completion_renders_declined_or_unavailable() {
             FailReason::Outage,
         ),
     ] {
-        let door = FakeDoor::answering(judged.clone());
+        let door = Scripted::answering(judged.clone());
         let resp = run_callback(
             &door,
             Some(door_cookie().encode(&seal())),
@@ -1242,7 +1285,7 @@ async fn a_redirect_completion_writes_one_audit_row_without_secret_material() {
     ];
     let query = "code=THE-CODE-123&state=CORE-STATE-789";
 
-    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     run_callback(&door, Some(cookie()), query)
@@ -1263,7 +1306,7 @@ async fn a_redirect_completion_writes_one_audit_row_without_secret_material() {
     assert_eq!(written.outcome, OUTCOME_APPLIED);
     assert_eq!(written.principal, "alice");
 
-    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Reject));
+    let door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Reject));
     run_callback(&door, Some(cookie()), query)
         .await
         .err()
@@ -1649,15 +1692,13 @@ async fn a_replayed_login_cookie_writes_bounded_rows_and_stops_reaching_the_stor
     let budget = policy.source.submissions_per_minute as usize;
     let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(capture_gate_sink);
     guard.configure(policy);
-    let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let mut door = Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
         Principal::from_id("alice"),
     )));
     door.claim = StateClaim::Replayed;
-    door.gated = Some(Gated {
-        guard,
-        source: ClientSource::Known("203.0.113.66".parse().unwrap()),
-        now: std::sync::atomic::AtomicU64::new(minute),
-    });
+    door.guard = guard;
+    door.source = Some(ClientSource::Known("203.0.113.66".parse().unwrap()));
+    door.now = std::sync::atomic::AtomicU64::new(minute);
     let cookie = door_cookie().encode(&seal());
     let mut throttled = 0;
     for _ in 0..REPLAYS {
@@ -1699,11 +1740,8 @@ async fn a_replayed_login_cookie_writes_bounded_rows_and_stops_reaching_the_stor
     );
 
     // The next minute's first row writes the summary of what the gate held back.
-    if let Some(gated) = &door.gated {
-        gated
-            .now
-            .store(minute + 60, std::sync::atomic::Ordering::SeqCst);
-    }
+    door.now
+        .store(minute + 60, std::sync::atomic::Ordering::SeqCst);
     let _ = run_callback(&door, Some(cookie), "code=c&state=st").await;
     let suppressed: u64 = GATE_SINK
         .lock()
@@ -1750,13 +1788,11 @@ async fn a_sign_in_after_sixty_rejection_rows_in_its_minute_still_writes_its_suc
             "throttle row {i} is written"
         );
     }
-    let door = FakeDoor {
-        gated: Some(Gated {
-            guard,
-            source: ClientSource::Known("192.0.2.80".parse().unwrap()),
-            now: std::sync::atomic::AtomicU64::new(minute + 2),
-        }),
-        ..FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+    let door = Scripted {
+        guard,
+        source: Some(ClientSource::Known("192.0.2.80".parse().unwrap())),
+        now: std::sync::atomic::AtomicU64::new(minute + 2),
+        ..Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
             Principal::from_id("alice"),
         )))
     };
@@ -1878,7 +1914,7 @@ fn each_refused_begin_warns_its_own_code() {
 async fn a_callback_whose_plugin_never_ran_warns_busbar_4068() {
     let warns = Warns::default();
     let _default = tracing::subscriber::set_default(warns.subscriber());
-    let door = FakeDoor::answering(LoginJudged::NotRun);
+    let door = Scripted::answering(LoginJudged::NotRun);
     let resp = run_callback(
         &door,
         Some(door_cookie().encode(&seal())),
@@ -1934,7 +1970,7 @@ async fn every_failure_exit_clears_the_login_cookie() {
         ),
         ("a forged cookie", Some(forged)),
     ] {
-        let door = FakeDoor::answering(identify());
+        let door = Scripted::answering(identify());
         let resp = run_callback(&door, raw, "code=c&state=st")
             .await
             .err()
@@ -1948,13 +1984,11 @@ async fn every_failure_exit_clears_the_login_cookie() {
     let budget = policy.source.submissions_per_minute as usize;
     let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(drop_gate_rows);
     guard.configure(policy);
-    let mut door = FakeDoor::answering(identify());
+    let mut door = Scripted::answering(identify());
     door.claim = StateClaim::Replayed;
-    door.gated = Some(Gated {
-        guard,
-        source: ClientSource::Known("203.0.113.71".parse().unwrap()),
-        now: std::sync::atomic::AtomicU64::new(NOW - NOW % 60),
-    });
+    door.guard = guard;
+    door.source = Some(ClientSource::Known("203.0.113.71".parse().unwrap()));
+    door.now = std::sync::atomic::AtomicU64::new(NOW - NOW % 60);
     for _ in 0..budget {
         let _ = run_callback(&door, good(), "code=c&state=st").await;
     }
@@ -1968,73 +2002,73 @@ async fn every_failure_exit_clears_the_login_cookie() {
     // Every refusal from the state check on.
     let mut empty = door_cookie();
     empty.plugin_state = String::new();
-    let refusals: Vec<(&str, FakeDoor, Option<String>, &str)> = vec![
+    let refusals: Vec<(&str, Scripted, Option<String>, &str)> = vec![
         (
             "a foreign state",
-            FakeDoor::answering(identify()),
+            Scripted::answering(identify()),
             good(),
             "code=c&state=other",
         ),
         (
             "an unbound method",
-            FakeDoor {
+            Scripted {
                 bound: false,
-                ..FakeDoor::answering(identify())
+                ..Scripted::answering(identify())
             },
             good(),
             "code=c&state=st",
         ),
         (
             "a replayed cookie",
-            FakeDoor {
+            Scripted {
                 claim: StateClaim::Replayed,
-                ..FakeDoor::answering(identify())
+                ..Scripted::answering(identify())
             },
             good(),
             "code=c&state=st",
         ),
         (
             "an unclaimable cookie",
-            FakeDoor {
+            Scripted {
                 claim: StateClaim::Unavailable,
-                ..FakeDoor::answering(identify())
+                ..Scripted::answering(identify())
             },
             good(),
             "code=c&state=st",
         ),
         (
             "no sealed plugin state",
-            FakeDoor::answering(identify()),
+            Scripted::answering(identify()),
             Some(empty.encode(&seal())),
             "code=c&state=st",
         ),
         (
             "a plugin that never ran",
-            FakeDoor::answering(LoginJudged::NotRun),
+            Scripted::answering(LoginJudged::NotRun),
             good(),
             "code=c&state=st",
         ),
         (
             "a plugin that faulted",
-            FakeDoor::answering(LoginJudged::Faulted),
+            Scripted::answering(LoginJudged::Faulted),
             good(),
             "code=c&state=st",
         ),
         (
             "a declined sign-in",
-            FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Reject)),
+            Scripted::answering(LoginJudged::Plugin(LoginOutcome::Reject)),
             good(),
             "code=c&state=st",
         ),
         (
             "a failed security check",
-            FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed)),
+            Scripted::answering(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed)),
             good(),
             "code=c&state=st",
         ),
         (
             "a provider outage",
-            FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Outage {
+            Scripted::answering(LoginJudged::Plugin(LoginOutcome::Outage {
                 retry_after_secs: Some(9),
             })),
             good(),
@@ -2281,9 +2315,9 @@ fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
 /// completes under that URL (the key page's `base_url`).
 #[tokio::test]
 async fn a_redirect_callback_completes_under_the_public_url_its_bind_checked() {
-    let door = FakeDoor {
+    let door = Scripted {
         public_url: "https://checked.example",
-        ..FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        ..Scripted::answering(LoginJudged::Plugin(LoginOutcome::Identify(
             Principal::from_id("alice"),
         )))
     };
@@ -2354,38 +2388,6 @@ fn the_location_check_takes_the_one_loopback_rule() {
 
 // ---- FINISH-g4 round 6 (2B-features 16:16): credential begins and submissions take node ceilings
 
-/// A fake generation for a credential login over a REAL login guard at a fixed clock: it counts
-/// every begin step, every single-use claim (a core store call) and every attempt (the limiter's
-/// store calls, then the plugin), and keeps the audit rows the gate admitted.
-struct FakeFormDoor {
-    guard: LoginGuard,
-    begins: std::sync::atomic::AtomicUsize,
-    claims: std::sync::atomic::AtomicUsize,
-    attempts: std::sync::atomic::AtomicUsize,
-    rows: std::sync::Mutex<Vec<LoginAudit>>,
-}
-
-impl FakeFormDoor {
-    fn over(guard: LoginGuard) -> Self {
-        Self {
-            guard,
-            begins: std::sync::atomic::AtomicUsize::new(0),
-            claims: std::sync::atomic::AtomicUsize::new(0),
-            attempts: std::sync::atomic::AtomicUsize::new(0),
-            rows: std::sync::Mutex::default(),
-        }
-    }
-    fn begins(&self) -> usize {
-        self.begins.load(std::sync::atomic::Ordering::SeqCst)
-    }
-    fn claims(&self) -> usize {
-        self.claims.load(std::sync::atomic::Ordering::SeqCst)
-    }
-    fn attempts(&self) -> usize {
-        self.attempts.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
 /// The one sender of every credential flood here.
 fn form_source() -> ClientSource {
     ClientSource::Known("203.0.113.77".parse().unwrap())
@@ -2409,46 +2411,6 @@ fn username_password() -> LoginForm {
                 required: true,
             },
         ],
-    }
-}
-
-impl FormDoor for FakeFormDoor {
-    fn guard(&self) -> &LoginGuard {
-        &self.guard
-    }
-    fn source(&self) -> Option<ClientSource> {
-        Some(form_source())
-    }
-    fn now(&self) -> u64 {
-        NOW
-    }
-    fn begin<'a>(&'a self, _: &'a str, _: BeginLogin) -> DoorFuture<'a, LoginOutcome> {
-        self.begins
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let form = username_password();
-        Box::pin(async move { LoginOutcome::Prompt(form) })
-    }
-    fn remember(&self, _: &str, _: &LoginForm) {}
-    fn kind_of(&self, _: &str) -> Option<(LoginKind, Arc<str>)> {
-        Some((LoginKind::Credential, Arc::from(PUBLIC_URL)))
-    }
-    fn claim<'a>(&'a self, _: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
-        self.claims
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { StateClaim::Fresh })
-    }
-    fn attempt(
-        &self,
-        _: CredentialAttempt,
-        _: SourceAdmission,
-        _: u64,
-    ) -> DoorFuture<'_, CredentialVerdict> {
-        self.attempts
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { CredentialVerdict::Declined })
-    }
-    fn record(&self, row: &LoginAudit) {
-        self.rows.lock().unwrap().push(row.clone());
     }
 }
 
@@ -2526,15 +2488,20 @@ async fn a_credential_submission_flood_past_the_node_ceiling_makes_no_claim_and_
     CREDENTIAL_SUBMIT_AUDITED.lock().unwrap().clear();
     let guard = LoginGuard::with_sink(capture_credential_submit);
     guard.configure(policy);
-    let door = FakeFormDoor::over(guard);
+    let door = Scripted::over(guard);
     let cookie = credential_cookie();
     let mut throttled = 0;
     for _ in 0..FLOOD {
-        let refused =
-            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source())
-                .await
-                .err()
-                .expect("a declined credential never signs in");
+        let refused = credential_signed_in(
+            &door.door(),
+            &seal(),
+            &cookie,
+            credential_form(),
+            form_source(),
+        )
+        .await
+        .err()
+        .expect("a declined credential never signs in");
         if refused.status() == StatusCode::TOO_MANY_REQUESTS {
             throttled += 1;
             assert_eq!(refused.headers()[header::RETRY_AFTER], retry.as_str());
@@ -2588,11 +2555,11 @@ async fn a_credential_begin_flood_past_the_node_ceiling_makes_no_begin_step() {
     CREDENTIAL_BEGIN_AUDITED.lock().unwrap().clear();
     let guard = LoginGuard::with_sink(capture_credential_begin);
     guard.configure(policy);
-    let door = FakeFormDoor::over(guard);
+    let door = Scripted::over(guard);
     let mut throttled = 0;
     for _ in 0..FLOOD {
         // As `begin` answers it: a refused begin is 429 before any start.
-        let response = match credential_begun(&door, "idp", credential_begin(), NOW).await {
+        let response = match credential_begun(&door.door(), "idp", credential_begin(), NOW).await {
             Ok(begun) => begin_outcome(
                 &seal(),
                 "idp",
@@ -2654,12 +2621,12 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
         guard.callback_throttled("corp-sso", other(ceiling), NOW),
         sso_retry
     );
-    let door = FakeFormDoor::over(guard);
+    let door = Scripted::over(guard);
     let cookie = credential_cookie();
     let mut prompts = 0;
     for _ in 0..ceiling + 5 {
         if matches!(
-            credential_begun(&door, "idp", credential_begin(), NOW).await,
+            credential_begun(&door.door(), "idp", credential_begin(), NOW).await,
             Ok(Begun::Prompt(_))
         ) {
             prompts += 1;
@@ -2671,8 +2638,14 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
         "the redirect floods spent none of the credential begin ceiling, which holds at its own"
     );
     for _ in 0..ceiling + 5 {
-        let _ =
-            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
+        let _ = credential_signed_in(
+            &door.door(),
+            &seal(),
+            &cookie,
+            credential_form(),
+            form_source(),
+        )
+        .await;
     }
     assert_eq!(
         door.claims(),
@@ -2681,12 +2654,18 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
     );
 
     // Credential floods first.
-    let door = FakeFormDoor::over(LoginGuard::with_sink(drop_gate_rows));
+    let door = Scripted::over(LoginGuard::with_sink(drop_gate_rows));
     door.guard.configure(policy);
     for _ in 0..ceiling + 5 {
-        let _ = credential_begun(&door, "idp", credential_begin(), NOW).await;
-        let _ =
-            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
+        let _ = credential_begun(&door.door(), "idp", credential_begin(), NOW).await;
+        let _ = credential_signed_in(
+            &door.door(),
+            &seal(),
+            &cookie,
+            credential_form(),
+            form_source(),
+        )
+        .await;
     }
     for i in 0..ceiling {
         assert_eq!(
@@ -2721,11 +2700,17 @@ async fn one_source_replaying_a_credential_cookie_never_locks_the_node_out_of_cr
     let budget = policy.source.submissions_per_minute as usize;
     let guard = LoginGuard::with_sink(drop_gate_rows);
     guard.configure(policy);
-    let door = FakeFormDoor::over(guard);
+    let door = Scripted::over(guard);
     let cookie = credential_cookie();
     for _ in 0..FLOOD {
-        let _ =
-            credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
+        let _ = credential_signed_in(
+            &door.door(),
+            &seal(),
+            &cookie,
+            credential_form(),
+            form_source(),
+        )
+        .await;
     }
     assert!(
         door.claims() <= budget,
@@ -2734,7 +2719,7 @@ async fn one_source_replaying_a_credential_cookie_never_locks_the_node_out_of_cr
     );
     let (claims, attempts) = (door.claims(), door.attempts());
     let honest = ClientSource::Known("198.51.100.20".parse().unwrap());
-    let refused = credential_signed_in(&door, &seal(), &cookie, credential_form(), honest)
+    let refused = credential_signed_in(&door.door(), &seal(), &cookie, credential_form(), honest)
         .await
         .err()
         .expect("the fake declines every credential");
@@ -2761,7 +2746,7 @@ async fn a_credential_submission_past_the_node_ceiling_is_refused_before_its_sta
     let ceiling = policy.begin_ceiling_per_minute() as usize;
     let guard = LoginGuard::with_sink(drop_gate_rows);
     guard.configure(policy);
-    let door = FakeFormDoor::over(guard);
+    let door = Scripted::over(guard);
     let cookie = credential_cookie();
     let foreign: Vec<(String, String)> = credential_form()
         .into_iter()
@@ -2775,10 +2760,16 @@ async fn a_credential_submission_past_the_node_ceiling_is_refused_before_its_sta
         .collect();
     let mut throttled = 0;
     for _ in 0..FLOOD {
-        let refused = credential_signed_in(&door, &seal(), &cookie, foreign.clone(), form_source())
-            .await
-            .err()
-            .expect("a foreign state never signs in");
+        let refused = credential_signed_in(
+            &door.door(),
+            &seal(),
+            &cookie,
+            foreign.clone(),
+            form_source(),
+        )
+        .await
+        .err()
+        .expect("a foreign state never signs in");
         if refused.status() == StatusCode::TOO_MANY_REQUESTS {
             throttled += 1;
         }
