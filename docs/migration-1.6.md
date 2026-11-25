@@ -211,8 +211,8 @@ Core record format 2 adds UTC accrual days to new budget measurements. The 1→2
 advances the dataset manifest and preserves existing ledger and recovery records byte for
 byte. Historical budget aggregates retain their recorded time precision. A binary that
 writes format 1 refuses to open a dataset once conversion to format 2 begins.
-A dataset written by a pre-release (1.6.0 development) build is refused at startup
-(`PRE-RELEASE`) before any write; recreate it and import the 1.5.5 data, or run the
+A dataset written by one of the 1.6.0 pre-release builds is refused at startup before any
+write (store format admission refused); recreate it and import the 1.5.5 data, or run the
 development build that wrote it.
 
 The maintenance procedure for a core record-format change requires a full stop, including
