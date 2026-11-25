@@ -979,8 +979,9 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
         },
     )]);
     // R12-FILED-REQ: the plane's served row (member `srv.read`) carries its class; the fee units the
-    // three admissions kept (`try_admit` charges every unit: `per_request` at 3, `per_session` at
-    // 0) ride the plane's fee-lane row (member "").
+    // three admissions kept ride the plane's fee-lane row (member ""): `try_admit` charges every
+    // unit and files both; the view shows `per_request` at 3, while `per_session`, which its era
+    // prices at 0, is no fee and is omitted (R12-ZEROFEE).
     let row = view
         .by_member
         .iter()
@@ -988,13 +989,10 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
         .expect("the plane's row");
     assert_eq!(row.usage.classes, want, "the row carries its class");
     let fee = |cost| ClassUsage { count: 3, cost };
-    let fees = std::collections::BTreeMap::from([
-        (
-            busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
-            fee(9 * MICROS_PER_MINOR),
-        ),
-        (busbar_kernel_ledger::cost::PER_SESSION.to_string(), fee(0)),
-    ]);
+    let fees = std::collections::BTreeMap::from([(
+        busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
+        fee(9 * MICROS_PER_MINOR),
+    )]);
     let fee_row = view
         .by_member
         .iter()
@@ -1016,7 +1014,6 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
             busbar_kernel_ledger::cost::PER_REQUEST.to_string(),
             fee(9 * MICROS_PER_MINOR),
         ),
-        (busbar_kernel_ledger::cost::PER_SESSION.to_string(), fee(0)),
     ]);
     assert_eq!(view.total.classes, total, "the total sums them");
     assert_eq!(
@@ -1067,8 +1064,8 @@ async fn a_token_only_row_serves_its_tokens_as_classes() {
         "the row's token counts are its classes"
     );
     let mut total = want.clone();
+    // R12-ZEROFEE: the pools plane prices `per_session` at 0, so the view omits it: no fee.
     total.insert(busbar_kernel_ledger::cost::PER_REQUEST.to_string(), 1);
-    total.insert(busbar_kernel_ledger::cost::PER_SESSION.to_string(), 1);
     assert_eq!(
         counts(&view.total.classes),
         total,

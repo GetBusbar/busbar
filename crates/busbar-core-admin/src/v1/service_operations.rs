@@ -1715,7 +1715,10 @@ pub(super) fn project_usage_rows_with_observations(
     let mut by_key: std::collections::BTreeMap<String, UsageRollup> =
         std::collections::BTreeMap::new();
     for r in &rows {
-        let priced_row = price_metering_row(&cost, view.as_ref(), window.start, r, false)?;
+        let Some(priced_row) = price_metering_row(&cost, view.as_ref(), window.start, r, false)?
+        else {
+            continue;
+        };
         priced_by = priced_by.max(priced_row.rate_card);
         let row = priced_row.rollup;
         for aggregate in [
@@ -2048,7 +2051,9 @@ pub(super) fn project_usage_series(
             if !dims.admitted(&spec.filters) {
                 continue;
             }
-            let priced = price_metering_row(&cost, view.as_ref(), bucket, r, true)?;
+            let Some(priced) = price_metering_row(&cost, view.as_ref(), bucket, r, true)? else {
+                continue;
+            };
             priced_by = priced_by.max(priced.rate_card);
             fold_series(
                 &mut cells,
@@ -2148,15 +2153,17 @@ struct PricedRow {
     priced: bool,
 }
 
+/// `None`: a plane's fee-lane row whose every class is a fee unit its era prices at zero
+/// (R12-ZEROFEE): no fee, so no row of the view.
 fn price_metering_row(
     cost: &busbar_kernel::cost::CostBasis,
     view: Option<&busbar_kernel::cost::HistoryView<'_>>,
     window_start: u64,
     r: &busbar_kernel::governance::MeteringRow,
     lenient: bool,
-) -> Result<PricedRow, AdminError> {
+) -> Result<Option<PricedRow>, AdminError> {
     if let Some(pricing) = &r.pricing {
-        return price_selected_metering_row(view, window_start, r, pricing, lenient);
+        return price_selected_metering_row(view, window_start, r, pricing, lenient).map(Some);
     }
     let lane = row_lane(ledgered_lane(r), &r.provider);
     let mut row = UsageRollup {
@@ -2172,11 +2179,28 @@ fn price_metering_row(
         .transpose()
         .map_err(|e| usage_refusal("usage.price", &e))?;
     let mut priced = true;
+    // R12-ZEROFEE (reviewer 1 09:18, CHANGE c2): a fee unit the row's own era prices at zero is
+    // no fee. On a plane's fee lane (`"<plane>\u{1f}"`), every kept fee unit is filed; the read
+    // omits the classes the rate card that prices this row (its era's, else the current one)
+    // prices at zero, so an Amend that later prices one brings it back.
+    let fee_card = lane
+        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .filter(|(_, subject)| subject.is_empty())
+        .map(|(plane, _)| {
+            resolved
+                .map_or(cost.rate_card(), |(_, rate_card)| rate_card)
+                .plane_fee_rate_card(plane)
+        });
     let classes: std::collections::BTreeMap<String, Count> = r
         .usage_units
         .iter()
+        .filter(|(class, _)| fee_card.is_none_or(|card| card.fee_of(class) != Some(0)))
         .map(|(class, n)| (class.clone(), Count::from_micros(*n)))
         .collect();
+    // A fee row whose every class was such a unit is no row.
+    if classes.is_empty() && !r.usage_units.is_empty() && r.requests == 0 {
+        return Ok(None);
+    }
     let mut price = |usage: &UsageBreakdown,
                      classes: &std::collections::BTreeMap<String, Count>| {
         let metered = metered_row(cost, &lane, usage, classes);
@@ -2210,11 +2234,11 @@ fn price_metering_row(
             },
         );
     }
-    Ok(PricedRow {
+    Ok(Some(PricedRow {
         rollup: row,
         rate_card: resolved.map(|(seq, _)| seq),
         priced,
-    })
+    }))
 }
 
 fn price_selected_metering_row(
