@@ -297,7 +297,11 @@ async fn ported_a_cold_host_measurement_keeps_revisions_atomic_and_its_terminal_
         op.capture(2, [(0, Count::from_micros(2_000_000)), (2, Count::ONE)]),
         Err(Refusal::Malformed)
     );
-    assert_eq!(op.revision(), 1);
+    // The source's revision (dev host_measurement/tests.rs:70): the NEXT revision the operation
+    // accepts, history.len() + 1 (host_measurement.rs:434); one capture accepted, so 2. The
+    // replay, the conflict and the malformed report add nothing (designer 1A ruling 2026-11-25
+    // 04:05 (b) 2).
+    assert_eq!(op.revision(), 2);
     op.released(false);
     assert!(
         cold.take().is_empty(),
