@@ -1383,14 +1383,15 @@ impl<'h> Resolver<'h> {
 
     /// Applies `intents` in answer order and returns the pieces to deliver, in the IF order. `reads` is the
     /// task's read buffer: what a LOOKUP, a TRUST_STATE or a TRUST_VERIFY reads from the host lies there until
-    /// it is encoded.
+    /// it is encoded. With the pieces: whether every STORE, DELETE and COMMIT of `intents` was applied (a
+    /// COMMIT that answered a conflict was not), which the answer's EMITs wait on (`HeldEmits::after_writes`).
     pub async fn resolve<'i>(
         &self,
         intents: &[Intent],
         lent: &'i Lent,
         held: &mut Channels,
         reads: &mut Reads,
-    ) -> Pieces<'i> {
+    ) -> (Pieces<'i>, bool) {
         self.resolve_answered(intents, lent, held, reads, None)
             .await
     }
@@ -1404,10 +1405,12 @@ impl<'h> Resolver<'h> {
         held: &mut Channels,
         reads: &mut Reads,
         mut pushed: Option<Reply>,
-    ) -> Pieces<'i> {
+    ) -> (Pieces<'i>, bool) {
         // STORE, DELETE, COMMIT, PUSH and SIGNAL first, in answer order; LOOKUP and WORK read what they wrote.
         // A failed write's key is the first kind of piece, so it is delivered from here as it fails.
         let mut pieces = Pieces::new();
+        // Every STORE, DELETE and COMMIT applied so far.
+        let mut written = true;
         let mut committed: Option<Reply> = None;
         // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET), after those
         // the screen judged (`pushed`).
@@ -1434,6 +1437,7 @@ impl<'h> Resolver<'h> {
                     };
                     if done.is_err() {
                         pieces.push(store_failed(key));
+                        written = false;
                     }
                 }
                 Intent::Delete { flags, key } => {
@@ -1444,10 +1448,12 @@ impl<'h> Resolver<'h> {
                     };
                     if done.is_err() {
                         pieces.push(store_failed(key));
+                        written = false;
                     }
                 }
                 Intent::Commit { check, ops } => {
                     let answer = self.commit(*check, lent.bytes(*ops)).await;
+                    written &= answer.1 == commit::APPLIED;
                     // A Reply refuses only past its cap; a commit answer is a few words.
                     let put = encode_committed(committed.get_or_insert_with(Reply::new), &[answer]);
                     debug_assert!(put.is_ok(), "COMMITTED answers fit a Reply");
@@ -1623,7 +1629,7 @@ impl<'h> Resolver<'h> {
         pieces.extend(kinds.into_iter().flatten());
         pieces.extend(channel_pieces);
         pieces.extend(rendezvous_pieces);
-        pieces
+        (pieces, written)
     }
 
     /// One CHANNEL: the attachment as P_CHANNEL, or the P_ERROR the exchange ends with.
@@ -2500,7 +2506,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                         if rounds > MAX_ROUNDS {
                             return Err(SessionError::Violation(Violation::IntentStorm));
                         }
-                        let pieces = resolver
+                        let (pieces, _) = resolver
                             .resolve_answered(
                                 &now,
                                 &lent,
@@ -2525,10 +2531,12 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                         .filter(|intent| !prerequisite(intent))
                         .collect();
                     answer.lent = lent;
+                    // Held with its writes: so are its EMITs, until the unit's stage applies them.
                     out.push(answer);
                     continue;
                 }
             }
+            let emits = answer.held_emits();
             out.push(answer);
             if intents.is_empty() {
                 continue;
@@ -2574,9 +2582,12 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                     }
                 }
             }
-            let pieces = resolver
+            let (pieces, written) = resolver
                 .resolve(&intents, &lent, &mut self.held, &mut self.reads)
                 .await;
+            // DESIGN-RULING EMIT-AFTER-WRITES: the answer's EMITs leave now its writes are applied, before
+            // any answer they provoke; a failed write keeps them from ever leaving.
+            emits.after_writes(written, effects);
             for piece in pieces {
                 let next = self.piece(
                     FROM_CORE,
