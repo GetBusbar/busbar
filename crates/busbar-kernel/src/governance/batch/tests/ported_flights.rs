@@ -23,7 +23,7 @@
 //!   pricing version; and the pricing version the seam takes from the rate era reaches the
 //!   stored row (the real appliers, not a hand-built tail);
 //! - metering_recovery_live_append:116: a metered request is visible to the /admin/usage reader
-//!   within 3 ticks while units keep arriving (RED until the reader sums node rows: SW);
+//!   within 3 ticks while units keep arriving (the reader sums node rows: SW-ADMIN);
 //! - fee_debt:512 (second half) and :559: a deleted key's id is never reissued, so a refund for
 //!   it can never reach a re-created key's cell; money committed for a deleted key stays;
 //! - fee_debt:512 across nodes: a fee given back on a node whose own rows did not charge it nets
@@ -424,10 +424,8 @@ async fn the_pricing_version_the_seam_takes_from_the_rate_era_reaches_the_stored
 
 /// metering_recovery_live_append:116: a metered request is visible to /admin/usage within 3 ticks
 /// while units keep arriving. The facade sees it at once; the shipped reader
-/// (`GovState::metering_for_async`, what /admin/usage serves) must too: RED until the switch points
-/// it at the node rows.
-/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
-/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
+/// (`GovState::metering_for_async`, what /admin/usage serves) must too: it reads the node rows
+/// through `batch::metering_totals` (SW-ADMIN, native_runtime.rs).
 #[tokio::test]
 async fn a_metered_request_is_visible_to_admin_usage_within_three_ticks_while_units_arrive() {
     const SETTLE_TICKS: u64 = 3;
@@ -438,7 +436,10 @@ async fn a_metered_request_is_visible_to_admin_usage_within_three_ticks_while_un
     for tick in 1..=SETTLE_TICKS {
         // A unit served this tick, metered at its end.
         admit(&r, tick, LANE);
-        let mut tails = vec![only(capture.take(), TailEvent::Alone)];
+        // Net at end (M10-RT-FINDINGS B; doctor RULING SW-NET): the admission builds no tail; its
+        // request rides the unit's one end tail.
+        assert!(capture.take().is_empty(), "an admission builds no tail");
+        let mut tails = Vec::new();
         let _ = r
             .money
             .checkpoint(&ctx(tick), &[reported_micros(0, 1_000_000)]);

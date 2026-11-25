@@ -9,20 +9,19 @@
 //! [`Node`]) and the Store. Every expected value is written out as a literal.
 //!
 //! The correction ports of the same round (:1092, :1186, :1427, ledger_correction_tests:22) are in
-//! ported_corrections.rs.
+//! ported_corrections.rs. The port of :268 (a correction sees the counts still in memory) is kept
+//! ONCE, in governance/tests/correction_memory_tests.rs (SW-CORR, the same test verbatim).
 
 use std::collections::BTreeMap;
 
 use super::ported_support::*;
 use crate::governance::batch::seam;
 use crate::governance::batch::{MoneyTail, Segment};
-use crate::governance::state::ledger_adjust::Adjustment;
-use crate::governance::{cohort_tag, metering_bucket, BudgetEra, LimitBlocked};
+use crate::governance::{cohort_tag, BudgetEra, LimitBlocked};
 use crate::off_path::governance::persistence::node_cells::{Counter, UsageCell};
 use crate::persistence::facade::CoreStore;
 use crate::plane_driver::MoneySeam;
 use busbar_contract::count::Count;
-use busbar_contract::records::MeteringDelta;
 use busbar_contract::UnitKey;
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 
@@ -404,69 +403,4 @@ async fn same_timestamp_fee_refunds_stay_with_their_entry_in_both_branches() {
             "roll {roll}: old fee refunded to zero, new fee kept, apart"
         );
     }
-}
-
-/// ledger_correction_cases:268, the REAL cold-path risk the designer names: a correction accepted
-/// while the counts it corrects are still IN MEMORY (accrued, not yet in any committed batch;
-/// the day's metering is in the Store). The correction must see them: it is applied, never
-/// refused for counts it cannot see. Driven through `GovState::adjust_usage_exact_async`, the
-/// shipped entry point (today's custody path on money/MW; the cold path once the switch routes it
-/// to `correct_usage_cold`). If the cold path reads the Store alone, this test is RED on the
-/// switch: a finding against the switch, not a fixture fault.
-#[tokio::test]
-async fn a_correction_sees_the_counts_still_in_memory() {
-    let r = rig().await;
-    r.store.identity().put_key(&r.key).await.expect("the key");
-    let now = crate::store::now();
-    let era = crate::rate_apply::effective_from_at(crate::store::now_ms());
-    r.g.try_admit(&r.cost, &r.key, "", now).expect("admitted");
-    r.g.record_counts_served_in_era(
-        &r.cost,
-        &r.key,
-        "",
-        LANE,
-        None,
-        &BTreeMap::from([("widgets".to_string(), Count::from(100u64))]),
-        now,
-        RawRateEra::legacy(era),
-    )
-    .expect("accrued, in memory only");
-    r.store
-        .ledger()
-        .add_metering(&MeteringDelta {
-            pricing: None,
-            scale: 0,
-            key_id: KEY.into(),
-            bucket: metering_bucket(now),
-            lane: LANE.into(),
-            provider: String::new(),
-            requests: 1,
-            billable_requests: 1,
-            key_group_at_use: String::new(),
-            pricing_version: String::new(),
-            priced_from_ms: era,
-            usage_units: BTreeMap::from([("widgets".to_string(), 100)]),
-        })
-        .await
-        .expect("the day's metering");
-    let delta = BTreeMap::from([("widgets".to_string(), Count::from_micros(-60_000_000))]);
-    let correction = Adjustment {
-        key_id: KEY,
-        set: "",
-        lane: LANE,
-        entry_era: era,
-        entry_id: None,
-        rate_card_epoch_ms: now * 1_000,
-        delta: &delta,
-        now,
-    };
-    let outcome =
-        r.g.adjust_usage_exact_async(&r.cost, &correction)
-            .await
-            .expect("the correction reads");
-    assert_eq!(
-        outcome,
-        Ok(()),
-        "a correction of counts still in memory is applied, never refused"
-    );
 }
