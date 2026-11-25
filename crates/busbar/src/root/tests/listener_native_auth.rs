@@ -3441,6 +3441,295 @@ async fn a_failed_session_attachment_records_its_fault_and_cleans_up_once() {
     println!("{TERMINAL_WITNESS}");
 }
 
+// ----------------------------------------------------------------------------------------------
+// SETTLE-ON-DROP (designer 1A-reds, pm/designs/SPAWN-GEN.md, PT1 row SETTLE-ON-DROP). A unit's
+// settlement (`listener_native_data::DataSettlement`) dropped before its terminal is elected (its
+// finish torn down while it waits on its session; its finish returning an error before its
+// terminal) still ends its unit once, as the cut it is: its terminal is elected, its line sealed,
+// its admission place given back and its book entry retired. Before the fix nothing did, and no
+// pulse ever swept the entry (the node pulse only takes entries whose terminal is elected).
+
+/// The answer the cases' settlements are finished with: one answer delivered whole as `dispatch`
+/// delivers it (the one unverified 401 to an anonymous caller on `stream`), and what its delivery
+/// keeps alive. It arrives on a connection of its own, admitted to a budget of its own, so the
+/// rig's budget counts only the cases' own requests.
+async fn delivered_answer(
+    rig: &Rig,
+    stream: u64,
+) -> (super::delivery::CompletedResponse, impl Sized) {
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+
+    let budget = ProcessAdmission::with_limits(64, 1 << 22, 0);
+    let door = Rig::connect_on(&rig.listener, &budget);
+    let (mut request, owner) = Rig::arrive_classed(
+        &door,
+        &budget,
+        AdmissionClass::Data,
+        stream,
+        KEYED,
+        Vec::new(),
+    );
+    let failed = match verify(&mut request).await {
+        Ok(_) => panic!("an anonymous caller was admitted on a principal-required route"),
+        Err(failed) => failed,
+    };
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+    else {
+        panic!("the anonymous caller's denial has its answer")
+    };
+    let (store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let connection = service
+        .connection(cores.core())
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the answer registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the answer is fed to the carrier");
+        while feed.pieces.recv().await.is_some() {}
+        // The carrier is gone after the answer's last piece: its delivery is terminal.
+        drop(ledger);
+    });
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the answer registers with the listener's delivery")
+    };
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the answer is delivered whole");
+    carrier.await.expect("the carrier ends");
+    (
+        completed,
+        (store, service, cores, connection, node, door, budget),
+    )
+}
+
+/// One request on the keyed route, authorized by `token`, installed in `installer`'s book with its
+/// pending authority bound, and its settlement after its head as `prepare_for` makes it: its
+/// session is `work`, its unit's cut is `cut`. Its unit is never admitted (no session runs here).
+async fn settlement_after_head(
+    rig: &Rig,
+    installer: &Installer,
+    token: &str,
+    stream: u64,
+    work: Option<
+        tokio::task::JoinHandle<
+            Result<
+                busbar_kernel::plane_driver::port::NativeServed,
+                busbar_kernel::plane_driver::port::ServeError,
+            >,
+        >,
+    >,
+    cut: tokio_util::sync::CancellationToken,
+) -> super::data::DataSettlement {
+    let (mut request, owner) = Rig::arrive_classed(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        stream,
+        KEYED,
+        bearer(token),
+    );
+    let seat = rig.seat_of(&request).clone();
+    let app = Arc::clone(request.binding().app());
+    let authorization = match verify(&mut request).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("the keyed route refused stream {stream}: {failed:?}"),
+    };
+    let classes = seat.driver.usage_classes();
+    let authorized = request
+        .complete(authorization)
+        .unwrap_or_else(|_| panic!("stream {stream}: the authorization joins its arrival"));
+    let mut allocation =
+        busbar_kernel::auth::native_data::NativeDataAllocation::register(authorized)
+            .unwrap_or_else(|refused| {
+                panic!("stream {stream}: the allocation registers: {refused:?}")
+            })
+            .with_downgrades(Arc::clone(&rig.gov));
+    let (handle, unit, ordinary) = match installer.node.install_native(
+        &mut allocation,
+        Arc::new(owner),
+        Arc::clone(&installer.post),
+        &installer.billing,
+        classes,
+    ) {
+        Ok(installed) => installed,
+        Err((error, _)) => panic!("stream {stream}: the unit enters the book: {error:?}"),
+    };
+    let journal = unit.journal.clone();
+    let pending = Arc::new(
+        allocation
+            .into_pending_runtime(&seat, journal, move |_| {
+                drop(unit);
+                unreachable!("no session runs here: the unit is never admitted")
+            })
+            .unwrap_or_else(|_| panic!("stream {stream}: the request's pending authority")),
+    );
+    handle
+        .bind_pending(Arc::clone(&pending))
+        .expect("the unit's entry binds its pending authority");
+    super::data::DataSettlement::after_head(
+        pending,
+        installer.billing.clone(),
+        work,
+        cut,
+        handle,
+        ordinary,
+        app,
+    )
+}
+
+/// The dropped settlement's unit ended once, as the cut it is: the node's own pulse seals its one
+/// line and retires it; every entry, owner, record-to-be and node byte is released; no money unit
+/// is open; the request's admission place is back (`places` is the count before it arrived); and
+/// a later pulse retires and seals nothing more.
+async fn settled_once(rig: &Rig, installer: &Installer, places: usize) {
+    use busbar_contract::caps::{Outcome, ReasonCode, StepName};
+    let records = || {
+        installer
+            ._book
+            .durability
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audit_records()
+            .iter()
+            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .collect::<Vec<_>>()
+    };
+    let retired = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cursor = None;
+        while installer.node.native_pending() != 0 || installer.node.terminal_pending() != 0 {
+            installer.node.drive_native_sweep(&mut cursor).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        retired.is_ok(),
+        "the dropped settlement's unit is settled and retires: held {:?}, records {:?}",
+        installer.held(),
+        records()
+    );
+    let sealed = records();
+    assert_eq!(
+        sealed,
+        vec![(
+            Outcome::Failed(StepName::Route, ReasonCode::DestinationUnreachable),
+            200
+        )],
+        "exactly one line, sealing the cut: its session never ran"
+    );
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "every entry, owner, record-to-be and node byte is released"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit is left open"
+    );
+    assert_eq!(
+        rig.budget.places_in_use(),
+        places,
+        "the request's admission place is given back"
+    );
+    let mut cursor = None;
+    assert_eq!(
+        installer.node.drive_native_sweep(&mut cursor).await,
+        0,
+        "a later pulse retires nothing"
+    );
+    assert_eq!(records(), sealed, "and seals nothing more: settled once");
+}
+
+/// SETTLE-ON-DROP, the torn-down stream (path p4): after its head, the stream's finish is dropped
+/// while it waits on its unit's session (its connection torn down). The unit's session is let go
+/// (its cut fires), and the unit is settled once, as the cut it is, and retires.
+#[tokio::test]
+async fn a_stream_torn_down_after_its_head_settles_once_and_retires() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-torn").await;
+    let places = rig.budget.places_in_use();
+    let (completed, delivery) = delivered_answer(&rig, 1).await;
+    // The unit's session runs until its unit is cut.
+    let cut = tokio_util::sync::CancellationToken::new();
+    let session_cut = cut.clone();
+    let work = tokio::spawn(async move {
+        session_cut.cancelled().await;
+        Err(busbar_kernel::plane_driver::port::ServeError::Cancelled)
+    });
+    let settlement = settlement_after_head(&rig, &installer, &token, 1, Some(work), cut).await;
+    let torn = tokio::time::timeout(
+        Duration::from_millis(200),
+        settlement.finish(&completed.delivery, &completed.snapshot),
+    )
+    .await;
+    assert!(
+        torn.is_err(),
+        "the finish waits on the unit's session until it is torn down"
+    );
+    drop((completed, delivery));
+    settled_once(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// SETTLE-ON-DROP, an early error of the finish (path p1): the finish returns an error before it
+/// elects the unit's terminal (here the delivery it is handed names no admission of this unit).
+/// The unit is settled once, as the cut it is, on its delivery's verdict, and retires.
+#[tokio::test]
+async fn a_finish_that_fails_before_its_terminal_settles_once_and_retires() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-early").await;
+    let places = rig.budget.places_in_use();
+    let (completed, delivery) = delivered_answer(&rig, 1).await;
+    let settlement = settlement_after_head(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let finished = settlement
+        .finish(&completed.delivery, &completed.snapshot)
+        .await;
+    assert!(
+        matches!(finished, Err(InputError::Invalid)),
+        "the finish fails before the unit's terminal: {finished:?}"
+    );
+    drop((completed, delivery));
+    settled_once(&rig, &installer, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
 /// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
 /// standing. The book's boot publication advances the deployment's generation, so a listener slot
 /// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;
