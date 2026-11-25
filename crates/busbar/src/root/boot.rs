@@ -195,10 +195,12 @@ pub(crate) async fn admit_format_with(
 /// this build's format, is scanned: a current store is scanned at OpenJournal as before, an empty
 /// one holds nothing, and any other manifest is the admission's own refusal. The scan reads
 /// through a read-only attachment and writes nothing; a scan that cannot complete refuses too.
+/// Before it, the step is refused while another node's lease is live (freeze bar 1, BAR13).
 ///
 /// # Errors
-/// The manifest could not be read, or the store holds (or could not be proven free of)
-/// pre-release custody: refused, nothing written.
+/// The manifest could not be read (or was answered under another clock authority), another
+/// node's lease is live (or the node registry could not be read), or the store holds (or could
+/// not be proven free of) pre-release custody: refused, nothing written.
 async fn refuse_older_format_custody(
     backend: &busbar_contract::persistence::axis::OpenedBackend,
     limits: busbar_kernel::persistence::facade::Limits,
@@ -218,13 +220,33 @@ async fn refuse_older_format_custody(
                  ({error:?}); nothing was written"
             )
         })?;
-    let busbar_contract::persistence::ReadResult::Values { values, .. } = read else {
+    let busbar_contract::persistence::ReadResult::Values {
+        observed_at,
+        values,
+    } = read
+    else {
         return Err(
             "Store format admission refused: the format record read answered no values; \
              nothing was written"
                 .into(),
         );
     };
+    // As every other raw read (SW-BRICK CHANGE, designer 1A-switch): an answer stamped by another
+    // clock authority than the store's own is not this store's answer; never classified from it.
+    if observed_at.authority != backend.info().clock_authority {
+        return Err(
+            "Store format admission refused: the format record read answered under another \
+             clock authority than the store's own; nothing was written"
+                .into(),
+        );
+    }
+    if values.len() != 1 {
+        return Err(
+            "Store format admission refused: the format record read answered the wrong shape; \
+             nothing was written"
+                .into(),
+        );
+    }
     let Some(manifest) = values.into_iter().next().flatten() else {
         return Ok(());
     };
@@ -269,14 +291,58 @@ async fn refuse_older_format_custody(
     // so a node that renews between this read and the opening fails it. Until the Startup takes
     // them, the refusal above is a read before the step, as the custody scan is.
     drop(leases);
-    super::boot_app::refuse_leftover_custody(
+    // Recovery heads count as custody only WITHOUT a ledger receipt (designer 1A-switch 16:23:
+    // ACCEPTED; the receipt is put in the same commit as the ledger change). The owed note on
+    // child chains: an ADOPTED chain carries the SAME operation id as the head it adopts
+    // (`AdoptionProof::validate_compact`, kernel `persistence/recovery.rs`: `operation_id ==
+    // child.link.operation_id`), so it has the same receipt address and is decided exactly when its
+    // root is. A LINKED child (a correction handoff, `RecoveryChild`) has its OWN operation id and
+    // its own head in `busbar.recover1`, which the scan judges on its own receipt, whatever its
+    // root's: a child undecided under a decided root is still refused. Not covered (BAR13 ledger,
+    // NOT VERIFIED): a handoff named only in a decided parent's payload whose child head was never
+    // written; the scan reads keys, never head payloads.
+    let scanned = with_progress(
+        "scanning the store for pre-release custody before the record-format step (one pass \
+         over every recovery head, settled ones included)",
         busbar_kernel::governance::persistence::custody_leftover::leftover_custody_before_admission(
             Arc::clone(backend),
             limits,
-        )
-        .await,
+        ),
     )
-    .map_err(|refusal| format!("{refusal}; nothing was written"))
+    .await;
+    super::boot_app::refuse_leftover_custody(scanned)
+        .map_err(|refusal| format!("{refusal}; nothing was written"))
+}
+
+/// `work`, with a progress line when it starts, every 10 s while it runs, and when it ends: the
+/// custody scan before the record-format step is O(all recovery heads), settled ones included, so
+/// a store with many heads must show it is working, not hung.
+async fn with_progress<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+    let started = std::time::Instant::now();
+    tracing::info!(target: "busbar::migrate", "{what}: started");
+    tokio::pin!(work);
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(10));
+    // The first tick completes at once: the start line above already said so.
+    ticks.tick().await;
+    loop {
+        tokio::select! {
+            done = &mut work => {
+                tracing::info!(
+                    target: "busbar::migrate",
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "{what}: finished"
+                );
+                return done;
+            }
+            _ = ticks.tick() => {
+                tracing::info!(
+                    target: "busbar::migrate",
+                    elapsed_s = started.elapsed().as_secs(),
+                    "{what}: still running"
+                );
+            }
+        }
+    }
 }
 
 /// The wait line (FIRST-START-TAKEOVER §2.2; #319 r4 §8 for a record-format conversion): on the
