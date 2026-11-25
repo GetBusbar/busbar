@@ -1,10 +1,10 @@
 ---
-title: "BUSBAR-4060: A caller brought no upstream key on its passthrough carrier"
-description: "What Busbar error BUSBAR-4060 means, why it happens, and how to fix it."
-slug: docs/1.6/errors/BUSBAR-4060
+title: "BUSBAR-3190: A caller brought no upstream key on its passthrough carrier"
+description: "What Busbar error BUSBAR-3190 means, why it happens, and how to fix it."
+slug: docs/1.6/errors/BUSBAR-3190
 ---
 
-**Area:** Auth & identity (4xxx) · **Severity:** actionable · **Since:** 1.6.0
+**Area:** Config (3xxx) · **Severity:** actionable · **Since:** 1.6.0
 
 ## What it means
 

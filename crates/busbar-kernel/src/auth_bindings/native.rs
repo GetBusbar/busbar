@@ -490,7 +490,7 @@ impl NativeBinding {
 #[derive(Debug)]
 pub enum CredentialRefusal {
     /// A Caller source's carrier held no key (absent or empty), or the walk holds no carrier line: nothing was
-    /// asked of the member's outbound auth. The far end ends the walk 401 naming the carrier (BUSBAR-4060).
+    /// asked of the member's outbound auth. The far end ends the walk 401 naming the carrier (BUSBAR-3190).
     NoCallerKey,
     /// The member's outbound auth refused the key the caller presented on its carrier: the far end ends the walk
     /// 401 naming the carrier (BUSBAR-3187).

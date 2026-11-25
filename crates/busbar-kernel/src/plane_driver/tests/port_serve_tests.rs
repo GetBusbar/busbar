@@ -1741,7 +1741,7 @@ fn a_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_a
         .collect();
     let body = String::from_utf8_lossy(&body);
     assert!(
-        body.contains("`x-api-key`") && body.contains("BUSBAR-4060"),
+        body.contains("`x-api-key`") && body.contains("BUSBAR-3190"),
         "the 401's one sentence names the carrier: {body}"
     );
     assert!(!body.contains(KEY), "never a key: {body}");
@@ -1754,7 +1754,7 @@ fn a_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_a
 
 /// BYOK-MODEL rule 7 (designer 2A-sec P2): a walk that ends 401 for the caller's own upstream key never carries a
 /// Retry-After, whatever wait the walk states (a retry meets the same refusal), and each cause has its own
-/// published code and one sentence naming the carrier: no key on it (BUSBAR-4060), or the key on it refused
+/// published code and one sentence naming the carrier: no key on it (BUSBAR-3190), or the key on it refused
 /// (BUSBAR-3187). Read from the answer the client gets.
 #[test]
 fn a_401_for_the_callers_own_key_names_its_cause_and_carrier_and_carries_no_retry_after() {
@@ -1770,7 +1770,7 @@ fn a_401_for_the_callers_own_key_names_its_cause_and_carrier_and_carries_no_retr
     for (code, published) in [
         (
             busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
-            "BUSBAR-4060",
+            "BUSBAR-3190",
         ),
         (
             busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL,

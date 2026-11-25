@@ -17,7 +17,7 @@ pub(crate) const CALLER_CREDENTIAL_REFUSED: &str = "egress.caller_credential_ref
 /// a line the caller sent.
 #[cold]
 pub(crate) fn caller_key_refusal_text(field: &str) -> String {
-    format!("authentication required: present your own upstream key on `{field}` (BUSBAR-4060)")
+    format!("authentication required: present your own upstream key on `{field}` (BUSBAR-3190)")
 }
 
 /// The one sentence a Caller-source walk's 401 names its carrier in when the key the caller presented on it was
