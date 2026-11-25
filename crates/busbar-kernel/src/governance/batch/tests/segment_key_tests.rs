@@ -142,10 +142,9 @@ impl Writer {
         }
     }
 
-    /// Commit each built tail in a tick of its own, in the order built, and run the repair over
-    /// `cells` after each tick.
+    /// Commit each built tail in a tick of its own, in the order given, and run the repair over
+    /// `cells` after each tick (an end whose tail carries no money built none).
     async fn commit_each(&mut self, built: Vec<Built>, cells: &BTreeSet<(String, u64)>) {
-        assert!(!built.is_empty(), "the appliers built money tails");
         for one in built {
             let id = TailId(self.next);
             self.next += 1;
@@ -532,6 +531,93 @@ async fn a_request_released_while_a_child_lives_is_never_erased_by_a_repair() {
     assert!(
         writer.repaired.is_empty(),
         "the release never read below zero on its own: {:?}",
+        writer.repaired
+    );
+    drop(capture);
+}
+
+/// THE RACE OF A CHILD ON ANOTHER WORKER (money doctor RULING on SW-SEG R1): the fee owner ends
+/// refused with nothing spent; its child, the admission's last participant, ends on ANOTHER worker
+/// (its own thread, its own tail) in the instant between the owner's participation ending and the
+/// owner's end closing, so the child's tail is handed FIRST and the writer may commit it a batch
+/// before the owner's. The batches are committed in that order here. Whatever the owner's end
+/// carries of the charge, the release and the refund, nothing may then read below zero on its
+/// own: the fee refund before its charge would be repaired away, the fee base 1 for good where
+/// the bill is 0. The charge, the release and the refund ride ONE tail: the last participant's.
+#[tokio::test]
+async fn a_child_ending_on_another_worker_before_the_owner_s_end_closes_is_never_erased() {
+    let store = crate::real_store::core().await;
+    let gov = gov_over(&store).await;
+    let (cost, key) = (cost(LimitWindow::Day), key());
+    let money = PlaneMoney::new(Arc::clone(&gov), Arc::new(Post));
+    let capture = seam::capture();
+
+    let grant = Arc::new(gov.try_admit(&cost, &key, "", NOW).expect("admitted"));
+    let cells: BTreeSet<(String, u64)> = cells_of(grant.charge()).into_iter().collect();
+    let unit = UnitMoney {
+        key: Arc::clone(&key),
+        cost: Arc::clone(&cost),
+        member_set: String::new(),
+        lane: "m".into(),
+        classes: Arc::from(vec![WIDGETS.to_string()]),
+        arrived: NOW,
+        fee: FeeRefund::CallerStatus,
+        charge: Default::default(),
+    };
+    money.open_admitted(UnitKey::new(1), unit.clone(), Arc::clone(&grant));
+    let parent = money
+        .parent_money(UnitKey::new(1), &key)
+        .expect("a live admitted parent");
+    money
+        .open_child(
+            &parent,
+            UnitKey::new(2),
+            "m".into(),
+            unit.classes.clone(),
+            FeeRefund::CallerStatus,
+        )
+        .expect("the child rides the parent's admission");
+    drop(parent);
+    drop(grant);
+
+    money.settle_end_as(
+        UnitKey::new(1),
+        UnitEnd {
+            caller_status: 403,
+            cut: false,
+            refused_unspent: true,
+        },
+    );
+    let owner_end = capture.take();
+    // The child's worker: its own thread, its own tail.
+    let child_end = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let worker = seam::capture();
+                money.settle_end(UnitKey::new(2), 503);
+                worker.take()
+            })
+            .join()
+            .expect("the child's worker ends")
+    });
+    assert_eq!(money.open_units(), 0, "both units ended");
+
+    // The race's batch order: the child's tail was handed before the owner's end closed.
+    let mut writer = Writer::open(&store).await;
+    writer.commit_each(child_end, &cells).await;
+    writer.commit_each(owner_end, &cells).await;
+
+    for (bucket, window) in &cells {
+        let (req, billable, _) = read_fees(&store, bucket, *window, &[]).await;
+        assert_eq!(req, 0, "{bucket}@{window}: the request was released");
+        assert_eq!(
+            billable, 0,
+            "{bucket}@{window}: the fee refund is never repaired away"
+        );
+    }
+    assert!(
+        writer.repaired.is_empty(),
+        "no reversal read below zero before its charge: {:?}",
         writer.repaired
     );
     drop(capture);
