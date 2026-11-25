@@ -173,6 +173,11 @@ pub struct Carry {
 /// The source's node and correction rows are left in place, the way its shared row always was,
 /// so the source still reads its preimage. On a store holding only shared rows the total is the
 /// shared row byte for byte (the facade adds nothing when no node row exists).
+///
+/// A source segment that reads below zero (a correction larger than its spend) is carried as the
+/// one reader reads it, CLAMPED to 0: the destination then counts MORE than the signed sum, never
+/// less, so a transition never loosens a limit. The deficit stays with the source's rows (they are
+/// left in place); the destination reads none.
 struct ReaderRows(BTreeMap<String, String>);
 
 impl ReaderRows {
