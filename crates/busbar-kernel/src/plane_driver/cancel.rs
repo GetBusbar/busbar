@@ -47,7 +47,8 @@ pub trait MoneySeam: Send + Sync {
 
     /// The provider's final stated usage for the unit was not accepted (`BUSBAR-5046`): the unit
     /// keeps `reason` for its terminal record and bills only the usage accepted before it. `true`
-    /// the first time for the unit (its `plane-usage-unread` row is then written), `false` after.
+    /// the first time for the unit (its `plane-usage-unread` row is then written), `false` after,
+    /// and `false` for a unit the seam no longer holds (nothing is left to mark: no row).
     fn unread(&self, ctx: &UnitCtx, reason: ReasonCode) -> bool {
         let _ = (ctx, reason);
         true

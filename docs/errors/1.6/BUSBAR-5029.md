@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-5029: Usage tap: read_response failed to decode a same-protocol 2xx body"
+title: "BUSBAR-5029: Usage tap: read_response failed to decode a same-protocol 2xx body — RETIRED"
 description: "What Busbar error BUSBAR-5029 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-5029
 ---
 
 **Area:** Proxy & routing (5xxx) · **Severity:** benign_recurring · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
+RETIRED. Nothing emits this code: busbar reads no response body itself. The plane serving the request reads its own usage; usage it could not read it states as unread, and busbar audits the unit `plane-usage-unread` (BUSBAR-5046) and bills only the usage the plane stated.
 
 ## How to fix it
 
-None — self-heals per request. If a metered upstream bills 0 units repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.
+Nothing emits this code. See BUSBAR-5046 and the plane's own log lines.
 
 ---
 

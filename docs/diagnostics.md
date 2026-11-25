@@ -2580,15 +2580,15 @@ RETIRED. Nothing emits this code: it came from the boot lane store's single-cell
 **What to do:** Nothing emits this code. See BUSBAR-5039.
 
 <a id="usage-tap-decode-failed"></a>
-### BUSBAR-5029 — Usage tap: read_response failed to decode a same-protocol 2xx body
+### BUSBAR-5029 — Usage tap: read_response failed to decode a same-protocol 2xx body — RETIRED *(retired)*
 
 - **Severity:** benign_recurring
 - **Since:** 1.6.0
 - **Slug:** `usage-tap-decode-failed`
 
-The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
+RETIRED. Nothing emits this code: busbar reads no response body itself. The plane serving the request reads its own usage; usage it could not read it states as unread, and busbar audits the unit `plane-usage-unread` (BUSBAR-5046) and bills only the usage the plane stated.
 
-**What to do:** None — self-heals per request. If a metered upstream bills 0 units repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.
+**What to do:** Nothing emits this code. See BUSBAR-5046 and the plane's own log lines.
 
 <a id="metrics-recorder-install-failed"></a>
 ### BUSBAR-5032 — Metrics recorder install failed; /metrics will be empty

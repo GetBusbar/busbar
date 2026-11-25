@@ -267,6 +267,9 @@ pub const HOOK_CALL_FAILURES_TOTAL: &str = "busbar_hook_call_failures_total";
 /// How long a hook call took, in seconds, by hook name and call point.
 pub const HOOK_CALL_DURATION_SECONDS: &str = "busbar_hook_call_duration_seconds";
 
+/// The 1.5.5 family, name kept: units whose plane stated USAGE_UNREAD UR_TRUNCATED (INTERFACE-MOVE
+/// row 11), counted by core once per unit with its one `plane-usage-unread` row
+/// (`plane_driver::port_money`). Described at 0 from boot, as in 1.5.5.
 pub const BILLING_TRUNCATED_TOTAL: &str = "busbar_billing_truncated_total";
 
 /// Micros a live session or stream unit ran past an `on_exhaustion: finish` budget limit, by limit
@@ -447,41 +450,6 @@ pub const UNIT_REFUSALS_TOTAL: &str = "busbar_unit_refusals_total";
 /// Build identity: a gauge fixed at 1, labelled `version` (ADMIN-API 1.6 section 12).
 pub const BUILD_INFO: &str = "busbar_build_info";
 
-pub const BILLING_TAP_DECODE_FAIL_TOTAL: &str = "busbar_billing_tap_decode_fail_total";
-
-pub(crate) fn usage_tap_decode_fail_should_warn(protocol: &str, reason: &'static str) -> bool {
-    metrics::counter!(
-        BILLING_TAP_DECODE_FAIL_TOTAL,
-        "protocol" => protocol.to_string(),
-        "reason" => reason,
-    )
-    .increment(1);
-    static SEEN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    seen.insert(format!("{protocol}:{reason}"))
-}
-
-pub fn usage_tap_fault(protocol: &str, reason: &'static str) {
-    if usage_tap_decode_fail_should_warn(protocol, reason) {
-        crate::diagnostics::diag_warn!(
-            crate::diagnostics::USAGE_TAP_DECODE_FAILED,
-            protocol = protocol,
-            reason = reason,
-            "usage tap: a same-protocol 2xx body's usage could not be read; \
-             billing follows the plane's usage policy"
-        );
-    } else {
-        crate::diagnostics::diag_debug!(
-            crate::diagnostics::USAGE_TAP_DECODE_FAILED,
-            protocol = protocol,
-            reason = reason,
-            "usage tap: a same-protocol 2xx body's usage still could not be read; \
-             billing follows the plane's usage policy"
-        );
-    }
-}
-
 pub const ADMISSION_DENIED_TOTAL: &str = "busbar_admission_denied_total";
 
 /// CALLER-KEY rule 8: Caller-source attempts refused before dialling because the caller presented no key on the
@@ -557,6 +525,7 @@ fn install(source: &'static source::Source, bucket: Duration) -> Option<&'static
         Ok(()) => {
             describe();
 
+            // 1.5.5 exposed this series from boot: an alert on it keeps a series to read.
             metrics::counter!(BILLING_TRUNCATED_TOTAL).absolute(0);
 
             spawn_maintenance(source, drain_interval(bucket));

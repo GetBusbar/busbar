@@ -269,20 +269,22 @@ pub const PLANE_RUN_LIFETIME_INVALID: Diagnostic = Diagnostic {
     retired: false,
 };
 
-/// Usage tap: read_response could not decode a same-protocol 2xx body. Warn-once (latched).
+/// RETIRED in 1.6.0: nothing emits it. Core reads no response body: the plane owns its usage tap
+/// and states the usage it read, or that it could not read it (USAGE_UNREAD), so core has no decode
+/// that can fail. The number is kept so an old log line still resolves; it is never reused.
 pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
     code: 5029,
     class: Class::Proxy,
     slug: "usage-tap-decode-failed",
-    title: "Usage tap: read_response failed to decode a same-protocol 2xx body",
+    title: "Usage tap: read_response failed to decode a same-protocol 2xx body — RETIRED",
     severity: Severity::BenignRecurring,
-    summary: "The usage tap's `read_response` could not decode a same-protocol 2xx body into the \
-              IR, so it bills 0 units for the request. Warned once per (protocol, reason); \
-              BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
-    action: "None — self-heals per request. If a metered upstream bills 0 units repeatedly, the \
-             upstream's response shape may have changed; check for a busbar update covering it.",
+    summary: "RETIRED. Nothing emits this code: busbar reads no response body itself. The plane \
+              serving the request reads its own usage; usage it could not read it states as \
+              unread, and busbar audits the unit `plane-usage-unread` (BUSBAR-5046) and bills only \
+              the usage the plane stated.",
+    action: "Nothing emits this code. See BUSBAR-5046 and the plane's own log lines.",
     since: "1.6.0",
-    retired: false,
+    retired: true,
 };
 
 /// THE ONE DOCS URL BASE for operator error pages (owner decision 2026-11-12). It carries the
@@ -521,5 +523,21 @@ mod tests {
         assert_eq!(outer.code(), inner.code());
         assert_eq!(outer.detail(), "seen BUSBAR-é日 before the tick failed");
         assert_eq!(outer.to_string().matches(". See ").count(), 1);
+    }
+
+    /// X4U-UNREAD point 4 (reviewer 1 RULING X4 Q-A): core reads no response body (the plane owns
+    /// its usage tap and states the usage it read, or USAGE_UNREAD), so nothing in core can fail to
+    /// decode one: `usage_tap_fault`, its only emitter, is gone. 5029 is retired, its number and
+    /// slug kept so an old log line still resolves; it is never reused.
+    #[test]
+    fn the_usage_tap_decode_code_is_retired_and_keeps_its_number() {
+        assert_eq!(USAGE_TAP_DECODE_FAILED.code, 5029);
+        assert_eq!(USAGE_TAP_DECODE_FAILED.slug, "usage-tap-decode-failed");
+        assert!(USAGE_TAP_DECODE_FAILED.retired);
+        assert!(USAGE_TAP_DECODE_FAILED.title.ends_with("— RETIRED"));
+        assert!(USAGE_TAP_DECODE_FAILED.summary.starts_with("RETIRED."));
+        assert!(!USAGE_TAP_DECODE_FAILED
+            .summary
+            .contains("BILLING_TAP_DECODE_FAIL_TOTAL"));
     }
 }

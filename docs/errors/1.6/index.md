@@ -265,7 +265,7 @@ The thousands digit is the area.
 | [BUSBAR-5023](/docs/1.6/errors/BUSBAR-5023/) | Routing policy restrict left no eligible lane; on_empty: weighted escape | 1.6.0 |
 | [BUSBAR-5024](/docs/1.6/errors/BUSBAR-5024/) | Routing policy restrict left no eligible lane (on_empty: reject) | 1.6.0 |
 | [BUSBAR-5026](/docs/1.6/errors/BUSBAR-5026/) | Lane hard-down (breaker trip) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-5029](/docs/1.6/errors/BUSBAR-5029/) | Usage tap: read_response failed to decode a same-protocol 2xx body | 1.6.0 |
+| [BUSBAR-5029](/docs/1.6/errors/BUSBAR-5029/) | Usage tap: read_response failed to decode a same-protocol 2xx body — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-5032](/docs/1.6/errors/BUSBAR-5032/) | Metrics recorder install failed; /metrics will be empty | 1.6.0 |
 | [BUSBAR-5033](/docs/1.6/errors/BUSBAR-5033/) | Could not spawn the metrics maintenance thread (observations drain on scrape only) | 1.6.0 |
 | [BUSBAR-5034](/docs/1.6/errors/BUSBAR-5034/) | Metrics scrape: failed to list virtual keys (per-key gauges skipped) | 1.6.0 |

@@ -24,7 +24,9 @@ use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED
 use busbar_plugin_abi::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED, SRC_REPORTED};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
-use super::usage::{bill, scaled, Bill, Ending, Reported, SessionUsage, UsageInvalid};
+use super::usage::{
+    bill, scaled, Bill, Ending, Reported, SessionUsage, StatedUnread, UsageInvalid,
+};
 use super::AuditSink;
 use crate::auth::route_record::Charges;
 use crate::diagnostics::{PLANE_USAGE_ROUNDED, PLANE_USAGE_UNDECLARED, PLANE_USAGE_UNREAD};
@@ -144,12 +146,14 @@ const fn units_source(source: u32) -> Option<u32> {
     }
 }
 
-/// What a `plane-usage-unread` row states: the final report the money could not price, or why the session
-/// refused the report.
+/// What a `plane-usage-unread` row states: the final report the money could not price, why the session
+/// refused the report, or only that the plane said the usage could not be read (row 11's USAGE_UNREAD,
+/// whose word every row of a session that stated it carries).
 #[derive(Clone, Copy)]
-enum Unread<'a> {
-    Stated(&'a SessionUsage),
+enum Unread {
+    Stated,
     Refused(UsageInvalid),
+    Plane,
 }
 
 /// A USAGE source's word in an audit row.
@@ -359,6 +363,10 @@ impl PortMoney {
     /// report the money cannot price (`Unpriced`) is not billed, neither as 0 nor at an invented price: the
     /// money keeps the last report it accepted, the unit is left unread and audited
     /// ([`Self::unread`]).
+    ///
+    /// A session whose plane stated USAGE_UNREAD (row 11, [`SessionUsage::unread`]) leaves its unit unread
+    /// the same way, once, before the unit is finished or its cancel is ledgered. The mark moves no count:
+    /// the unit bills exactly what the plane stated, nothing when it stated nothing (LEDGER-PLANE-DECIDES).
     pub fn ended_taken(
         &self,
         ctx: &UnitCtx,
@@ -373,11 +381,13 @@ impl PortMoney {
                 // The final cumulative counts; a budget that dries after the end has nothing left to cut.
                 let verdict = taken.unwrap_or_else(|| self.seam.checkpoint(ctx, &counted.counts));
                 if verdict == Checkpoint::Unpriced {
-                    self.unread(ctx, Unread::Stated(usage), principal);
+                    self.unread(ctx, Unread::Stated, usage, principal);
                 }
+                self.plane_unread(ctx, usage, principal);
                 self.seam.finished(ctx);
             }
             (Bill::Estimate | Bill::Nothing, Ending::End | Ending::Failed) => {
+                self.plane_unread(ctx, usage, principal);
                 self.seam.finished(ctx);
             }
             (
@@ -400,6 +410,7 @@ impl PortMoney {
                     }
                     Bill::Estimate | Bill::Nothing => (CANCEL_ABORTED, Vec::new()),
                 };
+                self.plane_unread(ctx, usage, principal);
                 self.seam.cancelled(
                     ctx,
                     &CancelBill {
@@ -430,7 +441,15 @@ impl PortMoney {
         if why == UsageInvalid::Class {
             self.undeclared(ctx, usage, principal);
         }
-        self.unread(ctx, Unread::Refused(why), principal);
+        self.unread(ctx, Unread::Refused(why), usage, principal);
+    }
+
+    /// Row 11: the plane stated USAGE_UNREAD for this session: its unit is left unread ([`Self::unread`],
+    /// once per unit). Nothing when it stated none.
+    fn plane_unread(&self, ctx: &UnitCtx, usage: &SessionUsage, principal: Option<&str>) {
+        if usage.unread().is_some() {
+            self.unread(ctx, Unread::Plane, usage, principal);
+        }
     }
 
     /// The `usage_class_undeclared` row of a session that refused a class the plane did not declare
@@ -456,8 +475,9 @@ impl PortMoney {
 
     /// `BUSBAR-5046`: the provider's final stated usage was not accepted. The unit is told (once: its terminal
     /// record carries the reason and it bills only the usage accepted before), and one `plane-usage-unread`
-    /// row names the unit, its lane, the reason and the raw stated counts (or why the report was refused).
-    fn unread(&self, ctx: &UnitCtx, what: Unread<'_>, principal: Option<&str>) {
+    /// row names the unit, its lane, the reason and the raw stated counts (or why the report was refused),
+    /// then the plane's own USAGE_UNREAD word when the session stated one (` unread:<word>`).
+    fn unread(&self, ctx: &UnitCtx, what: Unread, usage: &SessionUsage, principal: Option<&str>) {
         let reason = ReasonCode::Unpriced;
         if !self.seam.unread(ctx, reason) {
             return;
@@ -466,7 +486,8 @@ impl PortMoney {
         let mut resource =
             crate::cold::money::unread_resource(ctx.key.get(), &lane, reason.as_str());
         match what {
-            Unread::Stated(usage) => {
+            Unread::Plane => {}
+            Unread::Stated => {
                 resource.push_str(" stated:");
                 for (at, r) in usage.last().iter().enumerate() {
                     if at > 0 {
@@ -487,6 +508,14 @@ impl PortMoney {
                     UsageInvalid::Scale => "scale",
                     UsageInvalid::Source => "source",
                 });
+            }
+        }
+        if let Some(stated) = usage.unread() {
+            resource.push_str(" unread:");
+            resource.push_str(stated.word());
+            // The 1.5.5 family, fed where truncation is known: once per unit, with its one row.
+            if stated == StatedUnread::Truncated {
+                metrics::counter!(crate::snapshot::BILLING_TRUNCATED_TOTAL).increment(1);
             }
         }
         let anonymous = PrincipalId::anonymous();
