@@ -363,3 +363,34 @@ async fn a_failed_build_restores_what_it_named() {
     );
     assert_eq!(marker.marked().await.unwrap(), [kid_of(&NEW)]);
 }
+
+/// Designer 2A-sec 22:17 (b): no marker write when the current key is already named. After a
+/// completed rotation the marker names the new key alone; a later key-changing apply (or a boot)
+/// whose config still names the old key as previous does not name it again, so the pass that
+/// follows drops nothing and 'rotation complete' is not logged again.
+#[tokio::test]
+async fn naming_writes_nothing_when_the_current_key_is_already_named() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    let rotation = config_kids(Some(&keys(NEW, Some(OLD))));
+    marker.name_before_sealing(&rotation).await.unwrap();
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the first completed pass drops the previous key"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new.clone()]);
+    let named = marker.name_before_sealing(&rotation).await.unwrap();
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [new.clone()],
+        "no marker write when the current key is already named"
+    );
+    assert!(
+        named.is_none(),
+        "nothing was written, so nothing to restore"
+    );
+    assert!(
+        !marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the pass that follows drops nothing: 'rotation complete' is not logged again"
+    );
+}
