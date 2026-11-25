@@ -8,8 +8,9 @@
 //! numbered by its outbox, into the handing DATA WORKER'S OWN outbox (designer 1A point 7: the
 //! worker owns it, the flusher swaps it out once per tick; no process-wide lock and no shared
 //! counter per tail). Each tick money's own per-node writer (MW [`MoneyWriter::tick`]) commits
-//! every tail taken since the last tick; the workers' outboxes are concatenated in no particular
-//! order, which the fold does not see (order-free). Owner rule AUDIT-FINAL: money is decoupled
+//! every tail taken since the last tick, taken as ONE CUT of every outbox with the held sessions'
+//! running reports first, so a unit's tails reach the writer in hand order (`TailBook::take`,
+//! BLOCKER 2 of the 23:15 full read). Owner rule AUDIT-FINAL: money is decoupled
 //! from audit: its candidate has its own watermark row, it never waits on the audit flush, and it
 //! works with no journal at all.
 //!
@@ -21,8 +22,9 @@
 //! tick observe it too. The outbox bound is a flag the flusher sets from its own count.
 //!
 //! NO PER-UNIT COMMIT SIGNAL: a native entry does not wait on its tail's batch (nothing took
-//! that signal, so it was removed rather than kept growing); a unit end's tail carries its unit
-//! only as evidence in the outbox. Money is unsaved until the writer commits (`holds`).
+//! that signal, so it was removed rather than kept growing); the outbox keeps of an event only
+//! whether it is a running report (its place in the cut). Money is unsaved until the writer
+//! commits (`holds`).
 //!
 //! EXACTLY ONCE is the writer's: a tail handed to `tick` is the writer's until committed (kept
 //! across an uncertain tick, the identical attempt re-driven). This book never hands a tail twice.
@@ -89,7 +91,9 @@ impl Outbox {
 #[derive(Default)]
 struct Held {
     next: u64,
-    tails: Vec<(TailId, Option<u64>, MoneyTail)>,
+    /// Each tail with whether it is a held session's RUNNING report (`TailEvent::Running`): the
+    /// flusher takes those ahead of every other tail of its cut ([`TailBook::take`]).
+    tails: Vec<(TailId, bool, MoneyTail)>,
 }
 
 /// Every live outbox of one book, and the slots retired outboxes left.
@@ -250,6 +254,9 @@ pub(crate) struct TailBook {
     held_by_writer: AtomicUsize,
     /// A tick is running: its tails are neither pending here nor known committed.
     ticking: AtomicUsize,
+    /// Run finals STATED and waiting for their binding (the run book's `stated`, as of the last
+    /// tick): money no batch has committed (designer full read 23:15, area 1 CHANGE).
+    stated: AtomicUsize,
     /// Tails the seam built as refused (its own counter and alarm are the seam's): never carried.
     refused: AtomicU64,
     /// The generation the previous applied tick closed (governance's committed watermark).
@@ -333,6 +340,9 @@ pub(crate) fn new_latch() -> Arc<MoneyLatch> {
 /// THE MONEY INTERVAL: the one effective flush interval of the published configuration
 /// (`config::limits::flush_interval`, decided at config apply, never clamped again; 15:33 point
 /// 4). The money flusher ticks on it and the latch's limit is derived from it.
+/// TEST ONLY (designer full read 23:15, BLOCKER 1): production reads the interval where it is
+/// used (the flusher, `config::limits::flush_interval`; the latch, [`MoneyLatch::limit`]).
+#[cfg(test)]
 pub(crate) fn interval() -> Duration {
     busbar_kernel::config::limits::flush_interval()
 }
@@ -345,6 +355,7 @@ impl TailBook {
             registry: Mutex::new(Registry::default()),
             held_by_writer: AtomicUsize::new(0),
             ticking: AtomicUsize::new(0),
+            stated: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
             applied_generation: AtomicU64::new(0),
             runs: Mutex::new(Vec::new()),
@@ -471,17 +482,15 @@ impl TailBook {
     /// to zero and is kept (`seam::UnitEnd::kept`, the native ordinary transfer), so every unit end
     /// emits its one tail; it carries no money, so nothing here needs it: the writer would commit
     /// it with no row (`MoneyWriter::tick`: an empty tail is committed at once, writing nothing),
-    /// no per-unit commit signal is taken from the outbox (its unit is never read, see `take`),
+    /// no per-unit commit signal is taken from the outbox (it keeps only whether a tail is a
+    /// running report, see `take`),
     /// and the native entry's retirement is its money GENERATION, stamped when its transfer
     /// answered `Ok(true)` (root `plane_node::native`, `tail_handed`), whether a tail was held or
     /// not. Holding it would only stamp the latch and take an outbox place for nothing.
     pub(crate) fn hand(&self, built: Built) {
         match built.tail {
             Ok(tail) if !tail.is_empty() => {
-                let unit = match built.event {
-                    TailEvent::UnitEnd { unit } => Some(unit),
-                    _ => None,
-                };
+                let running = matches!(built.event, TailEvent::Running { .. });
                 // The tail is in the outbox BEFORE the unsaved stamp is set: the flusher moves the
                 // stamp to the writer before it takes the outbox, so a stamp may outlive its tail
                 // by one tick (conservative) but no unsaved tail is ever unstamped.
@@ -489,7 +498,7 @@ impl TailBook {
                     let mut held = outbox.held.lock().unwrap_or_else(PoisonError::into_inner);
                     held.next = held.next.wrapping_add(1);
                     let id = (outbox.slot << LOCAL_BITS) | (held.next & ((1 << LOCAL_BITS) - 1));
-                    held.tails.push((TailId(id), unit, tail));
+                    held.tails.push((TailId(id), running, tail));
                 });
                 if let Some(bound) = self.bound.get() {
                     bound.latch.unsaved_since_last_commit();
@@ -510,28 +519,77 @@ impl TailBook {
         self.refused.load(Ordering::Relaxed)
     }
 
-    /// THE FLUSHER swaps every worker's outbox out (each oldest first; the fold is order-free
-    /// across workers). An outbox whose thread ended is
-    /// removed once its last tails are taken, and its slot freed with the tail number it reached
-    /// (15:33 point 5: the registry does not grow with thread churn).
+    /// THE FLUSHER swaps every worker's outbox out. An outbox whose thread ended is removed once
+    /// its last tails are taken, and its slot freed with the tail number it reached (15:33 point
+    /// 5: the registry does not grow with thread churn).
+    ///
+    /// A UNIT'S TAILS REACH THE WRITER IN HAND ORDER (designer full read 23:15, BLOCKER 2). The
+    /// fold is order-free, but what the store holds BETWEEN two batches is not: the writer commits
+    /// what it holds as front runs (a halved or size-bound batch, or a later tick), so every
+    /// prefix of the order it holds the tails in is a total the store shows, and a cold read that
+    /// sees one below zero repairs it with a PERMANENT correction row. A held session's end
+    /// carries a SIGNED remainder (negative when the end bills less than its running reports
+    /// published, `plane_driver::money` `bill`), handed after those reports (each is handed under
+    /// the unit's shard guard, before the end removes the unit) but possibly on another worker.
+    /// So that no prefix ever holds a remainder without the reports it offsets:
+    /// - ONE CUT: every outbox is locked BEFORE any is emptied, and all are released together. A
+    ///   hand takes only its own outbox's lock, so a tail handed after another tail that this cut
+    ///   missed is missed too: an end in the cut has every running report handed before it in
+    ///   this cut or an earlier one (already ahead in the writer's queue).
+    /// - RUNNING REPORTS FIRST: within the cut, every running report goes ahead of every other
+    ///   tail (each outbox's own order kept), so an end is never ahead of a report of its unit.
+    ///   A running report only ever adds (`SessionCursor::advance` refuses a class that went
+    ///   down), so moving one ahead raises every prefix total and lowers none.
+    ///
+    /// The writer keeps this order (`MoneyWriter::tick` queues in order; every batch is a front
+    /// run of its queue), so a split batch, halved or not, cuts after a report and before its end,
+    /// never the other way. The locks are held only to swap each outbox's vector out (no copy).
     fn take(&self) -> Vec<(TailId, MoneyTail)> {
-        let mut out = Vec::new();
         let mut registry = self.registry();
+        // Read BEFORE the take: a thread marks its outbox retired only after its last hand, so a
+        // retired outbox taken now is empty for good.
+        let retired: Vec<bool> = registry
+            .live
+            .iter()
+            .map(|outbox| outbox.retired.load(Ordering::Acquire))
+            .collect();
+        let mut taken = Vec::with_capacity(registry.live.len());
+        let mut reached = Vec::with_capacity(registry.live.len());
+        {
+            // ONE CUT: every outbox locked first, then each emptied, then all released together.
+            let mut held: Vec<std::sync::MutexGuard<'_, Held>> = registry
+                .live
+                .iter()
+                .map(|outbox| outbox.held.lock().unwrap_or_else(PoisonError::into_inner))
+                .collect();
+            for held in &mut held {
+                taken.push(std::mem::take(&mut held.tails));
+                reached.push(held.next);
+            }
+        }
+        let mut at = 0;
         let mut freed = Vec::new();
         registry.live.retain(|outbox| {
-            // Read BEFORE the take: a thread marks its outbox retired only after its last hand, so
-            // a retired outbox taken now is empty for good.
-            let retired = outbox.retired.load(Ordering::Acquire);
-            let mut held = outbox.held.lock().unwrap_or_else(PoisonError::into_inner);
-            for (id, _unit, tail) in held.tails.drain(..) {
-                out.push((id, tail));
+            let gone = retired[at];
+            if gone {
+                freed.push((outbox.slot, reached[at]));
             }
-            if retired {
-                freed.push((outbox.slot, held.next));
-            }
-            !retired
+            at += 1;
+            !gone
         });
         registry.free.append(&mut freed);
+        drop(registry);
+        // RUNNING REPORTS FIRST, then every other tail; each outbox's own order kept.
+        let mut out = Vec::new();
+        let mut rest = Vec::new();
+        for (id, running, tail) in taken.into_iter().flatten() {
+            if running {
+                out.push((id, tail));
+            } else {
+                rest.push((id, tail));
+            }
+        }
+        out.append(&mut rest);
         out
     }
 
@@ -648,6 +706,8 @@ impl TailBook {
         // The flusher sums the count; the bound is the flag it sets (designer 1A point 7).
         let held = writer.pending().saturating_add(self.waiting());
         bound.latch.publish_outbox(held);
+        // Published BEFORE the tick ends: `holds` never reads a gap between the two.
+        self.stated.store(runs.stated(), Ordering::Release);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
         // The money is decided: the committed watermark moves FIRST (wiring CHANGE 1), before any
         // run work is even queued.
@@ -778,14 +838,16 @@ impl TailBook {
             .any(|run_work| run_work.lane.has_queued())
     }
 
-    /// Whether any money is not yet committed: handed and pending here, in a running tick, or
-    /// held by the writer after a tick that did not apply. Read on every exit (it walks the
+    /// Whether any money is not yet committed: handed and pending here, in a running tick, held
+    /// by the writer after a tick that did not apply, or a run final stated and waiting for its
+    /// binding (as of the last tick). Read on every exit (it walks the
     /// workers' outboxes: no shared counter on the request path).
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
         self.waiting() != 0
             || self.ticking.load(Ordering::Acquire) != 0
             || self.held_by_writer.load(Ordering::Acquire) != 0
+            || self.stated.load(Ordering::Acquire) != 0
     }
 }
 
@@ -796,3 +858,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/money_tails_binding_read.rs"]
 mod binding_read_tests;
+
+#[cfg(test)]
+#[path = "../tests/money_tails_unit_order.rs"]
+mod unit_order_tests;

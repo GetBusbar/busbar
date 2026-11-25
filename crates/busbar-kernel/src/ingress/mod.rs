@@ -262,27 +262,12 @@ pub fn member_set_label<'a>(app: &Arc<App>, name: &'a str) -> &'a str {
     }
 }
 
-#[cfg(test)]
-pub fn finish(
-    app: &Arc<App>,
-    _gov: &crate::governance::GovCtx,
-    ingress_protocol: &str,
-    member_set: &str,
-    started: Instant,
-    _charged_at: u64,
-    resp: Response,
-    charge: &crate::governance::FeeCharge,
-) -> Response {
-    finish_inner(
-        app,
-        ingress_protocol,
-        member_set,
-        started,
-        resp,
-        Some(charge),
-    )
-}
-
+/// An admitted unit's terminal. It moves NO MONEY (designer full read 23:15, area 1 CHANGE): a
+/// non-2xx's fee refund is never applied here. The door's own refund (`refund_charge` here, then
+/// the charge's +1 in another tail) was two tails with the refund handed first, and nothing in
+/// production reached it; the admission's give-backs ride the admission's ONE tail, applied by its
+/// last fee participant (`plane_driver::money`, SW-SEG). `_charged` is kept for the API's callers
+/// and is never read.
 pub fn finish_admitted(
     app: &Arc<App>,
     _gov: &crate::governance::GovCtx,
@@ -291,9 +276,9 @@ pub fn finish_admitted(
     started: Instant,
     _charged_at: u64,
     resp: Response,
-    charged: Option<&crate::governance::FeeCharge>,
+    _charged: Option<&crate::governance::FeeCharge>,
 ) -> Response {
-    finish_inner(app, ingress_protocol, member_set, started, resp, charged)
+    finish_inner(app, ingress_protocol, member_set, started, resp)
 }
 
 pub fn finish_rejected(
@@ -305,7 +290,7 @@ pub fn finish_rejected(
     _charged_at: u64,
     resp: Response,
 ) -> Response {
-    finish_inner(app, ingress_protocol, member_set, started, resp, None)
+    finish_inner(app, ingress_protocol, member_set, started, resp)
 }
 
 fn finish_inner(
@@ -314,7 +299,6 @@ fn finish_inner(
     member_set: &str,
     started: Instant,
     resp: Response,
-    refund_on_non_2xx: Option<&crate::governance::FeeCharge>,
 ) -> Response {
     let outcome = crate::telemetry::outcome_of(resp.status().as_u16());
 
@@ -341,14 +325,6 @@ fn finish_inner(
         );
     }
 
-    let status = resp.status().as_u16();
-
-    let is_success = matches!(status, 200..=299);
-    if let (Some(charge), false) = (refund_on_non_2xx, is_success) {
-        if let Some(g) = &app.governance {
-            g.refund_charge(charge);
-        }
-    }
     resp
 }
 
