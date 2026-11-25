@@ -216,13 +216,17 @@ impl GovState {
             }))
     }
 
-    /// This node's live cell of the bucket-window, if it holds one.
+    /// This node's live cell of the bucket-window, if it holds one: its FIGURES only, never its
+    /// instance (designer 1A review c-a). A copy sharing the cell's live-admissions handle, held
+    /// across a read's later await (`stored_cells_async`), would keep a reclaimed cell's instance
+    /// alive, so a fleet lease measuring it could not see it lost (`Lease::lost_cell`) and would
+    /// adopt a cell made again in that gap, reading this node's consumption low.
     fn live_cell(&self, bucket_id: &str, window: u64) -> Option<BudgetCell> {
         let cells = self.budget.read(bucket_id);
         cells
             .get(bucket_id)
             .filter(|cell| cell.window_start == window)
-            .cloned()
+            .map(super::fleet_cap::figures_only)
     }
 
     pub(crate) async fn bucket_cell_async(
@@ -237,8 +241,9 @@ impl GovState {
     }
 
     /// Many (bucket, window) cells, each exactly as [`Self::bucket_cell_async`] reads it: the live
-    /// cell when this node holds one, else the stored cell, the stored ones read in ONE
-    /// observation per window (`stored_cells_async`). Off the request path: the /metrics scrape.
+    /// cell when this node holds one, else the stored cell, the stored ones read in one
+    /// observation per bucket; a window's buckets are read in `scan_items`-sized chunks
+    /// (`stored_cells_async`). Off the request path: the /metrics scrape.
     pub(crate) async fn bucket_cells_async(
         &self,
         buckets: &[(&str, u64)],
