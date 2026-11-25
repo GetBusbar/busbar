@@ -1359,7 +1359,7 @@ async fn exhausted<K: Calls + ?Sized>(
     let mut refusal = drive.refusals.for_core(req.route, code);
     // A Caller-source member was refused for the caller's own key (BYOK-MODEL rule 7): the one sentence names the
     // carrier (a configured field name, never a value) and the cause's published code: no key on it
-    // (BUSBAR-3190), or the key on it refused (BUSBAR-3187).
+    // (BUSBAR-4071), or the key on it refused (BUSBAR-4070).
     if let Some(field) = carrier {
         if code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED {
             refusal.text = crate::cold::far_end::caller_key_refusal_text(&field).into();
