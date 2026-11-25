@@ -114,10 +114,63 @@ pub enum MediaRule {
     Closed,
 }
 
+/// One plane instance's count of the FORWARDs it had refused for naming another walk than the unit was admitted on
+/// (`forward_walk_refused`, MC3), and its report window: one line per instance per `push::held::REPORT_MS`, carrying
+/// the repeats it held. The same count-and-window shape as the anonymous push refusals (`push::held`), atomics only.
+#[derive(Debug, Default)]
+pub struct WalkRefusals {
+    /// Refused, monotonic.
+    count: std::sync::atomic::AtomicU64,
+    /// Refused since the last reported one.
+    unreported: std::sync::atomic::AtomicU64,
+    /// When the last one was reported (UNIX ms; 0 = never).
+    reported_at: std::sync::atomic::AtomicU64,
+}
+
+impl WalkRefusals {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            count: std::sync::atomic::AtomicU64::new(0),
+            unreported: std::sync::atomic::AtomicU64::new(0),
+            reported_at: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The FORWARDs this instance had refused so far.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One refusal at `now` (UNIX ms): counted; `Some(repeats)` when its line is due (the first of a window, with the
+    /// refusals held since the last line), `None` when it is held for the next one.
+    pub fn refused(&self, now: u64) -> Option<u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.count.fetch_add(1, Relaxed);
+        self.unreported.fetch_add(1, Relaxed);
+        let last = self.reported_at.load(Relaxed);
+        if last != 0 && now.saturating_sub(last) < crate::push::held::REPORT_MS {
+            return None;
+        }
+        self.reported_at
+            .compare_exchange(last, now.max(1), Relaxed, Relaxed)
+            .ok()?;
+        Some(self.unreported.swap(0, Relaxed))
+    }
+}
+
 /// The plane's calls on one session, as a driver sees them. The port implements it; a test implements it over a
 /// script.
 pub trait Calls {
     type Session: Send + 'static;
+
+    /// This plane instance's refused-FORWARD count and report window (MC3). The default is one window for every
+    /// plane that does not state its own (a test double).
+    fn walk_refusals(&self) -> &WalkRefusals {
+        static SHARED: WalkRefusals = WalkRefusals::new();
+        &SHARED
+    }
 
     /// The plane's usage facts and its declared classes and attempt classes, as the plane's own
     /// shared lists: a session freezes its declaration by sharing them, never by copying.

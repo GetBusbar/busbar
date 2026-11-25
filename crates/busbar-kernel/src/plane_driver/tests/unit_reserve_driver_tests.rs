@@ -112,6 +112,8 @@ impl Then {
             b"forward m" => Self::Forward("m"),
             b"forward p" => Self::Forward("p"),
             b"forward m stream" => Self::ForwardStream,
+            // A member text no operator name is: 300 bytes (leaked, a test's one string).
+            b"forward long" => Self::Forward(Box::leak("x".repeat(300).into_boxed_str())),
             _ => panic!("an answer-first fixture body names what follows"),
         }
     }
@@ -119,6 +121,8 @@ impl Then {
 
 struct Plane {
     gov: Arc<GovState>,
+    /// This instance's refused-FORWARD count and report window (MC3).
+    refusals: crate::plane_driver::port_session::WalkRefusals,
     /// The window (settled, reserved) as each `upstream` call found it, in call order.
     upstreams: Mutex<Vec<(Count, Count)>>,
 }
@@ -163,6 +167,10 @@ fn refused() -> PortError {
 
 impl Calls for Plane {
     type Session = Live;
+
+    fn walk_refusals(&self) -> &crate::plane_driver::port_session::WalkRefusals {
+        &self.refusals
+    }
 
     /// Every route takes up to two media sessions (RV_ACCEPT), no remote leg: only the answer-first sessions state one.
     fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
@@ -554,6 +562,7 @@ async fn rig(id: &str, cap: u64) -> Rig {
         plane: Plane {
             gov: Arc::clone(&gov),
             upstreams: Mutex::new(Vec::new()),
+            refusals: crate::plane_driver::port_session::WalkRefusals::new(),
         },
         gov,
         money,
@@ -1177,5 +1186,39 @@ async fn a_deferred_forward_stating_a_want_the_accept_did_not_is_refused() {
     assert!(
         logged.contains("forward_walk_refused"),
         "the refusal is logged: {logged}"
+    );
+}
+
+/// MC3: a refused FORWARD walk is counted per plane instance and logged once per instance per window, never once per
+/// session: two sessions of one instance both name another walk; both are counted, only the first is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_forward_walk_is_counted_per_instance_and_logged_once_a_window() {
+    let rig = rig("vk_row25_refusals", 1_000_000).await;
+    let (_, _, first) = answer_first(&rig, 855, b"forward p").await;
+    let (_, _, second) = answer_first(&rig, 856, b"forward p").await;
+    assert_eq!(
+        rig.plane.refusals.count(),
+        2,
+        "both refusals are counted on the instance"
+    );
+    let lines = |logged: &str| logged.matches("forward_walk_refused").count();
+    assert_eq!(lines(&first), 1, "the window's first is logged: {first}");
+    assert_eq!(lines(&second), 0, "the rest are held: {second}");
+}
+
+/// MC3: the refusal line prints no plane-written member text unbounded: a FORWARD naming a 300-byte member is
+/// refused, and the line that says so holds none of that text whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_forward_walk_line_bounds_the_planes_member_text() {
+    let rig = rig("vk_row25_long", 1_000_000).await;
+    let (ran, _, logged) = answer_first(&rig, 857, b"forward long").await;
+    assert!(matches!(ran, Err(SessionError::NotDriven)), "{ran:?}");
+    assert!(
+        logged.contains("forward_walk_refused"),
+        "the refusal is logged: {logged}"
+    );
+    assert!(
+        !logged.contains(&"x".repeat(100)),
+        "the plane's member text is bounded in the line: {logged}"
     );
 }
