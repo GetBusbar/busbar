@@ -650,7 +650,18 @@ pub fn decode_describe(
                 d.issue_routes.push(fact.value);
             }
             t::D_PROTOCOL_CALLER_CARRIER => {
-                d.caller_carriers.push(caller_carrier(rec)?);
+                // Bound at push: at most CALLER_CARRIERS_PER_PROTOCOL per word, no field twice for one word.
+                let one = caller_carrier(rec)?;
+                let mut same_word = d
+                    .caller_carriers
+                    .iter()
+                    .filter(|earlier| earlier.protocol == one.protocol);
+                if same_word.clone().count() >= p::CALLER_CARRIERS_PER_PROTOCOL
+                    || same_word.any(|earlier| earlier.carrier.field == one.carrier.field)
+                {
+                    return Err(DescribeInvalid("describe.protocol_caller_carrier"));
+                }
+                d.caller_carriers.push(one);
             }
             t::D_UPSTREAM_CARRIER => {
                 let bad = DescribeInvalid("describe.upstream_carrier");
@@ -810,20 +821,14 @@ pub fn decode_describe(
     if registration_default.is_some_and(|word| !d.protocols.iter().any(|d| d.as_ref() == word)) {
         return Err(DescribeInvalid("describe.registration_default_protocol"));
     }
-    // D_PROTOCOL_CALLER_CARRIER: each names one of this image's D_PROVIDER_PROTOCOL words, at most
-    // CALLER_CARRIERS_PER_PROTOCOL per word, no field twice for one word.
-    for (at, one) in d.caller_carriers.iter().enumerate() {
-        let same_word = d.caller_carriers[..at]
-            .iter()
-            .filter(|earlier| earlier.protocol == one.protocol);
-        if !d.protocols.iter().any(|word| *word == one.protocol)
-            || same_word.clone().count() >= p::CALLER_CARRIERS_PER_PROTOCOL
-            || same_word
-                .clone()
-                .any(|earlier| earlier.carrier.field == one.carrier.field)
-        {
-            return Err(DescribeInvalid("describe.protocol_caller_carrier"));
-        }
+    // D_PROTOCOL_CALLER_CARRIER: each names one of this image's D_PROVIDER_PROTOCOL words (the per-word bound
+    // and the one-field rule were judged at each item's push).
+    if !d
+        .caller_carriers
+        .iter()
+        .all(|one| d.protocols.iter().any(|word| *word == one.protocol))
+    {
+        return Err(DescribeInvalid("describe.protocol_caller_carrier"));
     }
     // D_PROTOCOL_AUTH: each names one of this image's D_PROVIDER_PROTOCOL words, at most once.
     for (at, word) in protocol_auth_words.iter().enumerate() {
@@ -1135,7 +1140,8 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
 
 /// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
 /// the auth kind's carrier grammar ([`super::auth::decode_carrier`], the one function), a head field with no proof
-/// flag. Whether the word is declared, and the per-word bound, are judged once the describe is whole.
+/// flag, a scheme only `Bearer` on `authorization`. The per-word bound is judged at the item's push; whether the
+/// word is declared, once the describe is whole (a D_PROVIDER_PROTOCOL may follow).
 fn caller_carrier(
     rec: Rec<'_>,
 ) -> Result<busbar_ports::plane::ProtocolCallerCarrier, DescribeInvalid> {
@@ -1149,9 +1155,15 @@ fn caller_carrier(
         _ => return Err(bad),
     };
     let carrier = super::auth::decode_carrier(&head, &mut parts).map_err(|_| bad)?;
+    // DC_SCHEME only `Bearer` and only on `authorization` (the tag's promise): the reading core's carrier
+    // parser gives that field; on any other field it reads the whole value.
+    let scheme_ok = carrier.scheme.as_deref().is_none_or(|scheme| {
+        &*carrier.field == "authorization" && scheme.eq_ignore_ascii_case("bearer")
+    });
     if !word_ok(word, 128)
         || carrier.place != busbar_ports::auth::CarrierPlace::Header
         || carrier.proof
+        || !scheme_ok
     {
         return Err(bad);
     }
