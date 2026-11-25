@@ -355,11 +355,12 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=d7606ffc84405362091a760ed85b6d68f22e3194#d7606ffc84405362091a760ed85b6d68f22e3194"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=9faf9b86a4bb93b3ba10064c3384faaff614616e#9faf9b86a4bb93b3ba10064c3384faaff614616e"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]
@@ -639,7 +640,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-complexity"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=037654cdc651b363eeda74634c0976ea366c15b5#037654cdc651b363eeda74634c0976ea366c15b5"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=4687c7f1e36e1ec014c786e8a7104b9de278b803#4687c7f1e36e1ec014c786e8a7104b9de278b803"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -649,7 +650,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=a9d678dfe60e07484c2aaf7aa35a4375cabfdc17#a9d678dfe60e07484c2aaf7aa35a4375cabfdc17"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=2512bbb1796a6819c6fc8542ace00edf9ae3848e#2512bbb1796a6819c6fc8542ace00edf9ae3848e"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -978,7 +979,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=a2f9a60dfdd869d894753647820bfb15809e156f#a2f9a60dfdd869d894753647820bfb15809e156f"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=f428ab9b3d3b1612c023a3418cba54a980eb4c13#f428ab9b3d3b1612c023a3418cba54a980eb4c13"
 dependencies = [
  "busbar-plugin-abi",
  "libc",
