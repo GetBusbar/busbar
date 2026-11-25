@@ -406,6 +406,10 @@ pub enum SessionError {
     UnverifiedCallerChain,
     /// Core could not encode the call's argument.
     Encode,
+    /// The client side's core-decided end ([`ClientSink::cut`]) fired while the walk waited for a
+    /// far end's reply to open: the far end is let go before it answered, and the unit settles at
+    /// the cut (its owner bills it; nothing was fed to the plane from that far end).
+    Cut,
 }
 
 /// One item the client sees, in the order the plane wrote it.
