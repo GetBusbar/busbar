@@ -2266,8 +2266,8 @@ pub async fn run_budget_flusher(
                 sweep_current_budgets(&gov, app.as_ref());
             }
             _ = gov.fleet_warm_wanted() => {
-                // R10-LEASE: a config apply warmed its capped buckets' leases in memory
-                // (`GovState::warm_fleet_leases`) and asks for their claim now, not at the next
+                // R10-LEASE: a config apply asks for the warm now (`GovState::wake_fleet_warm`):
+                // the renewal warms every capped bucket's lease and claims, not at the next
                 // interval: the same renewal, from this same loop (its one caller).
                 renew_current_fleet_grants(&gov, app.as_ref()).await;
             }
