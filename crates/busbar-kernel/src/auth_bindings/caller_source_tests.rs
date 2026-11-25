@@ -636,3 +636,7 @@ fn a_resolve_with_no_plane_read_refuses_a_caller_credential_grant() {
         crate::config::resolve_with_provider_planes(&deploy, &Default::default(), &[]).map(|_| ());
     assert!(refused_with(&resolved, "BUSBAR-3416"), "{resolved:?}");
 }
+
+// ---- rules 1-4 at the three doors (designer 2A-sec T4) ----
+#[path = "caller_source_door_tests.rs"]
+mod door_tests;
