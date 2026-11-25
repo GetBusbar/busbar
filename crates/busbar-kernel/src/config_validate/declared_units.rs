@@ -63,8 +63,9 @@ pub fn install_declared_units(declared: DeclaredUnits) {
 }
 
 /// Fail closed (#42): a PRESENT rate card is the whole rate card, so every lane of a plane whose rate card is
-/// present must price each open class that plane's image declared. A lane the rate card is silent on,
-/// or an entry silent on a declared class, refuses the configuration (validate, apply and boot),
+/// present must price each price-required class that plane's image declared (a price-optional one may
+/// stay unpriced and is free, INTERFACE-MOVE row 10). A lane the rate card is silent on, or an entry
+/// silent on a price-required class, refuses the configuration (validate, apply and boot),
 /// naming the plane, the classes and the rate card entry: a session whose usage cannot be priced is
 /// never served. A plane whose rate card is absent is not judged (usage pricing off, as in 1.5.5; its
 /// usage is the accepted-usage rule's, never priced at 0). `lanes` are the configured lanes.
@@ -131,8 +132,15 @@ fn judge_owner(
         let entry = rate_card.get(key);
         // A sum the lane's plane declared prices each of its members (`priced_on`).
         let priced = entry.map(|entry| entry.priced_on(key)).unwrap_or_default();
+        // A class the image declared price-optional may stay unpriced: it is free (INTERFACE-MOVE row 10).
         let missing: Vec<&str> = plane
             .priced_classes()
+            .filter(|class| {
+                !plane
+                    .price_optional
+                    .iter()
+                    .any(|optional| optional == class)
+            })
             .filter(|class| !priced.iter().any(|(priced, _)| priced == class))
             .collect();
         if missing.is_empty() {

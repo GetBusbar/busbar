@@ -1219,7 +1219,29 @@ fn unnamed_lanes_refusal(
     )
 }
 
-/// One lane a rate card leaves partly unpriced: the BUSBAR-3026 advisory, not a refusal.
+/// The BUSBAR-3118 refusal of a present card whose lane `lane` (of plane `d`) leaves the
+/// price-required classes `required` unpriced (INTERFACE-MOVE row 10): by lane, class and code, with
+/// the fix.
+fn unpriced_required_refusal(
+    d: &crate::plane_driver::registry::PlaneDeclaration,
+    lane: &str,
+    required: &[&str],
+) -> String {
+    coded::config_rate_card_invalid(format!(
+        "{}.rate_card['{lane}'] leaves price-required class(es) {} unpriced: a present rate card \
+         is AUTHORITATIVE and COMPLETE, and plane `{}` requires a price for each of them, so \
+         their usage is never served at no charge unless you say so. Configure a rate for each \
+         class (0 explicitly makes it free), or remove the rate card to turn usage pricing off",
+        d.config_section,
+        required.join(", "),
+        d.key
+    ))
+    .into()
+}
+
+/// One lane of a plane with no rate card, so with usage pricing off: the BUSBAR-3026 advisory, not
+/// a refusal. A present card never raises it (a price-required class it leaves unpriced is refused,
+/// a price-optional one is free).
 struct UnpricedLane {
     lane: String,
     classes: String,
@@ -1355,22 +1377,32 @@ fn judge_plane_rate_card(
         if missing.is_empty() {
             continue;
         }
-        let pricing = if present {
-            "these classes remain unpriced"
-        } else {
-            "no rate card is configured for this plane; usage-based pricing is disabled"
-        };
+        if present {
+            // INTERFACE-MOVE row 10, judged here once at config apply: a class the plane declared
+            // price-optional may stay unpriced on a named lane and costs nothing (the applied card
+            // states it at 0, `config::rate_card::with_optional_zeros`); a price-required class
+            // left unpriced is never served at no charge: the card is refused.
+            let required: Vec<&str> = missing
+                .into_iter()
+                .filter(|class| !d.price_optional.contains(class))
+                .collect();
+            if !required.is_empty() {
+                errors.push(unpriced_required_refusal(d, lane, &required));
+            }
+            continue;
+        }
         let classes = missing.join(", ");
         gaps.push(UnpricedLane {
             message: format!(
                 "{}.rate_card has no configured rate for lane '{}' billable class(es) {}; \
-                 {}. Raw counts remain available. Configure a rate for each class \
+                 no rate card is configured for this plane; usage-based pricing is disabled. \
+                 Raw counts remain available. Configure a rate for each class \
                  (0 explicitly makes it free).",
-                d.config_section, lane, classes, pricing
+                d.config_section, lane, classes
             ),
             lane: lane.to_owned(),
             classes,
-            rate_card_present: present,
+            rate_card_present: false,
         });
     }
     if !unnamed.is_empty() {
@@ -1585,7 +1617,8 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
     }
 
     // Completeness per installed plane (rule in the plane rate-sheet check): with a rate sheet present, a
-    // lane it does not name is refused; unpriced classes only warn.
+    // lane it does not name is refused, and so is a named lane leaving a price-required class unpriced
+    // (INTERFACE-MOVE row 10); a price-optional class may stay unpriced and is free.
     let lanes = priced_lanes(cfg);
     for lane in &lanes {
         if lane.contains(busbar_kernel_ledger::cost::MEASUREMENT_LANE_PREFIX) {

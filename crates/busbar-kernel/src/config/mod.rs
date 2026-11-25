@@ -2555,7 +2555,14 @@ fn resolve_advised(
                 hooks: hooks_registry,
                 admin_auth: admin_auth_names,
                 groups: deploy.groups.clone(),
-                rate_card: compose_plane_rate_cards(None, &deploy.plane_rate_cards),
+                // INTERFACE-MOVE row 10, once at config apply: each price-optional class a named lane
+                // leaves unpriced is stated at 0 (free); a price-required one is validation's refusal.
+                rate_card: rate_card::with_optional_zeros(
+                    compose_plane_rate_cards(None, &deploy.plane_rate_cards),
+                    &(crate::plane_driver::registry::plane_decls().iter())
+                        .map(|d| &d.declaration)
+                        .collect::<Vec<_>>(),
+                ),
                 plane_fees: deploy.plane_fees.clone(),
                 store: deploy.store.clone(),
                 secrets: deploy.secrets.clone(),

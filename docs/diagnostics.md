@@ -668,9 +668,9 @@ RETIRED. Configured providers retain private reach on their core-selected base/t
 - **Since:** 1.6.0
 - **Slug:** `config-rate-card-missing`
 
-A plugin declares billable classes for a configured lane, but that lane lacks one or more rates. Startup continues and raw counts remain available. With a present rate card, missing classes remain unpriced; a rate on another lane does not price them. With no rate card for the plane, usage-based pricing is disabled. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.
+A plugin declares billable classes for a configured lane, but the plane has no rate card, so usage-based pricing is disabled for it. Startup continues and raw counts remain available. A present rate card is judged instead: a lane it names that leaves a price-required class unpriced refuses startup (BUSBAR-3118), and a class the plane declares price-optional may stay unpriced and costs nothing. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.
 
-**What to do:** Configure the named lane and classes in the plane's rate_card. Use an explicit zero only for deliberately free usage. Invalid rates, unknown class names and other structural mistakes still prevent startup.
+**What to do:** None required while usage pricing is meant to be off. To bill usage, configure the plane's rate_card, pricing each declared class on each lane (0 explicitly makes it free). Invalid rates, unknown class names and other structural mistakes still prevent startup.
 
 <a id="config-legacy-overlay-not-imported"></a>
 ### BUSBAR-3027 — A 1.5.5 file overlay held settings this Store had not imported — RETIRED *(retired)*
@@ -910,9 +910,9 @@ A value under `limits:`, `health:`, `routing:` or `advanced:` is outside what bu
 - **Since:** 1.6.0
 - **Slug:** `config-rate-card-invalid`
 
-A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, or a negative per-request fee.
+A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the card names that leaves a price-required class unpriced, or a negative per-request fee.
 
-**What to do:** Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined lanes.
+**What to do:** Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes.
 
 <a id="config-group-invalid"></a>
 ### BUSBAR-3119 — A group's limits are invalid
