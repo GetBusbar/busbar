@@ -730,7 +730,7 @@ version = "2.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde-saphyr]]
-version = "2.2.0@git:34461cdf00e17aea91654dc744aa6ae585458411"
+version = "2.2.0@git:cda48920bb6a79b12fb9bc92164da5defe598782"
 criteria = "safe-to-deploy"
 notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/serde-saphyr fork revision used by busbar-contract (the settled YAML stack, DEP-3), with the opt-in serde_yaml-compatibility patches offered upstream. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
