@@ -560,6 +560,13 @@ const DYNAMIC: &[Dynamic] = &[
         why: "AUDIT.record_by itself: each caller is an emitter site",
     },
     Dynamic {
+        file: "busbar-kernel/src/audit/cursor.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &["admin.audit_cursor_refused"],
+        why: "ring_sink, the refusal sink refuse_into hands REFUSED_ACTION (a test passes its own sink)",
+    },
+    Dynamic {
         file: "busbar-kernel/src/audit/auditlog.rs",
         expr: "action",
         feeds: &[],
@@ -655,6 +662,13 @@ const DYNAMIC: &[Dynamic] = &[
             within(
                 "busbar-kernel/src/plane_driver/money.rs",
                 "CoreAudit.record(",
+                Take::Arg(0),
+            ),
+            // The stated-audit limiter's count row (plane_driver::stated_audit), written through the
+            // instance's chain by its cold writer.
+            within(
+                "busbar-kernel/src/cold/plane_driver.rs",
+                "sink.record(",
                 Take::Arg(0),
             ),
         ],

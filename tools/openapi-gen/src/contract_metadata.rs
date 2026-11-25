@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Additive contract metadata for implemented admin semantics; no runtime parsing policy here.
-use super::RESPONSES_KEY;
+use crate::RESPONSES_KEY;
 use serde_json::{json, Map, Value};
 
 pub(super) fn number_profile() -> Value {
@@ -25,8 +25,8 @@ pub(super) fn group_patch_schema() -> Value {
         "description":"Omitted and null legacy fields preserve their current value. Non-null limits and child_default replace the entire value. clear explicitly removes parent or child_default; do not also set that field. An empty child_default is a present empty template, not removal.",
         "properties":{
             "parent":{"type":["string","null"]},"enabled":{"type":["boolean","null"]},
-            "limits":{"anyOf":[{"type":"array","items":super::config_forms::core_reference("Limit")},{"type":"null"}]},
-            "child_default":{"anyOf":[super::config_forms::core_reference("ChildDefault"),{"type":"null"}]},
+            "limits":{"anyOf":[{"type":"array","items":crate::config_forms::core_reference("Limit")},{"type":"null"}]},
+            "child_default":{"anyOf":[crate::config_forms::core_reference("ChildDefault"),{"type":"null"}]},
             "clear":{"type":"array","items":{"enum":["parent","child_default"]},"default":[]}
         },
         "x-busbar-runtime-validation":["a field cannot be both set to a non-null value and named in clear","tree and member set references; canonical current-policy checks; If-Match"]
@@ -34,7 +34,7 @@ pub(super) fn group_patch_schema() -> Value {
 }
 
 pub(super) fn hook_settings_schema() -> Value {
-    let mut schema = super::named_map::settings_request_schema();
+    let mut schema = crate::named_map_doc::settings_request_schema();
     schema["additionalProperties"] = json!(true);
     schema["description"] = json!(
         "Select exactly one mode. settings replaces the entire bag, dropping omitted keys. edit applies explicit top-level set/remove and preserves every unmentioned key, including hidden secrets. Null setting values are values; remove is explicit. Both modes use the existing runtime configure acknowledgement before config commit and the same conflict/outcome semantics. Never submit redacted readback as replacement settings."
@@ -79,7 +79,7 @@ pub(super) fn root_settings_schema() -> Value {
 }
 
 pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String, Value>) {
-    let prefix = crate::v1::contract::ADMIN_PREFIX;
+    let prefix = busbar_core_admin::v1::contract::ADMIN_PREFIX;
     let error = json!({"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}});
     for (path, methods) in paths.iter_mut() {
         let Some(methods) = methods.as_object_mut() else {
@@ -187,7 +187,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
     {
         field.remove("default");
     }
-    super::replay_metadata::complete(paths, schemas);
+    crate::replay_metadata::complete(paths, schemas);
     etag_responses(paths);
     for methods in paths.values_mut().filter_map(Value::as_object_mut) {
         for operation in methods.values_mut() {
@@ -224,7 +224,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
 /// The actual successful handlers which return the configuration generation.
 /// Key ETags use a separate resource version and must never be interchanged with it.
 fn etag_responses(paths: &mut Map<String, Value>) {
-    let prefix = crate::v1::contract::ADMIN_PREFIX;
+    let prefix = busbar_core_admin::v1::contract::ADMIN_PREFIX;
     let config = json!({
         "description": "Quoted configuration generation for If-Match on configuration mutations. Preserve the header verbatim; re-read after a version conflict.",
         "schema": {"type": "string", "pattern": "^\"dep_[0-9a-f]{32}\\.[0-9]+\"$"}
@@ -365,7 +365,7 @@ pub(super) fn metrics_operations(paths: &mut Map<String, Value>) {
             "The metric families the hooks reported through their declared METRIC records",
         ),
     ] {
-        let scope = crate::v1::contract::required_scope(&axum::http::Method::GET, path);
+        let scope = busbar_core_admin::v1::contract::required_scope(&axum::http::Method::GET, path);
         let mut operation = json!({
             "summary": format!("{summary}, in the representation `Accept` selects: text exposition 0.0.4 (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON"),
             "security": [{"bearerAuth": []}],
@@ -390,7 +390,7 @@ pub(super) fn metrics_operations(paths: &mut Map<String, Value>) {
                 "default": error("Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.")
             }
         });
-        if let Some(verb) = crate::admin_codec::verbs::name_at("GET", path) {
+        if let Some(verb) = busbar_core_admin::admin_codec::verbs::name_at("GET", path) {
             operation["x-busbar-verb"] = json!(verb);
         }
         paths.insert(path.to_owned(), json!({ "get": operation }));
@@ -502,7 +502,7 @@ mod tests {
 
     #[test]
     fn settings_request_alternatives_keep_exclusivity_and_null_refusals() {
-        let schema = super::super::named_map::settings_request_schema();
+        let schema = crate::named_map_doc::settings_request_schema();
         let validator = jsonschema::validator_for(&schema).unwrap();
         for good in [
             json!({"settings": {}}),
@@ -532,7 +532,7 @@ mod tests {
                 "inline branch names must be scoped by their operation or component"
             );
         }
-        let document = super::super::handlers::openapi_doc();
+        let document = crate::doc::openapi_doc();
         let schemas = &document["components"]["schemas"];
         for (index, name) in ["SettingsReplacement", "SettingsModification"]
             .into_iter()
@@ -548,8 +548,8 @@ mod tests {
 
     #[test]
     fn concurrency_headers_describe_real_versions_and_do_not_promise_mutation_key_etags() {
-        let doc = super::super::handlers::openapi_doc();
-        let response = super::super::with_config_etag(
+        let doc = crate::doc::openapi_doc();
+        let response = busbar_core_admin::v1::json::with_config_etag(
             axum::response::Response::new(axum::body::Body::empty()),
             u64::MAX,
         );
@@ -587,8 +587,8 @@ mod tests {
 
     #[test]
     fn rollback_digest_schema_matches_omission_but_rejects_null() {
-        use super::super::handlers::PluginRollbackReq;
-        let doc = super::super::handlers::openapi_doc();
+        use busbar_core_admin::v1::json::PluginRollbackReq;
+        let doc = crate::doc::openapi_doc();
         let schema = &doc["components"]["schemas"]["PluginRollbackReq"];
         let digest = &schema["properties"]["expected_archive_sha256"];
         assert_eq!(digest["type"], "string");
@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn published_contract_declares_group_pages_refusals_and_replay_headers() {
-        let doc = super::super::handlers::openapi_doc();
+        let doc = crate::doc::openapi_doc();
         let paths = doc["paths"].as_object().unwrap();
         let groups = &paths["/api/v1/admin/groups"]["get"];
         let params = groups["parameters"].as_array().unwrap();
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn authoring_refs_resolve_and_count_schemas_preserve_numeric_wire_without_double() {
-        let doc = super::super::handlers::openapi_doc();
+        let doc = crate::doc::openapi_doc();
         let schemas = &doc["components"]["schemas"];
         for name in ["Group", "Limit", "ChildDefault", "Hook", "HookDefinition"] {
             assert!(schemas.get(format!("ConfigInput{name}")).is_some());

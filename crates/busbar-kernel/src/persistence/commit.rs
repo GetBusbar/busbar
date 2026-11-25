@@ -249,6 +249,23 @@ impl Attempt {
         &self.candidate
     }
 
+    /// The bytes this attempt's `commit` request encodes to on the store wire (what a plugin
+    /// store's `max_out` bounds), or `None` for restored custody (no key) or above 1 GiB. Encodes
+    /// a copy into a scratch buffer: for a refusal report, never on a send.
+    #[must_use]
+    pub(crate) fn encoded_request_bytes(&self) -> Option<usize> {
+        let key = self.key.as_ref()?;
+        let mut out = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(1 << 30);
+        busbar_ports::codec::store::encode_candidate(
+            &mut out,
+            &self.candidate,
+            key,
+            &crate::seal::lend(),
+        )
+        .ok()?;
+        Some(out.bytes().len())
+    }
+
     /// Observe custody state without disclosing any protected bytes.
     #[must_use]
     pub fn state(&self) -> State {

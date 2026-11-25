@@ -862,10 +862,17 @@ fn budget_session(door: BudgetDoor) {
         }
         let answer = node.operator("GET", "/api/v1/admin/records?limit=1000", None);
         assert_eq!(answer.status, 200);
+        // The operator's own reads of this page are admin units, sealed as records too
+        // (op_class admin_read): they are not the session's, so the session's records are the rest.
         answer.json()["items"]
             .as_array()
             .expect("sealed records")
             .iter()
+            .filter(|record| {
+                !record["op_class"]
+                    .as_str()
+                    .is_some_and(|class| class.starts_with("admin_"))
+            })
             .cloned()
             .collect()
     };

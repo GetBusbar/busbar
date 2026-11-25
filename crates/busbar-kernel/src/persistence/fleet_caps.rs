@@ -455,12 +455,22 @@ fn decide(
     let count = count_entry(&caps, count);
     let mut record = record.unwrap_or_else(|| Record::opened_at(floor, count, units));
     let mut held = record.held(count, units, floor);
-    // The count figure never reads below the floor this claim was given: a record opened while
-    // the bucket capped no count holds no entry for it, and the first claim under a count cap
-    // brings in the window's count of the newly capped unit. Raising it only shrinks the room, so
-    // it can never grant past a cap.
+    // No capped figure reads below the floor this claim was given: a record opened while the
+    // bucket did not cap a metric holds nothing for it (an absent count entry; requests and spend
+    // at whatever they were when written, spend at zero when it was not capped), and the first
+    // claim under the cap brings in the window's figure of the newly capped metric, spend as much
+    // as a count (FC-r2). Raising a figure only shrinks the room, so it can never grant past a cap.
+    if caps.requests.is_some() {
+        held.requests = held.requests.max(floor.requests);
+    }
     if caps.tokens_micros.is_some() {
         held.tokens_micros = held.tokens_micros.max(floor.tokens_micros);
+    }
+    if caps.spend.is_some() {
+        held.spend = held.spend.max(floor.spend);
+    }
+    for (at, figure) in held.units.iter_mut().enumerate() {
+        *figure = (*figure).max(unit_at(&floor.units, at));
     }
     let mut room = Figures {
         requests: caps
@@ -764,8 +774,8 @@ impl FleetCapStore {
     /// the record under its own name, granted by the same rule as the other capped metrics; the
     /// further units' figures are at their position in `ask`, `floor` and the answer, and an entry
     /// short of `need` refuses the whole claim under its unit's name. An entry the stored record
-    /// lacks opens at its `floor` figure, and the count figure is never read below `floor`'s (a
-    /// record opened before the bucket capped a count holds no entry for it). Also answers the
+    /// lacks opens at its `floor` figure, and no capped figure is read below `floor`'s (a record
+    /// opened before the bucket capped a metric holds nothing for it). Also answers the
     /// fleet's ROOM once the claim settled: per capped metric, the cap less everything the fleet
     /// has been granted (uncapped metrics read 0). Other nodes' later claims only lower it.
     pub async fn claim_named(

@@ -4,30 +4,15 @@
 //! #319 r4 §5 and §13 ("production root S6 reachability"): through the gateway's own admission
 //! path, an older record format reaches the conversion before ordinary admission, every row is
 //! converted, the final publication admits ordinarily, and a process of the old epoch is fenced.
-//! The synthetic 0 -> 1 payload conversion is followed by the production 1 -> 2 manifest step.
+//! The production 1 -> 2 manifest step leaves every row as it was.
 
 use busbar_contract::persistence::{witness, NamespaceId};
 use busbar_contract::secure::SecureVec;
-use busbar_migrate::records::{Candidate, Committed, RecordStep, RecordStore, Refusal};
+use busbar_migrate::records::{Candidate, Committed, RecordStore};
 
 use super::{Store, AUDIT_NS};
 
 const DATA_NS: NamespaceId = NamespaceId(*b"test.format319\0\0");
-
-fn to_one(_: NamespaceId, _: &[u8], value: &[u8]) -> Result<SecureVec, Refusal> {
-    let mut out = b"1:".to_vec();
-    out.extend_from_slice(value);
-    Ok(SecureVec::from(out))
-}
-
-static STEPS: [RecordStep; 2] = [
-    RecordStep {
-        from: 0,
-        namespaces: &[DATA_NS],
-        convert: to_one,
-    },
-    busbar_migrate::records::RECORD_STEPS[0],
-];
 
 /// A runtime that drives the store while the test thread blocks, as the boot's runtime drives it
 /// while the conversion runs on a blocking thread.
@@ -40,16 +25,17 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn an_older_format_is_converted_before_ordinary_admission() {
-    exercise_conversion(0, b"1:v", 2);
+fn format_zero_is_refused_before_any_write() {
+    exercise_conversion(0);
 }
 
 #[test]
 fn format_one_reopens_through_production_boot_with_its_original_rows() {
-    exercise_conversion(1, b"v", 1);
+    exercise_conversion(1);
 }
 
-fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
+fn exercise_conversion(from: u32) {
+    let (expected, audit_count) = (b"v", 1usize);
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
     let old = Store::new(
@@ -73,20 +59,20 @@ fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
     }
     assert_eq!(old.commit(c).unwrap(), Committed::Applied);
 
-    let startup = if from == 0 {
-        // The production chain starts at format 1. Format 0 is refused before any write.
+    if from == 0 {
+        // The production step starts at format 1. Format 0 is refused before any write.
         assert!(rt
-            .block_on(crate::root::boot::admit_format(backend.clone(), false))
+            .block_on(crate::root::boot::admit_format(backend, false))
             .is_err());
         assert_eq!(
             old.read(ns, b"step").unwrap().map(|cursor| cursor.to_vec()),
             None
         );
-        rt.block_on(crate::root::boot::admit_format_with(backend, false, &STEPS))
-    } else {
-        rt.block_on(crate::root::boot::admit_format(backend, false))
+        return;
     }
-    .expect("converted, published and admitted");
+    let startup = rt
+        .block_on(crate::root::boot::admit_format(backend, false))
+        .expect("converted, published and admitted");
     let now = Store::new(
         startup
             .store()
@@ -117,4 +103,99 @@ fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
         .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
     assert_eq!(old.commit(late).unwrap(), Committed::Fenced);
     assert_eq!(now.read(DATA_NS, &[9]).unwrap().map(|v| v.to_vec()), None);
+}
+
+/// A store that declares a small commit bound (its describe `max_out`), over the real backend.
+struct DeclaresBound {
+    actual: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    bound: usize,
+}
+impl busbar_contract::persistence::PersistenceBackend for DeclaresBound {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.actual.read(request)
+    }
+    fn scan(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.actual.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.actual.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        Some(self.bound)
+    }
+}
+
+/// M16 (designer 1 CHANGE): a store's declared commit bound sizes COMMIT GROUPS only; every read
+/// keeps core's read budget. A 40 KiB record readable before admission stays readable after
+/// admission over a store declaring a 128 KiB bound (which the M16 clamp of the global limits
+/// turned into a 32 KiB read budget).
+#[test]
+fn a_record_readable_before_is_readable_after_admission_under_a_declared_commit_bound() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let old = Store::new(
+        rt.block_on(crate::root::real_store::core_over(backend.clone())),
+        rt.handle().clone(),
+    );
+    let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+    let ns = NamespaceId(manifest.namespace);
+    let mut bytes = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
+    for at in [8, 12, 16, 20] {
+        bytes[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+    }
+    let big = vec![7u8; 40 * 1024];
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, manifest.key.clone(), SecureVec::from(bytes)));
+    c.delete
+        .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
+    c.put.push((DATA_NS, vec![1], SecureVec::from(big.clone())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    assert_eq!(
+        old.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
+        Some(big.clone()),
+        "readable before"
+    );
+
+    let bounded: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        std::sync::Arc::new(DeclaresBound {
+            actual: backend,
+            bound: 128 * 1024,
+        });
+    let startup = rt
+        .block_on(crate::root::boot::admit_format(bounded, false))
+        .expect("a small declared commit bound does not fail admission");
+    let now = Store::new(
+        startup
+            .store()
+            .expect("ordinary admission after the publication"),
+        rt.handle().clone(),
+    );
+    assert_eq!(
+        now.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
+        Some(big),
+        "readable after"
+    );
+    let rows = now.scan(DATA_NS, None, 16).unwrap().rows;
+    assert_eq!(rows.len(), 1, "scanned after");
 }

@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use busbar_core_connector::datagram::carrier::MediaListeners as _;
+use busbar_core_connector::datagram::carrier::MediaListeners;
 use busbar_core_connector::datagram::{
     DatagramAudit, HostCertificate, PathSecurity, PeerDigest, SecureRole,
 };
@@ -19,7 +19,7 @@ use busbar_core_connector::guard::Guard;
 use busbar_kernel::audit::auditlog::{AuditRowInput, AUDIT_ACTIONS};
 use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM};
 
-use super::{ChainAudit, MediaBoot, RouteListeners};
+use super::MediaBoot;
 use crate::root::min3_boot::transports::tests::with_facts;
 
 /// A host certificate that never secures a path: what the boot decision needs of one.
@@ -110,7 +110,7 @@ fn only_an_admitted_datagram_transport_carries_media_sessions() {
 
 #[test]
 fn a_seat_binds_only_its_declared_routes_addresses() {
-    let listeners = RouteListeners::of(
+    let listeners = MediaListeners::of(
         PLANE,
         &listens(&[
             (PLANE, ROUTE, "127.0.0.1"),
@@ -123,14 +123,14 @@ fn a_seat_binds_only_its_declared_routes_addresses() {
     assert_eq!(listeners.bind_ip(3), None, "configured but not declared");
     assert_eq!(listeners.bind_ip(4), None, "another plane's route");
     assert!(!listeners.is_empty());
-    assert!(RouteListeners::of(PLANE, &BTreeMap::new(), |_| true).is_empty());
+    assert!(MediaListeners::of(PLANE, &BTreeMap::new(), |_| true).is_empty());
 }
 
 #[test]
 fn the_carriers_refusals_are_rows_of_the_audit_chain() {
     let rows: Arc<Mutex<Vec<AuditRowInput>>> = Arc::default();
     let seen = Arc::clone(&rows);
-    let audit = ChainAudit::with_sink(
+    let audit = DatagramAudit::with_sink(
         Arc::from(PLANE),
         Arc::new(move |row| {
             seen.lock()

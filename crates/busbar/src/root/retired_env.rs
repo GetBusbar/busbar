@@ -127,6 +127,27 @@ pub(crate) fn worker_counts(
     (first, second)
 }
 
+/// What boot says once when a stated worker count is held to the cap: the source (the variable's
+/// name, or the key), what it stated and what runs. Never a secret: a count is not one.
+pub(crate) fn worker_count_held_line(
+    source: busbar_kernel::config::sections::WorkerSource,
+    stated: usize,
+) -> String {
+    use busbar_kernel::config::sections::WorkerSource;
+    let mut names = RETIRED_LAUNCH_ENV
+        .iter()
+        .filter(|r| r.carry == Carry::WorkerCount)
+        .map(|r| r.name);
+    let (first, second) = (names.next().unwrap_or(""), names.next().unwrap_or(""));
+    let name = match source {
+        WorkerSource::Launch => first,
+        WorkerSource::Key => "advanced.worker_threads",
+        WorkerSource::Fallback => second,
+    };
+    let cap = busbar_kernel::config::sections::MAX_WORKER_THREADS;
+    format!("{name} stated {stated}, running {cap}: one engine runs at most {cap} data workers")
+}
+
 /// The name of the retired variable that selects the providers catalog, for the migration's facts.
 pub(crate) fn providers_env_name() -> Option<&'static str> {
     RETIRED_LAUNCH_ENV

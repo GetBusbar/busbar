@@ -44,8 +44,18 @@ use crate::governance::signing::AudienceRule;
 #[derive(serde::Serialize)]
 struct Minted<'a> {
     id: &'a str,
+    #[serde(serialize_with = "shown_once")]
     token: &'a busbar_contract::secure::SecureString,
     exp: u64,
+}
+
+/// The minted token written into the once-shown mint response: the intended, documented plaintext
+/// egress of the issued token (`SecureString` serializes a marker everywhere else).
+fn shown_once<S: serde::Serializer>(
+    token: &&busbar_contract::secure::SecureString,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(token.as_str())
 }
 
 /// A refusal's body: the stable `BUSBAR-NNNN` code and the refused rule.

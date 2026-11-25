@@ -126,6 +126,12 @@ impl<V, K> Sharded<V, K> {
         self.shard_for(key_id).read()
     }
 
+    /// Test-only read for tests outside the governance module.
+    #[cfg(test)]
+    pub(crate) fn read_for_test(&self, key_id: &str) -> RwLockReadGuard<'_, HashMap<K, V>> {
+        self.read(key_id)
+    }
+
     /// Every shard, mutably; marks every shard as possibly dirty.
     pub(super) fn write_all(&self) -> impl Iterator<Item = RwLockWriteGuard<'_, HashMap<K, V>>> {
         self.shards.iter().map(MapShard::write)
