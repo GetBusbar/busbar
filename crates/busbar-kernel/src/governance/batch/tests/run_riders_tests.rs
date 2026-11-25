@@ -1140,3 +1140,48 @@ async fn a_run_rider_the_writer_refuses_is_coded_once_8035_and_never_8036() {
         "nothing of the run is written; the tail beside it commits once"
     );
 }
+
+/// THE LANE IS CAPPED PER STEP (designer 1A-switch 17:17 on the run-once wiring, CHANGE 1
+/// "capped per tick"): a step settles at most its cap of receipted runs; the rest stay queued for
+/// the next step (the lane re-arms itself), so one step's store calls are bounded however many
+/// receipts one money commit decided. The money tick only queues (no store call), so it is not
+/// affected by the lane's backlog.
+#[tokio::test]
+async fn a_lane_settles_at_most_its_cap_in_one_step_and_the_rest_in_the_next() {
+    use crate::host_work::RecoveryBinding;
+    use crate::plane_driver::port_work::Binder;
+
+    let binder: Arc<Binder> = Arc::new(|subject: &str, _: u64| {
+        Ok(RecoveryBinding {
+            principal: subject.to_owned(),
+            generation: "g1".into(),
+            created_at: 7,
+            expires_at: None,
+        })
+    });
+    let work = Arc::new(StoreWork::new(
+        crate::real_store::core().await,
+        binder,
+        Arc::new(|| 1_000_000),
+    ));
+    let lane = RunWorkLane::new(work);
+    let receipted: std::collections::BTreeSet<RunId> = (0u64..100)
+        .map(|n| {
+            let mut reference = *b"run-of-widgets-0";
+            reference[8..].copy_from_slice(&(n + 1).to_be_bytes());
+            RunId::new(INSTANCE, reference).unwrap()
+        })
+        .collect();
+    lane.queue(std::collections::BTreeSet::new(), receipted);
+    let _ = lane.run().await;
+    let left = lane.queued().receipted.len();
+    assert!(
+        left > 0 && left < 100,
+        "one step settles at most its cap, the rest stay queued: {left} of 100 left"
+    );
+    let _ = lane.run().await;
+    assert!(
+        lane.queued().receipted.is_empty(),
+        "the next step takes the rest"
+    );
+}
