@@ -105,6 +105,19 @@ struct Lease {
     /// clears it (the next window is a new record). A metric in [`Lease::dropped`] owes what it
     /// holds unspent the same way, measured when it is given back.
     owed: Owed,
+    /// FX-FLEET2, THE CELL THE LEASE MEASURES: the bucket cell instance (its live-admissions
+    /// handle, kept by a roll and by every clone) whose figures `base` is measured against; `None`
+    /// while the bucket has no cell (the next cell seen is adopted: it holds only what was
+    /// admitted under this lease). Once that instance is GONE (a group deleted and re-created in
+    /// the window: the delete reclaimed the clean cell, and admission or anything else may make
+    /// it again), no cell in memory holds this node's committed spend of the window nor the
+    /// others' spend `base` already counts, so consumption read from it would read low. The lease
+    /// then refuses, claims nothing and returns nothing ([`Lease::lost_cell`]) until the cold read
+    /// puts the window's committed rows back into the bucket's cell, this node's own included, as
+    /// boot hydrate seeds a cell (hydrate's `merge_others`, which hands the lease the cell it
+    /// installed: [`FleetCaps::others_merged`]). Off the request path; no store call. A restart in
+    /// the same window keeps it ([`Lease::reopened`]).
+    cell: Option<std::sync::Weak<super::LiveAdmissions>>,
 }
 
 /// How many cold-read merges a lease holds unsettled. Every admission check and every tick settles
@@ -270,6 +283,11 @@ impl FleetCaps {
                 exhausted: true,
             });
         }
+        // FX-FLEET2: a lost cell (made again in the window) holds neither this node's committed
+        // spend nor the others' `base` counts: refused until the cold read re-seeds it.
+        if !lease.measures(cell) {
+            return Err(first);
+        }
         let need = demand(&caps, &extras, &current.less(&lease.base), fee);
         match short_metric(&caps, unit, &extras, &need, &lease.granted) {
             None => Ok(()),
@@ -317,7 +335,9 @@ impl FleetCaps {
             return false;
         };
         lease.settle(cost);
+        // A lost cell (FX-FLEET2) cannot tell what this node spent: read as spent until re-seeded.
         lease.blind
+            || !lease.measures(cell)
             || (lease.exhausted
                 && current.spend.saturating_sub(lease.base.spend) >= lease.granted.spend)
     }
@@ -348,8 +368,9 @@ impl FleetCaps {
             .get_mut(bucket.bucket_id)
             .filter(|lease| lease.serves(window, caps, unit, &extras))?;
         lease.settle(cost);
-        if lease.blind {
-            // The lease cannot judge any figure: the bucket's first budget of a unit refuses.
+        if lease.blind || !lease.measures(cell) {
+            // The lease cannot judge any figure (blind, or its cell lost until the cold read
+            // re-seeds it, FX-FLEET2): the bucket's first budget of a unit refuses.
             return bucket.unit_budgets.first().map(|budget| budget.unit);
         }
         if !lease.exhausted {
@@ -404,7 +425,7 @@ impl FleetCaps {
             .get_mut(bucket.bucket_id)
             .filter(|lease| lease.serves(window, caps, unit, &extras))?;
         lease.settle(cost);
-        if lease.blind {
+        if lease.blind || !lease.measures(cell) {
             return Some(0);
         }
         let left = lease
@@ -422,12 +443,17 @@ impl FleetCaps {
     /// `bucket` records the merge and moves its others' counts into `base` before `base` is next
     /// read. A lease of another window ignores it (it restarts from the cell as it then is).
     /// Lock order as admission's: the shard lock, then the leases.
+    ///
+    /// FX-FLEET2: `after` is the cell the merge installs (`None`: none, the store holding nothing
+    /// for the window), which every merge seeds with the window's committed rows, this node's own
+    /// included: the lease measures it from here on ([`Lease::cell`]), so a lease whose cell was
+    /// lost judges again.
     pub(crate) fn others_merged(
         &self,
         bucket: &str,
         window: u64,
         before: Option<&BudgetCell>,
-        after: &BudgetCell,
+        after: Option<&BudgetCell>,
     ) {
         if !self.enabled() {
             return;
@@ -439,6 +465,7 @@ impl FleetCaps {
         else {
             return;
         };
+        lease.cell = after.map(|after| Arc::downgrade(&after.live));
         if lease.merged.pending.len() >= MERGES_HELD {
             // NOTHING THAT LOWERS A FIGURE IS EVER DROPPED (BLOCKER 1 (b)): dropped unmoved, a
             // lowering merge leaves `base` too high and this node's consumption reads low.
@@ -460,7 +487,20 @@ impl FleetCaps {
                 }
             }
         }
-        lease.merged.pending.push((before.cloned(), after.clone()));
+        let after = after.cloned().unwrap_or_else(|| BudgetCell::fresh(window));
+        lease.merged.pending.push((before.cloned(), after));
+    }
+
+    /// FX-FLEET2: whether this node's lease of `window` on `bucket` lost the cell it measures and
+    /// `cell` is not it ([`Lease::lost_cell`]): `cell` was made again in the window and holds none
+    /// of its committed rows. The cold read's merge asks, under the cell's shard lock (the shard
+    /// lock, then the leases), before it seeds the cell.
+    pub(crate) fn lost_cell(&self, bucket: &str, window: u64, cell: &BudgetCell) -> bool {
+        self.enabled()
+            && self
+                .leases()
+                .get(bucket)
+                .is_some_and(|lease| lease.window == window && lease.lost_cell(Some(cell)))
     }
 }
 
@@ -489,7 +529,7 @@ impl GovState {
         merge(&mut cell);
         cell.last_touch = now;
         self.fleet
-            .others_merged(bucket, window, before.as_ref(), &cell);
+            .others_merged(bucket, window, before.as_ref(), Some(&cell));
         crate::governance::sharded::put(&mut cells, bucket, cell);
     }
 
@@ -712,7 +752,12 @@ impl GovState {
                             opened
                         }
                     };
-                if exhausted || refused {
+                // FX-FLEET2: a lease whose cell is lost claims nothing (admission refuses on it
+                // until the cold read re-seeds the cell); otherwise it measures the cell read here.
+                let measured = leases
+                    .get_mut(bucket_id)
+                    .is_some_and(|lease| lease.measures(cells.get(bucket_id)));
+                if exhausted || refused || !measured {
                     continue;
                 }
                 (current, base, granted, floored, generation)
@@ -1022,6 +1067,11 @@ impl GovState {
                     leases.insert(bucket.bucket_id.to_owned(), lease);
                 }
             }
+            // FX-FLEET2: the lease measures the cell read here (adopted when it measures none
+            // yet); a lost one stays lost, and admission refuses on it.
+            if let Some(lease) = leases.get_mut(bucket.bucket_id) {
+                lease.measures(cells.get(bucket.bucket_id));
+            }
         }
     }
 
@@ -1098,6 +1148,10 @@ impl GovState {
         for (bucket_id, lease) in held {
             let current = {
                 let cells = self.budget.read(&bucket_id);
+                // FX-FLEET2: a lease whose cell is lost cannot tell what it used: nothing asked.
+                if lease.lost_cell(cells.get(bucket_id.as_str())) {
+                    continue;
+                }
                 figures_with(
                     &lease.caps,
                     lease.unit,
@@ -1330,7 +1384,38 @@ impl Lease {
             owed: Owed::new(),
             merged: Merged::default(),
             blind: false,
+            cell: None,
         }
+    }
+
+    /// FX-FLEET2: the cell instance this lease measures is gone and `cell` (the bucket's cell
+    /// now, if any) is not it: until the cold read re-seeds the bucket's cell, consumption cannot
+    /// be read ([`Lease::cell`]).
+    fn lost_cell(&self, cell: Option<&BudgetCell>) -> bool {
+        let Some(held) = &self.cell else {
+            return false;
+        };
+        held.strong_count() == 0
+            && !cell.is_some_and(|cell| std::ptr::eq(held.as_ptr(), Arc::as_ptr(&cell.live)))
+    }
+
+    /// FX-FLEET2: whether this lease can judge on `cell` (the bucket's cell now, read under its
+    /// shard lock): `false` while its measured cell is lost ([`Lease::lost_cell`]). Otherwise a
+    /// cell it does not yet measure is adopted (the bucket's first cell under this lease).
+    fn measures(&mut self, cell: Option<&BudgetCell>) -> bool {
+        if self.lost_cell(cell) {
+            return false;
+        }
+        if let Some(cell) = cell {
+            let same = self
+                .cell
+                .as_ref()
+                .is_some_and(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(&cell.live)));
+            if !same {
+                self.cell = Some(Arc::downgrade(&cell.live));
+            }
+        }
+        true
     }
 
     /// The lease goes blind for the rest of its window ([`Lease::blind`]): the merges it holds are
@@ -1436,6 +1521,9 @@ impl Lease {
         // carries are the ones the blind event proved it can no longer correct, so a restart in the
         // same window (a cap change at config apply or at admission) must not judge on them again.
         lease.blind = self.blind;
+        // FX-FLEET2: the carried bases are measured against the same cell: a lost one stays lost
+        // until the cold read re-seeds the bucket's cell.
+        lease.cell = self.cell.clone();
         lease.owed = self.owed.clone();
         // This lease's own metrics first: a key found here is newer than one it dropped. Each
         // metric kept answers its base, its grant and what it now owes the fleet.
@@ -1686,6 +1774,11 @@ fn lease_debts(
     cost: &crate::cost::CostBasis,
     releasing: bool,
 ) -> Option<Debts> {
+    // FX-FLEET2: a lease whose cell is lost cannot tell what it holds unspent: it returns nothing
+    // (as a blind one) until the cold read re-seeds the cell.
+    if lease.lost_cell(cell) {
+        return None;
+    }
     let mut debts = Debts::new();
     for &(key, amount) in &lease.owed {
         debt_of(&mut debts, key).owed = amount;

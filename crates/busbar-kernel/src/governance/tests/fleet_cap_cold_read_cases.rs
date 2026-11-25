@@ -293,12 +293,15 @@ async fn a_cell_reinstalled_under_a_live_lease_keeps_this_nodes_own_consumption(
 }
 
 /// CHANGE (area 3, FX-FLEET): A's cell is removed under A's live lease after a cold read already
-/// moved B's spend into the lease's base, and admission MAKES IT AGAIN (a group deleted and
+/// moved B's spend into the lease's base, and the cell is MADE AGAIN (a group deleted and
 /// re-created inside one refresh) before the next cold read. That read finds a cell that is not the
 /// instance it merged into: the remade cell takes the whole of the others' spend, but the lease
 /// already counts the others it held as last merged, so only the others' change since may move its
 /// base. RED at bf4ed858a4: the lease is shown the remade cell without those others, its base moves
 /// by the others' whole spend a second time, A's consumption reads zero and A admits past its grant.
+/// FX-FLEET2: until that read, A refuses on the remade cell (it lacks the others the lease's base
+/// counts, and A's own committed spend): at ca3f908c57 A admitted on it, which this case asserted
+/// and which lets A admit past its grant by the others' spend the base holds.
 #[tokio::test]
 async fn a_cell_made_again_under_a_live_lease_moves_its_base_by_the_others_change_only() {
     let store = crate::real_store::core().await;
@@ -321,20 +324,24 @@ async fn a_cell_made_again_under_a_live_lease_moves_its_base_by_the_others_chang
     cold_read(&a, &mut reads).await;
     assert_eq!(cell_requests(&a), 3);
 
-    // The cell goes; A's next admission makes it again (holding only that admission); B spends 1
-    // more; A's next cold read merges into the remade cell.
+    // The cell goes and is made again holding nothing; A refuses on it; B spends 1 more; A's next
+    // cold read merges into the remade cell.
     a.budget.write(&bucket()).remove(bucket().as_str());
-    assert!(admit_held(&a, &cm, &k), "A admits once on the remade cell");
-    assert_eq!(
-        cell_requests(&a),
-        1,
-        "the remade cell holds only A's admission"
+    crate::governance::sharded::put(
+        &mut a.budget.write(&bucket()),
+        &bucket(),
+        BudgetCell::fresh(window()),
     );
+    assert!(
+        !admit_held(&a, &cm, &k),
+        "A refuses on the remade cell until the cold read re-seeds it"
+    );
+    assert_eq!(cell_requests(&a), 0, "the remade cell holds nothing");
     b_spends(&b, &mut b_rows, &store, &cm, 1).await;
     cold_read(&a, &mut reads).await;
     assert_eq!(
         cell_requests(&a),
-        1 + 4,
+        4,
         "the remade cell took the whole of B's committed spend"
     );
 
@@ -346,13 +353,13 @@ async fn a_cell_made_again_under_a_live_lease_moves_its_base_by_the_others_chang
         cell.saturating_sub(lease.base.requests)
     };
     assert_eq!(
-        consumption, 1,
-        "A's consumption is its one admission: B's spend moved its base once"
+        consumption, 0,
+        "A consumed nothing: B's spend moved its base once"
     );
     assert_eq!(
         admit_until_refused(&a, &cm, &k, granted + 5),
-        granted - 1,
-        "A spends only its unspent credit"
+        granted,
+        "A spends exactly its credit, not B's spend moved twice"
     );
 }
 
