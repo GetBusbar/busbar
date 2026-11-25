@@ -549,6 +549,49 @@ async fn a_caller_source_member_is_not_assembled_into_the_probe_set() {
     );
 }
 
+/// BYOK, the walks with no pending admission (designer 2A-sec-B 16:32 RC8): such a walk captures by the seat's OWN
+/// member set (the instance's registration set: `PortEgress::far_end_bound` with no receipt), and the seat's Caller
+/// routes are keyed by its catalog's walk keys alone, never by that set. So even when EVERY catalog member is a
+/// Caller source, the walk with no admission (a nested child's unit, a port-mount request with no governed key)
+/// captures nothing; every catalog set captures its carrier (the control).
+#[tokio::test]
+async fn the_seat_s_own_member_set_is_never_a_caller_route() {
+    let (mut catalog, _, _) = catalog().await;
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    let carrier = busbar_kernel::auth_bindings::caller_source::choose_carrier(
+        &[busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: "x-api-key".into(),
+            scheme: None,
+            proof: false,
+        }],
+        &[],
+    )
+    .unwrap();
+    for association in catalog.sealed.associations.values_mut() {
+        association.source =
+            busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+                carrier.clone(),
+            );
+    }
+    let routes = caller_fields_of(Some(&catalog)).expect("every catalog member is a Caller source");
+    for (walk, _) in catalog.sealed.associations.keys() {
+        assert!(
+            routes.fields(walk).is_some(),
+            "control: the catalog set {walk:?} captures its carrier"
+        );
+    }
+    assert_eq!(
+        set.member_set, "mcp",
+        "the seat's own set is its registration set"
+    );
+    assert!(
+        routes.fields(&set.member_set).is_none(),
+        "the seat's own set is no Caller route: a walk with no pending admission captures nothing"
+    );
+}
+
 /// BYOK-MODEL rule 6 (designer 2A-sec P8): the probe set leaves out the Caller-source MEMBER, not every member at
 /// its destination. An Operator member whose destination a Caller-source association also names keeps its probe;
 /// the Caller-source member is never probed, whichever destination it names.
