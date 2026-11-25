@@ -992,6 +992,8 @@ pub struct Resolver<'h> {
     judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
     /// GEMLEAK: the run this session's WORK_OPEN opened (its WK_REF text), set once when core answered it.
     opened_run: std::sync::OnceLock<Box<str>>,
+    /// The refusal code core answered this session's WORK_OPEN with, set once ([`Self::work_refused`]).
+    refused_open: std::sync::OnceLock<u32>,
     /// GEMLEAK: this session's walk dialled the far end ([`Self::reached`]): its create may be running there.
     reached: std::sync::atomic::AtomicBool,
 }
@@ -1055,6 +1057,7 @@ impl<'h> Resolver<'h> {
             polled: None,
             judged: std::sync::Mutex::new(Vec::new()),
             opened_run: std::sync::OnceLock::new(),
+            refused_open: std::sync::OnceLock::new(),
             reached: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -1289,6 +1292,12 @@ impl<'h> Resolver<'h> {
     pub(super) fn reached(&self) {
         self.reached
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 2A-sec ruling XD-REC259 c2: the refusal code core answered this session's WORK_OPEN with. Core dials nothing
+    /// for such a session (core decides, never the plane's decline): its walk ends unsent on this code.
+    pub(super) fn work_refused(&self) -> Option<u32> {
+        self.refused_open.get().copied()
     }
 
     /// GEMLEAK, decided ONCE at the session's end: `unserved` = every end but a served one (the walk exhausted,
@@ -2242,6 +2251,10 @@ impl<'h> Resolver<'h> {
             } else {
                 self.host.work(&asked).await
             };
+            // 2A-sec ruling XD-REC259 c2: a WORK_OPEN core refused is the session's walk's end (`Self::work_refused`).
+            if *op == WORK_OPEN && outcome.status != 0 {
+                let _ = self.refused_open.set(outcome.status);
+            }
             let answer = WorkAnswer {
                 check: *check,
                 status: outcome.status,
