@@ -703,9 +703,9 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     row(
         CALLER_CREDENTIAL_REFUSED_TOTAL,
         Counter,
-        &[],
+        &["cause"],
         None,
-        "Attempts refused before dialling because the caller presented no upstream key on the carrier its passthrough member reads (upstream_credentials: passthrough)",
+        "Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth)",
     ),
 ];
 

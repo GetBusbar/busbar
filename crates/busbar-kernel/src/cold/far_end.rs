@@ -31,9 +31,10 @@ pub(crate) fn caller_key_refused_text(field: &str) -> String {
     )
 }
 
-/// BYOK-MODEL rules 7-8: a Caller-source attempt the far end refused before anything was dialled because
-/// its carrier `field` held no key, on the walk of `member_set` served by `provider`, at the host clock's
-/// monotonic `now_ns`. Counted every time; said at WARN and audited at most once per ROUTE (member set) per
+/// BYOK-MODEL rules 7-8 (with designer 2A-sec-B RB2): a Caller-source attempt refused for the caller's own key on
+/// its carrier `field`: none presented (`refused` false, refused before anything was dialled), or the key refused
+/// by the upstream or the member's outbound auth (`refused`), on the walk of `member_set` served by `provider`, at
+/// the host clock's monotonic `now_ns`, for the unit's verified `principal`. Counted every time, by cause; said at WARN and audited at most once per ROUTE (member set) per
 /// minute: that route's own atomic latch (`refusals`, `plane_driver::CallerRoutes::refusals`) decides, so a
 /// refusal takes no lock, process-wide or other; a due row names the set it counts and the repeats that set's
 /// latch counted since its last row.
@@ -43,10 +44,14 @@ pub(crate) fn caller_credential_refused(
     member_set: &str,
     provider: &str,
     field: &str,
+    refused: bool,
+    principal: &str,
     now_ns: u64,
 ) {
     use std::sync::atomic::Ordering;
-    metrics::counter!(crate::snapshot::CALLER_CREDENTIAL_REFUSED_TOTAL).increment(1);
+    let cause = if refused { "refused" } else { "absent" };
+    metrics::counter!(crate::snapshot::CALLER_CREDENTIAL_REFUSED_TOTAL, "cause" => cause)
+        .increment(1);
     // Minute numbers start at 1 so a fresh latch (0) is always due.
     let minute = now_ns / 60_000_000_000 + 1;
     let last = refusals.minute.load(Ordering::Relaxed);
@@ -60,21 +65,34 @@ pub(crate) fn caller_credential_refused(
         return;
     }
     let repeats = refusals.repeats.swap(0, Ordering::Relaxed);
-    crate::diagnostics::diag_warn!(
-        crate::diagnostics::CALLER_KEY_ABSENT,
-        action = CALLER_CREDENTIAL_REFUSED,
-        member_set,
-        provider,
-        carrier = field,
-        repeats,
-        "a passthrough attempt was refused: the caller presented no upstream key on `{field}` (said once per \
-         member set per minute; busbar_caller_credential_refused_total counts every refusal)"
-    );
+    if refused {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::CALLER_KEY_REFUSED,
+            action = CALLER_CREDENTIAL_REFUSED,
+            member_set,
+            provider,
+            carrier = field,
+            repeats,
+            "a passthrough attempt was refused: the key the caller presented on `{field}` was not accepted (said \
+             once per member set per minute; busbar_caller_credential_refused_total counts every refusal)"
+        );
+    } else {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::CALLER_KEY_ABSENT,
+            action = CALLER_CREDENTIAL_REFUSED,
+            member_set,
+            provider,
+            carrier = field,
+            repeats,
+            "a passthrough attempt was refused: the caller presented no upstream key on `{field}` (said once per \
+             member set per minute; busbar_caller_credential_refused_total counts every refusal)"
+        );
+    }
     crate::audit_ring::AUDIT.record_by(
         CALLER_CREDENTIAL_REFUSED,
-        &format!("caller:{member_set}:{provider}:{field}:repeats={repeats}"),
+        &format!("caller:{member_set}:{provider}:{field}:{cause}:repeats={repeats}"),
         crate::audit_ring::OUTCOME_REJECTED,
-        "system",
+        principal,
     );
 }
 

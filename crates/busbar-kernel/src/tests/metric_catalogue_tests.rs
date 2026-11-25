@@ -58,7 +58,7 @@ busbar_bucket_spend_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_units gauge [bucket,model,unit] - -\n\
 busbar_budget_overshoot_micros_total counter [limit] - -\n\
 busbar_build_info gauge [version] - -\n\
-busbar_caller_credential_refused_total counter [] - -\n\
+busbar_caller_credential_refused_total counter [cause] - -\n\
 busbar_credential_issues_total counter [outcome,reason] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
