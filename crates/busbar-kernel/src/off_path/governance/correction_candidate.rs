@@ -54,8 +54,9 @@ use busbar_kernel_ledger::cost::{EntryId, History, RawRateEra};
 use std::collections::BTreeMap;
 use std::future::Future;
 
-/// Candidates built per call: the first plus rebuilds after a row changed under it.
-pub(crate) const PLAN_ATTEMPTS: usize = 8;
+// Candidates built per call: the first plus rebuilds after a row changed under it (one bound,
+// held in the parent module: ledger_correction's re-judge is bounded by it too).
+pub(crate) use super::PLAN_ATTEMPTS;
 /// Re-drives of the identical candidate after an uncertain outcome.
 pub(crate) const REDRIVES: usize = 3;
 

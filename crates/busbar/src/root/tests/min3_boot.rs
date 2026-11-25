@@ -1982,3 +1982,88 @@ async fn a_seat_without_a_datagram_carrier_answers_rendezvous_unavailable() {
         "RV_ACCEPT without a datagram carrier is unavailable"
     );
 }
+
+/// PLUGIN-FAULT-POLICY N3 point 3 (charter rule 8: dropped-in and compiled-in are the same to core): ONE
+/// enumerator of configured plugin instances, the walk's own ([`configured`] and one transport per admitted
+/// transport image, named by its identity), judges every `plugins.breakers.<instance>` name, at boot, on every
+/// apply and at `--validate` ([`plugin_breakers`]). A transport has no config section, so the resolve step alone
+/// cannot know a dropped-in one: it leaves the names to that enumerator. A block naming a dropped-in transport
+/// is accepted and its cell takes it (merged over the transport default); a name the walk does not open is
+/// refused under BUSBAR-3110, naming the instances it does open.
+#[test]
+fn a_breaker_block_naming_a_dropped_in_transport_is_judged_by_the_walks_enumerator() {
+    use busbar_contract::plugin::Kind;
+    let grammar =
+        busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
+    let read = |breakers: &str| {
+        let deploy = busbar_kernel::config::deploy_from_yaml_str(
+            &format!(
+                "store: {{module: fixture-store, settings: {{}}}}\nproviders: {{}}\nplugins:\n  \
+                 breakers:\n{breakers}"
+            ),
+            &grammar,
+        )
+        .expect("the document parses");
+        busbar_kernel::config::resolve(&deploy, &Default::default()).map(|mut cfg| {
+            cfg.grammar = busbar_kernel::config::grammar::GrammarField::bound(grammar.clone());
+            cfg
+        })
+    };
+    // The identity of a transport image dropped into the plugin folder: no linked row names it.
+    let transports = ["fixture-dropped-framer".to_owned()];
+    let defaults = busbar_kernel::config::PluginBreakers::default();
+
+    let accepted = read(
+        "    fixture-dropped-framer: { base_cooldown_secs: 4 }\n    store: { max_cooldown_secs: 60 }\n",
+    );
+    assert!(
+        accepted.is_ok(),
+        "the resolve step leaves a block's instance name to the walk's enumerator: {:?}",
+        accepted.as_ref().err()
+    );
+    let cfg = accepted.expect("accepted above");
+    let breakers = plugin_breakers(&cfg, &[], &transports)
+        .expect("each block names an instance the walk opens");
+    let framer = breakers.cell_cfg(Kind::Transport, "fixture-dropped-framer");
+    assert_eq!(
+        framer.base_cooldown_secs, 4,
+        "the dropped-in transport's cell takes its block"
+    );
+    assert_eq!(
+        framer.max_cooldown_secs,
+        defaults
+            .cell_cfg(Kind::Transport, "fixture-dropped-framer")
+            .max_cooldown_secs,
+        "a key the block omits is the transport kind's default"
+    );
+    assert_eq!(
+        breakers.cell_cfg(Kind::Store, "store").max_cooldown_secs,
+        60
+    );
+
+    // A transport block is judged merged over the transport default, in the member-set words.
+    let out_of_range = read("    fixture-dropped-framer: { base_cooldown_secs: 200 }\n");
+    assert!(out_of_range.is_ok(), "{:?}", out_of_range.as_ref().err());
+    let refused = plugin_breakers(&out_of_range.expect("accepted above"), &[], &transports)
+        .expect_err("a block out of range is refused");
+    assert!(
+        refused.iter().all(|error| error.contains("BUSBAR-3110")
+            && error.contains("transport plugin 'fixture-dropped-framer' breaker ")),
+        "{refused:?}"
+    );
+
+    // A name the walk does not open is refused under the code, naming the instances it opens.
+    let unknown = read("    nosuch: { base_cooldown_secs: 4 }\n");
+    assert!(unknown.is_ok(), "{:?}", unknown.as_ref().err());
+    let refused = plugin_breakers(&unknown.expect("accepted above"), &[], &transports)
+        .expect_err("an unknown instance name is refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    for word in [
+        "BUSBAR-3110",
+        "plugins.breakers.nosuch",
+        "`fixture-dropped-framer`",
+        "`store`",
+    ] {
+        assert!(refused[0].contains(word), "{word}: {refused:?}");
+    }
+}

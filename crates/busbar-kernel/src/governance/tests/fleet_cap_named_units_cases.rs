@@ -1354,7 +1354,7 @@ async fn a_node_idle_through_a_cap_removal_spends_no_pre_removal_credit_once_res
 }
 
 /// A group day bucket of these rates capping `unit_caps`, as the resolved rates lend it to a chain.
-fn capped_bucket(unit_caps: &[(&'static str, u64)]) -> crate::cost::ChainBucket<'_> {
+fn capped_bucket<'a>(unit_caps: &'a [(&'static str, u64)]) -> crate::cost::ChainBucket<'a> {
     crate::cost::ChainBucket {
         bucket_id: "group:fleet@day",
         group_name: Some("fleet"),

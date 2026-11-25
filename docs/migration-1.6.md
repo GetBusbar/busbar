@@ -386,6 +386,13 @@ role binding's `allowed_pools` exactly as written, and writes `allowed_pools: ["
 later is reachable by no migrated key or binding until you grant it. See the grant rule in
 [configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
 
+In 1.5.5 an omitted `allowed_pools` meant all pools; in 1.6.0 it means none. The migrator writes
+`["*"]` wherever 1.5.5 meant all, so no reach changes. The 1.5.5 shipped sample carried the comment
+`# allowed_pools omitted = ALL pools`, which is false in 1.6.0; the migrator rewrites that one
+phrase, inside a comment only, to `allowed_pools omitted = NO pools (write ["*"] for all)`. Every
+other comment is yours and is kept byte for byte, including one that words the same idea
+differently.
+
 A 1.5.5 pool named like a key the model plane now reads in its `pools:` block (for example
 `discovery` or `webhooks`) is renamed by the upgrade (`discovery_pool`; `discovery_pool_2` when that is
 taken), never refused. The same upgrade rewrites every stored key and role binding that granted the

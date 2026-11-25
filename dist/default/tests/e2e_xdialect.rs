@@ -96,6 +96,13 @@ xdialect_parts!(
     e2e_xdialect_llm_part_23 = 23,
 );
 
+/// Every message the harness passes over as unpinned has no shape in the llm corpus's `shapes.tsv`.
+#[cfg(linked_section_pools)]
+#[test]
+fn e2e_xdialect_llm_unpinned_hides_no_pinned_message() {
+    xdialect::unpinned_hides_no_shape();
+}
+
 // The decisions table is 38 rows, about 6 s in loop 40475: one part.
 xdialect_parts!(
     linked_section_decisions,
