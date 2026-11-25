@@ -1309,7 +1309,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     }
 }
 
-const THE_REMOVED_VERBS: [(&str, &str); 9] = [
+const THE_REMOVED_VERBS: [(&str, &str); 10] = [
     ("POST", "/api/v1/admin/operator-key"),
     ("POST", "/api/v1/admin/escrow"),
     ("POST", "/api/v1/admin/dual-control"),
@@ -1319,6 +1319,9 @@ const THE_REMOVED_VERBS: [(&str, &str); 9] = [
     ("POST", "/api/v1/admin/dispute-max-age"),
     ("POST", "/api/v1/admin/disputes/resolve"),
     ("POST", "/api/v1/admin/slices/resolve"),
+    // NO-STORE-BACKUP-RESTORE (owner, 24 Nov): the engine restores no store; the operator restores
+    // it with the database's own tools and the engine only detects it (#331).
+    ("POST", "/api/v1/admin/store-restore"),
 ];
 
 #[tokio::test]

@@ -726,6 +726,37 @@ fn restart_answer_does_not_carry_supervisor_detected() {
     );
 }
 
+/// NO-STORE-BACKUP-RESTORE (owner, 24 Nov): the engine has no store backup or restore. The
+/// operator backs up and restores the store with the database's own tools; the engine only detects
+/// a restored store at boot (#331). The document publishes no restore operation, no request body
+/// for one and no audit action only that operation wrote.
+#[test]
+fn the_admin_document_publishes_no_store_restore() {
+    let doc = busbar_openapi_gen::openapi_doc();
+    assert!(
+        doc["paths"].get("/api/v1/admin/store-restore").is_none(),
+        "the document still publishes POST /store-restore"
+    );
+    assert!(
+        doc["components"]["schemas"]
+            .get("StoreRestoreReq")
+            .is_none(),
+        "the document still publishes the store-restore request body"
+    );
+    assert!(
+        doc["components"]["x-busbar-audit-actions"]
+            .get("store_restore")
+            .is_none(),
+        "the document still publishes the store_restore audit action"
+    );
+    assert!(
+        doc["components"]["x-busbar-audit-actions"]
+            .get("store.restored")
+            .is_some(),
+        "the detected restore's audit action stays published"
+    );
+}
+
 /// SW-3: `POST /store-restore` is always refused (the configured store has no restore operation,
 /// owner and architect ruling 2026-10-20, row 187), but the refusal is not silent: like every
 /// refused admin write it seals one `store_restore` row with outcome `rejected`
