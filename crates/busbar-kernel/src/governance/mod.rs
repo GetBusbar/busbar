@@ -195,9 +195,6 @@ mod lane_cell_seal {
 #[derive(Clone, Default)]
 pub(crate) struct BudgetCell {
     pub(crate) group_owners: std::collections::BTreeSet<String>,
-    pub(crate) flushing: usize,
-    /// Window identities still owned by off-lock flush snapshots.
-    pub(crate) flushing_windows: std::collections::BTreeMap<u64, usize>,
     pub(crate) window_start: u64,
     /// ADMISSION count: incremented once per admitted request, NEVER refunded. This backs the
     /// `requests`-LIMIT metric, so a caller cannot escape the requests cap by hammering failing
@@ -335,15 +332,11 @@ impl BudgetCell {
             let rolled = std::mem::take(&mut cell.rolled);
             let rolled_eras = std::mem::take(&mut cell.rolled_eras);
             let owners = std::mem::take(&mut cell.group_owners);
-            let flushing = cell.flushing;
-            let flushing_windows = std::mem::take(&mut cell.flushing_windows);
             // THE SWITCH: a roll keeps the live admissions and the last change's stamp.
             let (live, dirtied) = (std::sync::Arc::clone(&cell.live), cell.dirtied);
             *cell = Self::fresh(window);
             (cell.live, cell.dirtied) = (live, dirtied);
             cell.group_owners = owners;
-            cell.flushing = flushing;
-            cell.flushing_windows = flushing_windows;
             cell.rolled = rolled;
             cell.rolled_eras = rolled_eras;
             park_window(&mut cell.rolled, old, unacked);
