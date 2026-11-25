@@ -248,7 +248,7 @@ pub(crate) struct FleetCaps {
 
 /// TEST ONLY: an async hook run once inside the tick's renewal, between the store commit of its
 /// grants and their adoption into this node's leases: the instant a request's top-up must not see
-/// (FLAKE-MCP-STDIO).
+/// (CLAIM-THROUGH-ADOPTION).
 #[cfg(test)]
 #[derive(Default)]
 struct RenewalGap(
@@ -1327,7 +1327,7 @@ impl GovState {
         if !self.fleet.enabled() {
             return Ok(0);
         }
-        // FLAKE-MCP-STDIO: the ONE claim lock, held from the first lease read through the adoption
+        // CLAIM-THROUGH-ADOPTION: the ONE claim lock, held from the first lease read through the adoption
         // of every answer. A request-path top-up (the stdio line admission,
         // `prepare_fleet_admission`) claims under the same lock, so it never reads a lease whose
         // grant this renewal has committed to the fleet ledger but not yet adopted: it would find
