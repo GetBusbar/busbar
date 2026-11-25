@@ -217,6 +217,28 @@ At boot each process claims its stable node identity in the Store, in the same c
 
 **What to do:** Give every node its own data directory: on a cloned volume, delete the copied `node-identity` file so this node mints its own identity. If the previous process of this node has just crashed, restart after its lease runs out. This is a deliberate boot refusal, not a crash.
 
+<a id="node-id-invalid"></a>
+### BUSBAR-1058 — node.id is not a node id (configuration refused)
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `node-id-invalid`
+
+`node.id` names this node's stable identity, the one its audit chain follows across restarts. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.
+
+**What to do:** Write node.id within the grammar, for example `node: { id: edge-1 }`, or remove it to keep the identity the node's data directory holds.
+
+<a id="node-id-mismatch"></a>
+### BUSBAR-1059 — node.id differs from the identity the data directory keeps (boot refuses to start)
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `node-id-mismatch`
+
+The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`): minted at its first boot, or the configured `node.id` when one was set then. This boot's `node.id` names a different identity than the kept one, either because the data directory belongs to another node or because `node.id` was changed between boots. Running under the configured id would start a second audit chain for this node, and rewriting the kept identity would hide where the first one ended, so the boot REFUSES to start. The configuration never wins over the kept identity and the file is left as found. The message names both identities.
+
+**What to do:** Remove node.id, or set it to the kept identity the message names, to boot as this node. If this data directory belongs to another node, point BUSBAR_DATA_DIR at the data directory of the node node.id names. To give the node a new identity on purpose, start it on a new data directory: its earlier audit chain then ends where it ended. This is a deliberate boot refusal, not a crash.
+
 ## 2xxx — Audit chain
 
 <a id="audit-chain-verify-failed"></a>

@@ -1684,8 +1684,15 @@ impl BookPreparation {
         )?;
         // NODE-IDENTITY-STABLE: the stable node identity is decided before the incarnation is
         // taken, so an identity file that does not read refuses the boot before any node row is
-        // written, and the incarnation's commit records and claims it.
-        let (stable, stable_source) = busbar_kernel::persistence::node_identity::at_boot()?;
+        // written, and the incarnation's commit records and claims it. The operator's `node.id`
+        // names it (BUSBAR-1058 outside its grammar); one that differs from the identity the
+        // data dir keeps refuses the boot (BUSBAR-1059), never rewriting the kept one.
+        let configured = app
+            .boot_node_id()
+            .map(busbar_kernel::persistence::node_identity::operator_id)
+            .transpose()?;
+        let (stable, stable_source) =
+            busbar_kernel::persistence::node_identity::at_boot_as(configured.as_ref())?;
         self.identity.declare_stable(stable.clone())?;
         self.taken = Some(super::durability::take_node(&self.identity, &host).await?);
         self.node_lease = self.taken.as_mut().unwrap().lease.take().map(Arc::new);
