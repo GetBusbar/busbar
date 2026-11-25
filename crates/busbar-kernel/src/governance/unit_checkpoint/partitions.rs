@@ -848,3 +848,7 @@ pub(crate) fn check_sealed_size(
         .map(drop)
         .ok_or_else(oversized)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit_checkpoint_record_tests.rs"]
+mod record_tests;
