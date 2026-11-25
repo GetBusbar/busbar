@@ -413,20 +413,22 @@ impl Node {
         }
     }
 
-    /// THE GRACEFUL STOP'S FINAL PASS (B6 `Pass`): the audit flush when audit is on, then the
+    /// THE GRACEFUL STOP'S FINAL PASS (B6 `FlushPass`): the audit flush when audit is on, then the
     /// money commit of every tail still held. Applied only when the money commit took every tail
     /// AND the audit flush staged and committed every line; fenced when either lost its writer
     /// authority (nothing later can apply); anything else is unavailable, retried by
     /// `FinalFlush::run` until its bound.
-    pub(crate) async fn final_pass(&self) -> busbar_kernel::governance::batch::final_flush::Pass {
-        use busbar_kernel::governance::batch::final_flush::Pass;
+    pub(crate) async fn final_pass(
+        &self,
+    ) -> busbar_kernel::governance::batch::final_flush::FlushPass {
+        use busbar_kernel::governance::batch::final_flush::FlushPass;
         use busbar_kernel::persistence::journal::runtime::RuntimeError;
         let (audit, money) = tokio::join!(self.flush_cores(), self.tails.commit());
         // IX-J CHANGE 1 (designer 1A-switch 19:07): the run work this pass's money decided (a
         // create's committed binding: its work row; a receipted run: its settle) is done here,
         // bounded by the stall limit, never left to the lane's server the exit does not wait for.
         // Work rows are not money: running out of the bound changes no pass verdict.
-        if matches!(money, Pass::Applied) {
+        if matches!(money, FlushPass::Applied) {
             if let Some(limit) = self.tails.latch().map(|latch| latch.limit()) {
                 if !self.tails.run_lanes(limit).await {
                     tracing::warn!(
@@ -444,14 +446,18 @@ impl Node {
             .is_some_and(|failed| matches!(failed, RuntimeError::Authority));
         // MW maps a sticky refusal to Fenced (terminal), never Unavailable.
         match (audit, money) {
-            (_, Pass::Fenced(why)) => Pass::Fenced(format!("money commit: {why}")),
-            _ if audit_fenced => Pass::Fenced("the audit journal lost its writer authority".into()),
-            (Ok(()), Pass::Applied) if !self.tails.holds() => Pass::Applied,
-            (Ok(()), Pass::Applied) => {
-                Pass::Unavailable("money tails were handed during the final pass".into())
+            (_, FlushPass::Fenced(why)) => FlushPass::Fenced(format!("money commit: {why}")),
+            _ if audit_fenced => {
+                FlushPass::Fenced("the audit journal lost its writer authority".into())
             }
-            (Err(why), _) => Pass::Unavailable(why),
-            (Ok(()), Pass::Unavailable(why)) => Pass::Unavailable(format!("money commit: {why}")),
+            (Ok(()), FlushPass::Applied) if !self.tails.holds() => FlushPass::Applied,
+            (Ok(()), FlushPass::Applied) => {
+                FlushPass::Unavailable("money tails were handed during the final pass".into())
+            }
+            (Err(why), _) => FlushPass::Unavailable(why),
+            (Ok(()), FlushPass::Unavailable(why)) => {
+                FlushPass::Unavailable(format!("money commit: {why}"))
+            }
         }
     }
 }

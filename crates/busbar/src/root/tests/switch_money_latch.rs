@@ -120,7 +120,7 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
         for _ in 0..3 {
             if matches!(
                 node.tails.commit().await,
-                busbar_kernel::governance::batch::final_flush::Pass::Applied
+                busbar_kernel::governance::batch::final_flush::FlushPass::Applied
             ) {
                 break;
             }
@@ -187,7 +187,7 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
     faults.refusing.store(false, Ordering::SeqCst);
     assert!(matches!(
         node.tails.commit().await,
-        busbar_kernel::governance::batch::final_flush::Pass::Applied
+        busbar_kernel::governance::batch::final_flush::FlushPass::Applied
     ));
     assert!(!node.tails.holds(), "both tails committed");
     assert!(

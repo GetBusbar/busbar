@@ -293,13 +293,13 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
     }
 }
 
-/// The revision of the admin API document this engine serves (`GET /info` `api_revision`). It is
-/// raised by one whenever the committed `openapi.json` changes shape (an operation, parameter,
-/// header, schema member, type or enum value added): a client that needs a member or operation added
-/// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
-/// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
-/// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 25;
+/// The revision of the admin API document this engine serves (`GET /info` `api_revision`): one
+/// number per release, the last release's plus one (1.5.5 served none, so 1.6.0 serves 1), never
+/// moved between builds of one release. A client that needs a member or operation added at revision
+/// N reads `api_revision >= N`, and an engine that reports no `api_revision` predates revision 1.
+/// The test `the_unreleased_revision_is_the_last_release_plus_one_and_holds_the_current_shape`
+/// holds the unreleased row's digest to the committed document's structure.
+pub const ADMIN_API_REVISION: u32 = 1;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6 §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -311,9 +311,10 @@ pub struct InfoView {
     /// busbar semantic version (`CARGO_PKG_VERSION`). Informational: clients negotiate on
     /// `/whoami.features` and discovery, never on this.
     pub version: &'static str,
-    /// The revision of the admin API document this engine serves: a small integer raised by one
-    /// whenever the document changes shape (an operation, parameter, header, schema member, type
-    /// or enum value is added; the API is frozen against removals and renames). A client that
+    /// The revision of the admin API document this engine serves: a small integer, raised by one
+    /// in a release whose document changes shape (an operation, parameter, header, schema member,
+    /// type or enum value is added; the API is frozen against removals and renames) and never
+    /// moved between builds of one release. A client that
     /// needs something added at revision N checks `api_revision >= N`; an engine that omits this
     /// member predates revision 1. Description-only changes do not move it.
     #[cfg_attr(feature = "openapi-schema", schemars(range(min = 1)))]

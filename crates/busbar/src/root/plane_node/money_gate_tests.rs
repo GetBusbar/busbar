@@ -109,7 +109,7 @@ mod money_latch {
     use std::time::Duration;
 
     use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
-    use busbar_kernel::governance::batch::final_flush::Pass;
+    use busbar_kernel::governance::batch::final_flush::FlushPass;
     use busbar_kernel::governance::batch::seam::{Built, TailEvent};
     use busbar_kernel::governance::batch::{CellKey, MoneyTail, Segment};
 
@@ -171,7 +171,7 @@ mod money_latch {
             "the money latch's own reason"
         );
         // A flusher that runs again commits the tail; the latch clears by itself.
-        assert!(matches!(node.tails.commit().await, Pass::Applied));
+        assert!(matches!(node.tails.commit().await, FlushPass::Applied));
         assert!(!node.tails.holds(), "the tail committed");
         assert!(
             node.money_gate(tokio::time::Instant::now()).is_ok(),
@@ -186,7 +186,7 @@ mod money_latch {
         node.tails.hand(widget_tail());
         tokio::time::sleep(stall_limit() + Duration::from_millis(100)).await;
         // The first tick runs only now, and fails: it does not restart the clock.
-        assert!(!matches!(node.tails.commit().await, Pass::Applied));
+        assert!(!matches!(node.tails.commit().await, FlushPass::Applied));
         let refused = node.money_gate(tokio::time::Instant::now()).expect_err(
             "no batch committed for longer than the limit while the tail was unsaved: refused",
         );

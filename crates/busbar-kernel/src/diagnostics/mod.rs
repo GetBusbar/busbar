@@ -387,6 +387,13 @@ diagnostics! {
         example "export instance prom (the scrape sink) declares GET /{*rest}",
         detail "plugin \"prom\" cannot register /{*rest} — a parameter or catch-all is claimable only under /exports/prom/*, the prefix the instance owns alone";
 
+    /// CRED-ONCE: a credential carrier named as the proof field of core's issuer of OAuth grants. Refused at load, by `--validate`, on an admin apply and when a chain is assembled, never per request.
+    CONFIG_AUTH_CARRIER_PROOF_FIELD = 3181, Config, Fatal, "config-auth-carrier-proof-field", "1.6.0", false,
+        "A credential carrier is named as the proof-of-possession field",
+        "A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
+        "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header."
+        => config_auth_carrier_proof_field(at, carrier) "{at} names `{carrier}`, the field a proof of possession is carried in; a proof is not a credential, so remove it from the carriers";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",
@@ -2242,6 +2249,12 @@ diagnostics! {
         "A ledger segment total read below zero and was read as zero",
         "One segment of a ledger total (a bucket window's requests, its fee base in one era, or one unit on one lane in one era; or one counter of a metering row) was read below zero: the frozen base plus every node's signed rows plus the corrections summed below zero. That segment reads as zero; every other segment and every whole counter (the sum of its segments) reads as stored. A usage segment is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick by the node whose repair lands, and reported once then. A metering total has no correction rows: it reads as zero for that counter, and every read of it is counted and reported with the day, the metering identity and the deficit.",
         "For a usage segment, nothing to do: the repair is already made; the log line names the bucket, the window, the segment and the deficit. For a metering total, the invoice row of that identity and day reads zero for the counter named: keep the store and the log lines as evidence and report it, since a signed remainder is written under its session's day and this is not expected.";
+
+    /// A config removes or replaces auth.signing_key without a rotation while state is sealed under it; refused.
+    SIGNING_KEY_IN_USE = 8040, Governance, Actionable, "signing-key-in-use", "1.6.0", false,
+        "auth.signing_key cannot be removed or replaced while state is sealed under it (refused)",
+        "A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.",
+        "Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it, wait until a node logs 'auth.signing_key rotation complete' (the sealed state is re-sealed under the new key), then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none. A lost key has no bypass: state sealed under a lost key cannot be recovered. The node boots again only with that key restored (as auth.signing_key, or first in auth.signing_keys_verify_only to rotate away from it), or over a store that holds no sealed state, which in 1.6.0 means a new, empty store: everything the old store kept starts over. There is no supported way to remove only the sealed rows from a store.";
 
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,

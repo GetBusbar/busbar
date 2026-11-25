@@ -159,6 +159,39 @@ async fn signing_key_is_shared_between_fresh_owners() {
     );
 }
 
+/// Designer 2A-sec-A 16:17 B1: the issuer's kept signing key is sealed state its owner answers for
+/// in core's at-rest re-wrap pass. Kept under OLD and re-wrapped while NEW rotates in with OLD as
+/// previous, it opens under NEW alone, so the reload or boot that then drops OLD still builds.
+#[tokio::test]
+async fn the_rewrap_pass_reseals_the_kept_signing_key_under_the_new_key() {
+    use busbar_kernel::governance::at_rest::AtRestKeys;
+    let store = crate::testkit::memory_store().await;
+    let old = AtRestKeys::new(&[1; 32], None);
+    let rotating = Arc::new(AtRestKeys::new(&[2; 32], Some(&[1; 32])));
+    let new = AtRestKeys::new(&[2; 32], None);
+    let kept = shared(store.clone())
+        .signing_key(|| Ok(vec![1, 2, 3]), &old)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::issuer::seam_rewrap(store.clone(), rotating.clone()).await,
+        Ok(true),
+        "the kept key sealed under the previous at-rest key is re-sealed under the current one"
+    );
+    assert_eq!(
+        shared(store.clone())
+            .signing_key(|| panic!("the kept key must be read"), &new)
+            .await,
+        Ok(kept),
+        "with the previous key dropped, the kept signing key still opens"
+    );
+    assert_eq!(
+        crate::issuer::seam_rewrap(store, rotating).await,
+        Ok(false),
+        "nothing is left on the previous key"
+    );
+}
+
 #[tokio::test]
 async fn ambiguous_record_commit_settles_the_original_candidate() {
     let backend = Arc::new(crate::testkit::MemoryBackend::default());
