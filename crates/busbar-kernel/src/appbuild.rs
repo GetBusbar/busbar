@@ -33,7 +33,7 @@ pub fn open_relay_banner(chain_empty: bool) -> Option<&'static str> {
     )
 }
 
-/// BYOK-MODEL rule 3: the open relay's callers (`role_bindings.anonymous`) hold the caller-credential grant
+/// CALLER-KEY rule 3: the open relay's callers (`role_bindings.anonymous`) hold the caller-credential grant
 /// (`allow_caller_credential`): anyone who can reach the listener may send its own upstream key through a
 /// passthrough member set. Said at every boot (BUSBAR-8014), never a refusal (the 1.5.5 recipe).
 #[must_use]

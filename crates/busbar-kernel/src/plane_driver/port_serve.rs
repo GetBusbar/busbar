@@ -325,7 +325,7 @@ pub struct SessionRun<'a> {
     pub books: &'a dyn Books,
     pub carrier: Option<&'a CarrierSession>,
     /// The request's admitted head as it arrived, carriers included: core's own read, never lent to the plane. Only a
-    /// walk of a Caller-source member set captures anything of it (its carrier lines, BYOK-MODEL rule 5); `None`
+    /// walk of a Caller-source member set captures anything of it (its carrier lines, CALLER-KEY rule 5); `None`
     /// for a line or a recovery poll.
     pub head: Option<&'a super::port::HttpIn>,
 }
@@ -898,7 +898,7 @@ struct WalkEnd {
     /// connection ([`Members::connect_required`]; empty = none could be).
     connect: Option<Box<str>>,
     /// The carrier of the last member, a Caller source refused for the caller's own key ([`Members::caller_carrier`]):
-    /// named in the 401's one sentence (BYOK-MODEL rule 7).
+    /// named in the 401's one sentence (CALLER-KEY rule 7).
     carrier: Option<Box<str>>,
 }
 
@@ -1427,13 +1427,13 @@ async fn exhausted<K: Calls + ?Sized>(
     ran.walk_refusal = Some(code);
     // A walk no member of which is served by the provider its request names (W_PROVIDER, `R_NOT_FOUND`) is
     // answered as a name no route serves: 404 `no_destination`, as v1.5.5 answers an unknown member, never a
-    // failed request (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    // failed request (2A-sec W_PROVIDER ruling).
     let mut refusal = if code == R_NOT_FOUND {
         super::port_admission::no_destination_refusal()
     } else {
         drive.refusals.for_core(req.route, code)
     };
-    // A Caller-source member was refused for the caller's own key (BYOK-MODEL rule 7): the one sentence names the
+    // A Caller-source member was refused for the caller's own key (CALLER-KEY rule 7): the one sentence names the
     // carrier (a configured field name, never a value) and the cause's published code: no key on it
     // (BUSBAR-4074), or the key on it refused (BUSBAR-4073).
     if let Some(field) = carrier {

@@ -203,7 +203,7 @@ const BUSBAR_3177_MD: &str = include_str!("../../../../docs/errors/1.6/BUSBAR-31
 /// FINISH-g4 round 4 (5): the pages name the settings core reads as a redirect provider's
 /// authorization endpoint, the same three keys as the code (`authorize_base`,
 /// `authorization_endpoint`, `authorize_url`), and never an OIDC `issuer` (an issuer is not an
-/// authorization endpoint): an OIDC provider names its `authorization_endpoint`.
+/// authorization endpoint): a provider sets its endpoint even where its issuer's discovery names it.
 #[test]
 fn the_pages_name_the_authorization_keys_the_code_reads_and_never_the_issuer() {
     let row = CONFIGURATION_MD
@@ -226,8 +226,10 @@ fn the_pages_name_the_authorization_keys_the_code_reads_and_never_the_issuer() {
     );
     let page = flat(BUSBAR_3177_MD);
     assert!(
-        page.contains("`authorization_endpoint` for OIDC"),
-        "BUSBAR-3177 tells an OIDC provider to set authorization_endpoint: {page}"
+        page.contains(
+            "even where the issuer's discovery document names it (an issuer is not an authorization endpoint)"
+        ),
+        "BUSBAR-3177 tells a provider whose issuer's discovery names its authorization endpoint to set it: {page}"
     );
     for (what, text) in [
         ("docs/configuration.md `browser_login` row", flat(row)),
