@@ -1024,7 +1024,7 @@ crate::kind! {
             /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
             /// declares no upstream carrier.
             D_UPSTREAM_CARRIER = 0x01CC;
-            /// 1.6 growth (BYOK-MODEL rule 1, INTERFACE-MOVE row 15), describe, repeatable: one head field a caller may
+            /// 1.6 growth (BYOK rule 1, INTERFACE-MOVE row 15), describe, repeatable: one head field a caller may
             /// present ITS OWN upstream credential on for a protocol this plane serves (a provider key, BYOK). Body: the auth
             /// kind's carrier grammar, reused: Pod `auth::CarrierRec` (place CF_HEADER only; flags 0, no CF_PROOF), then nested
             /// TEXT protocol word (one of this image's D_PROVIDER_PROTOCOL words), `auth::DC_FIELD` (lowercase
