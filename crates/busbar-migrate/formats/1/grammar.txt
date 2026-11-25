@@ -187,6 +187,8 @@ advanced.proxy_resolution: one of local | proxy
 advanced.allow_destinations: ignored
 shutdown: struct, closed
 shutdown.deregister_delay: opaque
+node: struct, closed
+node.id: string
 client_address: struct, closed
 client_address.trusted_proxies: list
 client_address.trusted_proxies[]: string
