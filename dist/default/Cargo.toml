@@ -696,7 +696,7 @@ resolver = "2"
 members = ["."]
 
 [workspace.dependencies]
-busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "19ea2ae3f05f5b7f701da533496b3cbeab2fd463" }
+busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "442b3cab58cd907a521bcc313a11f8ad3d68da98" }
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "de11e77e21613e5abe0e43c1573b3d6e83adc3cb" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
