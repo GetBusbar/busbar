@@ -301,8 +301,7 @@ pub fn plan(
         table.data.iter().chain(&table.upgrade),
         &crate::issuer::seam::public_paths(),
     )?;
-    refuse_conflicts(&table.data.iter().chain(&table.upgrade))?;
-    refuse_conflicts(&table.admin.iter())?;
+    refuse_admin_overlap(&table.admin)?;
     table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
     declare_stated_kinds(&table);
     declare_checked_kinds(port.checked_kinds());
@@ -336,32 +335,29 @@ fn refuse_reserved<'a>(
     Ok(())
 }
 
-/// Refuses a surface whose routes the router cannot all mount, so the mount never panics. The
-/// router (matchit 0.8) holds one path tree and normalises parameter names before inserting. Walking
-/// two patterns segment by segment with their parameters normalised, equal segments continue, and
-/// differing literals, or a literal beside a parameter or catch-all (a literal wins), diverge without
-/// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
-/// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
-/// twice is a conflict only when the routes share a method (distinct methods merge on one path).
-fn refuse_conflicts<'a>(
-    mounted: &(impl Iterator<Item = &'a Mounted> + Clone),
-) -> Result<(), RouteRefused> {
-    for (i, a) in mounted.clone().enumerate() {
-        for b in mounted.clone().skip(i + 1) {
-            let clash = if a.pattern == b.pattern {
-                a.methods & b.methods != 0
-            } else {
-                patterns_conflict(&a.pattern, &b.pattern)
-            };
-            if clash {
-                return Err(RouteRefused::Conflict {
-                    first: a.pattern.clone(),
-                    second: b.pattern.clone(),
-                });
-            }
-        }
+/// Refuses admin routes of this plane the admin surface cannot hold apart, by the one path-claim
+/// rule (`path_claims::first_overlap`, the plane's own routes as one owner's claims): one shape
+/// under a shared method, or two patterns the router could not both mount. The data and upgrade
+/// routes are claims of the data listeners, judged by the same rule with the plugin routes when
+/// the generation is assembled (`plugin_routes::build_route_table_beside`).
+fn refuse_admin_overlap(admin: &[Mounted]) -> Result<(), RouteRefused> {
+    use crate::path_claims::{first_overlap, Claimant, ListenerId, PathClaim};
+    let claims: Vec<PathClaim<'_>> = admin
+        .iter()
+        .map(|m| PathClaim {
+            listener: ListenerId::Admin,
+            methods: m.methods,
+            pattern: &m.pattern,
+            owner: "",
+        })
+        .collect();
+    match first_overlap(&claims, &|_: usize| Claimant::Plane) {
+        Some((first, second)) => Err(RouteRefused::Conflict {
+            first: admin[first].pattern.clone(),
+            second: admin[second].pattern.clone(),
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The route method bit of an OpenAPI operation key, its case ignored: the key is upper-cased in a
@@ -375,65 +371,6 @@ fn method_bit_of(op: &str) -> u32 {
     held.copy_from_slice(op.as_bytes());
     held.make_ascii_uppercase();
     std::str::from_utf8(held).map_or(0, busbar_contract::route::method_bit)
-}
-
-/// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
-fn patterns_conflict(a: &str, b: &str) -> bool {
-    enum Seg<'a> {
-        Literal(&'a str),
-        Param,
-        CatchAll,
-    }
-    /// The characters of one segment with every `{name}` inside it written `{}`, as the router keys it.
-    fn normalized(s: &str) -> impl Iterator<Item = char> + '_ {
-        let mut rest = s;
-        let mut pending = None;
-        std::iter::from_fn(move || {
-            if let Some(c) = pending.take() {
-                return Some(c);
-            }
-            let mut chars = rest.chars();
-            let c = chars.next()?;
-            if c == '{' {
-                if let Some(close) = rest.find('}') {
-                    pending = Some('}');
-                    rest = &rest[close + 1..];
-                    return Some('{');
-                }
-            }
-            rest = chars.as_str();
-            Some(c)
-        })
-    }
-    /// One segment: a catch-all, a lone parameter, or a literal (compared as the router keys it).
-    fn seg(s: &str) -> Seg<'_> {
-        if s.starts_with("{*") && s.ends_with('}') {
-            return Seg::CatchAll;
-        }
-        if normalized(s).eq("{}".chars()) {
-            Seg::Param
-        } else {
-            Seg::Literal(s)
-        }
-    }
-    let (mut x, mut y) = (a.split('/'), b.split('/'));
-    loop {
-        match (x.next(), y.next()) {
-            (Some(p), Some(q)) => match (seg(p), seg(q)) {
-                (Seg::Literal(p), Seg::Literal(q)) => {
-                    if normalized(p).ne(normalized(q)) {
-                        return false;
-                    }
-                }
-                (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
-                (Seg::Param, Seg::Param) => {}
-                _ => return true,
-            },
-            // One route once normalised: the two differ only by a parameter's name.
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
 }
 
 /// The budget class each of `admin`'s operations declares in the plane's admin fragment `openapi`

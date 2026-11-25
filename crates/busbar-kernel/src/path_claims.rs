@@ -8,7 +8,6 @@
 //! with [`first_overlap`], so nothing is mounted twice, nothing is silently shadowed and axum never panics on a
 //! config load.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// Core-written refusal text for config load (operator vocabulary only); the caller wraps it in its existing
@@ -24,7 +23,7 @@ pub enum ListenerId {
     Export(u32),
 }
 /// K8. One claim; `owner` is operator vocabulary ("export prom-a"), or "core". `methods` = the bit encoding of plane
-/// `RouteRec.methods` (§8.6); an export scope claims the GET bit.
+/// `RouteRec.methods` (§8.6); an export scope claims the GET bit and, as it is served for HEAD too, the HEAD bit.
 pub struct PathClaim<'a> {
     pub listener: ListenerId,
     pub methods: u32,
@@ -36,31 +35,181 @@ pub struct PathClaim<'a> {
 ///
 /// Two claims overlap when axum would refuse or shadow them: on the same listener, with intersecting method
 /// sets, the patterns are equal after normalising parameter names (`{a}`, `:a` → one parameter; `{*a}`, `*a` →
-/// one wildcard), the literal segments compared without letter case (`/Metrics` is `/metrics`).
+/// one wildcard), the literal segments compared without letter case (`/Metrics` is `/metrics`). One owner's
+/// two patterns that the router cannot both mount overlap whatever their methods (see [`first_overlap`]).
 pub fn check_path_claims(claims: &[PathClaim<'_>]) -> Result<(), ConfigRefused> {
-    match first_overlap(claims) {
+    match first_overlap(claims, &|_: usize| Claimant::Plugin { free: false }) {
         Some((i, j)) => Err(refused(&claims[i], &claims[j])),
         None => Ok(()),
     }
 }
 
-/// The first overlapping pair as `(earlier, later)` indices into `claims` (see [`check_path_claims`] for
-/// what overlaps). A caller that renders its own coded refusal reads the pair here, so the rule is one.
-pub(crate) fn first_overlap(claims: &[PathClaim<'_>]) -> Option<(usize, usize)> {
-    let mut seen: HashMap<(ListenerId, String), Vec<usize>> = HashMap::with_capacity(claims.len());
-    for (j, claim) in claims.iter().enumerate() {
-        let earlier = seen
-            .entry((claim.listener, shape(claim.pattern)))
-            .or_default();
-        if let Some(&i) = earlier
-            .iter()
-            .find(|&&i| claims[i].methods & claim.methods != 0)
-        {
-            return Some((i, j));
-        }
-        earlier.push(j);
+/// What a claim is to the one rule, beside its listener, methods, pattern and owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Claimant {
+    /// A plugin route; `free` = the scrape sink's literal path outside every instance's namespace.
+    Plugin { free: bool },
+    /// A route a seated plane instance mounts on the data listeners (a data or upgrade route).
+    Plane,
+}
+
+/// The first overlapping pair as `(earlier, later)` indices into `claims`; `claimant(i)` says what
+/// claim `i` is. A caller that renders its own coded refusal reads the pair here, so the rule is one.
+/// On one listener two claims overlap when:
+///
+/// * their shapes are equal (parameter names dropped, letter case folded) and their methods meet;
+/// * they are one owner's, or a plugin's and a plane's, and the router cannot mount both whatever
+///   their methods ([`mount_conflict`]: two spellings of one shape, a parameter beside a catch-all
+///   or two catch-alls at one level), so a mount never panics;
+/// * a plugin's free path is reached by a plane's pattern: the literal would take every request on
+///   that path from the plane, whatever the methods;
+/// * a plane's pattern lies inside a hook or export instance's namespace ([`intrudes`]): one
+///   instance would take a path in the prefix another owns alone, whatever the methods.
+///
+/// Two plane instances' routes are not judged against each other here: the data listener's guest
+/// list orders them (CG-62, shared listings included).
+pub(crate) fn first_overlap(
+    claims: &[PathClaim<'_>],
+    claimant: &dyn Fn(usize) -> Claimant,
+) -> Option<(usize, usize)> {
+    let shapes: Vec<String> = claims.iter().map(|claim| shape(claim.pattern)).collect();
+    (1..claims.len()).find_map(|j| {
+        (0..j)
+            .find(|&i| overlaps(claims, &shapes, claimant, i, j))
+            .map(|i| (i, j))
+    })
+}
+
+fn overlaps(
+    claims: &[PathClaim<'_>],
+    shapes: &[String],
+    claimant: &dyn Fn(usize) -> Claimant,
+    i: usize,
+    j: usize,
+) -> bool {
+    let (a, b) = (&claims[i], &claims[j]);
+    if a.listener != b.listener {
+        return false;
     }
-    None
+    let (ka, kb) = (claimant(i), claimant(j));
+    let one_owner = a.owner == b.owner;
+    let mixed = (ka == Claimant::Plane) != (kb == Claimant::Plane);
+    if !one_owner && !mixed && ka == Claimant::Plane {
+        return false;
+    }
+    if shapes[i] == shapes[j] && a.methods & b.methods != 0 {
+        return true;
+    }
+    if (one_owner || mixed) && a.pattern != b.pattern && mount_conflict(a.pattern, b.pattern) {
+        return true;
+    }
+    mixed && (reaches(a, kb, b) || reaches(b, ka, a) || intrudes(a, ka, b) || intrudes(b, kb, a))
+}
+
+/// Whether `plane` (a claim of `kind`) sits inside the namespace of `plugin`'s instance: the prefix
+/// `/hooks/<instance>` or `/exports/<instance>` it owns alone (`plugin_routes::confine`), named by
+/// the plane pattern's leading literal segments, letter case folded. The router prefers a literal,
+/// so such a plane route would take requests on a path that instance owns, whatever the methods.
+/// A parameter in the plane pattern there takes nothing from the instance's own routes (their
+/// literal wins), so it is not counted as inside; nor can it be: a shipped plane may lead with a
+/// parameter (`/{name}/v1/messages`), and counting it would refuse that plane beside any hook or
+/// export. An unmatched path in the namespace reaches such a plane as a parameter value, and its
+/// own admission answers it.
+fn intrudes(plane: &PathClaim<'_>, kind: Claimant, plugin: &PathClaim<'_>) -> bool {
+    kind == Claimant::Plane
+        && namespace(plugin.pattern).is_some_and(|root| {
+            let folded = plane.pattern.to_ascii_lowercase();
+            folded == root || folded.starts_with(&format!("{root}/"))
+        })
+}
+
+/// The namespace a plugin pattern lies in (`/hooks/<instance>` or `/exports/<instance>`, lower-cased);
+/// `None` for a free path or one of core's admin paths (placement puts no plugin route under
+/// `/hooks` or `/exports` outside its own instance's prefix).
+fn namespace(pattern: &str) -> Option<String> {
+    let mut segments = pattern.split('/').skip(1);
+    match (segments.next(), segments.next()) {
+        (Some(ns @ ("hooks" | "exports")), Some(instance)) if !instance.is_empty() => {
+            Some(format!("/{ns}/{instance}").to_ascii_lowercase())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `pattern` (a plane's) reaches `literal`, a plugin's free path, letter case folded.
+fn reaches(pattern: &PathClaim<'_>, kind: Claimant, literal: &PathClaim<'_>) -> bool {
+    kind == Claimant::Plugin { free: true }
+        && pattern.pattern.contains('{')
+        && busbar_contract::route::path_matches(
+            busbar_contract::route::PATH_PATTERN,
+            &pattern.pattern.to_ascii_lowercase(),
+            &literal.pattern.to_ascii_lowercase(),
+        )
+}
+
+/// Whether two distinct route patterns collide in the router's path tree, so the router cannot
+/// mount both. The router (matchit 0.8) holds one path tree and normalises parameter names before
+/// inserting. Walking two patterns segment by segment with their parameters normalised, equal
+/// segments continue, and differing literals, or a literal beside a parameter or catch-all (a
+/// literal wins), diverge without conflict; a parameter beside a catch-all, or two catch-alls,
+/// conflict. Two different patterns that normalise to one route (they differ only by a
+/// parameter's name) conflict.
+pub(crate) fn mount_conflict(a: &str, b: &str) -> bool {
+    enum Seg<'a> {
+        Literal(&'a str),
+        Param,
+        CatchAll,
+    }
+    /// The characters of one segment with every `{name}` inside it written `{}`, as the router keys it.
+    fn normalized(s: &str) -> impl Iterator<Item = char> + '_ {
+        let mut rest = s;
+        let mut pending = None;
+        std::iter::from_fn(move || {
+            if let Some(c) = pending.take() {
+                return Some(c);
+            }
+            let mut chars = rest.chars();
+            let c = chars.next()?;
+            if c == '{' {
+                if let Some(close) = rest.find('}') {
+                    pending = Some('}');
+                    rest = &rest[close + 1..];
+                    return Some('{');
+                }
+            }
+            rest = chars.as_str();
+            Some(c)
+        })
+    }
+    /// One segment: a catch-all, a lone parameter, or a literal (compared as the router keys it).
+    fn seg(s: &str) -> Seg<'_> {
+        if s.starts_with("{*") && s.ends_with('}') {
+            return Seg::CatchAll;
+        }
+        if normalized(s).eq("{}".chars()) {
+            Seg::Param
+        } else {
+            Seg::Literal(s)
+        }
+    }
+    let (mut x, mut y) = (a.split('/'), b.split('/'));
+    loop {
+        match (x.next(), y.next()) {
+            (Some(p), Some(q)) => match (seg(p), seg(q)) {
+                (Seg::Literal(p), Seg::Literal(q)) => {
+                    if normalized(p).ne(normalized(q)) {
+                        return false;
+                    }
+                }
+                (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
+                (Seg::Param, Seg::Param) => {}
+                _ => return true,
+            },
+            // One route once normalised: the two differ only by a parameter's name.
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 /// Whether `pattern` is a canonical route pattern a plugin may claim, else why not. A claim is compared by

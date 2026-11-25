@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-3175: Two plugin instances claim one route path"
+title: "BUSBAR-3175: Two route claims overlap on one path"
 description: "What Busbar error BUSBAR-3175 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-3175
 ---

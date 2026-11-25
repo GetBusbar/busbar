@@ -862,3 +862,492 @@ fn path_claim_holds_when_export_routes_are_assembled() {
     };
     assert_overlap(&err, "prom-a", "prom-b", "/OBSERVATIONS");
 }
+
+const GET_BIT: u32 = 1 << 0;
+
+/// A seated plane instance's mounted data route.
+fn plane<'a>(instance: &'a str, pattern: &'a str, methods: u32) -> PlaneRoute<'a> {
+    PlaneRoute {
+        instance,
+        pattern,
+        methods,
+    }
+}
+
+/// The scrape sink's free path served on the data listener (beside the plane routes mounted there).
+fn data_free(instance: &str, path: &str) -> RouteDecl {
+    claimed(
+        instance,
+        instance,
+        path,
+        RouteMethod::Get,
+        RouteAuth::Key,
+        true,
+    )
+}
+
+/// A plugin's free path on a plane's route is refused when the route table is assembled (the
+/// plane routes are claims in the same one rule), under BUSBAR-3175 naming both, never left to a
+/// request or to a panic when the listener mounts both: an equal path (on either listener: the
+/// table is one map both listeners read), and on the data listener a plane pattern that reaches
+/// the free path (the literal would take that path from the plane).
+#[test]
+fn path_claim_plugin_free_path_on_a_plane_route_is_refused_at_assembly() {
+    for decl in [free("prom", "/v1/models"), data_free("prom", "/v1/models")] {
+        let err = expect_err(build_route_table_beside(
+            vec![decl],
+            &[plane("chat", "/V1/Models", GET_BIT)],
+        ));
+        assert_overlap(&err, "chat", "prom", "/v1/models");
+    }
+    for (pattern, path) in [
+        ("/v1/models", "/v1/models"),
+        ("/v1/{*rest}", "/v1/models"),
+        ("/{*rest}", "/observations"),
+        ("/{name}", "/observations"),
+    ] {
+        let err = expect_err(build_route_table_beside(
+            vec![data_free("prom", path)],
+            &[plane("chat", pattern, GET_BIT)],
+        ));
+        assert_overlap(&err, "chat", "prom", path);
+    }
+    // A free path no plane route reaches is the plugin's.
+    assert!(build_route_table_beside(
+        vec![data_free("prom", "/observations")],
+        &[plane("chat", "/v1/{*rest}", GET_BIT)],
+    )
+    .is_ok());
+}
+
+/// A claim that names no method core knows would pass every overlap silently (it meets no other
+/// claim's methods): refused at assembly under BUSBAR-3176, never mounted.
+#[test]
+fn path_claim_with_no_known_method_is_refused_at_assembly() {
+    for methods in [0, 1 << 9, GET_BIT | 1 << 9] {
+        let err = expect_err(build_route_table_beside(
+            vec![data_free("prom", "/observations")],
+            &[plane("chat", "/v1/chat", methods)],
+        ));
+        assert!(err.starts_with("BUSBAR-3176: "), "{methods:#x}: {err}");
+        assert!(err.contains("\"chat\""), "{methods:#x}: {err}");
+    }
+}
+
+/// One instance's parameter beside its own catch-all at the same level (and two catch-alls of
+/// one instance there) cannot both be mounted: refused at assembly under BUSBAR-3175, whatever
+/// their methods, never by the router's panic at mount. Different instances keep the meaning of
+/// `path_claims` (a parameter and a catch-all are distinct shapes).
+#[test]
+fn path_claim_one_instance_parameter_beside_its_own_catch_all_is_refused_at_assembly() {
+    let err = expect_err(build_route_table(vec![
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{id}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{*rest}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+    ]));
+    assert_overlap(&err, "obs", "obs", "/exports/obs/{*rest}");
+    let err = expect_err(build_route_table(vec![
+        RouteDecl {
+            source_instance: "gate".into(),
+            ..decl(
+                "gate",
+                RouteKind::Hook,
+                "/hooks/gate/{id}",
+                RouteMethod::Post,
+                RouteAuth::Key,
+                "x",
+            )
+        },
+        RouteDecl {
+            source_instance: "gate".into(),
+            ..decl(
+                "gate",
+                RouteKind::Hook,
+                "/hooks/gate/{*rest}",
+                RouteMethod::Get,
+                RouteAuth::Key,
+                "x",
+            )
+        },
+    ]));
+    assert_overlap(&err, "gate", "gate", "/hooks/gate/{*rest}");
+    let err = expect_err(build_route_table(vec![
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{*a}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{*b}",
+            RouteMethod::Post,
+            RouteAuth::Key,
+            false,
+        ),
+    ]));
+    assert_overlap(&err, "obs", "obs", "/exports/obs/{*b}");
+    // One plane instance's own parameter beside its own catch-all, judged by the same rule.
+    let err = expect_err(build_route_table_beside(
+        Vec::new(),
+        &[
+            plane("chat", "/v1/{model}", GET_BIT),
+            plane("chat", "/v1/{*rest}", GET_BIT),
+        ],
+    ));
+    assert_overlap(&err, "chat", "chat", "/v1/{*rest}");
+    // A literal beside its own parameter at that level mounts (the literal wins): accepted.
+    assert!(build_route_table(vec![
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{id}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/static",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        ),
+    ])
+    .is_ok());
+}
+
+/// PIN (green before and after S-PATH-CLAIMS: it guards a refusal that already held). Every path
+/// the installed issuer mounts is core's (`confine` reads them from the issuer's own
+/// mounts, lower-cased): a plugin route there, in any letter case, is refused under BUSBAR-3176;
+/// with no issuer linked the same path is claimable.
+#[test]
+fn pin_path_claim_issuer_paths_are_refused() {
+    let issuer = vec!["/.well-known/oauth-authorization-server".to_string()];
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.Well-Known/OAuth-Authorization-Server",
+    ] {
+        let err = confine(RouteKind::Export, "prom", path, true, &issuer)
+            .expect_err("an issuer path is core's");
+        assert!(err.starts_with("BUSBAR-3176: "), "{path}: {err}");
+        assert!(err.contains("reserved core route"), "{path}: {err}");
+    }
+    assert!(confine(
+        RouteKind::Export,
+        "prom",
+        "/.well-known/oauth-authorization-server",
+        true,
+        &[],
+    )
+    .is_ok());
+}
+
+/// B1 (moved from `plane_driver::port_routes`'s tests: `plan` judges only a plane's admin routes,
+/// its data and upgrade routes are claims judged at assembly). One plane instance's routes the
+/// router cannot both mount (a parameter beside a catch-all, two patterns that are one route but
+/// for a parameter's name, two catch-alls at one level, one path and method twice) are refused
+/// under BUSBAR-3175 naming BOTH patterns, never left to a panic at mount. Routes that differ by a
+/// literal segment, or share a path on disjoint methods, mount and are admitted.
+#[test]
+fn path_claim_one_plane_instance_routes_the_router_cannot_mount_are_refused_naming_both_patterns() {
+    let conflicting: [(&str, &str); 5] = [
+        ("/model/{model}/converse", "/model/{*rest}"),
+        ("/foo/{name}", "/foo/{names}"),
+        ("/src/{file}", "/src/{*filepath}"),
+        ("/src/{*a}", "/src/{*b}"),
+        ("/same/path", "/same/path"),
+    ];
+    for (first, second) in conflicting {
+        let err = expect_err(build_route_table_beside(
+            Vec::new(),
+            &[
+                plane("chat", first, GET_BIT),
+                plane("chat", second, GET_BIT),
+            ],
+        ));
+        assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+        assert!(
+            err.contains(first) && err.contains(second),
+            "the refusal names both patterns: {err}"
+        );
+    }
+
+    let post = busbar_contract::route::method_bit("POST");
+    for routes in [
+        vec![
+            plane("chat", "/model/{model}/converse", GET_BIT),
+            plane("chat", "/model/list", GET_BIT),
+            plane("chat", "/model/{model}/invoke", GET_BIT),
+        ],
+        vec![
+            plane("chat", "/same/path", GET_BIT),
+            plane("chat", "/same/path", post),
+        ],
+        vec![
+            plane("chat", "/src/{*filepath}", GET_BIT),
+            plane("chat", "/src/static", GET_BIT),
+        ],
+    ] {
+        assert!(
+            build_route_table_beside(Vec::new(), &routes).is_ok(),
+            "a mountable route set is admitted: {routes:?}"
+        );
+    }
+}
+
+/// B2: a plane route inside the prefix a hook or export instance owns alone (`/hooks/<instance>`,
+/// `/exports/<instance>`, named by the plane pattern's leading literal segments, letter case
+/// folded) is one instance taking a path in another's namespace (the router prefers the literal):
+/// refused at assembly under BUSBAR-3175 naming both, whatever the methods. A plane pattern beside
+/// the namespace (another instance's name that only starts alike) is not inside it.
+#[test]
+fn path_claim_plane_route_inside_a_plugin_namespace_is_refused_at_assembly() {
+    let export = || {
+        claimed(
+            "obs",
+            "obs",
+            "/exports/obs/{*rest}",
+            RouteMethod::Get,
+            RouteAuth::Key,
+            false,
+        )
+    };
+    for pattern in [
+        "/exports/obs/x",
+        "/Exports/OBS/x",
+        "/exports/obs/x/{id}",
+        "/exports/obs",
+    ] {
+        let err = expect_err(build_route_table_beside(
+            vec![export()],
+            &[plane("chat", pattern, GET_BIT)],
+        ));
+        assert_overlap(&err, "chat", "obs", pattern);
+        assert!(err.contains("/exports/obs/{*rest}"), "{err}");
+    }
+    let hook = RouteDecl {
+        source_instance: "gate".into(),
+        ..decl(
+            "gate",
+            RouteKind::Hook,
+            "/hooks/gate/{id}",
+            RouteMethod::Post,
+            RouteAuth::Key,
+            "x",
+        )
+    };
+    let err = expect_err(build_route_table_beside(
+        vec![hook],
+        &[plane("chat", "/hooks/gate/status", GET_BIT)],
+    ));
+    assert_overlap(&err, "chat", "gate", "/hooks/gate/status");
+    assert!(build_route_table_beside(
+        vec![export()],
+        &[plane("chat", "/exports/observer/x", GET_BIT)],
+    )
+    .is_ok());
+}
+
+/// B1: the configuration check judges the plane routes the boot judges. The claims of a plane
+/// image's describe are its data and upgrade routes (never its admin, line or recovery routes, as
+/// `plan` sorts them), and the table the check builds ([`build_route_table_beside_described`])
+/// judges the published ones beside the plugin routes, so a configuration the boot refuses is
+/// refused by the check too.
+#[test]
+fn path_claim_described_plane_routes_are_judged_by_the_configuration_check() {
+    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE};
+    let info = |route: u32, flags: u32, pattern: &str| busbar_ports::plane::RouteInfo {
+        route,
+        methods: GET_BIT,
+        flags,
+        auth: 0,
+        pattern: pattern.into(),
+        cred_header: None,
+        resource_kinds: Default::default(),
+    };
+    let routes = [
+        info(1, 0, "/v1/{model}"),
+        info(2, ROUTE_UPGRADE, "/v1/{*rest}"),
+        info(3, ROUTE_ADMIN, "/stats/{*rest}"),
+        info(4, ROUTE_LINE, "/line"),
+        info(5, ROUTE_RECOVERY, "/recover/{*rest}"),
+    ];
+    let claims = described_plane_routes("chat", &routes);
+    assert_eq!(
+        claims.iter().map(|claim| claim.pattern).collect::<Vec<_>>(),
+        ["/v1/{model}", "/v1/{*rest}"]
+    );
+    assert!(claims
+        .iter()
+        .all(|claim| claim.instance == "chat" && claim.methods == GET_BIT));
+    let err = expect_err(build_route_table_beside(Vec::new(), &claims));
+    assert_overlap(&err, "chat", "chat", "/v1/{*rest}");
+
+    // The published describes are what the check judges (a path no other test claims).
+    let _published = DESCRIBED_PUBLISH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    publish_described_plane_routes(&[plane("probe-b1", "/zz-path-claims-b1/{*rest}", GET_BIT)]);
+    let err = expect_err(build_route_table_beside_described(
+        vec![data_free("prom", "/zz-path-claims-b1/metrics")],
+        &|instance| instance == "probe-b1",
+    ));
+    assert_overlap(&err, "probe-b1", "prom", "/zz-path-claims-b1/metrics");
+}
+
+/// The published described plane routes are one process-wide set: the tests that publish it hold
+/// this lock so one never judges the other's set.
+static DESCRIBED_PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// C1: the check judges the planes the candidate configuration SEATS, not every admitted image.
+/// An admitted plane whose section the document does not write mounts nothing and claims nothing,
+/// so its routes never refuse the configuration: not beside a plugin route, not beside another
+/// unseated plane's route. The same route of a seated instance is still refused.
+#[test]
+fn path_claim_an_unseated_admitted_plane_route_never_refuses_the_check() {
+    let _published = DESCRIBED_PUBLISH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    publish_described_plane_routes(&[
+        plane("probe-c1-unseated", "/zz-path-claims-c1/{*rest}", GET_BIT),
+        plane("probe-c1-unseated-b", "/zz-path-claims-c1/{*rest}", GET_BIT),
+        plane("probe-c1-seated", "/zz-path-claims-c1-seated/v1", GET_BIT),
+    ]);
+    let decls = || vec![data_free("prom", "/zz-path-claims-c1/metrics")];
+    assert!(
+        build_route_table_beside_described(decls(), &|instance| instance == "probe-c1-seated")
+            .is_ok(),
+        "an unseated admitted plane's route must not refuse the configuration"
+    );
+    let err = expect_err(build_route_table_beside_described(decls(), &|instance| {
+        instance == "probe-c1-unseated"
+    }));
+    assert_overlap(
+        &err,
+        "probe-c1-unseated",
+        "prom",
+        "/zz-path-claims-c1/metrics",
+    );
+}
+
+/// P1: a plugin's GET route is served for HEAD too (`route_method_of` maps HEAD to GET), so its claim
+/// carries the HEAD bit: a plane route stating HEAD alone on that path is judged against it.
+#[test]
+fn path_claim_a_plugin_get_claim_claims_head_as_served() {
+    let head = busbar_contract::route::method_bit("HEAD");
+    let err = expect_err(build_route_table_beside(
+        vec![data_free("prom", "/zz-path-claims-p1")],
+        &[plane("chat", "/zz-path-claims-p1", head)],
+    ));
+    assert_overlap(&err, "chat", "prom", "/zz-path-claims-p1");
+    // A method the plugin route is not served for still meets nothing.
+    let post = busbar_contract::route::method_bit("POST");
+    assert!(build_route_table_beside(
+        vec![data_free("prom", "/zz-path-claims-p1")],
+        &[plane("chat", "/zz-path-claims-p1", post)],
+    )
+    .is_ok());
+}
+
+/// P2: a plane pattern passes the same form check as every plugin route
+/// ([`crate::path_claims::claim_form`]): a pattern a request could reach under another spelling
+/// (`//`, a trailing `/`, a dot segment, percent-encoding) is refused under BUSBAR-3176.
+#[test]
+fn path_claim_plane_patterns_pass_the_claim_form() {
+    for pattern in [
+        "/zz-path-claims-p2//x",
+        "/zz-path-claims-p2/",
+        "/zz-path-claims-p2/./x",
+        "/zz-path-claims-p2/../x",
+        "/zz-path-claims-p2/%2e",
+        "zz-path-claims-p2",
+        "/zz-path-claims-p2/:name",
+    ] {
+        let err = expect_err(build_route_table_beside(
+            Vec::new(),
+            &[plane("chat", pattern, GET_BIT)],
+        ));
+        assert!(err.starts_with("BUSBAR-3176: "), "{pattern}: {err}");
+        assert!(err.contains("\"chat\""), "{pattern}: {err}");
+    }
+    assert!(build_route_table_beside(
+        Vec::new(),
+        &[plane("chat", "/zz-path-claims-p2/{name}/x", GET_BIT)],
+    )
+    .is_ok());
+}
+
+/// P3: a refusal shows each pattern bounded and escaped, never raw: an overlong pattern is cut, and a
+/// quote or control character in it is written escaped, so the text an operator reads is the
+/// path's, not a forged line.
+#[test]
+fn path_claim_refusal_text_bounds_and_escapes_patterns() {
+    let long = format!("/zz-path-claims-p3/{}", "a".repeat(600));
+    let err = expect_err(build_route_table_beside(
+        vec![data_free("prom", &long)],
+        &[plane("chat", &long, GET_BIT)],
+    ));
+    assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+    assert!(!err.contains(&long), "an overlong pattern is cut: {err}");
+    assert!(err.len() < 1024, "{err}");
+
+    let malformed = format!("/zz-path-claims-p3//{}", "a".repeat(600));
+    let err = expect_err(build_route_table_beside(
+        Vec::new(),
+        &[plane("chat", &malformed, GET_BIT)],
+    ));
+    assert!(err.starts_with("BUSBAR-3176: "), "{err}");
+    assert!(err.len() < 1024, "{err}");
+
+    let quoted = "/zz-path-claims-p3/q\"x";
+    let err = expect_err(build_route_table_beside(
+        vec![data_free("prom", quoted)],
+        &[plane("chat", quoted, GET_BIT)],
+    ));
+    assert!(err.starts_with("BUSBAR-3175: "), "{err}");
+    assert!(!err.contains("q\"x"), "a quote is escaped: {err}");
+    assert!(err.contains("q\\\"x"), "{err}");
+}
+
+/// P3: one instance makes at most [`MAX_CLAIMS_PER_INSTANCE`] route claims (the overlap rule
+/// compares every pair): one more is refused under BUSBAR-3176 naming the instance, before any
+/// pair is compared. The bound itself is admitted.
+#[test]
+fn path_claim_an_instance_makes_at_most_the_bounded_claims() {
+    let patterns = |n: usize| -> Vec<String> {
+        (0..n)
+            .map(|at| format!("/zz-path-claims-p3/n{at}"))
+            .collect()
+    };
+    let over = patterns(MAX_CLAIMS_PER_INSTANCE + 1);
+    let claims: Vec<PlaneRoute<'_>> = over
+        .iter()
+        .map(|pattern| plane("chat", pattern, GET_BIT))
+        .collect();
+    let err = expect_err(build_route_table_beside(Vec::new(), &claims));
+    assert!(err.starts_with("BUSBAR-3176: "), "{err}");
+    assert!(err.contains("\"chat\""), "{err}");
+    assert!(err.contains(&MAX_CLAIMS_PER_INSTANCE.to_string()), "{err}");
+    assert!(
+        build_route_table_beside(Vec::new(), &claims[..MAX_CLAIMS_PER_INSTANCE]).is_ok(),
+        "the bound itself is admitted"
+    );
+}

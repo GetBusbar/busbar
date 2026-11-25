@@ -1322,7 +1322,7 @@ A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), s
 **What to do:** Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).
 
 <a id="config-path-claim-overlap"></a>
-### BUSBAR-3175 — Two plugin instances claim one route path
+### BUSBAR-3175 — Two route claims overlap on one path
 
 - **Severity:** fatal
 - **Since:** 1.6.0

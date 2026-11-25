@@ -519,7 +519,9 @@ pub fn assemble_routes(
             "export instance set up"
         );
     }
-    let routes = app.plugin_routes.with_export_routes(routes)?;
+    let routes = app
+        .plugin_routes
+        .with_export_routes_beside(routes, &crate::plugin_routes::plane_routes(&seats))?;
     app.boot_route_paths = Arc::new(routes.paths());
     app.plugin_routes = Arc::new(routes);
     app.port_seats = seats.into();
