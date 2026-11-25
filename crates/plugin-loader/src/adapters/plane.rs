@@ -5280,12 +5280,14 @@ mod tests {
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
     }
 
-    /// The 2A-move + 2A-sec ruling (a) (XD-REC259): a `request` answer may carry ONE WORK_OPEN beside its FORWARD,
-    /// in either order: core holds it with the writes, makes it at the one admission on that walk and answers
-    /// P_WORK before any upstream. Any other intent beside the FORWARD (with the WORK_OPEN or without it), a second
-    /// WORK_OPEN, and a WORK_OPEN beside a deferred FORWARD (`piece(FROM_CORE)`) stay FAULT.
+    /// The 2A-move + 2A-sec ruling (a), extended by c1 (XD-REC259): the answer that states the session's ONE
+    /// FORWARD, a `request` answer or a `piece(FROM_CORE)` answer before the response (a continuation's walk is known
+    /// only after its LOOKUP), may carry ONE WORK_OPEN beside it, in either order: core holds it with the writes,
+    /// makes it at the one admission on that walk and answers P_WORK before any upstream. Any other intent beside
+    /// the FORWARD (with the WORK_OPEN or without it) and a second WORK_OPEN stay FAULT, in either answer; a FORWARD
+    /// after the response (answer first) is the kernel's to refuse (`port_session` ForwardBesideIntent).
     #[test]
-    fn a_request_forward_may_carry_one_work_open_and_no_other_intent() {
+    fn the_sessions_forward_may_carry_one_work_open_and_no_other_intent() {
         fn walk(r: &mut Reply) {
             forward(r);
             r.put_fact_text(p::W_MEMBER, "model-a").unwrap();
@@ -5301,48 +5303,53 @@ mod tests {
         let mut first = Reply::new();
         open(&mut first);
         walk(&mut first);
-        assert_eq!(
-            run(Call::Request, &first).unwrap(),
-            [opened, "forward false", "want 0x106"],
-            "the work, then its walk"
-        );
         let mut after = Reply::new();
         walk(&mut after);
         open(&mut after);
+        for call in [Call::Request, Call::Piece(p::FROM_CORE)] {
+            assert_eq!(
+                run(call, &first).unwrap(),
+                [opened, "forward false", "want 0x106"],
+                "{call:?}: the work, then its walk"
+            );
+            assert_eq!(
+                run(call, &after).unwrap(),
+                ["forward false", "want 0x106", opened],
+                "{call:?}: the walk, then its work"
+            );
+            // A second WORK_OPEN.
+            let mut twice = Reply::new();
+            open(&mut twice);
+            open(&mut twice);
+            walk(&mut twice);
+            assert_eq!(run(call, &twice), Err(bad(t::FORWARD)), "{call:?}");
+            // The WORK_OPEN beside another intent, either order.
+            let mut read_first = Reply::new();
+            lookup(&mut read_first);
+            open(&mut read_first);
+            walk(&mut read_first);
+            assert_eq!(run(call, &read_first), Err(bad(t::FORWARD)), "{call:?}");
+            let mut read_after = Reply::new();
+            open(&mut read_after);
+            walk(&mut read_after);
+            lookup(&mut read_after);
+            assert_eq!(run(call, &read_after), Err(bad(t::FORWARD)), "{call:?}");
+            // Another WORK op is another intent.
+            let mut find = Reply::new();
+            work(&mut find, p::WORK_FIND, t::WK_REF, "run-1");
+            walk(&mut find);
+            assert_eq!(run(call, &find), Err(bad(t::FORWARD)), "{call:?}");
+            // Another intent alone beside the FORWARD.
+            let mut other = Reply::new();
+            walk(&mut other);
+            lookup(&mut other);
+            assert_eq!(run(call, &other), Err(bad(t::FORWARD)), "{call:?}");
+        }
+        // A FORWARD stands in no other answer, the work's included.
         assert_eq!(
-            run(Call::Request, &after).unwrap(),
-            ["forward false", "want 0x106", opened],
-            "the walk, then its work"
+            run(Call::Piece(p::FROM_CLIENT), &first),
+            Err(bad(t::FORWARD))
         );
-        // A deferred FORWARD carries no intent, the WORK_OPEN included.
-        assert_eq!(run(Call::Piece(p::FROM_CORE), &first), Err(bad(t::FORWARD)));
-        // A second WORK_OPEN.
-        let mut twice = Reply::new();
-        open(&mut twice);
-        open(&mut twice);
-        walk(&mut twice);
-        assert_eq!(run(Call::Request, &twice), Err(bad(t::FORWARD)));
-        // The WORK_OPEN beside another intent, either order.
-        let mut read_first = Reply::new();
-        lookup(&mut read_first);
-        open(&mut read_first);
-        walk(&mut read_first);
-        assert_eq!(run(Call::Request, &read_first), Err(bad(t::FORWARD)));
-        let mut read_after = Reply::new();
-        open(&mut read_after);
-        walk(&mut read_after);
-        lookup(&mut read_after);
-        assert_eq!(run(Call::Request, &read_after), Err(bad(t::FORWARD)));
-        // Another WORK op is another intent.
-        let mut find = Reply::new();
-        work(&mut find, p::WORK_FIND, t::WK_REF, "run-1");
-        walk(&mut find);
-        assert_eq!(run(Call::Request, &find), Err(bad(t::FORWARD)));
-        // Another intent alone beside the FORWARD.
-        let mut other = Reply::new();
-        walk(&mut other);
-        lookup(&mut other);
-        assert_eq!(run(Call::Request, &other), Err(bad(t::FORWARD)));
     }
 
     /// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST, SDP-NO-TICKET-WALK): an answer that accepts an offer (RENDEZVOUS
