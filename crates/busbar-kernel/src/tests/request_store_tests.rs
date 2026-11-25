@@ -113,6 +113,7 @@ fn malformed_native_producer_words_count_as_unregistered_labels() {
             instance: "native-producer",
             section: "native-producer",
             kinds: &[],
+            price_optional: &[],
             classes: &[],
             legacy: true,
             required_sections: &[],

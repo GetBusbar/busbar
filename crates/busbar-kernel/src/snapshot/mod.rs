@@ -255,6 +255,9 @@ pub const ROUTE_POLICY_REJECTIONS_TOTAL: &str = "busbar_route_policy_rejections_
 /// Shared with the plugin loader, which refuses and counts an over-cap projection.
 pub use busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL;
 
+/// Shared with the plugin loader, which refuses and counts a plane answer stating a retired word (BUSBAR-7115/7116).
+pub use busbar_contract::plane::PLANE_RETIRED_WORD_REFUSALS_TOTAL;
+
 /// Calls made to a hook (every attempt, fallbacks included), by hook name and call point.
 pub const HOOK_CALLS_TOTAL: &str = "busbar_hook_calls_total";
 
@@ -279,6 +282,10 @@ pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_
 
 /// Plane JUDGE lookups refused for being past a plane instance's lookup allowance (BUSBAR-7114; no labels).
 pub const PLANE_JUDGE_RATE_LIMITED_TOTAL: &str = "busbar_plane_judge_rate_limited_total";
+
+/// Deferred plane FORWARDs refused for naming another walk than the one their unit was admitted on
+/// (`forward_walk_refused`, MCb; no labels): every refusal, the ones the instance's report window holds included.
+pub const PLANE_FORWARD_WALK_REFUSED_TOTAL: &str = "busbar_plane_forward_walk_refused_total";
 
 /// Messages refused before they were written because a line break inside would make them more than one framed
 /// message: a plane channel write, or a line of busbar's own standard output.

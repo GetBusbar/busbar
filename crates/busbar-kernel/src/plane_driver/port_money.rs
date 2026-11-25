@@ -18,12 +18,10 @@ use std::sync::Arc;
 
 use busbar_contract::caps::{PrincipalId, ReasonCode};
 use busbar_contract::measurement::UnitCount;
-use busbar_contract::measurement::{UNITS_ESTIMATED, UNITS_FLOOR, UNITS_REPORTED};
+use busbar_contract::measurement::UNITS_REPORTED;
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
-use busbar_plugin_abi::plane::{
-    AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED, SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED,
-};
+use busbar_plugin_abi::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED, SRC_REPORTED};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::usage::{bill, scaled, Bill, Ending, Reported, SessionUsage, UsageInvalid};
@@ -123,8 +121,6 @@ pub struct Counted {
 const fn units_source(source: u32) -> Option<u32> {
     match source {
         SRC_REPORTED => Some(UNITS_REPORTED),
-        SRC_ESTIMATED => Some(UNITS_ESTIMATED),
-        SRC_FLOOR => Some(UNITS_FLOOR),
         _ => None,
     }
 }
@@ -141,8 +137,6 @@ enum Unread<'a> {
 const fn source_name(source: u32) -> &'static str {
     match source {
         SRC_REPORTED => "reported",
-        SRC_ESTIMATED => "estimated",
-        SRC_FLOOR => "floor",
         _ => "unknown",
     }
 }

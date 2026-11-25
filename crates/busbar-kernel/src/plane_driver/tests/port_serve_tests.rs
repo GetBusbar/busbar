@@ -80,6 +80,8 @@ enum It {
     Output(&'static [u8]),
     /// OUTPUT-GATE: OUTPUT_UNREAD, the answer hands out content its OUTPUT does not state.
     Unread,
+    /// RENDEZVOUS on client exchange 1 with these flags (RV_ACCEPT: the caller's offer).
+    Rendezvous(u32),
     /// ATTEMPT: the plane fails the attempt with this verdict (class FC_SERVER), the walk moves on.
     Attempt(u32),
 }
@@ -128,6 +130,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 bytes,
             },
             It::Unread => PlaneOut::OutputUnread,
+            It::Rendezvous(flags) => PlaneOut::Rendezvous {
+                exchange: 1,
+                flags: *flags,
+                description: "caller-offer",
+            },
             It::Attempt(verdict) => PlaneOut::Attempt {
                 verdict: *verdict,
                 class: busbar_plugin_abi::plane::FC_SERVER,
@@ -168,6 +175,10 @@ struct Plane {
     rewrite_unfit: bool,
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
     fact_keys: Vec<(u32, u32, Box<str>)>,
+    /// Every route declares one media session per request (one RV_ACCEPT, no remote leg); else none (closed).
+    media: bool,
+    /// With `media`: the accepts every route declares, when more than one.
+    media_accepts: u32,
 }
 
 fn nope() -> PortError {
@@ -200,6 +211,16 @@ impl Calls for Plane {
 
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
         &self.fact_keys
+    }
+
+    fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
+        if !self.media {
+            return crate::plane_driver::port_session::MediaRule::Closed;
+        }
+        crate::plane_driver::port_session::MediaRule::Declared(busbar_ports::plane::RouteMedia {
+            accepts: self.media_accepts.max(1),
+            flags: 0,
+        })
     }
 
     fn request(
@@ -516,7 +537,7 @@ fn pending_money_refusal_holds_emits_even_without_hooks() {
 
 #[test]
 fn selected_declaration_never_uses_the_ordinary_money_callback() {
-    pending_money_refusal(busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES);
+    pending_money_refusal(busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES);
 }
 
 fn pending_money_refusal(usage_facts: u64) {
@@ -2585,6 +2606,9 @@ mod money_hooks;
 
 #[path = "authenticated_route_tests.rs"]
 mod authenticated_route;
+
+#[path = "answer_first_admission_tests.rs"]
+mod answer_first_admission;
 
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and

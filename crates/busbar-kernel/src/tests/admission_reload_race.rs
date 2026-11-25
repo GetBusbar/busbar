@@ -460,6 +460,124 @@ fn a_publication_panicking_between_the_generation_cell_and_the_store_leaves_admi
     println!("{TORN_WITNESS}");
 }
 
+/// A test hook slot of `state` or its admission gate: run once, on this thread.
+type Hook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+/// Arm `slot` on this thread with `hook`.
+fn arm(slot: &'static std::thread::LocalKey<Hook>, hook: impl FnOnce() + 'static) {
+    let hook: Box<dyn FnOnce()> = Box::new(hook);
+    slot.with(|armed| *armed.borrow_mut() = Some(hook));
+}
+
+const MID_SECTION_CHILD: &str = "BUSBAR_ADMISSION_STALE_MID_SECTION_CHILD";
+const MID_SECTION_WITNESS: &str = "admission stale refusal mid-section fixture completed";
+
+/// The interleaving the reload race fixture met at random in loops 40563 and 40568
+/// (`refused as stale while its generation still serves`), forced: an admission's `begin` returns
+/// with no section open; a publication then opens its section and raises `torn`, and holds the
+/// section before it stores the App while the admission reads `torn`. The generation the admission
+/// holds still serves, so that read is no verdict: the decision is made again once the section
+/// ends (the admission waits for it), and is then refused stale because its generation was
+/// replaced, never while `load` still returns the generation it holds.
+#[test]
+fn an_admission_reading_torn_inside_a_later_section_is_not_refused_while_its_generation_serves() {
+    if std::env::var_os(MID_SECTION_CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(MID_SECTION_CHILD, "1")
+            .output()
+            .expect("run the mid-section fixture in its own process");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(MID_SECTION_WITNESS),
+            "mid-section fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let base = crate::inbound::native::tests::app();
+    let first = generation(&base, 0);
+    first.publish_limits();
+    let next = generation(&base, 1);
+    let live = AppHandle::new(first);
+    let held = live.load();
+
+    // admission -> publisher: `begin` returned (no section open), publish now.
+    let (begun_tx, begun_rx) = std::sync::mpsc::channel::<()>();
+    // publisher -> admission: the section is open and `torn` raised; the App is not stored.
+    let (torn_tx, torn_rx) = std::sync::mpsc::channel::<()>();
+    // admission -> publisher: end the section (the admission waits for it, or has returned).
+    let (end_tx, end_rx) = std::sync::mpsc::channel::<()>();
+
+    std::thread::scope(|scope| {
+        let live = &live;
+        scope.spawn(move || {
+            begun_rx
+                .recv()
+                .expect("the admission's begin returned before the publication");
+            arm(&crate::state::INSIDE_NEXT_SECTION, move || {
+                torn_tx
+                    .send(())
+                    .expect("the admission waits for the raised torn");
+                // Every sender dropped (the admission thread ended) also ends the section.
+                let _ = end_rx.recv();
+            });
+            let mut published = false;
+            live.swap_with_commit(next, None, Some(1), || Ok(None), &mut published)
+                .expect("generation 1 publishes");
+            assert!(published, "generation 1 was published whole");
+        });
+
+        let held = &held;
+        scope.spawn(move || {
+            arm(&crate::state::AFTER_NEXT_BEGIN, move || {
+                begun_tx
+                    .send(())
+                    .expect("the publisher waits for the admission's begin");
+                torn_rx
+                    .recv()
+                    .expect("the publication raised torn inside its section");
+            });
+            let waiting = end_tx.clone();
+            arm(
+                &crate::state::admission_gate::ON_NEXT_OPEN_SECTION,
+                move || {
+                    let _ = waiting.send(());
+                },
+            );
+            let verdict = live.admit_current(held, invocation(1), |_| Ok::<(), &str>(()));
+            // What serves at the verdict, read before the section is let end.
+            let serving = tag_of(&live.load());
+            let waited = crate::state::admission_gate::ON_NEXT_OPEN_SECTION
+                .with(|hook| hook.borrow_mut().take().is_none());
+            let _ = end_tx.send(());
+            match verdict {
+                Err(AdmissionRefusal::StaleGeneration) => {
+                    assert!(
+                        serving > tag_of(held),
+                        "refused as stale while its generation still serves"
+                    );
+                }
+                Err(AdmissionRefusal::Policy(why)) => {
+                    panic!("a torn admission (generation {}): {why}", tag_of(held))
+                }
+                Ok(_) => panic!("admitted under generation 0 after generation 1 was published"),
+            }
+            assert!(
+                waited,
+                "the admission waited for the publication section it overlapped"
+            );
+        });
+    });
+
+    assert_eq!(tag_of(&live.load()), 1, "generation 1 serves");
+    println!("{MID_SECTION_WITNESS}");
+}
+
 /// Condition 7: the reload race fixture proves something only if it fails without the gate. This
 /// runs it, in one CI run beside the gated one, with the gate REMOVED
 /// (`admission_gate::REMOVED`: admissions and publications no longer exclude each other) and

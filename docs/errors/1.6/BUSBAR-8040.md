@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-8040
 
 ## What it means
 
-A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.
+A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that the key in use was installed for sealing (from then on recoverable credentials and the other rows core seals may rest under the at-rest key derived from it). Applying it could leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.
 
 ## How to fix it
 

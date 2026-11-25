@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+pub mod audit_destination;
 pub mod delivery;
 pub(crate) mod disk_faults;
 pub mod plugin;
@@ -141,3 +142,7 @@ pub fn deliver_native_request_log(app: &crate::state::App, log: &NativeRequestLo
         },
     );
 }
+
+#[cfg(test)]
+#[path = "tests/audit_destination_tests.rs"]
+mod audit_destination_tests;

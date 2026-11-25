@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::super::hooks::{Constraint, HooksRan, Restrict};
 use super::super::port_serve::Drive;
 use super::super::port_session::{Answer, Calls, ClientSink, Effects, Owned, SessionError, Task};
-use super::super::port_upstream::{Members, UpSend, Wants};
+use super::super::port_upstream::{Members, UpSend};
 use super::{
     call, CandidateView, Candidates, Invocation, Projection, RouteCounters, Selected, Selection,
 };
@@ -558,10 +558,14 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     for answer in answers.iter_mut() {
         projection.absorb(answer);
     }
+    // A FORWARD's walk only: an answer-first walk (wants beside an RV_ACCEPT, INTERFACE-MOVE row 25) never reaches a
+    // hook stage. Validation refuses a media route that hooks reach (BUSBAR-3174) and `run_pending_session` refuses
+    // one that reaches a session anyway (port_serve_money_hooks
+    // `an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_money`).
     let wants = answers
         .iter()
         .find_map(|answer| answer.forward.as_ref())
-        .map(|forward| Wants::from_facts(&forward.wants));
+        .map(|forward| forward.walk().clone());
     let mut scope = super::super::RoutedScope::default();
     // Written straight into the holder the stage shares (no list is gathered and moved there).
     let mut candidates = Candidates::default();
@@ -686,7 +690,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         // the admitted request.)
                         if when == When::BeforeMoney {
                             if let Some(forward) = &answer.forward {
-                                let stated = Wants::from_facts(&forward.wants);
+                                let stated = forward.walk();
                                 if !wants.as_ref().is_some_and(|resolved| {
                                     resolved.member == stated.member
                                         && resolved.upstream == stated.upstream

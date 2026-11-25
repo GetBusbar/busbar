@@ -861,22 +861,16 @@ pub const PROVIDERS_SECTION: &str = "providers";
 /// (PV-2); where the provider also has a token endpoint, that endpoint takes the same acceptance, and plaintext
 /// toward a token endpoint on any other host is never accepted, whatever the entry says (docs/configuration.md
 /// "The plaintext rule"). A provider with no `token_url` is not refused here. Loopback is a loopback address
-/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges the
+/// (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or exactly `localhost`, read on the URL by the GRANT reading
+/// (`busbar_contract::net::host_is_loopback`; never an IPv4-compatible address or a name under localhost); the connector judges the
 /// located address again at every dial and sends a credential in clear to loopback alone (LOOPBACK-PLAINTEXT).
 #[must_use]
 pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
     let at = format!("providers.{name}.insecure_transport");
     let url = token_url?;
-    let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
-        let host = host.strip_suffix('.').unwrap_or(&host);
-        host.eq_ignore_ascii_case("localhost")
-            || busbar_contract::net::host_ip(host).is_some_and(|ip| match ip {
-                std::net::IpAddr::V4(v4) => v4.is_loopback(),
-                std::net::IpAddr::V6(v6) => {
-                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-                }
-            })
-    });
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the GRANT reading.
+    let loopback = busbar_contract::net::url_host(url)
+        .is_some_and(|host| busbar_contract::net::host_is_loopback(&host));
     (!loopback).then(|| {
         format!(
             "BUSBAR-3163: {at} is set, but the provider's token_url is not on a loopback host: plaintext is \

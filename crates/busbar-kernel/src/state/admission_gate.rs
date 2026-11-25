@@ -96,6 +96,15 @@ impl Default for AdmissionGate {
 pub(super) static REMOVED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: run once when the next admission on this thread finds a publication section
+    /// open in [`AdmissionGate::begin`], before it spins or waits on `turn` (a test holding a
+    /// section open learns here that the admission is waiting for it).
+    pub(super) static ON_NEXT_OPEN_SECTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// A writer's exclusive section. Dropping it (a panic included) ends a publication's sequence
 /// section, then releases `turn`.
 pub(super) struct Exclusive<'g> {
@@ -131,6 +140,10 @@ impl AdmissionGate {
             }
             if at & 1 == 0 {
                 return at;
+            }
+            #[cfg(test)]
+            if let Some(hook) = ON_NEXT_OPEN_SECTION.with(|hook| hook.borrow_mut().take()) {
+                hook();
             }
             if spins < SPINS_BEFORE_WAIT {
                 spins += 1;

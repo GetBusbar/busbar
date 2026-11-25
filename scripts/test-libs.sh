@@ -168,7 +168,7 @@ test_open_body_fixtures() {
   root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
   cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
-    --example open_body_plane --example ref_auth_image --example fixture_verifier_image --example ref_export_image --example ref_export_pull_image --example ref_export_dest_image --example ref_auth_io_image --target-dir "$out" || return 1
+    --example open_body_plane --example ref_auth_image --example fixture_verifier_image --example ref_export_image --example ref_export_pull_image --example ref_export_dest_image --example ref_auth_io_image --example ref_login_redirect_image --example ref_login_credential_image --target-dir "$out" || return 1
   export BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB=$out/debug/examples/libopen_body_plane.so
   export BUSBAR_TEST_REF_AUTH_CDYLIB=$out/debug/examples/libref_auth_image.so
   export BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB=$out/debug/examples/libfixture_verifier_image.so
@@ -176,7 +176,9 @@ test_open_body_fixtures() {
   export BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB=$out/debug/examples/libref_export_pull_image.so
   export BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB=$out/debug/examples/libref_export_dest_image.so
   export BUSBAR_TEST_REF_AUTH_IO_CDYLIB=$out/debug/examples/libref_auth_io_image.so
-  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_IO_CDYLIB"
+  export BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB=$out/debug/examples/libref_login_redirect_image.so
+  export BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB=$out/debug/examples/libref_login_credential_image.so
+  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_IO_CDYLIB" && test -f "$BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB" && test -f "$BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB"
 }
 
 # The SDK test kit's neutral durable fixture store (crates/busbar-plugin-test/tests/fixtures/fixture_store.rs) under its

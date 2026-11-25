@@ -101,16 +101,16 @@ macro_rules! reasons {
             }
 
             /// This reason's wire code: the wire table names each reason by the reason's own name.
-            pub(crate) const fn wire(self) -> crate::plane::codes::RefusalCode {
+            pub(crate) const fn wire(self) -> crate::caps::RefusalCode {
                 match self {
-                    $(ReasonCode::$name => crate::plane::codes::RefusalCode::$name,)*
+                    $(ReasonCode::$name => crate::caps::RefusalCode::$name,)*
                 }
             }
 
             /// The reason a wire code names; `None` for the walk's `Unsent*` codes alone, which
             /// are no reason of this vocabulary.
-            pub(crate) const fn of_wire(code: crate::plane::codes::RefusalCode) -> Option<ReasonCode> {
-                use crate::plane::codes::RefusalCode as W;
+            pub(crate) const fn of_wire(code: crate::caps::RefusalCode) -> Option<ReasonCode> {
+                use crate::caps::RefusalCode as W;
                 match code {
                     $(W::$name => Some(ReasonCode::$name),)*
                     W::UnsentNoAttempt

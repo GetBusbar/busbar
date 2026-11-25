@@ -131,6 +131,10 @@ pub enum TransportOut<'o> {
         path: u32,
         from: Option<u32>,
     },
+    /// TAKEN (interface move row 18): the bytes of the `ingest` input the session consumed (0 for a
+    /// `timer`). The adapter judged that the answer states it exactly once and within the input; what
+    /// the session left is the connector's to keep or to close on.
+    Taken(u32),
 }
 
 /// local_fingerprint: ROLE_DATAGRAM only (the connector's host DTLS certificate, session-description form), else "".

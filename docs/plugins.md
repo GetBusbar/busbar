@@ -304,13 +304,39 @@ See [configuration.md](configuration.md#identity-provider-plugins) for how an au
 ### Login-capable auth plugins
 
 The auth ABI includes `M_LOGIN` and the `login` steps `LOGIN_BEGIN`, `LOGIN_COMPLETE` and
-`LOGIN_CREDENTIAL`. This build serves neither browser sign-in nor credential forms for native
-auth plugins. A native provider with `browser_login` is refused at startup and reload, even
-if its plugin declares `M_LOGIN`.
+`LOGIN_CREDENTIAL`. A native auth plugin that declares login serves hosted sign-in at
+`/auth/token` when its provider has a `browser_login` block. The `GET /auth/token` page shows a
+button for each such provider:
 
-For inbound identity verification, configure a plugin that declares `M_VERIFY` and omit
+- **GitHub and OIDC sign in by redirect.** Busbar sends the browser to the identity provider,
+  which returns it to `<public_url>/auth/token`. Busbar creates the state and nonce and checks the
+  state before the plugin is called; the plugin checks the nonce against the identity provider's
+  answer. Busbar accepts each sign-in once and sends the browser only to the origin of the authorization
+  endpoint the provider's settings name: `authorize_base`, `authorization_endpoint` or `authorize_url`
+  (`http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting qualifies, an OIDC issuer included, so an OIDC
+  provider names its `authorization_endpoint`. An authorization URL the
+  plugin answers on any other origin is refused (502) and audited. A redirect provider whose
+  settings name no authorization endpoint is left unserved (BUSBAR-3177, a warning): its button is
+  not shown and the other logins serve. Redirect sign-in starts draw from the
+  same per-source budget as credential form submissions,
+  `auth.login_limits.per_source.max_submissions_per_minute` a minute across both (429 past it).
+- **LDAP signs in through a credential form.** Busbar serves a username and password form and
+  forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
+  apply. A plaintext `ldap://` directory is refused (BUSBAR-3160) unless the instance declares
+  `insecure_transport: { accept: plaintext, reason: "..." }`, and an unknown user and a wrong password
+  get the same answer.
+
+Hosted sign-in needs top-level `public_url` set to an absolute `https` URL (`http` only for a
+loopback host) with no user info, and an `auth.signing_key`; startup and reload are refused without
+either. A provider with `browser_login` whose plugin declares no login is refused at startup and reload,
+with a message naming `identity-providers.<name>.browser_login`. A redirect provider whose settings
+name no authorization endpoint does not refuse startup or reload: that one login is left unserved,
+with a warning naming it (BUSBAR-3177), also printed by `--validate`. The signed-in identity is mapped through
+`auth.role_bindings` like any other; Busbar applies its own mint policy and issues the key.
+
+For inbound identity verification only, configure a plugin that declares `M_VERIFY` and omit
 `browser_login`. A bearer-token verifier in `auth.chain` can also verify a token for
-`POST /auth/token`. Busbar applies its own mint policy and issues the key.
+`POST /auth/token`.
 [Token exchange](token-exchange.md)
 
 ## What a plugin reports back

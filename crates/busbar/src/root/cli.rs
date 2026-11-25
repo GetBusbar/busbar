@@ -590,13 +590,24 @@ async fn validate_read(
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
             .map_err(ValidateRefusal::Load)?;
     }
-    let (resolved, said) = config::resolve_saying(&loaded.deploy, &loaded.defs);
+    let (resolved, mut said) = config::resolve_saying(&loaded.deploy, &loaded.defs);
     drop(resolving);
     let mut cfg = resolved.map_err(ValidateRefusal::Resolve)?;
 
     if let Some(doc) = loaded.overlay_doc.take() {
         config::overlay::merge_into(&mut cfg, doc);
     }
+    // A hosted login boot leaves unserved for want of a pinned origin (BUSBAR-3177): the line boot's
+    // bind warns, judged by each image's describe (its login kind) without opening an instance.
+    let described = |module: &str| {
+        let identity = images.images.identity_of(module)?;
+        let described = images.images.described(&identity)?;
+        Some((described.methods, described.facts))
+    };
+    said.extend(busbar_kernel::auth::login::unserved_at_validate(
+        cfg.auth.as_ref(),
+        &described,
+    ));
 
     let destination_guard = |c: &config::RootCfg| {
         // The composition root's offline rules boot's build runs (public_url among them), so
@@ -785,6 +796,43 @@ pub(crate) async fn validate_config_command() -> i32 {
         config_path.display(),
         providers_path.display(),
     );
+    // R1-CHECK-ENDPOINTS points 1 and 4 (INTERFACE-MOVE row 17): per instance, which endpoint setting grants
+    // private reach to which host, and what was left to the open.
+    for note in busbar_plugin_loader::instance::operator_hosts::take_reach_notes() {
+        use busbar_plugin_loader::instance::operator_hosts::Reach;
+        let host = match &note.reach {
+            Reach::Host(host) => Some(&**host),
+            Reach::NotJudged => None,
+        };
+        println!(
+            "  {}",
+            config_validate::private_reach::private_reach_line(
+                &note.instance,
+                &note.module,
+                &note.setting,
+                host
+            )
+        );
+    }
+    // INTERFACE-MOVE row 26: per auth instance, where its browser login's origin comes from (a setting the
+    // operator wrote, or the authorization endpoint its plugin states at open).
+    for note in busbar_plugin_loader::instance::authorization::take_origin_notes() {
+        use busbar_plugin_loader::instance::authorization::OriginSource;
+        let (setting, origin) = match &note.source {
+            OriginSource::Setting { setting, origin } => (Some(&**setting), Some(&**origin)),
+            OriginSource::Unusable { setting } => (Some(&**setting), None),
+            OriginSource::AtOpen => (None, None),
+        };
+        println!(
+            "  {}",
+            config_validate::authorization_origin::authorization_origin_line(
+                &note.instance,
+                &note.module,
+                setting,
+                origin
+            )
+        );
+    }
     if loaded.deploy.plugins.enabled {
         println!(
             "  plugins:   enabled — {} validated, {} skipped (untrusted) in '{}'",

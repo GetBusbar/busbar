@@ -114,6 +114,64 @@ pub enum MediaRule {
     Closed,
 }
 
+/// One plane instance's count of the FORWARDs it had refused for naming another walk than the unit was admitted on
+/// (`forward_walk_refused`, MC3), and its report window: one line per instance per `push::held::REPORT_MS`, carrying
+/// the repeats it held. The same count-and-window shape as the anonymous push refusals (`push::held`), atomics only.
+#[derive(Debug, Default)]
+pub struct WalkRefusals {
+    /// Refused, monotonic.
+    count: std::sync::atomic::AtomicU64,
+    /// Refused since the last reported one.
+    unreported: std::sync::atomic::AtomicU64,
+    /// When the last one was reported (UNIX ms; 0 = never).
+    reported_at: std::sync::atomic::AtomicU64,
+}
+
+impl WalkRefusals {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            count: std::sync::atomic::AtomicU64::new(0),
+            unreported: std::sync::atomic::AtomicU64::new(0),
+            reported_at: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The FORWARDs this instance had refused so far.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One refusal at `now` (UNIX ms): counted; `Some(repeats)` when its line is due (the first of a window, with the
+    /// refusals held since the last line), `None` when it is held for the next one.
+    pub fn refused(&self, now: u64) -> Option<u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.count.fetch_add(1, Relaxed);
+        self.unreported.fetch_add(1, Relaxed);
+        let last = self.reported_at.load(Relaxed);
+        if last != 0 && now.saturating_sub(last) < crate::push::held::REPORT_MS {
+            return None;
+        }
+        self.reported_at
+            .compare_exchange(last, now.max(1), Relaxed, Relaxed)
+            .ok()?;
+        Some(self.unreported.swap(0, Relaxed))
+    }
+}
+
+/// The most bytes of a plane-written member text a log line carries.
+const LOGGED_NAME_MAX: usize = 64;
+
+/// `text` cut to [`LOGGED_NAME_MAX`] bytes (on a character boundary), for a log line: the plane wrote it.
+fn bounded(text: &str) -> &str {
+    let mut end = text.len().min(LOGGED_NAME_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The plane's calls on one session, as a driver sees them. The port implements it; a test implements it over a
 /// script.
 pub trait Calls {
@@ -379,6 +437,9 @@ pub enum Violation {
     /// A JUDGE outside a `request` or `piece` answer, an egress class past 4 or the operator-infrastructure class (2, BUSBAR-6014), or a flag bit that is not
     /// JUDGE_RESOLVE or JUDGE_REFUSE_PRIVATE (§8.6 round 16: BadRecords).
     BadJudge,
+    /// The walk an answer states beside its RV_ACCEPT (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25) is not the session's
+    /// one statement of it, made before its admission, beside one accept, in words core reads.
+    AcceptWalk,
     /// A record the adapter validated did not read back (a core bug or a changed wire: the session is cut).
     BadRecords,
 }
@@ -435,7 +496,44 @@ pub enum ToClient {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forward {
     pub stream: bool,
-    pub wants: Vec<(u32, FactVal)>,
+    /// The wants stated after the FORWARD, in order: private (MCa), so they grow only through [`Self::want`],
+    /// which drops a walk read before them; read them through [`Self::wants`].
+    wants: Vec<(u32, FactVal)>,
+    /// What `wants` say, read once on first ask ([`Self::walk`]): a FORWARD's wants are read once, whoever asks.
+    walk: std::sync::OnceLock<super::port_upstream::Wants>,
+}
+
+impl Forward {
+    /// A FORWARD that states no want yet.
+    #[must_use]
+    pub fn new(stream: bool) -> Self {
+        Self {
+            stream,
+            wants: Vec::new(),
+            walk: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The wants stated after the FORWARD, in order.
+    #[must_use]
+    pub fn wants(&self) -> &[(u32, FactVal)] {
+        &self.wants
+    }
+
+    /// One more want stated after the FORWARD. A walk read before it no longer says every want, so it is
+    /// dropped and the next [`Self::walk`] reads them all (MCa): the walk is always the whole answer's.
+    fn want(&mut self, key: u32, value: FactVal) {
+        self.wants.push((key, value));
+        self.walk = std::sync::OnceLock::new();
+    }
+
+    /// The walk this FORWARD's wants state ([`super::port_upstream::Wants::from_facts`], once). Asked only of a
+    /// whole answer: its wants are all stated by then.
+    #[must_use]
+    pub fn walk(&self) -> &super::port_upstream::Wants {
+        self.walk
+            .get_or_init(|| super::port_upstream::Wants::from_facts(&self.wants))
+    }
 }
 
 /// One USAGE the plane stated (IF §12.4): its running total for (class, source).
@@ -523,7 +621,7 @@ pub struct Answer {
     pub(super) command_channel: bool,
     emitted: bool,
     attempt_usage: Vec<AttemptUsageItem>,
-    attempt_end: Option<busbar_plugin_abi::fallback_usage::AttemptEnd>,
+    attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
     preparation: PreparationFacts,
     resource_echo: Option<ResourceEcho>,
     pub client: Vec<ToClient>,
@@ -548,6 +646,11 @@ pub struct Answer {
     pub later: bool,
     /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
     pub usage: Vec<UsageItem>,
+    /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
+    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). Decoded and kept here; the money's reading of it
+    /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
+    /// is the money doctor's step (money/MET), keyed by these UR_* words.
+    pub usage_unread: Option<u8>,
     pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
@@ -579,12 +682,12 @@ struct AttemptUsageItem {
     class: Box<str>,
     amount: u64,
     scale: u32,
-    source: busbar_plugin_abi::fallback_usage::UsageSource,
+    source: busbar_ports::codec::fallback_wire::UsageSource,
 }
 
 impl AttemptUsageItem {
-    fn borrowed(&self) -> busbar_plugin_abi::fallback_usage::AttemptUsage<'_> {
-        busbar_plugin_abi::fallback_usage::AttemptUsage {
+    fn borrowed(&self) -> busbar_ports::codec::fallback_wire::AttemptUsage<'_> {
+        busbar_ports::codec::fallback_wire::AttemptUsage {
             attempt: self.attempt,
             class: &self.class,
             amount: self.amount,
@@ -1066,6 +1169,9 @@ pub struct Once {
     bridge_held: bool,
     /// The session's one FORWARD came after its client response was complete ([`Once::answers_first`]).
     answered_first: bool,
+    /// MEDIA-ANSWER-FIRST (INTERFACE-MOVE row 25): the walk the session's accept stated beside it, read once
+    /// ([`Task::accept_walk`]); its admission and its deferred FORWARD are that walk.
+    accept_walk: Option<super::port_upstream::Wants>,
 }
 
 impl Once {
@@ -1540,10 +1646,7 @@ impl Answer {
             }
             PlaneOut::Forward { stream } => {
                 once.forward(origin, self)?;
-                self.forward = Some(Forward {
-                    stream,
-                    wants: Vec::new(),
-                });
+                self.forward = Some(Forward::new(stream));
             }
             PlaneOut::Want(key, value) => {
                 // The one want an upstream reply's answer may state is W_NEEDS: the need a failure that
@@ -1554,7 +1657,7 @@ impl Answer {
                 }
                 let value = fact_val(value);
                 match self.forward.as_mut() {
-                    Some(forward) => forward.wants.push((key, value)),
+                    Some(forward) => forward.want(key, value),
                     None => self.facts.push((key, value)),
                 }
             }
@@ -1582,6 +1685,7 @@ impl Answer {
                 ));
             }
             PlaneOut::OutputUnread => self.unread = true,
+            PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1772,15 +1876,6 @@ impl Answer {
                     record,
                 });
             }
-            PlaneOut::Sign {
-                check,
-                flags,
-                payload,
-            } => self.intents.push(Intent::Sign {
-                check,
-                flags,
-                payload: self.lent.put(payload),
-            }),
             PlaneOut::Rendezvous {
                 exchange,
                 flags,
@@ -1790,61 +1885,13 @@ impl Answer {
                 flags,
                 description: self.lent.put(description.as_bytes()),
             }),
-            PlaneOut::ObsScope {
-                check,
-                op,
-                scope,
-                require,
-            } => {
-                for rec in require {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    rec.text().map_err(|_| Violation::BadRecords)?;
-                }
-                self.intents.push(Intent::ObsScope {
-                    check,
-                    op,
-                    scope,
-                    require: self.lent.put(require.rest()),
-                });
-            }
-            PlaneOut::Observe {
-                check,
-                state,
-                rated_subject,
-                revision_order,
-                scope,
-                event,
-                component,
-                revision,
-                counts,
-                evidence,
-            } => {
-                for rec in counts {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    let (_, class) = rec
-                        .pod_tail::<UsageRec>()
-                        .map_err(|_| Violation::BadRecords)?;
-                    std::str::from_utf8(class).map_err(|_| Violation::BadRecords)?;
-                }
-                let lent = &mut self.lent;
-                let event = lent.put(event);
-                let component = lent.put(component);
-                let revision = revision.map(|r| lent.put(r));
-                let counts = lent.put(counts.rest());
-                let evidence = evidence.map(|e| lent.put(e));
-                self.intents.push(Intent::Observe {
-                    check,
-                    state,
-                    rated_subject,
-                    revision_order,
-                    scope,
-                    event,
-                    component,
-                    revision,
-                    counts,
-                    evidence,
-                });
-            }
+            // RUN-ONCE: the answer's USAGE rows are moved onto it when the answer is checked
+            // (`port_intents::route_run_usage`).
+            PlaneOut::RunUsage(run) => self.intents.push(Intent::RunUsage {
+                run: self.lent.put(run.run.as_bytes()),
+                evidence: run.evidence,
+                rows: Vec::new(),
+            }),
             PlaneOut::Sight {
                 party,
                 catalog,
@@ -1983,6 +2030,9 @@ impl Answer {
                 op,
                 target,
                 reference,
+                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the money
+                // doctor's run ceiling (RUN-ONCE-BILLING D, step IX-*); nothing here reads it yet.
+                lifetime_s: _,
             } => {
                 let target = target.map(|t| self.lent.put(t.as_bytes()));
                 let reference = reference.map(|r| self.lent.put(r.as_bytes()));
@@ -1997,6 +2047,41 @@ impl Answer {
                 ttl_s,
                 recs: self.lent.put(recs.rest()),
             }),
+            // DATA-PUSH-HELD-TARGET: at most one PUSH_TARGET and one held PUSH per answer, core's own rule for every
+            // plane (whatever its adapter checked); a second is the plane's breach.
+            PlaneOut::PushTarget {
+                check,
+                flags,
+                ttl_s,
+                recs,
+            } => {
+                if self
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+                {
+                    return Err(Violation::BadRecords);
+                }
+                self.intents.push(Intent::PushTarget {
+                    check,
+                    flags,
+                    ttl_s,
+                    recs: self.lent.put(recs.rest()),
+                });
+            }
+            // A held push's ttl is core's (its target's and the queue's), never the plane's.
+            PlaneOut::PushHeld { ttl_s: _, recs } => {
+                if self
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushHeld { .. }))
+                {
+                    return Err(Violation::BadRecords);
+                }
+                self.intents.push(Intent::PushHeld {
+                    recs: self.lent.put(recs.rest()),
+                });
+            }
             PlaneOut::Signal { flags, key } => self.intents.push(Intent::Signal {
                 flags,
                 key: self.lent.put(key),
@@ -2094,6 +2179,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     )>,
     invocation: Option<crate::host_services::InvocationContext>,
     calls: &'k K,
+    /// The plane instance's refused-FORWARD count and window (MC3), a field of the instance's own intents
+    /// ([`super::port_intents::IntentHost::walk_refusals`]); `None` for a session run with no such host.
+    walk_refusals: Option<&'k WalkRefusals>,
     session: Option<K::Session>,
     once: Once,
     usage: SessionUsage,
@@ -2128,7 +2216,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, None)
+        Self::begin_in(calls, req, body, effects, None, None)
     }
 
     /// Renders an output gate's refusal with the original request body so the plane can identify
@@ -2146,14 +2234,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
     /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
     /// no session outlives the refusal.
+    /// `walk_refusals`: the plane instance's refused-FORWARD count and window, from its intents.
     pub fn begin_booked(
         calls: &'k K,
         req: &PlaneIn<'_>,
         body: &[u8],
         effects: &dyn Effects,
         books: &dyn super::port_serve::Books,
+        walk_refusals: Option<&'k WalkRefusals>,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, Some(books))
+        Self::begin_in(calls, req, body, effects, Some(books), walk_refusals)
     }
 
     fn begin_in(
@@ -2162,6 +2252,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
         books: Option<&dyn super::port_serve::Books>,
+        walk_refusals: Option<&'k WalkRefusals>,
     ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
@@ -2282,6 +2373,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
+            walk_refusals,
             session: Some(session),
             once,
             usage,
@@ -2345,6 +2437,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
+            walk_refusals: None,
             session: Some(session),
             once,
             usage,
@@ -2513,6 +2606,51 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     #[must_use]
     pub(crate) fn forwarded(&self) -> bool {
         self.once.forwarded
+    }
+
+    /// MEDIA-ANSWER-FIRST on a pending admission (INTERFACE-MOVE row 25): the walk a session that accepted an offer
+    /// (RV_ACCEPT) and has not forwarded is admitted on, with its request: the W_* wants its accept stated, read
+    /// once ([`Self::accept_walk`]); an accept that named no member, the route's unnamed walk. `None`: the session
+    /// accepted no offer.
+    #[must_use]
+    pub(crate) fn answers_first_walk(&self) -> Option<super::port_upstream::Wants> {
+        (!self.once.media_accepted.is_empty())
+            .then(|| self.once.accept_walk.clone().unwrap_or_default())
+    }
+
+    /// The walk `answer` states beside its RV_ACCEPT (W_* wants with no FORWARD; a raised need rides an ATTEMPT
+    /// instead), kept as the session's one statement of it. The plugin loader proved the answer's own grammar (one
+    /// accept, each want once, its shape, the bound on needs and on a sticky key) and core takes those wants as
+    /// proved; what needs the session's state is judged here: the session's first accept (`accepted_before`: its
+    /// accepts before this answer), before the unit's admission and before any FORWARD. The walk is kept for the
+    /// admission and the deferred FORWARD. `Err`: the static why of the plane's fault.
+    fn accept_walk(&mut self, answer: &Answer, accepted_before: usize) -> Result<(), &'static str> {
+        let accepts = answer.intents.iter().any(|intent| {
+            matches!(intent, Intent::Rendezvous { flags, .. }
+                    if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+        });
+        if !accepts
+            || answer.forward.is_some()
+            || !answer
+                .facts
+                .iter()
+                .any(|(key, _)| busbar_ports::plane::wants::is_want(*key))
+        {
+            return Ok(());
+        }
+        // MC5: an accept's walk never stands beside an ATTEMPT (the adapter places an accept in `request` and
+        // `piece(FROM_CORE)` answers and an ATTEMPT in the others; a double that brings both is the plane's fault).
+        if answer.attempt.is_some() {
+            return Err("the accept's walk stands beside an ATTEMPT");
+        }
+        if accepted_before != 0 || self.once.accept_walk.is_some() {
+            return Err("a later accept states the session's walk again");
+        }
+        if self.admitted.is_some() || self.once.forwarded {
+            return Err("the walk is stated after the session's admission or its FORWARD");
+        }
+        self.once.accept_walk = Some(super::port_upstream::Wants::from_facts(&answer.facts));
+        Ok(())
     }
 
     /// The session holds an accepted rendezvous exchange that is still open: an exchange it accepted an offer
@@ -2823,8 +2961,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     pub(crate) fn selected_attempts(&self) -> bool {
         self.declaration.declaration().facts()
-            & (busbar_plugin_abi::plane::FB_ATTEMPT_USAGE
-                | busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES)
+            & (busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE
+                | busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES)
             != 0
     }
 
@@ -2902,12 +3040,24 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         // Media sessions are declared: every session's RENDEZVOUS and datagram legs meet its route's media
         // rule, DATA or not ([`Once::media`]). A refusal drops the session and is audited with a static why.
+        let accepted_before = self.once.media_accepted.len();
         if let Err(why) = self.once.media(&answer.intents, &answer.exchanges) {
             self.session = None;
             tracing::warn!(why, "a session's rendezvous is not one its route declares");
             // Its `media_session_refused` row goes on the session's books (`take_media_refusal`).
             self.once.media_refused = Some(why);
             return Err(SessionError::NotDriven);
+        }
+        // MEDIA-ANSWER-FIRST (INTERFACE-MOVE row 25): the walk an accept states beside it is the session's one
+        // statement of it ([`Self::accept_walk`]); anything else is the plane's fault, never resolved to part of it.
+        if let Err(why) = self.accept_walk(&answer, accepted_before) {
+            self.session = None;
+            tracing::warn!(
+                audit = "accept_walk_refused",
+                why,
+                "a session's accept states its walk out of place: the plane is faulted"
+            );
+            return Err(SessionError::Violation(Violation::AcceptWalk));
         }
         // A message session (an upgrade request's, `Self::message_session`) carries MSG, UP_MSG on exchange 0
         // and WAKE_AT: the relay drives exactly those. Everything else a DATA unit does not drive stays
@@ -2981,6 +3131,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Issue { .. }
                         // Already judged by `Once::media` above.
                         | Intent::Rendezvous { .. }
+                        // DATA-PUSH-HELD-TARGET: the held push names a target a verified caller set (its
+                        // reference and task) and nothing else; core resolves it in memory. The SET is
+                        // driven for a verified principal only: the anonymous caller's is refused below
+                        // before it is resolved. A push with its own address is refused below.
+                        | Intent::PushHeld { .. }
+                        | Intent::PushTarget { .. }
                 ) && !(channels
                     && matches!(intent, Intent::Channel { .. } | Intent::ChReady { .. }))
                     && !super::port_intents::verifies_destination(intent)
@@ -2988,7 +3144,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             }) {
                 // The intent's own shape (its op and flags; its key and value stay in the lent bytes).
                 tracing::warn!(?intent, "a DATA unit's plane answer states this intent");
-                Some("the answer states an intent a DATA unit does not drive")
+                if matches!(intent, Intent::Push { .. }) {
+                    // A push that states its own address, method or headers is a verified caller's only.
+                    crate::diagnostics::diag_warn!(
+                        crate::diagnostics::PUSH_URL_ON_DATA_UNIT,
+                        "a DATA unit's plane stated a push with its own address: refused"
+                    );
+                    Some("the answer states a push with its own address")
+                } else {
+                    Some("the answer states an intent a DATA unit does not drive")
+                }
             } else {
                 None
             };
@@ -3034,11 +3199,62 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 );
                 return Err(SessionError::UnverifiedCallerChain);
             }
-        }
-        if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
-            let wants = super::port_upstream::Wants::from_facts(&forward.wants);
-            if !admitted.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
+            // DATA-PUSH-HELD-TARGET (designer 2A B3): a DATA unit's SET requires a verified principal. The
+            // anonymous caller's PUSH_TARGET ends the session here, before anything is resolved: no standing
+            // read, no address resolution, nothing held.
+            if !verified
+                && answer
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
             {
+                self.session = None;
+                // Designer 2A L3: counted, and reported once a window (`plane_push_held_refused`).
+                crate::push::held::anonymous_set_refused();
+                return Err(not_driven(
+                    "the anonymous caller's answer sets a push target",
+                ));
+            }
+        }
+        // A FORWARD walks what its unit was admitted on, and an answer-first session's FORWARD restates the walk its
+        // accept stated (INTERFACE-MOVE row 25): never a second admission. Refused loudly, with the route, the walks
+        // admitted and accepted and the one stated (operator names only, never a credential).
+        if let Some(forward) = &answer.forward {
+            let wants = forward.walk();
+            let admitted = self.admitted.as_ref().filter(|(admitted, routes)| {
+                !admitted.accepts_forward(
+                    routes,
+                    wants.member.as_deref(),
+                    wants.upstream.as_deref(),
+                )
+            });
+            let accepted = self.once.accept_walk.as_ref();
+            // The SAME walk, every want equal (MC2): the grant and the money were judged on the accept's walk alone, so a
+            // capability, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
+            let restated = accepted.is_none_or(|accepted| accepted == wants);
+            if admitted.is_some() || !restated {
+                // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the
+                // member texts, so they are held to a bound and escaped.
+                // The count lives on the instance's intents (`IntentHost::walk_refusals`, a field of what the kernel built
+                // for it at config apply); a session run with none names no window and logs each.
+                // Every refusal is counted where an operator reads it, the held ones included (MCb).
+                metrics::counter!(crate::snapshot::PLANE_FORWARD_WALK_REFUSED_TOTAL).increment(1);
+                let due = match self.walk_refusals {
+                    Some(refusals) => refusals.refused(crate::store::now_ms()),
+                    None => Some(0),
+                };
+                if let Some(repeats) = due {
+                    tracing::warn!(
+                        audit = "forward_walk_refused",
+                        route = self.once.media_route,
+                        admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
+                        accepted = ?accepted.and_then(|accepted| accepted.walk_selector()).map(bounded),
+                        stated = ?wants.walk_selector().map(bounded),
+                        refused = self.walk_refusals.map_or(0, WalkRefusals::count),
+                        repeats,
+                        "a FORWARD names another walk than the one its unit was admitted on: the session is refused (one line per plane instance per window)"
+                    );
+                }
                 self.session = None;
                 return Err(SessionError::NotDriven);
             }
@@ -3065,25 +3281,26 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .validate_session_class(class)
                 .is_err()
         };
-        let mut session_class_refused =
+        let session_class_refused =
             self.session_class_refused || answer.usage.iter().any(|usage| validate(&usage.class));
-        for intent in &answer.intents {
-            match intent {
-                Intent::Observe { counts, .. } => {
-                    session_class_refused |=
-                        super::port_intents::observed_counts(&answer.lent, *counts)
-                            .any(|(class, _, _)| validate(class));
-                }
-                Intent::ObsScope { require, .. } => {
-                    session_class_refused |=
-                        super::port_intents::required_classes(&answer.lent, *require).any(validate);
-                }
-                _ => {}
-            }
-        }
         if self.once.forwarded && session_class_refused {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
+        // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
+        // source), then moved onto the RUN_USAGE intent, so the session's usage below keeps none of them.
+        if answer
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::RunUsage { .. }))
+        {
+            self.validated_usage(&answer)
+                .inspect_err(|_| self.session = None)?;
+            super::port_intents::route_run_usage(&mut answer).map_err(|violation| {
+                self.session = None;
+                SessionError::Violation(violation)
+            })?;
         }
         let usage = self
             .validated_usage(&answer)

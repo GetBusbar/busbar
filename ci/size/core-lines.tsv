@@ -25,6 +25,8 @@
 # pt1/batch-19 (designer 1B STANDING TERM 19:42): total 424963 -> 425019, the exact count at the batch tip, no headroom; +56 = designer-approved PT1 fixes: pt1/t-out-buf-max-out-2b aadebda1ba +32 (busbar-ffi host.rs +22, plugin-loader adapters/plane.rs +10; designer 1 REVIEW: APPROVED 21:41), pt1/LIVE-BUDGET-CUT-3 0dbd4c33fd +16 (plane_driver port_upstream.rs +7, port_egress.rs +6, port_carrier.rs +3; designer 1 REVIEW: APPROVED 21:42), CPA-RESTACK 564be53211 +5 (plane_driver/stated_audit.rs; 2A-sec APPROVED 15:42, CONFIRMED 21:40), pt1/RELOAD-RACE fa5095d326 +3 (kernel state.rs; designer 1 REVIEW: APPROVED 21:34). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # 40545 fix-forward: g5 7c46042db2 reverted with its rev bump (its a2a pin d588a550 does not compile: E0599 as_array x3), -236; +1 for PLAN_ATTEMPTS moved out of the test-only module: total 421777 -> 421542, the exact count.
 # pt1/round-2245 (designer 1B STANDING TERM 19:42): total 425019 -> 425038, the exact count at the round tip, no headroom; +19 = pt1/ADMITTED-UNIT ec0b56a2d6 (busbar-kernel plane_driver port_upstream.rs +18, port_session.rs +1; reviewer 1 REVIEW: APPROVED 22:22). All other items test/doc only.
+# pt1/round-2300: total 425038 -> 427067, the exact count at the round tip, no headroom; +2030 = g4/round6-on-dev-2 acd5c6fe3e +1883 (FINISH-g4 hosted login: kernel off_path auth/login.rs, self_serve.rs, router.rs, busbar-migrate records; 2A-sec APPROVED 22:38 + 2B-features APPROVED 22:39), pt1/m6-g2 7e91311fd4 +159 (M6-P2 + M6-G2; 2A-sec APPROVED 22:34/22:49), pt1/BOUNDARY-FINDINGS 680be318d1 -12 (2A-sec APPROVED 22:38). Feature port g4 is outside the 1B standing term for fixes: 1B ruling asked.
+# fix 40649 (lander): total 427067 -> 427077, +10 = busbar-kernel auth/login_facts.rs offers() restored byte-identical to its pre-fe1210b82b form (deleted 11:16 as uncalled, SEC-05); the approved g4 r6 port acd5c6fe3e calls it three times (auth/login.rs). No other core line.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -51,4 +53,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	425038
+total	427077

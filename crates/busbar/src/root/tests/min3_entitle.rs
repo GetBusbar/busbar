@@ -161,9 +161,6 @@ fn no_principal_an_admin_key_or_a_malformed_question_is_entitled() {
 /// The seat's services as the boot builds them (`plane_services`), with nothing of ENTITLE's own.
 fn seat_services() -> Services {
     super::super::plane_services(
-        &busbar_kernel::plane_driver::port_observations::ObsCustody::new(Arc::new(
-            busbar_kernel::store::now_ms,
-        )),
         Arc::new(super::super::ClosedTickets),
         None,
         None,
@@ -196,8 +193,6 @@ fn the_seat_answers_entitle_from_the_standing_re_check_it_is_given() {
     // The rest of the seat is the boot's, unchanged.
     assert!(services.judge.is_some());
     assert!(services.tickets.is_some());
-    assert!(services.observations.is_some());
-    assert!(services.signer.is_none());
     assert!(services.media.is_none());
 }
 

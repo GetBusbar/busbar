@@ -161,6 +161,15 @@ impl AuthSet {
             .filter_map(|name| Some((&**name, self.instances.get(name)?)))
     }
 
+    /// Every opened instance's open (its port and declared methods) with its name, in the order
+    /// they were opened: what this generation's hosted-login buttons bind to
+    /// (`busbar_kernel::auth::login::bind_native_logins`). A login-only provider (no verify, in no
+    /// chain) is opened like every other and is here.
+    pub(crate) fn opened(&self) -> impl Iterator<Item = (&str, &OpenedAuth)> {
+        self.in_opened_order()
+            .map(|(name, instance)| (name, &instance.opened))
+    }
+
     /// Names have already been resolved by the selected route's effective_chain rule.
     /// The kernel retains actual opened reservations; no operator policy is reused.
     pub(crate) fn data_chain(&self, epoch: u64, names: &[Box<str>]) -> Result<NativeChain, String> {

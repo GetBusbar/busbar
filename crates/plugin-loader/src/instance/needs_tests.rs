@@ -72,6 +72,7 @@ fn registry(ids: Arc<crate::process::InstanceIds>, slots: Arc<SlotTable>) -> Reg
                 items: Vec::new(),
                 schema: None,
                 metrics: Vec::new(),
+                endpoint_paths: Box::default(),
             },
         )
         .expect("valid described image");
