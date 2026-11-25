@@ -2614,7 +2614,9 @@ fn resolve_advised(
 /// FAIL CLOSED: a data-chain position whose image declares no carrier, or whose carriers core cannot read, may read
 /// any field: it is unjudged (every Caller source is refused, BUSBAR-3414) and counts as reading `authorization` and
 /// `cookie`. The admin chain (`auth.admin_auth`) is no reader of a data seat: it is mounted on the admin listener's
-/// own seat (`admin_listen`), which serves no member set. Every explicit route chain is counted for every seat (a
+/// own seat (`admin_listen`), which serves no member set (AB3a: that slot is built only by the root's
+/// `min3_physical::assemble_admin_slot`, from the admin mount's own core lines and export instances' admin routes,
+/// never a plane seat's routes; the root hands the admin router to that slot alone, `main.rs` `admin_listen`). Every explicit route chain is counted for every seat (a
 /// superset of any one seat's readers: closed, never open).
 fn caller_chain_carriers(
     auth: Option<&AuthCfg>,
