@@ -296,6 +296,129 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
     );
 }
 
+/// BYOK, the walks with no pending admission (designer 2A-sec-B 16:32 RC8: `port_egress.rs:441/454` not traced): a
+/// session served with no pending admission (a nested child's unit, a port-mount request with no governed key) builds
+/// its far end with no receipt, so it walks the seat's OWN member set (`PortEgress::far_end_bound`: no receipt, no
+/// walk key), never a catalog set. On a seat whose catalog holds a Caller-source set it therefore captures nothing of
+/// the head, the caller's own key on the declared carrier included: zero captures by the rule 9 work counter, at the
+/// walk's first pick (`Shared::far`) and at a hook's look (`Shared::inspected`) alike, and the walk is still served.
+/// The control, the counter seeing what it measures: the same walk, were its own set a Caller route, captures once
+/// at each. Assembly never keys a Caller route by the seat's own set (`busbar` root `plane_seats::caller_fields_of`:
+/// the routes are the catalog's framed walk keys; pinned by `the_seat_s_own_member_set_is_never_a_caller_route`).
+#[test]
+fn a_walk_with_no_pending_admission_captures_no_caller_key() {
+    use crate::auth_bindings::caller_source::{
+        caller_work, choose_carrier, UpstreamCredentialSource,
+    };
+    use crate::plane_driver::port::{HttpHead, HttpIn};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
+    let caller = UpstreamCredentialSource::Caller(
+        choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-api-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .expect("a header carrier no chain position reads"),
+    );
+    // The seat's walk, its egress holding a Caller route for `caller_set`.
+    let seat_with = |caller_set: &str| {
+        let egress = Egress {
+            caller: InstanceId(1 << 40),
+            conns: Arc::new(TestConns::new()).egress_conns(),
+            breaker: crate::plane_driver::fixed_breaker(Arc::new(TestBreaker::new())),
+            capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::default()),
+            clock: TestClock::at(rt.handle().clone(), 1_000).host,
+            journal: Arc::new(TestJournal::new()),
+            telemetry: Arc::new(crate::plane_driver::walk_telemetry::WalkTelemetry::default()),
+            member_sets: pool.member_sets.clone(),
+            routes: pool.routes.clone(),
+            stream_ceiling_secs: STREAM_CEILING_SECS,
+            stated_ceiling_secs: 0,
+            error_body_max: DEFAULT_ERROR_BODY_MAX,
+            request_body_max: crate::config::limits::default_request_body_max_bytes(),
+            caller_fields: crate::plane_driver::CallerRoutes::of([(caller_set, &caller)]),
+        };
+        PortEgress::new(
+            Arc::new(egress),
+            Arc::new(crate::teller::Kernel::new()),
+            pool.member_set.clone(),
+            Accept::default(),
+            upstream_targets("tools", three()),
+            crate::plane_driver::verify_step::SeatVerify::new(None, "tools"),
+        )
+    };
+    // The request's head: the caller's own provider key on the declared carrier.
+    let head = HttpIn::new(
+        HttpHead::Text {
+            method: "POST".into(),
+            path: "/v1/call".into(),
+            query: String::new(),
+            headers: vec![("x-api-key".into(), b"sk-caller-own-key".to_vec())],
+        },
+        bytes::Bytes::new(),
+        9,
+    );
+    // No pending admission: the session `PortEgress::walk` runs for a unit admitted elsewhere, or none.
+    let facts = SessionFacts {
+        pending: None,
+        unit: busbar_contract::UnitKey::new(9),
+        deadline: None,
+        log: None,
+        subject: None,
+    };
+    let wants = Wants {
+        upstream: Some("alpha".into()),
+        ..Wants::default()
+    };
+    // The captures of one fresh walk's first pick, whether it picked, and of another fresh walk's hook look.
+    let captures = |walk: &PortEgress| -> (u64, bool, u64) {
+        let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
+            walk.far_end(&facts, Some(&head), wants, receipt)
+        };
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
+        let token = walk.token();
+        let before = caller_work();
+        let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
+        let picked = rt.block_on(async {
+            let mut members = walked.members();
+            members.next(&wants).await.is_some()
+        });
+        let at_pick = caller_work() - before;
+        let token = walk.token();
+        let before = caller_work();
+        let looked = EgressWalk::new(&make, &token, walk.targets(), &verify);
+        let mut members = looked.members();
+        let _ = members.hook_scope(&wants);
+        (at_pick, picked, caller_work() - before)
+    };
+    let (at_pick, picked, at_look) = captures(&seat_with("byok"));
+    assert!(
+        picked,
+        "the walk with no pending admission is served: it picks its member"
+    );
+    assert_eq!(
+        (at_pick, at_look),
+        (0, 0),
+        "a walk with no pending admission walks the seat's own set: nothing of the head, the caller's key \
+         included, is captured, at its pick or at a hook's look"
+    );
+    let (at_pick, _, at_look) = captures(&seat_with(pool.member_set.as_str()));
+    assert_eq!(
+        (at_pick, at_look),
+        (1, 1),
+        "control: were the seat's own set a Caller route, the same walk would capture once at each"
+    );
+}
+
 /// The base URL a member's message-transport request dials: the need `message_ride` names, as `ride` reads it.
 fn transport_base(route: &MemberRoute) -> Option<(NeedId, String)> {
     let named = route.message_ride()?;
