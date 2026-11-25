@@ -78,8 +78,10 @@ upstream_connects = 0
 # A plaintext upstream that carries an api key: the credential is in clear, so the connector gives
 # the connection no reuse key and every request dials its own. NET-REUSE (branch
 # speed-net/n2-reuse-clear) ratchets this to 0.
-store_round_trips = 98   # loop 40394: 96 +2
-store_round_trips_before_answer = 4   # loop 40394: 4, exact. FINDING STORE-TRIPS-40394: four store trips before the answer when the upstream carries a key; the rule is 0 (ratchet to 0)
+# The admission of the credential in clear is audited once per (instance, address) per declaration (designer 1B,
+# V-40490-REUSE-KEY), at the first warm-up dial: a counted request writes no audit row and starts no store drain.
+store_round_trips = 93   # loop 40490: 97 keyed - 6 (the per-dial audit row's drain: keyed 97 - unkeyed [reuse] 91) = 91, +2
+store_round_trips_before_answer = 0   # was 4 (one sample of a race: 3, 4, 1, 5 across loops 40376-40490); the rule is 0
 upstream_connects = 1
 
 # [reuse_https]: the production shape of [reuse_key]: the far end is https from a private CA the
