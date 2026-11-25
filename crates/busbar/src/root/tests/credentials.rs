@@ -810,3 +810,66 @@ async fn a_boot_whose_marker_write_fails_is_refused() {
         booted.as_ref().map(|_| ())
     );
 }
+
+/// Designer 2A-sec 22:17 c1: an apply that would name the new key and then fails later in the
+/// build leaves the running config bootable. Nothing is published, the marker still names the old
+/// key alone, and the judgement the next boot of the unchanged running config makes over it
+/// admits that config (no BUSBAR-8040).
+#[tokio::test]
+async fn an_apply_that_fails_later_in_the_build_leaves_the_running_config_bootable() {
+    use busbar_kernel::config::transaction::TxnError;
+    use busbar_kernel::governance::at_rest::marker::{fault::FAIL_BUILD_AFTER_GOVERNANCE, judge};
+    use std::sync::atomic::Ordering;
+
+    let rig = KeyRig::new("signing-key-failed-build");
+    let (app, _book) = rig
+        .boot(rig.config(OLD_SEED, None))
+        .await
+        .expect("the keyed deployment boots");
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let booted = installed_key(&gov);
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let before = handle.load();
+    let generation = before.config_generation.load(Ordering::Acquire);
+    let running = [kid_of_seed(OLD_SEED)];
+    assert_eq!(
+        rig.marked(&gov).await,
+        running,
+        "the boot named the old key"
+    );
+
+    FAIL_BUILD_AFTER_GOVERNANCE.store(true, Ordering::SeqCst);
+    let failed = rig
+        .apply(&handle, rig.config(NEW_SEED, Some(OLD_SEED)))
+        .await;
+    FAIL_BUILD_AFTER_GOVERNANCE.store(false, Ordering::SeqCst);
+
+    assert!(
+        matches!(&failed, Err(TxnError::Validation(message)) if message.contains("test fault")),
+        "the apply fails later in its build: {:?}",
+        failed.as_ref().map(|_| ())
+    );
+    let live = handle.load();
+    assert!(
+        Arc::ptr_eq(&live, &before),
+        "the failed apply publishes nothing"
+    );
+    assert_eq!(
+        live.config_generation.load(Ordering::Acquire),
+        generation,
+        "the serving generation is unchanged"
+    );
+    assert_eq!(installed_key(&gov), booted, "the old key still seals");
+    let marked = rig.marked(&gov).await;
+    assert!(
+        judge(&marked, &running).is_ok(),
+        "the next boot of the unchanged running config is not refused BUSBAR-8040: {marked:?}"
+    );
+    assert_eq!(
+        marked, running,
+        "the failed apply leaves the marker unchanged"
+    );
+}

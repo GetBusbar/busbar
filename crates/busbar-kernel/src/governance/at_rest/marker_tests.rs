@@ -314,3 +314,52 @@ async fn a_marker_write_that_fails_before_sealing_is_an_error() {
     );
     assert!(marker.marked().await.unwrap().is_empty());
 }
+
+/// Designer 2A-sec 22:17 c1: a build that named its keys and then failed before they were
+/// installed for sealing restores what the marker named before, so the unchanged running config
+/// is still admitted; a marker another write moved since is left as it is.
+#[tokio::test]
+async fn a_failed_build_restores_what_it_named() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    let first = marker
+        .name_before_sealing(&config_kids(Some(&keys(OLD, None))))
+        .await
+        .unwrap()
+        .expect("a first key is written");
+    let named = marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, Some(OLD)))))
+        .await
+        .unwrap()
+        .expect("the new key is written");
+    assert_eq!(marker.marked().await.unwrap(), [old.clone(), new.clone()]);
+    assert!(
+        marker.unname(named).await.unwrap(),
+        "the failed build restores the marker"
+    );
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [old.clone()],
+        "the marker names what it named before the failed build"
+    );
+    marker
+        .admit(Some(&keys(OLD, None)), PRINCIPAL)
+        .await
+        .expect("the unchanged running config is admitted");
+    let again = marker
+        .name_before_sealing(&config_kids(Some(&keys(NEW, Some(OLD)))))
+        .await
+        .unwrap()
+        .expect("the new key is written again");
+    assert!(marker.keep(&new, Some(old.as_str()), true).await.unwrap());
+    assert!(
+        !marker.unname(again).await.unwrap(),
+        "a marker a later write moved is not restored"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
+    assert!(
+        marker.unname(first).await.is_ok_and(|restored| !restored),
+        "an old naming never restores over a moved marker"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [kid_of(&NEW)]);
+}

@@ -170,13 +170,80 @@ impl AtRestMarker {
     /// so nothing is ever sealed under a key the marker does not name. An error is the refusal the
     /// apply or the boot answers with: the keys are then not installed. The re-seal pass and the
     /// completed [`Self::keep`] follow the install as before.
-    pub async fn name_before_sealing(&self, kids: &[String]) -> Result<(), String> {
+    ///
+    /// `Some` when this call wrote the marker: what it named before and after, for
+    /// [`Self::unname`] should the build fail before the keys are installed (Designer 2A-sec 22:17
+    /// c1).
+    pub async fn name_before_sealing(&self, kids: &[String]) -> Result<Option<Named>, String> {
         let Some((current, previous)) = kids.split_first() else {
-            return Ok(());
+            return Ok(None);
         };
-        self.keep(current, previous.first().map(String::as_str), false)
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        loop {
+            let (held, marked) = self.read().await?;
+            let mut next = marked.clone();
+            for kid in std::iter::once(current).chain(previous.first()) {
+                if !next.contains(kid) {
+                    next.push(kid.clone());
+                }
+            }
+            if held.is_some() && next == marked {
+                return Ok(None);
+            }
+            let before = held.is_some().then(|| marked.clone());
+            if self.put(held, Some(next.as_slice())).await? {
+                return Ok(Some(Named {
+                    before,
+                    after: next,
+                }));
+            }
+        }
+    }
+
+    /// A build that named its keys ([`Self::name_before_sealing`]) and then failed before they
+    /// were installed for sealing restores what the marker named before (Designer 2A-sec 22:17
+    /// c1), so the unchanged running config is not refused at its next boot. Only while the
+    /// marker still names exactly what that call wrote: a later write (a re-seal pass, another
+    /// node's naming) is left as it is. `true` when it restored.
+    pub async fn unname(&self, named: Named) -> Result<bool, String> {
+        // Scaffolding (red): nothing is restored yet.
+        Ok(named.before.is_some() && named.after.is_empty())
+    }
+
+    /// One compare-and-set write of the marker row over `held` (what [`Self::read`] answered):
+    /// `next` the ids it names, `None` removes the row. `false` when the row moved since `held`.
+    async fn put(
+        &self,
+        held: Option<Secret<Vec<u8>>>,
+        next: Option<&[String]>,
+    ) -> Result<bool, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the at-rest key marker write was refused (test fault)".to_owned());
+        }
+        let expected = held.map_or(Expected::Absent, Expected::Exact);
+        let mutation = match next {
+            Some(next) => Mutation::Put {
+                schema: AT_REST_KID_SCHEMA.into(),
+                key: KIDS_KEY.to_vec(),
+                value: Secret::new(encode(next)),
+            },
+            None => Mutation::Delete {
+                schema: AT_REST_KID_SCHEMA.into(),
+                key: KIDS_KEY.to_vec(),
+            },
+        };
+        self.records
+            .decide(
+                vec![Predicate {
+                    schema: AT_REST_KID_SCHEMA.into(),
+                    key: KIDS_KEY.to_vec(),
+                    expected,
+                }],
+                vec![mutation],
+            )
             .await
-            .map(drop)
     }
 
     /// Record that sealing runs under `current` (the at-rest id of the signing key just installed):
@@ -222,31 +289,19 @@ impl AtRestMarker {
             if held.is_some() && next == marked {
                 return Ok(false);
             }
-            #[cfg(any(test, feature = "test-support"))]
-            if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("the at-rest key marker write was refused (test fault)".to_owned());
-            }
-            let expected = held.map_or(Expected::Absent, Expected::Exact);
-            let applied = self
-                .records
-                .decide(
-                    vec![Predicate {
-                        schema: AT_REST_KID_SCHEMA.into(),
-                        key: KIDS_KEY.to_vec(),
-                        expected,
-                    }],
-                    vec![Mutation::Put {
-                        schema: AT_REST_KID_SCHEMA.into(),
-                        key: KIDS_KEY.to_vec(),
-                        value: Secret::new(encode(&next)),
-                    }],
-                )
-                .await?;
-            if applied {
+            if self.put(held, Some(next.as_slice())).await? {
                 return Ok(marked.iter().any(|kid| !next.contains(kid)));
             }
         }
     }
+}
+
+/// What one [`AtRestMarker::name_before_sealing`] wrote (Designer 2A-sec 22:17 c1): the ids the
+/// marker named before it (`None`: there was no marker row) and the ids it named after.
+#[derive(Debug)]
+pub struct Named {
+    before: Option<Vec<String>>,
+    after: Vec<String>,
 }
 
 /// A failing marker store, for tests (Designer 2A-sec 22:02 P1): while [`fault::REFUSE_WRITES`]
@@ -256,6 +311,12 @@ impl AtRestMarker {
 pub mod fault {
     /// Refuse every marker write while set.
     pub static REFUSE_WRITES: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// While set, a configuration build fails right after its governance step (after a reload
+    /// judged, and a boot named, the signing keys), as any later step of the build may fail
+    /// (Designer 2A-sec 22:17 c1).
+    pub static FAIL_BUILD_AFTER_GOVERNANCE: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 }
 
