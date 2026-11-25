@@ -162,6 +162,10 @@ pub struct NativeChain {
     /// setting (operator config, KR-B9), `authorization` alone when it names none. Core keeps no
     /// list of vendor key fields of its own.
     key_carriers: crate::issued::KeyCarriers,
+    /// What this chain's gate consumes, by the ONE derivation (`auth::native_data::gate_consumed` over
+    /// [`Self::gate_readers`]), stored when the chain is assembled (and again when its `keys` carriers are set): the
+    /// gate's reading ([`Self::consumes`]) asks it by name, never a second list (BYOK-MODEL B5 as ruled).
+    consumed: HeaderNames,
 }
 
 /// A4: what a chain's responders said for one request ([`NativeChain::respond`]): the response fields core writes
@@ -257,7 +261,9 @@ impl NativeChain {
             // SECURITY: the admin listener's chain never judges a core-minted token.
             keys: false,
             key_carriers: crate::issued::KeyCarriers::default(),
+            consumed: HeaderNames::default(),
         }
+        .with_consumed()
     }
 
     /// Whether the chain names the built-in member `keys`: a core-signed token presented on its
@@ -368,7 +374,9 @@ impl NativeChain {
             anonymous,
             keys,
             key_carriers: crate::issued::KeyCarriers::default(),
-        })
+            consumed: HeaderNames::default(),
+        }
+        .with_consumed())
     }
 
     /// This data chain's `keys` member reads a core-issued key from `carriers` (the `keys` chain
@@ -377,6 +385,13 @@ impl NativeChain {
     #[must_use]
     pub fn reading_keys_from(mut self, carriers: crate::issued::KeyCarriers) -> Self {
         self.key_carriers = carriers;
+        self.with_consumed()
+    }
+
+    /// This chain with its consumed set ([`Self::consumes`]) derived from its readers as they now stand.
+    fn with_consumed(mut self) -> Self {
+        let consumed = crate::auth::native_data::gate_consumed(self.gate_readers());
+        self.consumed = HeaderNames::of(consumed.iter().map(|field| &**field));
         self
     }
 
@@ -570,10 +585,36 @@ impl NativeChain {
         self.facts.all_declare_headers
     }
 
-    /// Whether the gate of this chain consumes head field `name` (any case). RED STUB (BYOK B5): the old reading,
-    /// `authorization` whatever the chain reads, or a header the chain reads.
+    /// Whether the gate of this chain consumes head field `name` (any case): the stored answer of the ONE derivation
+    /// (`auth::native_data::gate_consumed` over [`Self::gate_readers`]; BYOK-MODEL B5 as ruled). `authorization` only
+    /// where a reader of the chain reads it: on the open relay a caller's own `Authorization` is no credential the
+    /// gate judged, so it neither makes the caller unverified nor is it withheld as the gate's.
     pub(crate) fn consumes(&self, name: &str) -> bool {
-        name.eq_ignore_ascii_case("authorization") || self.reads_header(name)
+        self.consumed.contains(name)
+    }
+
+    /// The readers of this chain's gate ([`crate::auth::native_data::GateReader`]): every position (verifier or
+    /// responder) by the header carriers it declares, or [`GateReader::Undeclared`] when it declares none (fail
+    /// closed); the `keys` member by the fields it reads a key from; the admin seat's gate (an operator chain), which
+    /// always reads `authorization`. `anonymous` reads nothing.
+    ///
+    /// [`GateReader::Undeclared`]: crate::auth::native_data::GateReader::Undeclared
+    pub fn gate_readers(&self) -> impl Iterator<Item = crate::auth::native_data::GateReader<'_>> {
+        use crate::auth::native_data::GateReader;
+        let positions = self
+            .instances
+            .iter()
+            .chain(self.responders.iter())
+            .flat_map(|instance| {
+                let headers = instance.opened.port.cred_headers();
+                headers
+                    .iter()
+                    .map(|header| GateReader::Reads(&**header))
+                    .chain(headers.is_empty().then_some(GateReader::Undeclared))
+            });
+        positions
+            .chain(self.key_carriers().map(GateReader::Reads))
+            .chain((!self.data).then_some(GateReader::Authorization))
     }
 
     /// Whether the chain reads a credential from header `name`: one its instances declare
