@@ -131,6 +131,10 @@ pub enum PlaneOut<'o> {
     ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho<'o>),
     UpMethod(&'o str),
     UpPath(&'o str),
+    /// UP_ORIGIN_PATH (plane revision 2, DESIGN-RULING XD-MCP-4): the UpPath right before it is origin-relative,
+    /// resolved against the member's own origin, never under its url. The loader hands it on only right after
+    /// an UpPath of the one form (`busbar_plugin_abi::plane::origin_path_ok`).
+    UpOriginPath,
     UpScope(&'o str),
     UpBody(&'o [u8]),
     UpMsg {

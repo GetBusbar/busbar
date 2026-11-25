@@ -1365,6 +1365,31 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
     push_lossy(out, target);
 }
 
+/// The member's own origin joined with the origin-relative `target` (UP_ORIGIN_PATH, plane revision 2; 2A-sec
+/// DESIGN-RULING XD-MCP-4) into `out` (cleared first): `base`'s scheme and authority exactly as configured, then
+/// `target`. The authority ends at the first `/`, `?`, `#` or `\` after the scheme, so nothing of `base`'s path,
+/// query or fragment survives, and `target` (path-absolute, `plane::origin_path_ok`) can name no other scheme,
+/// authority or a way out of the path. `false`, and `out` left empty, when `target` is not of that form or `base`
+/// is not a web URL with an authority: nothing is sent, so the member's credential never leaves its origin.
+fn origin_join_into(out: &mut String, base: &str, target: &[u8]) -> bool {
+    out.clear();
+    if !busbar_plugin_abi::plane::origin_path_ok(target) {
+        return false;
+    }
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return false;
+    };
+    let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
+    if !web_scheme(scheme) || authority.is_empty() {
+        return false;
+    }
+    out.push_str(scheme);
+    out.push_str("://");
+    out.push_str(authority);
+    push_lossy(out, target);
+    true
+}
+
 /// `bytes` as text onto `out`: each invalid UTF-8 sequence one U+FFFD, as `from_utf8_lossy` reads it.
 fn push_lossy(out: &mut String, bytes: &[u8]) {
     for chunk in bytes.utf8_chunks() {
@@ -2500,7 +2525,12 @@ impl EgressFarEnd<'_> {
             return false;
         };
 
-        let path = request.target.starts_with(b"/");
+        // An origin-relative target (UP_ORIGIN_PATH) is a path only in its one form (DESIGN-RULING XD-MCP-4).
+        let path = if request.origin_path {
+            busbar_plugin_abi::plane::origin_path_ok(&request.target)
+        } else {
+            request.target.starts_with(b"/")
+        };
 
         let named = request
             .fields
@@ -2550,7 +2580,19 @@ impl EgressFarEnd<'_> {
             return false;
         };
         let mut url_buf = UrlBuf::lend(&self.url);
-        join_into(&mut url_buf.buf, base_url, &request.target);
+        // An origin-relative target goes to the member's own origin and nowhere else (DESIGN-RULING XD-MCP-4):
+        // the dial below, its acceptance and the member's credential are all judged on that one origin.
+        let joined = if request.origin_path {
+            origin_join_into(&mut url_buf.buf, base_url, &request.target)
+        } else {
+            join_into(&mut url_buf.buf, base_url, &request.target);
+            true
+        };
+        if !joined {
+            self.lock().unsent = Some(RefusalCode::UnsentTargetNotPath);
+            self.settle_attempt(&record);
+            return false;
+        }
         let url = url_buf.buf.as_str();
         // The dial is judged by its own connection's acceptance (the member's route), else its plane section's
         // (the unit's): one connection's acceptance never reaches another connection's dial.
