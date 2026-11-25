@@ -291,6 +291,7 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
             )))
         }
         Some(version) if version.starts_with("3.0") => {
+            const_as_enum(&mut root);
             nullable_as_type(&mut root);
             discriminated_one_of_as_any_of(&mut root);
             Some(DRAFT_4)
@@ -353,6 +354,28 @@ fn discriminated_one_of_as_any_of(value: &mut Value) {
         if let Some(members) = object.remove(&"oneOf") {
             object.insert("anyOf", members);
         }
+    }
+}
+
+/// A `const` written in an OpenAPI 3.0 document, said in draft 4 (which has no `const` and would
+/// ignore it, so every member of a `oneOf` told apart by a `const` would admit every payload): a
+/// one-value `enum`, as the llm plane's own reader (`vendor_spec/readers.rs` `const_as_enum`) reads
+/// the 3.0 document that writes it.
+fn const_as_enum(value: &mut Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items.as_mut_slice() {
+            const_as_enum(item);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(constant) = object.remove(&"const") {
+        object.insert("enum", Value::from(vec![constant]));
+    }
+    for (_, member) in object.iter_mut() {
+        const_as_enum(member);
     }
 }
 
