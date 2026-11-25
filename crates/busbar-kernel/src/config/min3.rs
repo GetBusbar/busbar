@@ -861,14 +861,14 @@ pub const PROVIDERS_SECTION: &str = "providers";
 /// (PV-2); where the provider also has a token endpoint, that endpoint takes the same acceptance, and plaintext
 /// toward a token endpoint on any other host is never accepted, whatever the entry says (docs/configuration.md
 /// "The plaintext rule"). A provider with no `token_url` is not refused here. Loopback is a loopback address
-/// (127.0.0.0/8, `::1`, an IPv4-mapped or -compatible loopback), `localhost` or a name under it, read on the
-/// URL by the one rule (`busbar_contract::net::host_is_loopback`); the connector judges the
+/// (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or exactly `localhost`, read on the URL by the GRANT reading
+/// (`busbar_contract::net::host_is_loopback`; never an IPv4-compatible address or a name under localhost); the connector judges the
 /// located address again at every dial and sends a credential in clear to loopback alone (LOOPBACK-PLAINTEXT).
 #[must_use]
 pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
     let at = format!("providers.{name}.insecure_transport");
     let url = token_url?;
-    // INTERFACE-MOVE row 26 R2: the one loopback rule.
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the GRANT reading.
     let loopback = busbar_contract::net::url_host(url)
         .is_some_and(|host| busbar_contract::net::host_is_loopback(&host));
     (!loopback).then(|| {

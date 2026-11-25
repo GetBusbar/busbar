@@ -209,17 +209,8 @@ pub(crate) struct PendingDial {
 pub(crate) fn loopback_clear(addr: std::net::SocketAddr, also: &[std::net::SocketAddr]) -> bool {
     std::iter::once(&addr)
         .chain(also)
-        .all(|at| is_loopback(at.ip()))
-}
-
-/// Whether `ip` is a loopback address, by the credential rule's narrow reading ([`loopback_clear`]).
-fn is_loopback(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => v4.is_loopback(),
-        std::net::IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-    }
+        // INTERFACE-MOVE row 26 (designer 2A R2a): the GRANT reading, the one copy.
+        .all(|at| busbar_contract::net::ip_is_loopback(at.ip()))
 }
 
 /// The audit action of a dial on which a credential was admitted in clear to loopback.
