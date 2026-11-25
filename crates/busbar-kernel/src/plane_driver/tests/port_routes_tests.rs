@@ -320,34 +320,13 @@ fn flags_that_do_not_combine_refuse_the_plane() {
     }
 }
 
-/// A route set the core router cannot mount (it would panic at mount: matchit refuses a parameter
-/// beside a catch-all, two patterns that are one route but for a parameter's name, or one path and
-/// method twice) is
-/// refused when the describe is admitted, naming both patterns. Routes that only differ by a
-/// static segment, or share a path on disjoint methods, mount and are admitted.
+/// Routes that only differ by a static segment, or share a path on disjoint methods, mount and are
+/// admitted by `plan`. A plane's data and upgrade routes the router cannot both mount are claims
+/// of the data listeners, refused at assembly by the one path-claim rule naming both patterns: the
+/// five conflicting pairs this test held moved to
+/// `plugin_routes` tests `path_claim_one_plane_instance_routes_the_router_cannot_mount_are_refused_naming_both_patterns`.
 #[test]
-fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
-    let conflicting: [(&str, &str); 5] = [
-        ("/model/{model}/converse", "/model/{*rest}"),
-        ("/foo/{name}", "/foo/{names}"),
-        ("/src/{file}", "/src/{*filepath}"),
-        ("/src/{*a}", "/src/{*b}"),
-        ("/same/path", "/same/path"),
-    ];
-    for (first, second) in conflicting {
-        let routes = [
-            route(1, 0, route_who::PRINCIPAL, first),
-            route(2, 0, route_who::PRINCIPAL, second),
-        ];
-        let error = plan(&routes, None, &none)
-            .expect_err(&format!("{first} beside {second} must be refused"))
-            .to_string();
-        assert!(
-            error.contains(first) && error.contains(second),
-            "the refusal names both patterns: {error}"
-        );
-    }
-
+fn a_mountable_data_route_set_is_admitted_by_plan() {
     let mut post = route(2, 0, route_who::PRINCIPAL, "/same/path");
     post.methods = 2;
     for routes in [
