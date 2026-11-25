@@ -65,11 +65,13 @@ fn declares(schema: &Value, field: &str) -> bool {
         .as_object()
         .is_some_and(|patterns| {
             patterns.iter().any(|(pattern, member)| {
-                member.is_object()
-                    && jsonschema::is_valid(
-                        &serde_json::json!({"type": "string", "pattern": pattern}),
-                        &serde_json::json!(field),
-                    )
+                let pattern = busbar_contract::json::json!({"type": "string", "pattern": pattern});
+                let check = busbar_contract::json::to_vec(&pattern)
+                    .ok()
+                    .and_then(|schema| busbar_contract::json::SchemaCheck::new(&schema).ok())
+                    .expect("a patternProperties key is a JSON Schema pattern");
+                let name = busbar_contract::json::to_vec(field).expect("a member name serializes");
+                member.is_object() && check.is_valid(&name)
             })
         })
 }
