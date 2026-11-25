@@ -5469,6 +5469,10 @@ mod old_judge;
 #[path = "plane_answer_differential_tests.rs"]
 mod answer_differential_tests;
 
+#[cfg(test)]
+#[path = "plane_select_bound_tests.rs"]
+mod select_bound_tests;
+
 /// The per-route describe items: the admission is required and judged by the contract's load rules and kept as
 /// written; the retired route challenge is refused.
 #[cfg(test)]
