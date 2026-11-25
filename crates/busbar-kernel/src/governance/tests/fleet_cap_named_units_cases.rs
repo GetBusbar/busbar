@@ -1789,3 +1789,71 @@ async fn a_shutdown_return_after_a_floor_raise_never_lowers_held_below_the_windo
          more"
     );
 }
+
+/// FC-r6: a renewal answer that reaches a lease restarted since (the generation it was asked for
+/// is gone) is not adopted, and what it granted is owed back in the window, for the tick to return:
+/// the ledger counted it for this node, and no lease of the node will spend it.
+#[test]
+fn a_grant_answered_for_a_restarted_lease_is_owed_back() {
+    let unit = unit_micros();
+    let window = budget_window("day", NOW);
+    let both = [(WIDGET_POINTS, CAP), (GADGET_POINTS, 1_000_000)];
+    let bucket = capped_bucket(&both);
+    let caps = caps_of(&bucket).expect("the list caps the bucket");
+    let one = |figure: u128| UnitFigures::from_elem(figure, extras_of(&bucket).len());
+    let lease = Lease::open_with(
+        window,
+        "day",
+        caps,
+        unit_of(&bucket),
+        extras_of(&bucket),
+        Figures {
+            units: one(0),
+            ..Figures::default()
+        },
+    );
+    let held = lease.clone();
+    // A publication restarts the lease while the answer is in flight.
+    let restarted = lease.reopened(
+        window,
+        "day",
+        caps,
+        unit_of(&bucket),
+        extras_of(&bucket),
+        held.base.clone(),
+    );
+    assert!(
+        restarted.owed.is_empty(),
+        "a lease holding nothing owes nothing"
+    );
+    let mut leases = HashMap::default();
+    leases.insert(String::from(bucket.bucket_id), restarted);
+    let adopted = adopt(
+        &mut leases,
+        bucket.bucket_id,
+        &held,
+        &Ask {
+            need: Figures::default(),
+            want: Figures::default(),
+        },
+        Ok((
+            Claimed::Granted(Figures {
+                tokens_micros: 2 * unit,
+                units: one(0),
+                ..Figures::default()
+            }),
+            Figures::default(),
+        )),
+    );
+    let lease = &leases[bucket.bucket_id];
+    assert_eq!(adopted, 0, "the answer is not adopted");
+    assert_eq!(
+        lease.granted.tokens_micros, 0,
+        "the restarted lease holds none of it"
+    );
+    assert_eq!(
+        lease.owed.as_slice(),
+        &[(WIDGET_POINTS, 2 * unit)],
+        "what it granted is owed back under its unit's name"
+    );
+}
