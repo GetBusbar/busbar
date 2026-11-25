@@ -209,6 +209,10 @@ pub(crate) struct FleetCaps {
     /// at are read ([`LeaseGap`]).
     #[cfg(test)]
     gap: LeaseGap,
+    /// TEST ONLY: the roster's live nodes as the tick reads them (0: read the roster). A kernel
+    /// test runs several nodes in one process with no boot identity.
+    #[cfg(test)]
+    nodes: std::sync::atomic::AtomicUsize,
 }
 
 /// TEST ONLY: a hook run once at the point a lease opens or restarts, after the bucket cell's
@@ -232,6 +236,11 @@ impl FleetCaps {
     /// lock of the leases.
     pub(crate) fn on_lease_gap(&self, hook: impl FnOnce() + Send + 'static) {
         *self.gap.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
+    }
+
+    /// The tick reads `nodes` live nodes in the roster from now on.
+    pub(crate) fn roster_for_test(&self, nodes: usize) {
+        self.nodes.store(nodes, Ordering::Release);
     }
 
     fn in_the_gap(&self) {
@@ -2237,3 +2246,7 @@ mod lease_open_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_fee_renewal_cases.rs"]
 mod fee_renewal_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_lease_share_cases.rs"]
+mod lease_share_cases;
