@@ -424,22 +424,29 @@ async fn a_money_flusher_that_stops_at_shutdown_is_not_dead() {
 // CHANGE 2 + CHANGE 4): the run book's one store call (the binding read of a stated final) never
 // holds the money tick, and a tick with no run makes no store call for the run book.
 mod run_book_commit {
+    use std::collections::BTreeMap;
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     use busbar_contract::persistence::{Failure, Read};
     use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
     use busbar_kernel::governance::batch::final_flush::Pass;
+    use busbar_kernel::governance::batch::run_tail::RunTail;
     use busbar_kernel::governance::batch::run_tail::{
         binding_address, RunBinding, RunId, RunReading, RunUsage,
     };
     use busbar_kernel::governance::batch::seam::{Built, TailEvent};
     use busbar_kernel::governance::GovState;
+    use busbar_kernel::host_work::{RecoveryBinding, Reference, WorkBounds, RUN_CLOSE_MARGIN_MS};
     use busbar_kernel::persistence::facade::CoreStore;
+    use busbar_kernel::plane_driver::port_intents::DurableWork;
+    use busbar_kernel::plane_driver::port_work::Binder;
     use busbar_kernel::plane_driver::port_work::{governed_binder, StoreWork};
+    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use busbar_plugin_abi::records::{tag, Reply, Writer};
 
     use super::{tail, TailBook, NOW};
     use crate::root::store_double::NativeFaults;
@@ -587,5 +594,307 @@ mod run_book_commit {
             !node.tails.lanes_queued(),
             "the run work the final batch decided is done before the stop goes on"
         );
+    }
+
+    /// A plane caller of the instance `widgets`.
+    fn widgets() -> Caller<'static> {
+        Caller {
+            plugin: "plane-widgets",
+            kind: busbar_plugin_abi::types::KindCode::Plane,
+            name: "widgets",
+            instance: 7,
+            slot: 0,
+            chain: 1,
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+            stack: CallStack::default(),
+            out_of_process: false,
+            mono_ns: 0,
+            limits: InstanceLimits::default(),
+        }
+    }
+
+    /// Alice's identity records (a verified subject).
+    fn alice() -> Vec<u8> {
+        let mut identity = Reply::new();
+        identity
+            .put_text(tag::ID_SUBJECT, "alice")
+            .expect("a subject identity");
+        identity.as_bytes().to_vec()
+    }
+
+    /// Every subject's recovery binding (standing granted).
+    fn standing() -> Arc<Binder> {
+        Arc::new(
+            |subject: &str, _now_s: u64| -> Result<RecoveryBinding, &'static str> {
+                Ok(RecoveryBinding {
+                    principal: subject.to_owned(),
+                    generation: "g1".into(),
+                    created_at: 7,
+                    expires_at: None,
+                })
+            },
+        )
+    }
+
+    /// W1 (designer 1A-switch 19:40): a reload's draining generation leaves the money tick once
+    /// nothing but its lane holds its StoreWork. A run its StoreWork's expiry scan found past its
+    /// close time, and had not handed out yet, is closed INTO THE RUN BOOK before its lane goes:
+    /// nothing scans that StoreWork again (its generation and recovery scan are gone). The run is
+    /// one an earlier process bound (no binding in this book), so the book's own `expire_bound`
+    /// cannot close it. Red: the leaving generation was dropped with the expiry it held, and no
+    /// close of the run was ever written.
+    #[tokio::test]
+    async fn a_leaving_generations_expired_run_is_closed_before_its_lane_goes() {
+        let (_faults, core, book) = run_book(9_404).await;
+        let now = Arc::new(AtomicU64::new(1_000_000));
+        let clock = Arc::clone(&now);
+        let draining = Arc::new(StoreWork::new(
+            Arc::clone(&core),
+            standing(),
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        ));
+        draining.set_recovery_ready(true);
+        let caller = widgets();
+        let opening = draining
+            .open_run(&caller, &alice(), "/runs/1", 60)
+            .expect("a run opens");
+        // An earlier process committed its binding and wrote its work row.
+        let flush = draining.flush_runs(&|_: &str, _: &Reference| true).await;
+        assert_eq!(flush.written, 1, "the run's work row is written");
+        opening
+            .committed(std::time::Instant::now() + Duration::from_secs(5))
+            .await
+            .expect("the run is recorded");
+        let gov = Arc::new(
+            GovState::new_with_core(Arc::clone(&core), None, None)
+                .await
+                .expect("governance over the store"),
+        );
+        book.attach_runs(Arc::clone(&draining), Arc::clone(&gov));
+        // Past its close time the draining generation's recovery scan finds it: never polled,
+        // held for the next money tick's close.
+        now.store(1_000_000 + 60_000 + RUN_CLOSE_MARGIN_MS, Ordering::SeqCst);
+        assert!(
+            draining
+                .recoverable(&caller)
+                .await
+                .expect("the scan reads")
+                .is_empty(),
+            "a run past its close time is never polled"
+        );
+        // A reload publishes another generation; the draining one's generation and seats go.
+        let published = Arc::new(StoreWork::new(
+            Arc::clone(&core),
+            standing(),
+            Arc::new(|| 1_000_000),
+        ));
+        book.attach_runs(published, gov);
+        drop(draining);
+        hand_one(&book);
+        assert!(matches!(book.commit().await, Pass::Applied));
+        assert_eq!(
+            book.runs.lock().unwrap().len(),
+            1,
+            "the draining generation left the money tick"
+        );
+        let ticker = book.bound.get().expect("bound").writer.lock().await;
+        assert_eq!(
+            ticker.runs.stats().closed,
+            1,
+            "the run the leaving generation found past its close time is closed once, in this \
+             book, before its lane goes"
+        );
+    }
+
+    /// W2 (designer 1A-switch 19:40): the binding read of a stated final runs BESIDE the money
+    /// tick, never in it. A slow binding read (here under the quarter of the stall limit the tick
+    /// used to wait) lengthens no tick; a later tick bills the final once the read answered. Red:
+    /// the tick awaited the read after its watermark.
+    #[tokio::test]
+    async fn a_slow_binding_read_never_lengthens_the_money_tick() {
+        let (faults, core, book) = run_book(9_405).await;
+        attach(&book, &core).await;
+        let run = RunId::new("widget-plane", *b"run-of-widgets-4").expect("a run id");
+        let binding =
+            RunBinding::new(vec!["acme".to_string()], "widgets", "key-1").expect("a binding");
+        {
+            let mut ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert!(
+                ticker.runs.bind(run.clone(), binding),
+                "the binding is held"
+            );
+        }
+        assert!(matches!(book.commit().await, Pass::Applied));
+        {
+            // Only the store knows the binding now (as after a restart); its final is stated.
+            let mut ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert!(
+                ticker.runs.bound(run.instance(), run.reference()),
+                "the binding committed"
+            );
+            ticker.runs.forget(&run);
+            assert!(ticker.runs.state(
+                RunUsage {
+                    run: run.clone(),
+                    evidence: [9; 32],
+                    units: BTreeMap::new(),
+                },
+                RunReading::default(),
+            ));
+        }
+        let slow = book.latch().expect("bound").limit() / 5;
+        let target = binding_address(&run).expect("its binding address");
+        *faults.on_read.lock().unwrap() = Some(Arc::new(move |read: Arc<Read>| -> ReadAnswer {
+            if read.addresses.contains(&target) {
+                Box::pin(async move {
+                    tokio::time::sleep(slow).await;
+                    Ok(())
+                })
+            } else {
+                Box::pin(async { Ok(()) })
+            }
+        }));
+        hand_one(&book);
+        let started = tokio::time::Instant::now();
+        assert!(matches!(book.commit().await, Pass::Applied));
+        let took = started.elapsed();
+        assert!(
+            took < slow,
+            "the money tick only queues the binding read: it took {took:?}, the read takes {slow:?}"
+        );
+        // Once the read answered, a later tick bills the final to the binding it read.
+        tokio::time::sleep(slow * 2).await;
+        assert!(matches!(book.commit().await, Pass::Applied));
+        let ticker = book.bound.get().expect("bound").writer.lock().await;
+        assert_eq!(
+            ticker.runs.stated(),
+            0,
+            "the read answered: the final is resolved"
+        );
+        assert_eq!(
+            ticker.runs.stats().billed,
+            1,
+            "and billed once, to the binding the read found"
+        );
+    }
+
+    /// IX-J REVIEW 19:07 CHANGE 2 (designer 1A-switch): the hung-work-store case driven through
+    /// the node's OWN tick (`TailBook::commit`, its lane spawned by the tick, not a step the test
+    /// drives). While the work store hangs, money ticks go on past the stall limit, each applied
+    /// within it, the latch never stalled; once the work store answers, the run keeps its order:
+    /// its row is written only after its binding committed (its create may dispatch), and only
+    /// its committed receipt settles it (its live slot frees after that, not before). Green at
+    /// the base (coverage of the integration), kept green by W2.
+    #[tokio::test]
+    async fn a_hung_work_store_never_delays_the_nodes_money_tick_and_the_run_keeps_its_order() {
+        const NODE: u64 = 9_406;
+        let (_faults, core, book) = run_book(NODE).await;
+        let rows = NativeFaults::open().await;
+        let work = Arc::new(
+            StoreWork::new(
+                crate::root::real_store::core_over(rows.clone()).await,
+                standing(),
+                Arc::new(|| 1_000_000),
+            )
+            .with_bounds(WorkBounds {
+                max_live: 1,
+                ..WorkBounds::DEFAULT
+            }),
+        );
+        work.set_recovery_ready(true);
+        let gov = GovState::new_with_core(Arc::clone(&core), None, None)
+            .await
+            .expect("governance over the store");
+        book.attach_runs(Arc::clone(&work), Arc::new(gov));
+        let caller = widgets();
+        let alice = alice();
+        let opening = work
+            .open_run(&caller, &alice, "/runs/1", 60)
+            .expect("a run opens");
+        let run = RunId::new("widgets", opening.run()).expect("a run id");
+        let binding =
+            RunBinding::new(vec!["acme".to_string()], "widgets", "key-1").expect("a binding");
+        {
+            let mut ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert!(ticker.runs.bind(run.clone(), binding.clone()), "held");
+        }
+
+        // The work store hangs from the tick that commits the binding on: the lane's step, beside
+        // the writer, parks on its first call. The money ticks go on past the stall limit.
+        rows.pause(true);
+        let latch = Arc::clone(book.latch().expect("bound"));
+        let limit = latch.limit();
+        let hung = tokio::time::Instant::now();
+        let mut ticks = 0;
+        while hung.elapsed() <= limit + limit / 4 {
+            hand_one(&book);
+            let pass = tokio::time::timeout(limit, book.commit()).await;
+            assert!(
+                matches!(pass, Ok(Pass::Applied)),
+                "the money tick goes on while the work store hangs: {pass:?}"
+            );
+            assert!(
+                !latch.observe(tokio::time::Instant::now()),
+                "the hung work store never feeds the money stall latch"
+            );
+            ticks += 1;
+            tokio::time::sleep(limit / 8).await;
+        }
+        assert!(ticks > 1, "ticks ran while the work store hung");
+        {
+            let ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert!(
+                ticker.runs.bound(run.instance(), run.reference()),
+                "the binding committed on the first tick"
+            );
+        }
+        assert_eq!(
+            rows.applied(),
+            0,
+            "no work row is written while the store hangs"
+        );
+
+        rows.pause(false);
+        assert!(
+            book.run_lanes(limit).await,
+            "the lane finishes once the store answers"
+        );
+        opening
+            .committed(std::time::Instant::now() + Duration::from_secs(5))
+            .await
+            .expect("the run is recorded after its binding committed: its create may dispatch");
+
+        // Its final: billed once; the slot is the run's until the lane settles its receipt.
+        let fin = RunTail::stated(
+            &binding,
+            &RunUsage {
+                run: run.clone(),
+                evidence: [1; 32],
+                units: BTreeMap::new(),
+            },
+            &RunReading::default(),
+            NODE,
+        )
+        .expect("a final");
+        {
+            let mut ticker = book.bound.get().expect("bound").writer.lock().await;
+            ticker.runs.close(fin);
+        }
+        assert!(matches!(book.commit().await, Pass::Applied));
+        {
+            let ticker = book.bound.get().expect("bound").writer.lock().await;
+            assert_eq!(ticker.runs.stats().billed, 1, "the final billed once");
+            assert_eq!(ticker.runs.stats().bound, 1, "the binding bound once");
+        }
+        assert!(
+            work.open_run(&caller, &alice, "/runs/2", 60).is_err(),
+            "the live slot is the run's until the lane's step settles its receipt"
+        );
+        assert!(
+            book.run_lanes(limit).await,
+            "the lane settles the receipted run"
+        );
+        work.open_run(&caller, &alice, "/runs/3", 60)
+            .expect("the committed receipt settled the run and freed its slot");
     }
 }
