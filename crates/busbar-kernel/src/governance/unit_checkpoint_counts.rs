@@ -4,7 +4,7 @@
 //! A unit's counts accrued to its budget targets: the ordinary accrual and the host
 //! measurement's terminal (its cells and its metering row).
 
-use super::unit_checkpoint::UnitCheckpoint;
+use super::selected::UnitCheckpoint;
 use super::*;
 
 impl GovState {
@@ -323,7 +323,7 @@ impl CountTarget for (String, u64, Option<String>) {
     }
 }
 
-impl CountTarget for super::unit_checkpoint::UnitTarget {
+impl CountTarget for super::selected::UnitTarget {
     fn bucket(&self) -> &str {
         &self.bucket
     }

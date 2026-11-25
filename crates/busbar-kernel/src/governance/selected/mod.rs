@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A unit's checkpoint snapshot, its targets and its stored form. The custody book that staged,
-//! flushed and replayed these snapshots is deleted (DEL6 D2); the host measurement still bills a
-//! measured unit from its snapshot (`accrue_measured_terminal`).
+//! A unit's checkpoint snapshot, its targets and its stored form, and the fee result partitions
+//! (moved here from `governance::unit_checkpoint`, D5). The custody book that staged, flushed and
+//! replayed these snapshots is deleted (D2), and with it the snapshot's terminal operations (D5);
+//! the host measurement still bills a measured unit from its snapshot (`accrue_measured_terminal`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,7 +13,6 @@ use busbar_contract::Count;
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 use serde::{Deserialize, Serialize};
 
-use super::recovery::RecoveryEvent;
 use super::RecordStoreResult;
 
 pub mod partitions;
@@ -95,7 +95,6 @@ pub struct UnitCheckpoint {
     pub targets: Vec<UnitTarget>,
     pub metered: bool,
     pub ended: bool,
-    pub terminal: Option<Vec<RecoveryEvent>>,
     pub audit: Option<AuditFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<crate::host_measurement::MeasurementEvidence>,
@@ -127,7 +126,11 @@ struct UnitCheckpointRecord {
     targets: Vec<UnitTarget>,
     metered: bool,
     ended: bool,
-    terminal: Option<Vec<RecoveryEvent>>,
+    /// The terminal operations a pre-release custody record carried: read and ignored (nothing
+    /// replays custody any more).
+    #[serde(default)]
+    #[allow(dead_code)]
+    terminal: Option<serde::de::IgnoredAny>,
     audit: Option<AuditFacts>,
     #[serde(default)]
     measurement: Option<crate::host_measurement::MeasurementEvidence>,
@@ -159,7 +162,7 @@ impl<'de> Deserialize<'de> for UnitCheckpoint {
             targets,
             metered,
             ended,
-            terminal,
+            terminal: _,
             audit,
             measurement,
             unread,
@@ -181,7 +184,6 @@ impl<'de> Deserialize<'de> for UnitCheckpoint {
             targets,
             metered,
             ended,
-            terminal,
             audit,
             measurement,
             unread,
