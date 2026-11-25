@@ -634,6 +634,21 @@ impl KeyRig {
         cfg: busbar_kernel::config::RootCfg,
         persisted: Result<(), String>,
     ) -> Result<(Vec<String>, Option<[u8; 32]>), busbar_kernel::config::transaction::TxnError> {
+        self.apply_with_persist(handle, cfg, async move { persisted })
+            .await
+    }
+
+    /// [`Self::apply`], its persistence the future `persist`, awaited at the transaction's commit of
+    /// the built candidate (`commit_rates_async_then`), after the build returned.
+    async fn apply_with_persist<P>(
+        &self,
+        handle: &Arc<busbar_kernel::state::AppHandle>,
+        cfg: busbar_kernel::config::RootCfg,
+        persist: P,
+    ) -> Result<(Vec<String>, Option<[u8; 32]>), busbar_kernel::config::transaction::TxnError>
+    where
+        P: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
         use busbar_kernel::config::transaction::{config_reload_transaction, Outcome, TxnError};
         let plugin_cfg = self.plugin_config.clone();
         let rules = self.rules.clone();
@@ -666,7 +681,7 @@ impl KeyRig {
                     .map_err(TxnError::Validation)?;
                 Ok(Outcome::commit_rates_async_then(
                     Arc::new(next),
-                    async move { persisted },
+                    persist,
                     limits,
                     "signing-key-marker-proof".to_owned(),
                     async move {
@@ -948,5 +963,75 @@ async fn an_apply_that_fails_at_its_commit_after_the_build_leaves_the_running_co
     assert_eq!(
         marked, running,
         "the failed apply leaves the marker as it was before"
+    );
+}
+
+/// Designer 2A-sec 22:49 g3: a panicking apply does not skip the restore. An apply whose keys
+/// change builds, and its build names the new key, then panics after the build returned, at the
+/// transaction's commit of the built candidate (`commit_rates_async_then`: its persistence panics).
+/// The panic still propagates (the transaction's task is joined as panicked: `TxnError::Internal`);
+/// nothing is published, the marker names what it named before, and the judgement the next boot of
+/// the unchanged running config makes over it admits that config (no BUSBAR-8040).
+#[tokio::test]
+async fn an_apply_that_panics_after_the_build_leaves_the_running_config_bootable() {
+    use busbar_kernel::config::transaction::TxnError;
+    use busbar_kernel::governance::at_rest::marker::judge;
+    use std::sync::atomic::Ordering;
+
+    let rig = KeyRig::new("signing-key-panicked-commit");
+    let (app, _book) = rig
+        .boot(rig.config(OLD_SEED, None))
+        .await
+        .expect("the keyed deployment boots");
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let booted = installed_key(&gov);
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let before = handle.load();
+    let generation = before.config_generation.load(Ordering::Acquire);
+    let running = [kid_of_seed(OLD_SEED)];
+    assert_eq!(
+        rig.marked(&gov).await,
+        running,
+        "the boot named the old key"
+    );
+
+    let panicked = rig
+        .apply_with_persist(&handle, rig.config(NEW_SEED, Some(OLD_SEED)), async {
+            let persisted: Result<(), String> =
+                Err("the candidate's persistence panicked (test)".to_owned());
+            if let Err(error) = &persisted {
+                panic!("{error}");
+            }
+            persisted
+        })
+        .await;
+
+    assert!(
+        matches!(&panicked, Err(TxnError::Internal)),
+        "the apply's panic still propagates: its task is joined as panicked: {:?}",
+        panicked.as_ref().map(|_| ())
+    );
+    let live = handle.load();
+    assert!(
+        Arc::ptr_eq(&live, &before),
+        "the panicked apply publishes nothing"
+    );
+    assert_eq!(
+        live.config_generation.load(Ordering::Acquire),
+        generation,
+        "the serving generation is unchanged"
+    );
+    assert_eq!(installed_key(&gov), booted, "the old key still seals");
+    let marked = rig.marked(&gov).await;
+    assert!(
+        judge(&marked, &running).is_ok(),
+        "the next boot of the unchanged running config is not refused BUSBAR-8040: {marked:?}"
+    );
+    assert_eq!(
+        marked, running,
+        "the panicked apply leaves the marker as it was before"
     );
 }
