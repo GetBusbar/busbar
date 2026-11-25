@@ -2197,16 +2197,22 @@ answered 429 with `Retry-After` before the plugin is called. Each redirect callb
 from the identity provider, a replayed or mismatched one included) spends that budget too, and
 hosted sign-in audit rows go through the login audit gate: a minute holds one failure row per
 method, reason and source (one success row per method and subject), and one node writes at most
-60 failure and throttle rows a minute; success rows are never held back by that budget. The rest
-are counted in one `auth.login_throttled.suppressed` row, written once the minute has passed,
-whether or not another sign-in follows (by the node's audit sweep, within a minute), and at an
-orderly stop before the last audit drain, so a count held at exit is not lost.
+60 failure and throttle rows a minute. Success rows, the node ceilings' refusal rows (under
+`source:node`, one a minute each) and the global alarm row are never held back by that budget,
+and per-account throttle rows have a budget of their own (30 a minute), so a flood of anonymous
+failures hides neither a node-wide refusal nor an account lockout; a throttle's first refusal is
+logged at warn whether or not its row fits. The rest are counted in one
+`auth.login_throttled.suppressed` row, written once the minute has passed, whether or not another
+sign-in follows (by the node's audit sweep, within a minute), and at
+an orderly stop before the last audit drain, so a count held at exit is not lost.
 On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
 default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
 false`; the next start is answered 429 the same way. Redirect callbacks have a node ceiling of
 their own at the same cap, counted apart from the starts (a flood of starts never refuses a
 callback) and also held with `per_source.enabled: false`: the next callback is answered 429 before
-its single-use claim reaches the core store (BUSBAR-4071, audited under `source:node`).
+its single-use claim reaches the core store (BUSBAR-4071, audited under `source:node`). With
+`per_source.enabled: false` that ceiling is the only bound, so one replayed login cookie can spend
+it for every honest sign-in on the node: the per-source limiter is the remedy.
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 
