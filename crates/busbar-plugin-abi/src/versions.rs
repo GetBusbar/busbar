@@ -50,8 +50,9 @@ pub const SECRET_REVISION: u32 = 1;
 pub const AUTH_REVISION: u32 = 1;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
-/// Plane revision 2: UP_ORIGIN_PATH (2A-sec DESIGN-RULING XD-MCP-4), the first routine ADDED item.
-pub const PLANE_REVISION: u32 = 2;
+/// Plane revision 2: UP_ORIGIN_PATH (2A-sec DESIGN-RULING XD-MCP-4), the first routine ADDED item. Plane revision 3:
+/// the want W_PROVIDER (2A-sec RULING S-LLM-PROVIDER-MISMATCH, 25 Nov).
+pub const PLANE_REVISION: u32 = 3;
 pub const TRANSPORT_REVISION: u32 = 1;
 
 /// The interface revision of `kind`'s contract this source speaks (`<kind>::REVISION`).
@@ -210,6 +211,9 @@ pub struct Additions {
     items: &'static [Added],
     /// Bit i: `items[i]` arrived at or below the image's revision.
     mask: u64,
+    /// The revision the image was built against (0 for [`Self::NONE`]): what an ADDED constant (a want key, a
+    /// fact bit) is judged by, its `since` at or below it.
+    revision: u32,
 }
 
 impl Additions {
@@ -218,6 +222,7 @@ impl Additions {
         base: &[],
         items: &[],
         mask: 0,
+        revision: 0,
     };
 
     /// The set of an image of a kind whose BASE tags are `base` and whose ADDED table is `items`, built
@@ -232,7 +237,19 @@ impl Additions {
             }
             i += 1;
         }
-        Additions { base, items, mask }
+        Additions {
+            base,
+            items,
+            mask,
+            revision,
+        }
+    }
+
+    /// The revision the image was built against (0 for [`Self::NONE`]). An ADDED constant (a want key such as
+    /// `plane::W_PROVIDER`) reaches, and may be stated by, only an image whose revision is at or above its
+    /// `since`.
+    pub const fn revision(&self) -> u32 {
+        self.revision
     }
 
     /// Whether the image knows `tag`: a common record tag (`COMMON`, understood by every image of every
@@ -806,14 +823,23 @@ mod tests {
             assert!(added_of(kind).is_empty(), "{}", kind.word());
             assert!(additions_of(kind, revision_of(kind)).is_empty());
         }
-        // The plane is at revision 2 (DESIGN-RULING XD-MCP-4): its one ADDED item, UP_ORIGIN_PATH, reaches an
-        // image built at 2 and never one built at 1, which is admitted all the same (floor 1).
+        // The plane is at revision 3: its one ADDED tag, UP_ORIGIN_PATH (since 2, DESIGN-RULING XD-MCP-4), reaches an
+        // image built at 2 and never one built at 1, which is admitted all the same (floor 1); its one ADDED
+        // constant, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH), is judged by the image's
+        // revision: an image built at 1 or 2 cannot state it, one at 3 can.
         let origin = Added {
             tag: crate::plane::tag::UP_ORIGIN_PATH,
             since: 2,
             absent: Absent::NotStated,
         };
-        assert_eq!(revision_of(KindCode::Plane), 2);
+        assert_eq!(revision_of(KindCode::Plane), 3);
+        assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
+        for (revision, states) in [(1, false), (2, false), (3, true)] {
+            let at = additions_of(KindCode::Plane, revision);
+            assert_eq!(at.revision(), revision);
+            assert_eq!(at.revision() >= crate::plane::W_PROVIDER_SINCE, states);
+        }
+        assert_eq!(Additions::NONE.revision(), 0);
         assert_eq!(added_of(KindCode::Plane), &[origin]);
         let at_1 = additions_of(KindCode::Plane, 1);
         assert!(at_1.is_empty() && !at_1.knows(origin.tag));
