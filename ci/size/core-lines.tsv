@@ -37,6 +37,7 @@
 # pt1/round-n9: total 416954 -> 416950, the exact count at the round tip, no headroom; -4 = CAPACITY-SHED-b 7c353f7a33 (kernel limits/process_admission.rs; 1A-switch APPROVED 04:15); RATECARD a70bd9981b tests only (0).
 # pt1/round-n11: total 416950 -> 417054, the exact count at the round tip, no headroom; +104 = PROVIDER-MISMATCH-CORE (kind INTERFACE, plane revision 3 W_PROVIDER; 2A + 1A APPROVED 04:35): fix 6032e45e23 +86 (1B RULING 03:31 inside the term), re-hand (m) 54e45f4fb2 +19 and p1 9d522e3927 -1 = +18 by count (1B said +12 at 04:35; the +6 difference named here, approved fix commits only, 19:42 standing term).
 # money switch fix-forward (40767 rows; 1A-switch APPROVED f52ea82fd4 + FLEET-FIRST-LEASE addendum + 04:48 blockers): total 417054 -> 417532, the exact count (cl.sh = count2.sh rule) at the fix tip on dev 424beb2990, no headroom; +478 = fleet first-lease share, warm-up and idle return (1A ruling 04:17; in-doubt returns stay off the lease), chunked scrape guards, and fixes of the switch's own reds (one-tail grouping, correction group owners, fleet lease fee + merge figures, admission place after the tail hand, batched scrape reader, signer sender, credential seals); approved fixes, 19:42 standing term.
+# pt1/formats-on-dev (FORMATS row, the 1.5.5+1 store/audit format versions; FORMATS2 e132e7a188 + r1 pin aac8ccbeff, 1A + 2A-sec APPROVED 23:13/23:14, re-based from the switch onto dev 401f9d8c00): total 417532 -> 417181, the exact count (cl.sh = count2.sh rule) at the tip, no headroom; -351 = busbar-kernel-audit -139, busbar -155, busbar-migrate -66, busbar-kernel +9 (the retired read arms, recipes and record-format step go; the retired-namespace refusals come). Lowering needs nothing.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -63,4 +64,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	417532
+total	417181
