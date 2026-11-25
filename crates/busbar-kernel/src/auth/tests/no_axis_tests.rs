@@ -387,11 +387,13 @@ fn a_native_provider_without_browser_login_is_no_login_method() {
 /// The config of one provider `corp-sso` whose module the native image `native-op` answers, asking
 /// for hosted login; its settings name its identity provider at `https://idp.example`.
 fn native_hosted_login() -> AuthCfg {
-    native_hosted_login_with(serde_json::json!({ "authorize_base": "https://idp.example" }))
+    native_hosted_login_with(
+        busbar_contract::json::json!({ "authorize_base": "https://idp.example" }),
+    )
 }
 
 /// [`native_hosted_login`] with the provider settings `settings`.
-fn native_hosted_login_with(settings: serde_json::Value) -> AuthCfg {
+fn native_hosted_login_with(settings: busbar_contract::json::Value) -> AuthCfg {
     crate::preflight::publish_root_rows(crate::preflight::RootInstall {
         native_auth: Some(|module| module == "native-op"),
         ..Default::default()
@@ -416,11 +418,11 @@ fn native_hosted_login_with(settings: serde_json::Value) -> AuthCfg {
 }
 
 /// A provider settings bag holding `settings` (an object).
-fn settings_of(settings: serde_json::Value) -> busbar_contract::plugin_settings::Settings {
-    match settings {
-        serde_json::Value::Object(map) => map.into(),
-        other => panic!("provider settings are an object: {other}"),
-    }
+fn settings_of(
+    settings: busbar_contract::json::Value,
+) -> busbar_contract::plugin_settings::Settings {
+    busbar_contract::json::from_value(&settings)
+        .unwrap_or_else(|refusal| panic!("provider settings are an object: {settings}: {refusal}"))
 }
 
 /// A test app serving `methods` under `public_url`.
@@ -678,7 +680,7 @@ fn hosted_login_refuses_a_public_url_it_cannot_redirect_to() {
 /// `answer_url`) never qualifies, nor does a nested value.
 #[test]
 fn the_declared_authorize_origins_are_the_authorization_endpoint_origins_only() {
-    let cfg = native_hosted_login_with(serde_json::json!({
+    let cfg = native_hosted_login_with(busbar_contract::json::json!({
         "authorize_base": "https://GitHub.example/",
         "issuer": "https://issuer.example/tenant/v2.0",
         "authorization_endpoint": "https://login.example/tenant/oauth2/authorize?p=1",
@@ -711,7 +713,8 @@ fn the_declared_authorize_origins_are_the_authorization_endpoint_origins_only() 
         "https://user:pass@creds.example/",
         "/authorize",
     ] {
-        let cfg = native_hosted_login_with(serde_json::json!({ "authorize_url": refused }));
+        let cfg =
+            native_hosted_login_with(busbar_contract::json::json!({ "authorize_url": refused }));
         let methods = login(&cfg).expect("builds");
         let method = methods.methods.get("corp-sso").expect("a login method");
         assert!(
@@ -761,7 +764,7 @@ fn unserved_line(app: &crate::state::App, opened: &OpenedAuth) -> String {
 #[test]
 fn a_redirect_login_whose_settings_declare_no_origin_is_left_unserved() {
     let built = login(&native_hosted_login_with(
-        serde_json::json!({ "client_id": "busbar" }),
+        busbar_contract::json::json!({ "client_id": "busbar" }),
     ))
     .expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
@@ -773,7 +776,7 @@ fn a_redirect_login_whose_settings_declare_no_origin_is_left_unserved() {
     );
 
     let built = login(&native_hosted_login_with(
-        serde_json::json!({ "client_id": "busbar" }),
+        busbar_contract::json::json!({ "client_id": "busbar" }),
     ))
     .expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
@@ -793,7 +796,7 @@ fn a_redirect_login_whose_settings_declare_no_origin_is_left_unserved() {
 /// BUSBAR-3177, naming `authorize_base`.
 #[test]
 fn a_github_redirect_login_without_authorize_base_is_left_unserved_naming_it() {
-    let built = login(&native_hosted_login_with(serde_json::json!({
+    let built = login(&native_hosted_login_with(busbar_contract::json::json!({
         "client_id": "busbar",
         "client_secret": { "env": "GITHUB_SECRET" },
         "api_base": "https://api.github.com",
@@ -811,7 +814,7 @@ fn a_github_redirect_login_without_authorize_base_is_left_unserved_naming_it() {
 /// R4: with `authorize_base` set explicitly, the same GitHub provider binds.
 #[test]
 fn a_github_redirect_login_with_authorize_base_binds() {
-    let built = login(&native_hosted_login_with(serde_json::json!({
+    let built = login(&native_hosted_login_with(busbar_contract::json::json!({
         "client_id": "busbar",
         "api_base": "https://api.github.com",
         "authorize_base": "https://github.com",
@@ -828,12 +831,12 @@ fn a_github_redirect_login_with_authorize_base_binds() {
 #[test]
 fn oidc_and_oauth_redirect_logins_that_declare_their_authorization_endpoint_bind() {
     for settings in [
-        serde_json::json!({
+        busbar_contract::json::json!({
             "client_id": "busbar",
             "issuer": "https://login.example/tenant/v2.0",
             "authorization_endpoint": "https://login.example/tenant/oauth2/authorize",
         }),
-        serde_json::json!({
+        busbar_contract::json::json!({
             "client_id": "busbar",
             "authorization_endpoint": "https://idp.example/authorize",
             "token_endpoint": "https://idp.example/token",
@@ -909,7 +912,7 @@ fn every_hosted_login_build_and_bind_refusal_carries_its_published_code() {
 
     let app = app_with(
         login(&native_hosted_login_with(
-            serde_json::json!({ "client_id": "busbar" }),
+            busbar_contract::json::json!({ "client_id": "busbar" }),
         ))
         .expect("builds"),
         Some("https://busbar.example"),
@@ -942,7 +945,7 @@ fn every_hosted_login_build_and_bind_refusal_carries_its_published_code() {
 /// warned under BUSBAR-3177 naming `authorization_endpoint` and never offering `issuer`.
 #[test]
 fn an_oidc_redirect_login_naming_only_its_issuer_is_left_unserved_naming_authorization_endpoint() {
-    let built = login(&native_hosted_login_with(serde_json::json!({
+    let built = login(&native_hosted_login_with(busbar_contract::json::json!({
         "client_id": "busbar",
         "issuer": "https://idp.example",
     })))
@@ -1028,7 +1031,8 @@ fn the_declared_authorize_origins_take_the_one_loopback_rule() {
         ("http://localhost.evil.example/authorize", None),
         ("http://10.0.0.1/authorize", None),
     ] {
-        let cfg = native_hosted_login_with(serde_json::json!({ "authorize_url": endpoint }));
+        let cfg =
+            native_hosted_login_with(busbar_contract::json::json!({ "authorize_url": endpoint }));
         let methods = login(&cfg).expect("builds");
         let method = methods.methods.get("corp-sso").expect("a login method");
         let declared: Vec<&str> = method.authorize_origins.iter().map(|o| &**o).collect();
@@ -1061,7 +1065,8 @@ fn the_pin_reads_the_spellings_the_location_check_reads() {
         ("https://user@idp.example/authorize", None),
         ("https://:pass@idp.example/authorize", None),
     ] {
-        let cfg = native_hosted_login_with(serde_json::json!({ "authorize_url": endpoint }));
+        let cfg =
+            native_hosted_login_with(busbar_contract::json::json!({ "authorize_url": endpoint }));
         let methods = login(&cfg).expect("builds");
         let method = methods.methods.get("corp-sso").expect("a login method");
         let declared: Vec<&str> = method.authorize_origins.iter().map(|o| &**o).collect();
@@ -1119,7 +1124,7 @@ fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 /// Two hosted logins: `corp-sso` naming its `authorization_endpoint`, and `issuer-only`, an
 /// upgraded 1.5.5 OIDC provider naming only its `issuer` (no authorization origin).
 fn one_bindable_one_issuer_only() -> AuthCfg {
-    let mut cfg = native_hosted_login_with(serde_json::json!({
+    let mut cfg = native_hosted_login_with(busbar_contract::json::json!({
         "client_id": "busbar",
         "authorization_endpoint": "https://login.example/authorize",
     }));
@@ -1131,7 +1136,7 @@ fn one_bindable_one_issuer_only() -> AuthCfg {
                 max_failures: None,
                 failure_window: None,
             }),
-            settings: settings_of(serde_json::json!({
+            settings: settings_of(busbar_contract::json::json!({
                 "client_id": "busbar",
                 "issuer": "https://idp.example",
             })),
@@ -1245,7 +1250,7 @@ fn described_redirect(_module: &str) -> Option<(u64, u64)> {
 /// describe gets "origin decided at open (not known to --validate)", never a wrong 3177.
 #[test]
 fn validate_says_3177_only_for_a_redirect_login_and_never_guesses_a_login_kind() {
-    let mut cfg = native_hosted_login_with(serde_json::json!({ "client_id": "busbar" }));
+    let mut cfg = native_hosted_login_with(busbar_contract::json::json!({ "client_id": "busbar" }));
     for (name, module) in [("ldap", "ldap-image"), ("unknown", "unknown-image")] {
         cfg.methods.insert(
             name.into(),
@@ -1255,7 +1260,9 @@ fn validate_says_3177_only_for_a_redirect_login_and_never_guesses_a_login_kind()
                     max_failures: None,
                     failure_window: None,
                 }),
-                settings: settings_of(serde_json::json!({ "url": "ldaps://ldap.example" })),
+                settings: settings_of(
+                    busbar_contract::json::json!({ "url": "ldaps://ldap.example" }),
+                ),
             },
         );
     }

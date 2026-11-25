@@ -55,7 +55,7 @@ fn recording_upstream() -> (u16, Arc<Mutex<Vec<String>>>) {
                 common::upstream::respond(
                     &mut conn,
                     200,
-                    &serde_json::json!({
+                    &busbar_contract::json::json!({
                         "id": "chatcmpl-byok", "object": "chat.completion", "created": 1,
                         "model": "test-model",
                         "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
