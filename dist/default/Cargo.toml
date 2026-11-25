@@ -611,6 +611,14 @@ dimpl = { version = "=0.7.6", default-features = false }
 [target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
 stats_alloc = { workspace = true }
 
+# DIAGNOSTIC (LOADSMOKE-DIAG): remove in the round that fixes the cause of the load smoke's memory
+# growth. jemalloc's heap profiler compiled into the TEST-BUILT `busbar` only: a dev-dependency feature
+# is unified into a build that builds tests (the binary `CARGO_BIN_EXE_busbar` the e2e tests boot),
+# never into `cargo build --release --bin busbar`, so the shipped allocator is unchanged. Off unless a
+# node's `_RJEM_MALLOC_CONF` says `prof:true` (tests/load_smoke_heap). Same crate, no lock change.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dev-dependencies]
+tikv-jemallocator = { workspace = true, features = ["profiling"] }
+
 # These three boot the real binary on a config that names an admin token (the 1.5.5 shape), answered
 # by the operator credential's always-linked row.
 [[test]]
