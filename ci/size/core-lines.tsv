@@ -45,6 +45,7 @@
 # pt1/round-n17: total 417961 -> 417963, the exact count at the round tip, no headroom; +2 = LOOM-PARK e658f739da (kernel persistence/journal/head_cell.rs; 1A-switch 05:35, 1B 05:34 +2 in term).
 # pt1/round-n18: total 417963 -> 418116, the exact count at the round tip, no headroom; +153 = money R11-TRAITS 2572344373 -22 (1B 05:34 in term, 1A-switch 05:35), money R10-ORIGIN 5e0400a43f +15 (kernel audit/auditlog.rs bounded re-read; 2A-sec 04:20; approved fix, standing term), money R11-FEE c59490fd96 +160 (PER-SESSION-FEE a1 + r1; reviewer 1 05:34/05:42, 1B +160 in term); TICKET-FEE 6ef73b5fe9 0 (test fixture).
 # pt1/round-n20: total 418116 -> 418129, the exact count at the round tip, no headroom; +13 = money R12-FMTADMIT de0c3d6216 (busbar root/boot.rs first-step refusal text; reviewer 1 06:36, 1B +19 in term, counts +13). R12-PLANEUSE 71de9b71c6, R12-ADJUST 1d6b7621d8, R12-COLDROUTE 01c55cfb08: tests only, 0.
+# pt1/round-n21: total 418129 -> 418173, the exact count at the round tip, no headroom; +44 = money R12-TICKET 98915c3ed3 (kernel plane_driver/money.rs +4; reviewer 1 06:37, 1B in term) + R12-NARROW 3f1c18650f (kernel port_billing.rs +17, port.rs +5, off_path/plane_port.rs +7, busbar root/serve_lines.rs +11; reviewer 1 06:45 + c1 06:47, 1B kernel +50/-2 busbar +30/-12 in term).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -71,4 +72,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	418129
+total	418173
