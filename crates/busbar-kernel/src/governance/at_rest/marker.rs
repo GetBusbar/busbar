@@ -162,6 +162,14 @@ impl AtRestMarker {
         Err(refusal)
     }
 
+    /// Name the keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
+    /// previous key's) BEFORE they are installed for sealing (Designer 2A-sec 22:02 P1). Red
+    /// scaffolding: nothing is written yet.
+    pub async fn name_before_sealing(&self, kids: &[String]) -> Result<(), String> {
+        let _ = kids;
+        self.marked().await.map(drop)
+    }
+
     /// Record that sealing runs under `current` (the at-rest id of the signing key just installed):
     /// `previous` is the id of the previous key the config names (the first verify-only key).
     /// After a `completed` re-wrap the marker drops `previous` and names `current`; an id neither
@@ -205,6 +213,10 @@ impl AtRestMarker {
             if held.is_some() && next == marked {
                 return Ok(false);
             }
+            #[cfg(any(test, feature = "test-support"))]
+            if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the at-rest key marker write was refused (test fault)".to_owned());
+            }
             let expected = held.map_or(Expected::Absent, Expected::Exact);
             let applied = self
                 .records
@@ -226,6 +238,16 @@ impl AtRestMarker {
             }
         }
     }
+}
+
+/// A failing marker store, for tests (Designer 2A-sec 22:02 P1): while [`fault::REFUSE_WRITES`]
+/// is set every marker write is refused before it reaches the store; reads still answer. It is
+/// process-global (nextest runs each test in its own process); a test that sets it clears it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fault {
+    /// Refuse every marker write while set.
+    pub static REFUSE_WRITES: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 }
 
 /// Where a refusal's one audit row goes: `(resource, principal)`, the action being [`REFUSED_ACTION`].
