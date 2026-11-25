@@ -361,20 +361,15 @@ impl GovState {
     /// Counts only, read once per progress line; never on the request path.
     #[must_use]
     pub fn drain_remaining(&self) -> DrainRemaining {
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         DrainRemaining {
             // No unit custody after UNWIRE (SW-E6 points the drain line at the outbox).
             checkpoints: 0,
             terminal_checkpoints: self.admissions.terminal(),
-            corrections: count(
-                self.corrections
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .len(),
-            ),
+            // No correction custody after D4: a correction is one deduped candidate (C1).
+            corrections: 0,
             // No budget flight after D3: the counts ride the money tails.
             budget_flights: 0,
-            metering: count(self.pending_metering.pending_cells()),
+            metering: u64::try_from(self.pending_metering.pending_cells()).unwrap_or(u64::MAX),
         }
     }
 }

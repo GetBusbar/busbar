@@ -777,7 +777,8 @@ async fn hydrate_refuses_to_open_admission_when_leftover_custody_refuses() {
         [5u8; 32]
     )
     .into_bytes();
-    let Ok(at) = crate::governance::persistence::recovery::legacy_head_address(&operation, &value)
+    let Ok(at) =
+        crate::governance::persistence::custody_leftover::legacy_head_address(&operation, &value)
     else {
         panic!("a valid pre-release recovery head");
     };

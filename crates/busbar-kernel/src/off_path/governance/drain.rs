@@ -59,23 +59,6 @@ impl GovState {
                 format_args!("a metering flush is running"),
             ));
         }
-        // Judged on copies taken under the lock, so the judgement runs without it.
-        let mut corrections: Vec<(String, super::ledger_correction::PendingCorrection)> =
-            Vec::new();
-        for (key, correction) in self
-            .corrections
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-        {
-            corrections.push((key.clone(), correction.clone()));
-        }
-        for (key, correction) in corrections {
-            if correction.has_unsettled_persistence() {
-                out.unpersisted
-                    .push(item("correction", format_args!("correction={key}")));
-            }
-        }
         if self.has_unsettled_ticket_operations()
             || !self
                 .deleting_budget_buckets

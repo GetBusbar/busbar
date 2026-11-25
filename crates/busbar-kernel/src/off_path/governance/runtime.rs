@@ -3,164 +3,9 @@
 
 //! `governance::runtime` off-path code (see `crate::off_path::governance`).
 
-use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySelection};
 use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
 
-/// `recovery`: summarize a replayed recovery Store into one verified selection per operation
-/// (boot attach and recovery checks).
-pub(crate) fn recovery_summarize_chains(
-    events: Vec<RecoveryEvent>,
-) -> Result<Vec<RecoverySelection>, RecoveryError> {
-    let mut selections = std::collections::BTreeMap::<[u8; 16], RecoverySelection>::new();
-    for event in events {
-        if let Some(selection) = selections.get_mut(&event.operation_id) {
-            event.follows(Some(&selection.selected))?;
-            selection.selected = event;
-        } else {
-            event.follows(None)?;
-            selections.insert(
-                event.operation_id,
-                RecoverySelection {
-                    initial: event.clone(),
-                    selected: event,
-                },
-            );
-        }
-    }
-    Ok(selections.into_values().collect())
-}
-
-/// `raw_recovery`: whether a recovered child's payload equals its retained descriptor, both with
-/// `origin` removed (recovery selection).
-pub(crate) fn raw_recovery_same_child<E>(
-    actual: &[u8],
-    expected: &[u8],
-    invalid: impl Fn(&dyn std::fmt::Display) -> E,
-) -> Result<bool, E> {
-    let mut actual: json::Value = json::parse_value(actual).map_err(|e| invalid(&e))?;
-    actual
-        .as_object_mut()
-        .ok_or_else(|| invalid(&"child payload is not an object"))?
-        .remove(&"origin");
-    let mut expected: json::Value = json::parse_value(expected).map_err(|e| invalid(&e))?;
-    expected
-        .as_object_mut()
-        .ok_or_else(|| invalid(&"child template is not an object"))?
-        .remove(&"origin");
-    Ok(actual == expected)
-}
-
-/// `raw_recovery`: a child Intent's raw body checked field for field against its parent's
-/// template, which must carry no origin of its own (recovery origin proof).
-pub(crate) fn raw_recovery_child_matches_template(
-    child: &[u8],
-    template: &[u8],
-) -> Result<(), RecoveryError> {
-    let invalid = |reason: &str| RecoveryError::Invalid(reason.to_owned());
-    let mut actual: json::Value = json::parse_value(child).map_err(|error| {
-        crate::governance::rendered_error(
-            RecoveryError::Invalid,
-            format_args!("invalid child payload: {error}"),
-        )
-    })?;
-    actual
-        .as_object_mut()
-        .ok_or_else(|| invalid("child payload is not an object"))?
-        .remove(&"origin");
-    let mut expected: json::Value = json::parse_value(template).map_err(|error| {
-        crate::governance::rendered_error(
-            RecoveryError::Invalid,
-            format_args!("invalid child template: {error}"),
-        )
-    })?;
-    let expected_object = expected
-        .as_object_mut()
-        .ok_or_else(|| invalid("child template is not an object"))?;
-    if expected_object
-        .get(&"origin")
-        .is_some_and(|origin| !origin.is_null())
-    {
-        return Err(invalid("child template already contains an origin"));
-    }
-    expected_object.remove(&"origin");
-    if actual != expected {
-        return Err(invalid("child raw body differs from exact parent template"));
-    }
-    Ok(())
-}
-
-/// `raw_recovery`: an operator's verdict on a migrated foreign operation rewrites its handoffs
-/// once: every child the stored custody did not already hold gets its migrated identity. The
-/// payload is rewritten as a tree so every other field keeps its exact stored form.
-pub(crate) fn raw_recovery_identify_handoffs(
-    payload: &[u8],
-    preserved: &[crate::governance::recovery::RecoveryChild],
-    mut identify: impl FnMut(
-        &mut crate::governance::recovery::RecoveryChild,
-        usize,
-    ) -> Result<(), RecoveryError>,
-) -> Result<Vec<u8>, RecoveryError> {
-    let invalid = |error: &dyn std::fmt::Display| {
-        crate::governance::rendered_error(RecoveryError::Invalid, error)
-    };
-    let mut value: json::Value = json::parse_value(payload).map_err(|e| invalid(&e))?;
-    let mut handoffs: Vec<crate::governance::recovery::RecoveryChild> = json::from_value(
-        &value
-            .get("handoffs")
-            .cloned()
-            .unwrap_or_else(|| json::json!([])),
-    )
-    .map_err(|e| invalid(&e))?;
-    for (index, child) in handoffs.iter_mut().enumerate() {
-        if !preserved
-            .iter()
-            .any(|held| held.operation_id == child.operation_id)
-        {
-            identify(child, index)?;
-        }
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    if handoffs
-        .iter()
-        .any(|child| !seen.insert(child.operation_id))
-    {
-        return Err(RecoveryError::Invalid(
-            "migrated handoff identity collision".into(),
-        ));
-    }
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| RecoveryError::Invalid("raw custody is not an object".into()))?;
-    let handoffs = json::to_value(&handoffs).map_err(|e| invalid(&e))?;
-    object.insert("handoffs", handoffs);
-    json::to_vec(&value).map_err(|e| invalid(&e))
-}
-
-/// `raw_recovery`: a child template stamped with its origin, once, when recovery selects it.
-/// The template is extended as a tree so every field keeps its exact stored form.
-pub(crate) fn raw_recovery_stamp_origin<E>(
-    template: &[u8],
-    origin: &crate::governance::recovery::RecoveryOrigin,
-    invalid: impl Fn(&dyn std::fmt::Display) -> E,
-) -> Result<Vec<u8>, E> {
-    let mut payload: json::Value = json::parse_value(template).map_err(|e| invalid(&e))?;
-    let object = payload
-        .as_object_mut()
-        .ok_or_else(|| invalid(&"child template is not an object"))?;
-    if object
-        .get(&"origin")
-        .is_some_and(|origin| !origin.is_null())
-    {
-        return Err(invalid(&"child template already has an origin"));
-    }
-    let origin = json::to_value(origin).map_err(|e| invalid(&e))?;
-    object.insert("origin", origin);
-    json::to_vec(&payload).map_err(|e| invalid(&e))
-}
-
-use crate::governance::exact_debt::{
-    ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
-};
+use crate::governance::exact_debt::{ExactLaneDelta, ExactUsageDelta};
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
@@ -176,54 +21,15 @@ pub(crate) fn exact_debt_lane_index(lanes: &[ExactLaneDelta], lane: &str) -> Opt
     lanes.iter().position(|row| row.lane == lane)
 }
 
-/// `exact_debt`: `ExactUsageDelta::unit` for the dated row of `lane` in `era`, whose name is
-/// `era SEP lane`: an existing row is found by comparing the three parts where they lie, and the
-/// dated name is built only for a new row, which keeps it. Off the request path: flush debt is
-/// segmented by the background flusher, operator corrections and recovery
-/// (`SegmentedUsage::deltas`).
-pub(crate) fn exact_debt_unit_in_era(
-    debt: &mut ExactUsageDelta,
-    era: &str,
-    separator: char,
-    lane: &str,
-    unit: &str,
-    change: i128,
-) {
-    if change == 0 {
-        return;
-    }
-    let position = debt.lanes.iter().position(|row| {
-        row.lane
-            .strip_prefix(era)
-            .and_then(|rest| rest.strip_prefix(separator))
-            == Some(lane)
-    });
-    let row = match position {
-        Some(position) => &mut debt.lanes[position],
-        None => {
-            debt.lanes.push(ExactLaneDelta {
-                lane: format!("{era}{separator}{lane}"),
-                scale: COUNT_SCALE,
-                usage_units: std::collections::BTreeMap::new(),
-            });
-            debt.lanes.last_mut().expect("just inserted raw lane")
-        }
-    };
-    let slot = row.usage_units.entry(unit.into()).or_default();
-    *slot = slot
-        .checked_add(change)
-        .expect("raw debt exceeds Count range");
-}
-
 impl ExactUsageDelta {
     /// `exact_debt`: an acknowledged signed chunk as exact flush debt. Off the request path: read
-    /// by raw recovery custody (quarantine of an unacknowledged chunk) and its tests.
+    /// by the cold refund of a rolled window (cold/governance/state.rs) and tests.
     pub(crate) fn from_signed(delta: &UsageDelta) -> Self {
         Self::try_from_signed(delta).expect("internally generated raw debt has a valid scale")
     }
 
     /// `exact_debt`: an acknowledged signed delta as exact flush debt, or its scale error. Off the
-    /// request path: raw recovery custody validation (`validate_raw_recovery`) and `from_signed`.
+    /// request path: `from_signed`.
     pub(crate) fn try_from_signed(delta: &UsageDelta) -> Result<Self, CountError> {
         Ok(ExactUsageDelta {
             requests: i128::from(delta.requests),
@@ -250,8 +56,9 @@ impl ExactUsageDelta {
     }
 
     /// `exact_debt`: this debt as the signed wire delta a flush chunk sends, when it fits. The
-    /// debt is handed over: each lane and unit name moves into the chunk's own rows. Off the
-    /// request path: read only by `SegmentedUsage::chunk` below (and tests).
+    /// debt is handed over: each lane and unit name moves into the chunk's own rows. Test-only
+    /// since the flush chunks that sent it are deleted (D3, D4).
+    #[cfg(test)]
     pub(crate) fn signed(self) -> Option<UsageDelta> {
         Some(UsageDelta {
             requests: i64::try_from(self.requests).ok()?,
@@ -281,54 +88,16 @@ impl ExactUsageDelta {
     }
 }
 
-impl SegmentedUsage {
-    /// `exact_debt`: the next wire chunk of this debt, plain and dated, each field clamped to what
-    /// the signed wire delta carries. Off the request path: its caller is raw recovery custody
-    /// (`usage_recovery_child`).
-    pub(crate) fn chunk(&self) -> (UsageDelta, UsageDelta) {
-        let mut plain = ExactUsageDelta::default();
-        let mut dated = ExactUsageDelta::default();
-        for (segment, count) in &self.0 {
-            let current = match segment {
-                UsageSegment::Requests => plain.requests,
-                UsageSegment::Fee(_) => plain.billable_requests,
-                UsageSegment::Unit { lane, unit, .. } => plain
-                    .lanes
-                    .iter()
-                    .find(|row| row.lane == *lane)
-                    .and_then(|row| row.usage_units.get(unit))
-                    .copied()
-                    .unwrap_or(0),
-            };
-            let count = match segment {
-                UsageSegment::Requests | UsageSegment::Fee(_) => (*count).clamp(
-                    i128::from(i64::MIN) - current,
-                    i128::from(i64::MAX) - current,
-                ),
-                UsageSegment::Unit { .. } => match current.checked_add(*count) {
-                    Some(_) => *count,
-                    None if *count > 0 => i128::MAX - current,
-                    None => i128::MIN - current,
-                },
-            };
-            Self::add(&mut plain, &mut dated, segment, count);
-        }
-        (
-            plain.signed().expect("chunk aggregate bounded per field"),
-            dated
-                .signed()
-                .expect("chunk dated segments bounded per field"),
-        )
-    }
-}
-
-/// `exact_debt`: keep only the positive segments of a custody's raw usage, in place (custody
-/// capture): the map the caller owns is narrowed; nothing is copied.
+/// `exact_debt`: keep only the positive segments of a raw usage, in place: the map the caller
+/// owns is narrowed; nothing is copied. Test-only since its custody callers are deleted (D4).
+#[cfg(test)]
 pub(crate) fn exact_debt_keep_positive<K: Ord>(segments: &mut std::collections::BTreeMap<K, i128>) {
     segments.retain(|_, count| *count > 0);
 }
 
-/// `exact_debt`: whether every segment of a custody's raw usage is zero (custody capture).
+/// `exact_debt`: whether every segment of a raw usage is zero. Test-only since its custody callers
+/// are deleted (D4).
+#[cfg(test)]
 pub(crate) fn exact_debt_all_zero<K>(segments: &std::collections::BTreeMap<K, i128>) -> bool {
     segments.values().all(|count| *count == 0)
 }
