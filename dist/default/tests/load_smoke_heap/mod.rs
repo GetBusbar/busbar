@@ -30,8 +30,10 @@ use std::time::{Duration, Instant};
 const CONF: &str = "_RJEM_MALLOC_CONF";
 /// One sample per 2^19 bytes allocated (512 KiB, jemalloc's default).
 const LG_SAMPLE: u32 = 19;
-/// One heap profile per 2^28 bytes allocated (256 MiB).
-const LG_INTERVAL: u32 = 28;
+/// One heap profile per 2^25 bytes allocated (32 MiB): the node has written one by the warm
+/// reading. At 2^28 the first profile came after it (s40816: "no profile yet"), so the "growth"
+/// printed was the whole live heap at the end, boot-time arenas (RequestStore, AuditRing) included.
+const LG_INTERVAL: u32 = 25;
 /// Heap profiles kept on disk while load runs (older ones are removed).
 const KEEP: usize = 3;
 /// Sites printed.
