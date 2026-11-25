@@ -862,6 +862,16 @@ pub(crate) fn set_at(
     Ok(())
 }
 
+/// PUBLIC-URL-ECHO-PERSISTED (F4): the operator wrote, at instance `name`'s D_PUBLIC_URL_PATH `pointer`, a value
+/// other than the top-level `public_url` core writes there: two answers to one fact. Core text naming the
+/// section and the position, never either value.
+pub(crate) fn public_url_differs(name: &str, pointer: &str) -> OpenError {
+    plan_error(format!(
+        "{name}{} differs from the top-level public_url; remove it from the section",
+        pointer.replace('/', ".")
+    ))
+}
+
 fn core_value_slot<'v>(
     v: &'v mut json::Value,
     pointer: &str,
@@ -919,6 +929,58 @@ fn restore_upstream_facts(
         .map(SecureVec::from)
         .map(Some)
         .map_err(|_| plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name)))
+}
+
+/// PUBLIC-URL-ECHO-PERSISTED (F1): a core-written position is core's value, not the plane's bag. At every
+/// position core writes into a plane's bag before its open (D_PUBLIC_URL_PATH = core's `public_url`,
+/// D_ROUTE_AUTH_PATH = core's route auth facts) the settled answer may hold nothing, null or what the open held
+/// there (core's value, else the operator's own); another value refuses CONFIG naming the pointer, never the
+/// value. Then the position is put back to what the operator's bag held there (the key removed where he wrote
+/// none), as [`restore_upstream_facts`] does for D_CALLER_UPSTREAMS_PATH, so the write-back never carries a copy
+/// of core's value. A position whose parent the answer does not hold is left as answered. Whether `settled`
+/// changed.
+fn restore_core_values(
+    settled: &mut json::Value,
+    operator: Option<&json::Value>,
+    described: &Described,
+    s: &InstanceSpec<'_>,
+) -> Result<bool, OpenError> {
+    use busbar_plugin_abi::plane::tag::{D_PUBLIC_URL_PATH, D_ROUTE_AUTH_PATH};
+    if described.kind != KindCode::Plane {
+        return Ok(false);
+    }
+    let public_url = s.public_url.map(json::Value::from);
+    let written = [
+        (D_PUBLIC_URL_PATH, "public_url", public_url.as_ref()),
+        (D_ROUTE_AUTH_PATH, "route auth facts", s.route_auth),
+    ];
+    let mut restored = false;
+    for (wanted, what, core) in written {
+        for pointer in described.paths(wanted) {
+            let original = operator.and_then(|bag| json::pointer(bag, pointer));
+            let held = core.or(original);
+            let Ok((parent, key)) = core_value_slot(settled, pointer, s.name) else {
+                continue;
+            };
+            let answer = parent.get(&key);
+            if !answer.is_none_or(|answer| answer.is_null() || Some(answer) == held) {
+                return Err(plan_error(format!(
+                    "{}: open CONFIG changed core's {what} at {pointer}",
+                    s.name
+                )));
+            }
+            if answer == original {
+                continue;
+            }
+            if let Some(original) = original {
+                parent.insert(&key, original.clone());
+            } else {
+                parent.remove(&key);
+            }
+            restored = true;
+        }
+    }
+    Ok(restored)
 }
 
 /// LEGACY-KEYFILE-MARKER r2 (IF r35 M-1): core migration vocabulary, written by core alone.
@@ -1565,8 +1627,15 @@ impl Registry {
         {
             return Err(leaked(&pointer));
         }
-        let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
-            .unwrap_or(config_json);
+        let restored = restore_core_values(&mut settled, operator.as_ref(), described, s)?;
+        let config_json =
+            match restore_upstream_facts(&mut settled, operator.as_ref(), described, s)? {
+                Some(bytes) => bytes,
+                None if restored => json::to_vec(&settled).map(SecureVec::from).map_err(|_| {
+                    plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name))
+                })?,
+                None => config_json,
+            };
         // R1-CHECK-ENDPOINTS 3a: the bag written back is the operator's bag on the next boot, where it decides
         // private reach (`judge_operator_reach`): it may name no host the operator's bag did not write.
         let opaque: Vec<&str> = described
@@ -1574,21 +1643,11 @@ impl Registry {
             .chain(described.paths(tag::D_TRUST_PATH))
             .collect();
         let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
-        // Core's own values core writes into the bag (the plane's D_PUBLIC_URL_PATH = core's `public_url`, which
-        // the operator wrote in core's settings): echoed back unchanged at that position they add no host.
-        let core_written: Vec<(&str, &str)> = match s.public_url {
-            Some(url) if described.kind == KindCode::Plane => described
-                .paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH)
-                .map(|pointer| (pointer, url))
-                .collect(),
-            _ => Vec::new(),
-        };
         if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
             operator.as_ref(),
             &settled,
             &opaque,
             &ref_paths,
-            &core_written,
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }

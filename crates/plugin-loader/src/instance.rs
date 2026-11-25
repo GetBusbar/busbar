@@ -1870,8 +1870,13 @@ impl Described {
             return Ok(());
         }
         if let Some(url) = public_url {
+            let url = json::Value::from(url);
             for p in self.paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH) {
-                chains::set_at(v, p, json::Value::from(url), name, None)?;
+                // F4: the operator's own differing value there is a second answer to one fact.
+                if json::pointer(v, p).is_some_and(|held| !held.is_null() && *held != url) {
+                    return Err(chains::public_url_differs(name, p));
+                }
+                chains::set_at(v, p, url.clone(), name, None)?;
             }
         }
         for p in self.paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH) {
