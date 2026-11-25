@@ -139,3 +139,87 @@ fn the_range_check_names_the_commit_that_moved_the_pin_without_a_ruling() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Writes `text` at `path` under `dir`, creating its directories.
+fn put(dir: &Path, path: &str, text: &str) {
+    let file = dir.join(path);
+    std::fs::create_dir_all(file.parent().expect("a parent")).expect("the directories");
+    std::fs::write(file, text).expect("write a guarded file");
+}
+
+/// Z1 (designer 2A-move 15:52): after the freeze, a commit that changes (edits or deletes) any GUARDED path
+/// without an `Owner-Ruling` trailer is a finding naming the path; the same change with the trailer is not.
+/// `guard` is the rule's entry, `file` the file written under it.
+fn a_trailerless_change_to_a_guarded_path_is_a_finding(guard: &str, file: &str) {
+    let dir = scratch(&format!("guard-{}", file.replace(['/', '.'], "-")));
+    put(&dir, file, "before\n");
+    let frozen = commit(
+        &dir,
+        Some("pin 1\n"),
+        "0",
+        "the freeze\n\nOwner-Ruling: ONE-MOVE",
+    );
+    put(&dir, file, "after\n");
+    let edited = commit(&dir, None, "1", "edits a guarded file silently");
+    let found = abi_frozen(&dir, &[frozen, edited.clone()]).expect("the check runs");
+    assert_eq!(
+        found.len(),
+        1,
+        "{file}: a trailer-less edit is a finding: {found:?}"
+    );
+    assert!(
+        found[0].starts_with(&edited) && found[0].contains(guard),
+        "{file}: {found:?}"
+    );
+    std::fs::remove_file(dir.join(file)).expect("delete the guarded file");
+    let deleted = commit(&dir, None, "2", "deletes a guarded file silently");
+    let found = abi_frozen(&dir, &[edited, deleted.clone()]).expect("the check runs");
+    assert_eq!(
+        found.len(),
+        1,
+        "{file}: a trailer-less deletion is a finding: {found:?}"
+    );
+    assert!(
+        found[0].starts_with(&deleted) && found[0].contains(guard),
+        "{file}: {found:?}"
+    );
+    put(&dir, file, "ruled\n");
+    let ruled = commit(
+        &dir,
+        None,
+        "3",
+        "an interface change\n\nOwner-Ruling: ABI-CHANGE-7",
+    );
+    let found = abi_frozen(&dir, &[deleted, ruled]).expect("the check runs");
+    assert!(found.is_empty(), "{file}: a ruled change passes: {found:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One test per guarded path (Z1): the pin and the frozen file, the freeze and pin tests, the fingerprint
+/// code, the C header asserts, this rule with its tests and wiring, and the released lines (`pins/`).
+macro_rules! guarded {
+    ($($test:ident: $guard:literal, $file:literal;)*) => {
+        $(
+            #[test]
+            fn $test() {
+                a_trailerless_change_to_a_guarded_path_is_a_finding($guard, $file);
+            }
+        )*
+    };
+}
+
+guarded! {
+    guards_the_frozen_file: "ci/abi.frozen", "ci/abi.frozen";
+    guards_the_pin: "ci/abi.pin", "ci/abi.pin";
+    guards_the_freeze_test: "crates/busbar-plugin-abi/tests/abi_frozen.rs", "crates/busbar-plugin-abi/tests/abi_frozen.rs";
+    guards_the_mechanism_pin_test: "crates/busbar-plugin-abi/tests/fingerprint.rs", "crates/busbar-plugin-abi/tests/fingerprint.rs";
+    guards_the_kind_pin_test: "crates/busbar-plugin-abi/tests/kind_fingerprints.rs", "crates/busbar-plugin-abi/tests/kind_fingerprints.rs";
+    guards_the_additions_pin_test: "crates/busbar-plugin-abi/tests/kind_additions.rs", "crates/busbar-plugin-abi/tests/kind_additions.rs";
+    guards_the_fingerprint_function: "crates/busbar-plugin-abi/src/fp.rs", "crates/busbar-plugin-abi/src/fp.rs";
+    guards_the_kind_macro: "crates/busbar-plugin-abi/src/kind.rs", "crates/busbar-plugin-abi/src/kind.rs";
+    guards_the_c_header_asserts: "crates/busbar-plugin-abi/tests/c_header/asserts.rs", "crates/busbar-plugin-abi/tests/c_header/asserts.rs";
+    guards_the_rule: "tools/ci-checks/src/abi_frozen.rs", "tools/ci-checks/src/abi_frozen.rs";
+    guards_the_rules_tests: "tools/ci-checks/src/abi_frozen_tests.rs", "tools/ci-checks/src/abi_frozen_tests.rs";
+    guards_the_rules_wiring: "tools/ci-checks/src/main.rs", "tools/ci-checks/src/main.rs";
+    guards_the_released_lines: "pins", "pins/core.pin";
+}
