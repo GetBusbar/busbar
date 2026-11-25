@@ -150,7 +150,12 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .put_key(&key)
         .await
         .expect("the actual Store persists the key");
-    // A priced unit is metered, served and corrected on the plane's qualified lane.
+    // A priced unit is metered, served and corrected on the plane's qualified lane. The row
+    // written by hand is the served request's metering only (its request counts): the class
+    // counts are metered ONCE, by the accrual that ledgers them (`record_usage_served_in_era`,
+    // kernel `meter_classes`), and the served node's money writer commits them with the counts
+    // as one tail. Seeding the input count here as well counted the served 1,000 twice:
+    // (2,000, 5,000).
     let lane = super::admin_usage_history::llm_lane(LANE);
     store
         .ledger()
@@ -166,10 +171,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             key_group_at_use: String::new(),
             pricing_version: String::new(),
             priced_from_ms: 0,
-            usage_units: BTreeMap::from([(
-                busbar_contract::test_units::UNIT_INPUT.to_string(),
-                i128::from(TOKENS),
-            )]),
+            usage_units: BTreeMap::new(),
         })
         .await
         .expect("the actual Store retains the metering delta");
