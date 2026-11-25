@@ -140,6 +140,8 @@ impl Workers {
         workers: PreparedWorkers,
     ) -> Result<Arc<Self>, String> {
         let generation = generation(app)?;
+        // The boot generation is published: its run work drives the node's money tick from now.
+        super::min3_boot::attach_run_work(&generation.native, app);
         Ok(Arc::new(Self {
             state: Mutex::new(WorkerState {
                 active: Some(RunningGeneration {
@@ -213,6 +215,9 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
+        // Every publication decides the run work once (an in-place edit attaches the same one
+        // again): the published generation's StoreWork with the published governance.
+        super::min3_boot::attach_run_work(&next.native, app);
         // An App derived from the serving one by an in-place edit (no new configuration generation)
         // shares its generation: that generation keeps serving, nothing is handed over.
         if self
