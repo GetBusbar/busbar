@@ -209,20 +209,48 @@ fn admin_door_counts_per_source_and_reports_the_real_retry_after() {
 fn audit_is_first_in_window_within_a_budget_and_summarises_what_it_suppressed() {
     let mut g = AuditGate::default();
     let now = T0 - T0 % 60;
-    assert!(g.admit("auth.login_throttled", "fp1", 900, now).record);
     assert!(
-        !g.admit("auth.login_throttled", "fp1", 900, now + 1).record,
+        g.admit("auth.login_throttled", "fp1", 900, AuditBudget::Shared, now)
+            .record
+    );
+    assert!(
+        !g.admit(
+            "auth.login_throttled",
+            "fp1",
+            900,
+            AuditBudget::Shared,
+            now + 1
+        )
+        .record,
         "latched for the window"
     );
     for i in 0..59 {
         assert!(
-            g.admit("auth.login_throttled", &format!("k{i}"), 900, now + 2)
-                .record
+            g.admit(
+                "auth.login_throttled",
+                &format!("k{i}"),
+                900,
+                AuditBudget::Shared,
+                now + 2
+            )
+            .record
         );
     }
-    let over = g.admit("auth.login_throttled", "fresh", 900, now + 3);
+    let over = g.admit(
+        "auth.login_throttled",
+        "fresh",
+        900,
+        AuditBudget::Shared,
+        now + 3,
+    );
     assert!(!over.record, "the per-node budget is spent");
-    let next = g.admit("auth.login_failed", "fresh", 900, now + 61);
+    let next = g.admit(
+        "auth.login_failed",
+        "fresh",
+        900,
+        AuditBudget::Shared,
+        now + 61,
+    );
     assert!(next.record);
     assert_eq!(
         next.summary,
@@ -239,21 +267,46 @@ fn a_success_record_is_never_budgeted_against_rejections() {
     let now = T0 - T0 % 60;
     for i in 0..30 {
         assert!(
-            g.admit("auth.login_throttled", &format!("t{i}"), 60, now)
-                .record
+            g.admit(
+                "auth.login_throttled",
+                &format!("t{i}"),
+                60,
+                AuditBudget::Shared,
+                now
+            )
+            .record
         );
         assert!(
-            g.admit("auth.login_failed", &format!("f{i}"), 60, now)
-                .record
+            g.admit(
+                "auth.login_failed",
+                &format!("f{i}"),
+                60,
+                AuditBudget::Shared,
+                now
+            )
+            .record
         );
     }
     assert!(
-        !g.admit("auth.login_failed", "one-more", 60, now).record,
+        !g.admit(
+            "auth.login_failed",
+            "one-more",
+            60,
+            AuditBudget::Shared,
+            now
+        )
+        .record,
         "the rejections' budget is spent"
     );
     assert!(
-        g.admit("auth.login_succeeded", "login:idp:alice", 60, now + 1)
-            .record,
+        g.admit(
+            "auth.login_succeeded",
+            "login:idp:alice",
+            60,
+            AuditBudget::Exempt,
+            now + 1
+        )
+        .record,
         "a success is written whatever the rejections spent"
     );
 }
@@ -309,8 +362,20 @@ fn retry_after_is_the_method_window_in_whole_minutes_whichever_limiter_tripped()
 fn an_owed_summary_is_taken_without_another_record() {
     let mut g = AuditGate::default();
     let now = T0 - T0 % 60;
-    assert!(g.admit("auth.login_throttled", "fp1", 900, now).record);
-    assert!(!g.admit("auth.login_throttled", "fp1", 900, now + 1).record);
+    assert!(
+        g.admit("auth.login_throttled", "fp1", 900, AuditBudget::Shared, now)
+            .record
+    );
+    assert!(
+        !g.admit(
+            "auth.login_throttled",
+            "fp1",
+            900,
+            AuditBudget::Shared,
+            now + 1
+        )
+        .record
+    );
     assert_eq!(
         g.take_owed(now + 59).summary,
         None,
@@ -331,7 +396,7 @@ fn a_keys_owed_count_is_taken_once_its_window_has_passed() {
     let mut g = AuditGate::default();
     let now = T0 - T0 % 60;
     for at in [now, now + 1, now + 2] {
-        g.admit("exchange:idp#unbound", "alice", 60, at);
+        g.admit("exchange:idp#unbound", "alice", 60, AuditBudget::Shared, at);
     }
     assert!(
         g.take_owed(now + 59).keys.is_empty(),
@@ -358,16 +423,28 @@ fn a_full_gate_counts_new_subjects_in_one_bucket_never_unlimited() {
     let start = T0 - T0 % 60;
     for n in 0..MAX_TRACKED as u64 {
         assert!(
-            g.admit("seed", &format!("s{n}"), window, start + n * 60)
-                .record
+            g.admit(
+                "seed",
+                &format!("s{n}"),
+                window,
+                AuditBudget::Shared,
+                start + n * 60
+            )
+            .record
         );
     }
     assert_eq!(g.latched, MAX_TRACKED);
     let now = start + MAX_TRACKED as u64 * 60;
     let written = (0..50)
         .filter(|n| {
-            g.admit("flood", &format!("new-{n}"), window, now + 1)
-                .record
+            g.admit(
+                "flood",
+                &format!("new-{n}"),
+                window,
+                AuditBudget::Shared,
+                now + 1,
+            )
+            .record
         })
         .count();
     assert_eq!(written, 1, "one record for fifty new subjects");
@@ -394,8 +471,14 @@ fn an_attacked_keys_row_is_not_delayed_by_a_flood_of_other_subjects() {
     let window = 900;
     let start = T0 - T0 % window + window;
     assert!(
-        g.admit("auth.login_throttled", "fp:b", window, start - 60)
-            .record,
+        g.admit(
+            "auth.login_throttled",
+            "fp:b",
+            window,
+            AuditBudget::Shared,
+            start - 60
+        )
+        .record,
         "the key's row in the window before"
     );
     for n in 0..60 {
@@ -404,17 +487,30 @@ fn an_attacked_keys_row_is_not_delayed_by_a_flood_of_other_subjects() {
                 "auth.login_throttled",
                 &format!("fp:flood-{n}"),
                 window,
+                AuditBudget::Shared,
                 start
             )
             .record
         );
     }
     assert!(
-        !g.admit("auth.login_throttled", "fp:b", window, start)
-            .record,
+        !g.admit(
+            "auth.login_throttled",
+            "fp:b",
+            window,
+            AuditBudget::Shared,
+            start
+        )
+        .record,
         "the budget is spent: counted, no row"
     );
-    let next = g.admit("auth.login_throttled", "fp:b", window, start + 60);
+    let next = g.admit(
+        "auth.login_throttled",
+        "fp:b",
+        window,
+        AuditBudget::Shared,
+        start + 60,
+    );
     assert!(next.record, "the budget returned: the key's row is written");
     assert_eq!(next.carried, 1, "carrying the refusal the budget held back");
 }
@@ -433,6 +529,7 @@ fn long_subjects_hold_bounded_bytes() {
             "auth.login_failed",
             &format!("{long}{n}"),
             window,
+            AuditBudget::Shared,
             start + n * 60,
         );
     }
@@ -548,5 +645,98 @@ fn a_full_source_table_never_evicts_a_live_source_and_judges_newcomers_together(
     assert!(
         newcomers <= budget as usize,
         "{newcomers} newcomers admitted past a full table: they share one budget"
+    );
+}
+
+/// FIX ROUND 6 A: with the shared budget spent, an exempt (node-wide) row is still written, an
+/// account throttle row spends its own budget, and a record over its budget is still the first of
+/// its window (it latches and is counted, so its warn is never hidden and never repeated).
+#[test]
+fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for i in 0..60 {
+        assert!(
+            g.admit(
+                "auth.login_failed",
+                &format!("s{i}"),
+                60,
+                AuditBudget::Shared,
+                now
+            )
+            .record
+        );
+    }
+    let over = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(!over.record, "the shared budget is spent");
+    assert!(
+        over.first,
+        "but it is the first of its window: its warn follows"
+    );
+    let again = g.admit(
+        "auth.login_throttled",
+        "source:203.0.113.9",
+        60,
+        AuditBudget::Shared,
+        now,
+    );
+    assert!(
+        !again.record && !again.first,
+        "latched: counted, no second warn"
+    );
+
+    let node = g.admit(
+        "auth.login_throttled",
+        "source:node",
+        60,
+        AuditBudget::Exempt,
+        now,
+    );
+    assert!(
+        node.record && node.first,
+        "a node ceiling's row is outside every budget"
+    );
+    for i in 0..ACCOUNT_AUDIT_BUDGET_PER_MINUTE {
+        assert!(
+            g.admit(
+                "auth.login_throttled",
+                &format!("fp:{i:08}"),
+                900,
+                AuditBudget::Account,
+                now
+            )
+            .record,
+            "account row {i} spends the accounts' own budget"
+        );
+    }
+    let spent = g.admit(
+        "auth.login_throttled",
+        "fp:spent",
+        900,
+        AuditBudget::Account,
+        now,
+    );
+    assert!(
+        !spent.record && spent.first,
+        "the accounts' own budget is spent in its turn"
+    );
+    let next = g.admit(
+        "auth.login_failed",
+        "s-next",
+        60,
+        AuditBudget::Shared,
+        now + 60,
+    );
+    assert!(next.record, "a new minute renews the budget");
+    assert_eq!(
+        next.summary,
+        Some(3),
+        "every record held back is summarised"
     );
 }
