@@ -3353,18 +3353,40 @@ async fn delete_key_drops_its_budget_cell() {
         .unwrap();
     let cost = flat_cost(7);
     let key = sample_key("vk_doomed", "hs-doomed");
-    gov.core_store()
-        .unwrap()
-        .identity()
-        .put_key(&key)
-        .await
-        .expect("put");
+    let unsettled = sample_key("vk_unsettled", "hs-unsettled");
+    for key in [&key, &unsettled] {
+        gov.core_store()
+            .unwrap()
+            .identity()
+            .put_key(key)
+            .await
+            .expect("put");
+    }
     gov.refresh_async().await.expect("refresh");
+    // THE WRITER COMMIT (D5, designer 1 ruling F2, keep-until-committed: identity_runtime.rs:421):
+    // a key's money cell is reclaimed by its delete only once its last change is committed. Open
+    // the node's money writer before the use whose tail it commits.
+    let mut node = cold_commit::ColdNode::open(&store.core(), 1).await;
 
     gov.record_usage(&cost, &key, "prod", "m", &tt(10), 1_700_000_000);
     assert!(
         gov.budget.read(&key.id).contains_key(key.id.as_str()),
         "precondition: use accrues an attribution cell"
+    );
+    // One money tick as the node runs it: the use's tail is committed, then the housekeeping
+    // tick's release (the cell's committed counts are no longer this node's debt).
+    assert_ne!(node.commit().await, 0, "the use's tail is committed");
+    gov.release_tailed_budgets();
+
+    // A delete BEFORE the commit keeps the cell: its change is not yet committed (the keep is
+    // pinned, designer 1A ruling 2026-11-25 04:05 (b) 3).
+    gov.record_usage(&cost, &unsettled, "prod", "m", &tt(10), 1_700_000_000);
+    gov.delete_key(&unsettled.id).await.expect("delete");
+    assert!(
+        gov.budget
+            .read(&unsettled.id)
+            .contains_key(unsettled.id.as_str()),
+        "a deleted key's cell whose last change is not yet committed is kept"
     );
 
     gov.delete_key(&key.id).await.expect("delete");
