@@ -186,6 +186,10 @@ impl Fixture {
             node.commit().await > 0,
             "the served count left in a money tail"
         );
+        // The served request's metering only (its request counts): its class count is metered
+        // ONCE, by the accrual above (kernel `meter_classes`), committed with it in the same
+        // tail. Seeding `search_units` here as well metered the served unit twice (2), so the
+        // MAX-ONE raise below overflowed (400) instead of reaching the exhausted gross counter.
         store
             .ledger()
             .add_metering(&MeteringDelta {
@@ -200,7 +204,7 @@ impl Fixture {
                 key_group_at_use: String::new(),
                 pricing_version: String::new(),
                 priced_from_ms: era,
-                usage_units: BTreeMap::from([("search_units".into(), 1)]),
+                usage_units: BTreeMap::new(),
             })
             .await
             .unwrap();
