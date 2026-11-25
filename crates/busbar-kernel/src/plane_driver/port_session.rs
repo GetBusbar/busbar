@@ -160,6 +160,18 @@ impl WalkRefusals {
     }
 }
 
+/// The most bytes of a plane-written member text a log line carries.
+const LOGGED_NAME_MAX: usize = 64;
+
+/// `text` cut to [`LOGGED_NAME_MAX`] bytes (on a character boundary), for a log line: the plane wrote it.
+fn bounded(text: &str) -> &str {
+    let mut end = text.len().min(LOGGED_NAME_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The plane's calls on one session, as a driver sees them. The port implements it; a test implements it over a
 /// script.
 pub trait Calls {
@@ -275,6 +287,23 @@ pub trait Calls {
 /// request's future is checked for all of them).
 impl<'p> Calls for dyn PlanePort + 'p {
     type Session = PlaneSession;
+
+    /// One window per plane instance, found by the instance's own address: the port holds no place for it, so the
+    /// kernel keeps one small record per instance it ever refused a FORWARD of (leaked: a handful of words each).
+    fn walk_refusals(&self) -> &WalkRefusals {
+        static INSTANCES: std::sync::Mutex<Vec<(usize, &'static WalkRefusals)>> =
+            std::sync::Mutex::new(Vec::new());
+        let instance = (self as *const Self).cast::<()>() as usize;
+        let mut held = INSTANCES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, refusals)) = held.iter().find(|(at, _)| *at == instance) {
+            return *refusals;
+        }
+        let refusals: &'static WalkRefusals = Box::leak(Box::new(WalkRefusals::new()));
+        held.push((instance, refusals));
+        refusals
+    }
 
     fn channel(
         &self,
@@ -3152,14 +3181,21 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // capability, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
             let restated = accepted.is_none_or(|accepted| *accepted == wants);
             if admitted.is_some() || !restated {
-                tracing::warn!(
-                    audit = "forward_walk_refused",
-                    route = self.once.media_route,
-                    admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
-                    accepted = ?accepted.and_then(|accepted| accepted.walk_selector()),
-                    stated = ?wants.walk_selector(),
-                    "a FORWARD names another walk than the one its unit was admitted on: the session is refused"
-                );
+                // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the
+                // member texts, so they are held to a bound and escaped.
+                let refusals = self.calls.walk_refusals();
+                if let Some(repeats) = refusals.refused(crate::store::now_ms()) {
+                    tracing::warn!(
+                        audit = "forward_walk_refused",
+                        route = self.once.media_route,
+                        admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
+                        accepted = ?accepted.and_then(|accepted| accepted.walk_selector()).map(bounded),
+                        stated = ?wants.walk_selector().map(bounded),
+                        refused = refusals.count(),
+                        repeats,
+                        "a FORWARD names another walk than the one its unit was admitted on: the session is refused (one line per plane instance per window)"
+                    );
+                }
                 self.session = None;
                 return Err(SessionError::NotDriven);
             }
