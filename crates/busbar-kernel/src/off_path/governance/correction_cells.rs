@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
+use busbar_contract::count::COUNT_SCALE;
 use busbar_contract::persistence::{
     Address, ExpectedValue, Mutation, NamespaceId, Predicate, PreparedCandidate,
 };
@@ -25,7 +26,6 @@ use busbar_contract::records::correction::{self, UsageAddress};
 use busbar_contract::records::{
     LaneTokens, MeteringRow, OpId, RecordStoreError, RecordStoreResult, UsageLedger,
 };
-use busbar_contract::COUNT_SCALE;
 
 use crate::governance::batch::final_flush::commit::stall_limit;
 use crate::governance::batch::hydrate::{
