@@ -343,8 +343,9 @@ const fn valid_crypto(crypto: &str) -> bool {
 }
 
 /// The stamp format this source writes and its loader accepts (interface revision C.4): per contract a
-/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words.
-pub const STAMP_FORMAT: u32 = 3;
+/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words. 1.6.0 ships it
+/// as format 1 (RULE VERSIONS-ARE-155-PLUS-ONE: 1.5.5 had no stamp; the dev builds wrote 2 and 3, which are refused).
+pub const STAMP_FORMAT: u32 = 1;
 
 /// Whether `a` is a later engine version than `b`.
 const fn engine_above(a: EngineVersion, b: EngineVersion) -> bool {
@@ -463,7 +464,11 @@ mod tests {
         let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
         let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8"));
         assert_eq!(&bytes[..16], b"BUSBAR\0PLUGSTAMP");
-        assert_eq!(u32_at(16), 3, "format 3 (interface revision C.4)");
+        assert_eq!(
+            u32_at(16),
+            1,
+            "format 1 (interface revision C.4, numbered 1 for 1.6.0)"
+        );
         assert_eq!(u32_at(20), 272);
         assert_eq!(u32_at(24), KindCode::Secret as u32);
         assert_eq!(u32_at(28), 3, "the kind's first number: secret 3");

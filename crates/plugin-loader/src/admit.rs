@@ -873,7 +873,7 @@ fn printable_names(names: &str) -> String {
     }
 }
 
-/// The 272 little-endian bytes of a stamp (format 3 offsets), to compare with the header's own.
+/// The 272 little-endian bytes of a stamp (format 1 offsets), to compare with the header's own.
 #[cfg(unix)]
 fn stamp_bytes(s: &Stamp) -> [u8; scan::STAMP_SIZE] {
     let mut b = [0u8; scan::STAMP_SIZE];

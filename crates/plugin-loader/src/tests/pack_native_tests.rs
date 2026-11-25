@@ -147,7 +147,7 @@ fn incompatible_native_stamps_never_reach_staging_or_an_initializer() {
         crypto: "host",
     })
     .0;
-    // Format 3 returned byte 64 (format 2's duplicate semantic word) to reserve: setting it is no
+    // The stamp format returned byte 64 (dev format 2's duplicate semantic word) to reserve: setting it is no
     // longer an incompatible stamp but a malformed one, refused by the scan itself.
     let mut reserved = good;
     reserved[64] ^= 1;
