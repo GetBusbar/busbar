@@ -5114,3 +5114,448 @@ mod native_images {
         }
     }
 }
+
+// ----------------------------------------------------------------------------------------------
+// THE ADMITTED UNIT (PT1 G4; money doctor 17:23: "the native rig admits no money"). The rig above
+// never admits a unit: its planes are kind-neutral fakes, so no session reaches the money and every
+// case's settlement is of a unit that was never admitted. Admission is the kernel's own act inside
+// a plane session (`port_serve`: `Pending::admit_money` before the walk dials), with no constructor
+// a test could call. So these cases run on the shared native-listener fixture
+// (`native_listener_fixture.rs`), which serves the linked LLM plane over the application Store's
+// money book and admits money: a request is arrived in-process on the fixture's own listener and
+// prepared by the data path itself (`data::prepare`), its session admitted by the real plane, and
+// then its end is let go at the point under test. They live in this module because the data
+// path's settlement and preparation are the listener's own (`pub(super)`), not the crate's.
+#[cfg(all(distribution_root, unix))]
+mod admitted_units {
+    use super::*;
+
+    use crate::native_listener_fixture::{
+        charged, the_rest_free, with_native_fixture_serving, NativeFixture, RateCard,
+        ScriptedUpstream, CHAT_ANSWER, MODEL, SERVING_POOL,
+    };
+    use crate::root::listener_native::data;
+    use busbar_contract::caps::Outcome;
+
+    /// The flat fee the card states (cents per request): an admitted unit is charged it at its
+    /// admission, so its money is real and must close.
+    const PER_REQUEST_FEE: i64 = 1;
+    /// How long a let-go unit is given to settle and retire before the test calls it held for ever.
+    const SETTLE: Duration = Duration::from_secs(20);
+
+    /// The card: the fixture's model priced per token, the rest free, and a flat request fee.
+    fn card() -> RateCard {
+        RateCard {
+            lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
+                "input": 1, "output": 1, "cache_read": 0, "cache_write": 1
+            })) } }),
+            per_request_fee: PER_REQUEST_FEE,
+        }
+    }
+
+    /// The boot audit line is settled: the node's original chain takes native entries.
+    async fn audit_ready(fixture: &NativeFixture) {
+        let audit = fixture
+            .book
+            .audit
+            .as_ref()
+            .expect("the audit notary runs on the money book");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !audit.boot_ready() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the boot audit line settles before any unit");
+    }
+
+    /// The outcome of every sealed record the money book holds, in order.
+    fn sealed(fixture: &NativeFixture) -> Vec<Outcome> {
+        fixture
+            .book
+            .durability
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audit_records()
+            .iter()
+            .map(|record| record.outcome.unit_end.clone())
+            .collect()
+    }
+
+    /// The tokens [`CHAT_ANSWER`] reports (`prompt_tokens` 7 + `completion_tokens` 3).
+    const ANSWERED_TOKENS: u64 = 10;
+
+    /// The exact figure the cut rule leaves in the key's whole-life budget cell
+    /// ([`charged`]: admission count, token count, spend in cents) once the unit's money closed.
+    /// The rule, as dev bills a 502 cut of an admitted ordinary unit:
+    /// - the request was dialled, so its admission is never released: `requests` is 1
+    ///   (`Open::releases_request`, busbar-kernel `plane_driver/money.rs`);
+    /// - every unit the plane reported bills; nothing is estimated (`cut_end`);
+    /// - the flat fee is refunded unless the plane reported its fee unit
+    ///   (`FeeRefund::PlaneFeeUnits`, the one fee decider); the llm plane reports it once the
+    ///   client's answer opened under a 2xx status;
+    /// - spend is truncated to whole cents, so the card's 1 micro-unit per token adds nothing to
+    ///   a 10-token answer: spend is the fee kept, or 0.
+    ///
+    /// A double refund (spend below the figure), a fee left charged (spend above it) or a second
+    /// count (requests or tokens above it) fails it.
+    struct Bill {
+        key: String,
+        requests: u64,
+        tokens: u64,
+        spend: i64,
+    }
+
+    impl Bill {
+        /// What the cell holds now: (requests, tokens, spend).
+        async fn read(&self, fixture: &NativeFixture) -> (u64, busbar_contract::Count, i64) {
+            charged(fixture, &self.key).await
+        }
+
+        fn expected(&self) -> (u64, busbar_contract::Count, i64) {
+            (
+                self.requests,
+                busbar_contract::Count::from(self.tokens),
+                self.spend,
+            )
+        }
+    }
+
+    /// The fixture before a case's request: its admission places in use, its installed native
+    /// units and its sealed records.
+    struct AtRest {
+        places: usize,
+        installed: usize,
+        records: usize,
+    }
+
+    impl AtRest {
+        fn of(fixture: &NativeFixture) -> Self {
+            Self {
+                places: fixture.admission.places_in_use(),
+                installed: fixture.node.native_pending(),
+                records: sealed(fixture).len(),
+            }
+        }
+    }
+
+    /// One chat request on the serving pool, authorized by `token`, arrived on `connection` of the
+    /// fixture's own listener as its transport delivers one (`PhysicalConnection::head`, its body,
+    /// its completion latch), admitted to the boot's one request admission.
+    fn chat_arrival(
+        fixture: &NativeFixture,
+        connection: &PhysicalConnection,
+        stream: u64,
+        token: &str,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        let body = format!(
+            r#"{{"model":"{SERVING_POOL}","messages":[{{"role":"user","content":"ping"}}]}}"#
+        )
+        .into_bytes();
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
+        let mut fields = bearer(token);
+        fields.push(("host".to_owned(), b"127.0.0.1".to_vec()));
+        fields.push(("content-type".to_owned(), b"application/json".to_vec()));
+        fields.push((
+            "content-length".to_owned(),
+            body.len().to_string().into_bytes(),
+        ));
+        let mut head = Head::default();
+        head.method = "POST".into();
+        head.target = "/v1/chat/completions".into();
+        head.fields = fields.into();
+        let (request, owner) = connection
+            .head(
+                stream,
+                head,
+                fixture
+                    .admission
+                    .try_enter(AdmissionClass::Data)
+                    .expect("the request is admitted to the process"),
+                Some(arrival),
+            )
+            .expect("the head is bound to the plane's route");
+        let credit = request
+            .binding()
+            .request()
+            .try_reserve(body.len())
+            .expect("the body is charged");
+        let request = request
+            .finish_input(SecureVec::from(&body[..]), credit)
+            .expect("the body is retained")
+            .begin_completion()
+            .expect("the request completes its input");
+        (request, owner)
+    }
+
+    /// The let-go admitted unit closed its money once and gave everything back: the node's pulse
+    /// retires it; exactly one line is sealed for it (sealed only once its money terminal is
+    /// accepted), as the cut it is; no money unit and no record-to-be is left open; the request's
+    /// admission place is back and no unit stays installed; and a second sweep retires and seals
+    /// nothing more. The key's budget cell holds exactly the cut rule's figure `bill` once the
+    /// money closed, and the same figure after the second sweep: counts alone would pass a
+    /// double refund (designer 1A-reds 19:18, c1).
+    async fn closed_once(fixture: &NativeFixture, start: &AtRest, bill: &Bill, case: &str) {
+        let retired = tokio::time::timeout(SETTLE, async {
+            let mut cursor = None;
+            while fixture.node.native_pending() != start.installed
+                || fixture.node.terminal_pending() != 0
+            {
+                fixture.node.drive_native_sweep(&mut cursor).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            retired.is_ok(),
+            "{case}: the admitted unit is settled and retires: {} installed ({} before), {} in the \
+             terminal book, {} money units open, {} places in use ({} before), records {:?}",
+            fixture.node.native_pending(),
+            start.installed,
+            fixture.node.terminal_pending(),
+            fixture.node.native_open_unit_count(),
+            fixture.admission.places_in_use(),
+            start.places,
+            sealed(fixture)
+        );
+        // The line lands with its stage; then a settle, so a second line cannot hide behind it.
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while sealed(fixture).len() <= start.records {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let records = sealed(fixture);
+        let since = records[start.records.min(records.len())..].to_vec();
+        assert_eq!(
+            since.len(),
+            1,
+            "{case}: exactly one line is sealed for the unit, its one money terminal: {since:?}"
+        );
+        assert!(
+            !matches!(since[0], Outcome::Completed),
+            "{case}: the line seals the cut it is, never a completed end: {since:?}"
+        );
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "{case}: the unit's money closed: no money unit is left open"
+        );
+        assert_eq!(
+            fixture
+                .served
+                .post
+                .as_ref()
+                .map_or(0, |post| post.open_units()),
+            0,
+            "{case}: no record-to-be is left open"
+        );
+        assert_eq!(
+            fixture.admission.places_in_use(),
+            start.places,
+            "{case}: the request's admission place is given back"
+        );
+        assert_eq!(
+            fixture.node.native_pending(),
+            start.installed,
+            "{case}: no unit stays installed"
+        );
+        let closed = bill.read(fixture).await;
+        assert_eq!(
+            closed,
+            bill.expected(),
+            "{case}: the key's budget cell (requests, tokens, spend cents) holds exactly what the \
+             cut rule bills: no fee left charged, none refunded twice, nothing counted twice"
+        );
+        let mut cursor = None;
+        assert_eq!(
+            fixture.node.drive_native_sweep(&mut cursor).await,
+            0,
+            "{case}: a second sweep retires nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            sealed(fixture),
+            records,
+            "{case}: and seals nothing more: the money closed once"
+        );
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "{case}: and opens no money again"
+        );
+        assert_eq!(
+            bill.read(fixture).await,
+            closed,
+            "{case}: and the key's budget cell is unchanged: the money closed once"
+        );
+    }
+
+    /// SETTLE-ON-DROP c1 (designer 1A-reds 16:16): a settlement dropped before its terminal, of a
+    /// unit its session ADMITTED (its money open, its request fee charged), closes that money once:
+    /// one money terminal (the 502 cut, ruled 16:03), no money custody left open, and a second
+    /// sweep changes nothing. The answer's head is in and its settlement made by the data path
+    /// itself; the settlement is then dropped (the delivery torn down) before its finish ran.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_dropped_settlement_of_an_admitted_unit_closes_its_money_once() {
+        let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+        let url = format!("http://127.0.0.1:{}", upstream.port);
+        with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
+            audit_ready(&fixture).await;
+            let (key, token) = fixture
+                .mint_key("admitted-settle-on-drop", &[SERVING_POOL])
+                .await;
+            // The answer opened 200 whole before the drop: the plane reported its fee unit and
+            // the answer's tokens, so the cut keeps the fee and bills the tokens.
+            let bill = Bill {
+                key: key.id,
+                requests: 1,
+                tokens: ANSWERED_TOKENS,
+                spend: PER_REQUEST_FEE,
+            };
+            let connection = Rig::connect_on(&fixture.listener().physical, &fixture.admission);
+            let start = AtRest::of(&fixture);
+            let (request, owner) = chat_arrival(&fixture, &connection, 1, &token);
+            let slot = slot_of(&request);
+            let prepared = match data::prepare(
+                request,
+                slot,
+                Arc::clone(&fixture.node),
+                Arc::new(owner),
+            )
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(
+                    data::DataPrepareError::Input(error)
+                    | data::DataPrepareError::HeldNode { error, .. },
+                ) => panic!("the chat request is prepared and answered: {error:?}"),
+            };
+            let data::DataResponse {
+                response,
+                authority,
+                settlement,
+            } = prepared;
+            let data::DataAuthority::Executing(pending) = authority else {
+                panic!("the chat request's answer is its executing unit's, not a refusal")
+            };
+            assert!(
+                pending.admitted().is_some(),
+                "the unit's session admitted its money"
+            );
+            let settlement = settlement.expect("the executing unit's answer has its settlement");
+            assert_eq!(
+                fixture.node.native_pending(),
+                start.installed + 1,
+                "the admitted unit is installed"
+            );
+            // The delivery is torn down before its finish: the answer and its settlement go.
+            drop(response);
+            drop(pending);
+            drop(settlement);
+            closed_once(&fixture, &start, &bill, "dropped settlement").await;
+            drop(connection);
+        })
+        .await;
+    }
+
+    /// A loopback upstream that takes each request whole and answers nothing, holding its
+    /// connection until the gateway lets it go; `reached` is told once a request is in.
+    struct SilentUpstream {
+        port: u16,
+        reached: Arc<tokio::sync::Notify>,
+    }
+
+    impl SilentUpstream {
+        fn start() -> Self {
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("bind the silent upstream");
+            let port = listener.local_addr().expect("its address").port();
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let told = Arc::clone(&reached);
+            std::thread::spawn(move || {
+                for mut conn in listener.incoming().flatten() {
+                    let told = Arc::clone(&told);
+                    std::thread::spawn(move || {
+                        if crate::test_common::upstream::read_request(&mut conn).is_none() {
+                            return;
+                        }
+                        told.notify_one();
+                        let _ = conn.set_read_timeout(None);
+                        let mut rest = [0u8; 64];
+                        while std::io::Read::read(&mut conn, &mut rest).is_ok_and(|read| read > 0) {
+                        }
+                    });
+                }
+            });
+            Self { port, reached }
+        }
+    }
+
+    /// PLACE, the pre-head drop of an ADMITTED unit (designer 1A-reds 16:28 ruling): the request's
+    /// preparation is dropped while it waits for its head, after its session admitted the unit
+    /// (its money open, its far end dialled and silent). The unit's end is the pre-head guard's:
+    /// its money closes once as the 502 cut (work spawned that may have reached the destination
+    /// bills as the cut), and its admission place and book entry are given back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_admitted_unit_dropped_before_its_head_closes_its_money_once_and_frees_its_place() {
+        let upstream = SilentUpstream::start();
+        let url = format!("http://127.0.0.1:{}", upstream.port);
+        let reached = Arc::clone(&upstream.reached);
+        with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
+            audit_ready(&fixture).await;
+            let (key, token) = fixture.mint_key("admitted-pre-head", &[SERVING_POOL]).await;
+            // No answer ever opened: the plane reported no unit and no fee, so the cut refunds
+            // the fee charged at admission and bills nothing; the dialled request stays counted.
+            let bill = Bill {
+                key: key.id,
+                requests: 1,
+                tokens: 0,
+                spend: 0,
+            };
+            let connection = Rig::connect_on(&fixture.listener().physical, &fixture.admission);
+            let start = AtRest::of(&fixture);
+            let (request, owner) = chat_arrival(&fixture, &connection, 1, &token);
+            let slot = slot_of(&request);
+            let mut preparing = Box::pin(data::prepare(
+                request,
+                slot,
+                Arc::clone(&fixture.node),
+                Arc::new(owner),
+            ));
+            let waiting = tokio::time::timeout(SETTLE, async {
+                tokio::select! {
+                    biased;
+                    () = reached.notified() => true,
+                    _ = &mut preparing => false,
+                }
+            })
+            .await;
+            assert_eq!(
+                waiting.ok(),
+                Some(true),
+                "the unit's session dials its upstream and the preparation still waits for its head"
+            );
+            assert_eq!(
+                fixture.node.native_open_unit_count(),
+                1,
+                "the session admitted the unit before it dialled: its money is open"
+            );
+            assert_eq!(
+                fixture.node.native_pending(),
+                start.installed + 1,
+                "the admitted unit is installed"
+            );
+            // The preparation's future is dropped while it waits for its head.
+            drop(preparing);
+            closed_once(&fixture, &start, &bill, "pre-head drop").await;
+            drop(connection);
+        })
+        .await;
+    }
+}
