@@ -405,6 +405,11 @@ impl Books for Pending {
             books.audit(row);
         }
     }
+    fn audit_now(&self, row: &super::port_money::AuditRow) {
+        if let Some(books) = self.books() {
+            books.audit_now(row);
+        }
+    }
     fn holds_audit(&self) -> bool {
         self.admitted.get().is_some()
     }
