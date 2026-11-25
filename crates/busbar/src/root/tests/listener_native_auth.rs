@@ -3925,6 +3925,42 @@ async fn a_preparation_that_panics_after_its_settlement_frees_its_place_and_entr
     println!("{TERMINAL_WITNESS}");
 }
 
+/// SETTLE-ON-DROP-2, the failed registration cut short: dispatch's failed-registration end
+/// (`dispatch::data_registration_failed`) is cut short (a panic in it, or its future dropped)
+/// while the settlement's registration end still waits on the unit's session, so the connection's
+/// slot is never handed the unit's node handle and the supervisor never sends its carrier receipt.
+/// The dropped settlement retires its own carrier (one receipt): its line seals the cut, its
+/// place and book entry are freed, with no stand-in for any receipt.
+#[tokio::test]
+async fn a_failed_registration_cut_short_frees_its_place_and_entry() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-registration-cut").await;
+    let places = rig.budget.places_in_use();
+    // The unit's session runs until its unit is cut.
+    let cut = tokio_util::sync::CancellationToken::new();
+    let session_cut = cut.clone();
+    let work = tokio::spawn(async move {
+        session_cut.cancelled().await;
+        Err(busbar_kernel::plane_driver::port::ServeError::Cancelled)
+    });
+    let settlement = settlement_after_head(&rig, &installer, &token, 1, Some(work), cut).await;
+    let cut_short = tokio::time::timeout(
+        Duration::from_millis(200),
+        super::dispatch::data_registration_failed(settlement, InputError::Invalid),
+    )
+    .await;
+    assert!(
+        cut_short.is_err(),
+        "the failed registration's end waits on the unit's session until it is cut short"
+    );
+    settled_once_answered(&rig, &installer, places, None).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
 /// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
 /// standing. The book's boot publication advances the deployment's generation, so a listener slot
 /// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;
