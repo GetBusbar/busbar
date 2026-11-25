@@ -445,6 +445,92 @@ async fn the_operator_reload_row_is_written_when_the_reload_goes_live_and_only_t
     );
 }
 
+/// A deployment with several operator credentials: each `(name, token)` is an `identity-providers`
+/// definition backed by the operator module `module` (the same module may back several named
+/// providers), with the digest of `token`, and all of them are the admin chain.
+fn operators_deployment(module: &str, defs: &[(&str, &str)]) -> busbar_kernel::config::RootCfg {
+    crate::root::linked::register_stores();
+    let chain = defs
+        .iter()
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut document = format!(
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  admin_auth: \
+         [{chain}]\nidentity-providers:\n"
+    );
+    for (name, token) in defs {
+        let digest = crate::root::test_plugins::sha256(token.as_bytes());
+        document.push_str(&format!(
+            "  \"{name}\":\n    module: \"{module}\"\n    settings:\n      sha256: \"{digest}\"\n"
+        ));
+    }
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+        &document,
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the several-operator deployment parses");
+    crate::root::test_plugins::plaintext_listeners(
+        busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the several-operator deployment resolves"),
+    )
+}
+
+/// Q4-RELOAD-CRED (a) (PM DECIDED-UNATTENDED Q4-ROW-PER-DEFINITION): as boot writes one
+/// `auth.operator.accepted` row per operator definition, a reload that changes two of three
+/// operator definitions writes exactly two rows once it goes live, each naming its own definition;
+/// the unchanged one gets none.
+#[tokio::test]
+async fn a_reload_that_changes_two_operator_definitions_writes_one_row_per_changed_definition() {
+    let test = OperatorReload::new();
+    let module = test.operator;
+    let rules = &test.rules;
+    let booted = Arc::new(
+        booted_with(
+            operators_deployment(
+                module,
+                &[
+                    ("op-one", TOKEN_A),
+                    ("op-two", TOKEN_A),
+                    ("op-three", TOKEN_A),
+                ],
+            ),
+            rules,
+        )
+        .await,
+    );
+    let next = Arc::new(
+        reloaded(
+            operators_deployment(
+                module,
+                &[
+                    ("op-one", TOKEN_B),
+                    ("op-two", TOKEN_B),
+                    ("op-three", TOKEN_A),
+                ],
+            ),
+            &booted,
+            rules,
+        )
+        .await
+        .unwrap_or_else(|refusal| panic!("the reload applies: {refusal}")),
+    );
+    go_live(&booted, &next).await;
+    let mut rows = reload_rows();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            "auth.operator.accepted operator:reloaded/op-one#changed".to_owned(),
+            "auth.operator.accepted operator:reloaded/op-two#changed".to_owned(),
+        ],
+        "one row per changed operator definition, none for the unchanged one"
+    );
+    for row in &rows {
+        no_credential_in(row);
+    }
+}
+
 /// Q4-RELOAD-CRED, the other two changes a reload can make to the operator credential: adding one
 /// where the process started with none, and removing the one it started with. Each is applied (the
 /// admin listener judges by the reloaded definitions) and writes exactly one operator row naming
