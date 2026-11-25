@@ -142,7 +142,7 @@ async fn probe_store() -> (Arc<CoreStore>, Arc<Probe>) {
 /// THE RESTART: a new process's Store over the same backend.
 async fn restarted(probe: &Arc<Probe>) -> Arc<CoreStore> {
     let backend: Arc<dyn PersistenceBackend> = probe.clone();
-    crate::real_store::started_over(backend).await
+    crate::writer_takeover::started_over(backend).await
 }
 
 struct Silent;
