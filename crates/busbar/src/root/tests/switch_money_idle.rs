@@ -107,10 +107,21 @@ async fn idle_then_dead(stop: tokio::sync::watch::Sender<bool>) {
     assert!(!node.tails.holds(), "the tail committed");
     assert_eq!(faults.applied(), 1, "applied exactly once");
 
-    // DEAD: the money flusher stops ticking (here through the worker-shutdown watch, the one way
+    // DEAD: the money flusher stops ticking (here through the final flush's seal, the one way
     // to end it in a test without its watch exiting the process with 70). Its last tick was at
     // most one interval before `dead_at`.
     stop.send(true).expect("the flusher's watch is live");
+    // FX-B5: the worker stop no longer ends the money flusher; the final flush's seal does.
+    let _ = node
+        .final_flush
+        .run(
+            || (),
+            || async { busbar_kernel::governance::batch::final_flush::FlushPass::Applied },
+            || async { Ok(()) },
+            tokio::time::Instant::now(),
+            interval,
+        )
+        .await;
     flusher.await.expect("the flusher ended");
     let dead_at = tokio::time::Instant::now();
     assert!(
@@ -312,5 +323,16 @@ async fn reload_shortens_the_sleep(stop: tokio::sync::watch::Sender<bool>) {
     assert_eq!(node.money_refusals(), 0, "nothing refused");
 
     stop.send(true).expect("the flusher's watch is live");
+    // FX-B5: the worker stop no longer ends the money flusher; the final flush's seal does.
+    let _ = node
+        .final_flush
+        .run(
+            || (),
+            || async { busbar_kernel::governance::batch::final_flush::FlushPass::Applied },
+            || async { Ok(()) },
+            tokio::time::Instant::now(),
+            crate::root::durability::money_tails::interval(),
+        )
+        .await;
     flusher.await.expect("the flusher ended");
 }
