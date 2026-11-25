@@ -2292,3 +2292,109 @@ fn a_hook_writes_refused_candidate_names_whose_open_refused_it() {
         AdminError::Internal
     ));
 }
+
+/// R12-ZEROFEE (reviewer 1 09:18, CHANGE c2): "priced at zero" is a READ-time fact. The admission
+/// files every fee unit it keeps on its plane's fee lane (`"<plane>\u{1f}"`, member ""); the usage
+/// view omits a fee-lane class the row's own era prices at zero, and a fee row left empty.
+#[cfg(test)]
+mod zero_priced_fee_rows {
+    use super::*;
+    use busbar_kernel::cost::{CostBasis, PlaneFees, PLANE_LANE_SEP};
+    use std::collections::BTreeMap;
+
+    const KEY: &str = "vk_fee_rows";
+    /// One whole count at the metering rows' micro scale.
+    const ONE: i128 = 1_000_000;
+    /// One minor unit (a cent) of fee, in the view's micro-units.
+    const CENT_MICROS: i64 = 10_000;
+
+    /// A plane's fee-lane row as the admission's last participant files it: lane `"<plane>\u{1f}"`
+    /// (member ""), provider the plane, no request, the kept fee units as classes.
+    pub(super) fn fee_row(
+        plane: &str,
+        units: &[(&str, i128)],
+        priced_from_ms: u64,
+    ) -> busbar_kernel::governance::MeteringRow {
+        busbar_kernel::governance::MeteringRow {
+            pricing: None,
+            scale: 6,
+            key_id: KEY.into(),
+            lane: format!("{plane}{PLANE_LANE_SEP}"),
+            provider: plane.into(),
+            requests: 0,
+            billable_requests: 0,
+            key_group_at_use: String::new(),
+            pricing_version: String::new(),
+            priced_from_ms,
+            usage_units: units.iter().map(|(c, n)| ((*c).to_string(), *n)).collect(),
+        }
+    }
+
+    pub(super) fn cost(per_request: i64, per_session: i64) -> Arc<CostBasis> {
+        Arc::new(
+            CostBasis::resolve_parts(None, 0, &BTreeMap::new()).with_plane_fees(
+                &busbar_kernel::config::PlaneFeesMap::from([(
+                    "sp".to_string(),
+                    PlaneFees {
+                        per_request,
+                        per_session,
+                    },
+                )]),
+            ),
+        )
+    }
+
+    pub(super) fn class(count: i128, cost: i64) -> crate::v1::contract::ClassUsage {
+        crate::v1::contract::ClassUsage {
+            count: busbar_contract::Count::from_micros(count),
+            cost,
+        }
+    }
+
+    /// Plane `sp` prices `per_request` at 0 and `per_session` at 40; plane `zp` configures no fees.
+    /// Each files the fee units its admission kept. The view shows `sp`'s one priced class alone
+    /// (no `{per_request, cost 0}`) and no `zp` row at all: one member row, member "", spend 40.
+    /// Red on dev (e0e15122d5): two member rows, and `sp`'s carries `per_request` at cost 0.
+    #[test]
+    fn a_fee_unit_its_era_prices_at_zero_is_omitted_from_the_usage_view() {
+        let rows = vec![
+            fee_row("sp", &[("per_request", ONE), ("per_session", ONE)], 0),
+            fee_row("zp", &[("per_request", 2 * ONE), ("per_session", ONE)], 0),
+        ];
+        let view = super::operations::project_usage_rows_exact(
+            cost(0, 40),
+            None,
+            None,
+            UsageWindow {
+                start: 0,
+                end: 86_400,
+            },
+            0,
+            (rows, HashMap::new(), Vec::new()),
+        )
+        .expect("the fee rows price");
+        let want = BTreeMap::from([("per_session".to_string(), class(ONE, 40 * CENT_MICROS))]);
+        let members: Vec<_> = view
+            .by_member
+            .iter()
+            .map(|r| {
+                (
+                    r.member.as_str(),
+                    r.upstream.as_str(),
+                    r.usage.classes.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            members,
+            vec![("", "sp", want.clone())],
+            "a zero-priced fee class is no fee: never a class of the view, and a fee row left \
+             empty is no row"
+        );
+        assert_eq!(
+            view.total.classes, want,
+            "the total sums the priced fee alone"
+        );
+        assert_eq!(view.total.spend_micros, 40 * CENT_MICROS);
+    }
+}
