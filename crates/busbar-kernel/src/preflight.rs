@@ -655,6 +655,8 @@ pub fn identity_providers_need_plugins(refs: &[(&str, &str)], dir: &str) -> Stri
 ///
 /// Returns the validated registry (empty when plugins are disabled and no plugin is referenced).
 /// NO plugin code runs in this function (manifest-only; `dlopen` happens later, at store open).
+/// It seats no plane: the plugin routes are judged among themselves only
+/// ([`plugins_preflight_seating`] judges them beside the seated planes' described routes).
 pub fn plugins_preflight(
     store_cfg: Option<&config::StoreCfg>,
     auth_cfg: Option<&config::AuthCfg>,
@@ -662,6 +664,37 @@ pub fn plugins_preflight(
     hooks_cfg: &std::collections::HashMap<String, config::HookCfg>,
     plugins_cfg: &config::PluginsCfg,
     export_cfg: &config::ExportCfg,
+) -> Result<Arc<dyn PluginRows>, String> {
+    plugins_preflight_seating(
+        store_cfg,
+        auth_cfg,
+        identity_providers,
+        hooks_cfg,
+        plugins_cfg,
+        export_cfg,
+        &|_| false,
+    )
+}
+
+/// The plane instances `cfg` seats: the admitted plane images whose section the document writes
+/// (`RootCfg::instance_sections`, the sections the boot opens plane instances of). An admitted
+/// image the document does not write mounts nothing and claims no path.
+#[must_use]
+pub fn seated_planes(cfg: &config::RootCfg) -> std::collections::BTreeSet<&'static str> {
+    cfg.instance_sections().into_keys().collect()
+}
+
+/// [`plugins_preflight`], judging the plugin routes beside the described data-listener routes of
+/// the plane instances `seated` names ([`seated_planes`] of the candidate configuration), as the
+/// boot judges them beside the seats it opens: the check and the boot agree.
+pub fn plugins_preflight_seating(
+    store_cfg: Option<&config::StoreCfg>,
+    auth_cfg: Option<&config::AuthCfg>,
+    identity_providers: &config::IdentityProviders,
+    hooks_cfg: &std::collections::HashMap<String, config::HookCfg>,
+    plugins_cfg: &config::PluginsCfg,
+    export_cfg: &config::ExportCfg,
+    seated: &dyn Fn(&str) -> bool,
 ) -> Result<Arc<dyn PluginRows>, String> {
     let store_ref = store_cfg.map(|g| g.module.clone()).unwrap_or_default();
 
@@ -821,11 +854,11 @@ pub fn plugins_preflight(
         }
     }
 
-    // The admitted planes' described data-listener routes are claims here too, as they are when
-    // the boot assembles the routes with the seated planes: the check and the boot agree.
+    // The seated planes' described data-listener routes are claims here too, as they are when the
+    // boot assembles the routes with the seats: the check and the boot agree.
     crate::plugin_routes::build_route_table_beside_described(
         crate::export::route_decls(export_cfg),
-        &|_| true,
+        seated,
     )
     .map_err(|e| format!("plugin route registration conflict: {e}"))?;
 
