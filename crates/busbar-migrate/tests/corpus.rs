@@ -12,9 +12,11 @@
 //!   `operator_modules` (the
 //!   `identity-providers` modules bound as the operator credential), `legacy` (`term` and
 //!   `columns`, the plane's `D_LEGACY_CLASS` map), `self_ids` (`[subject, epoch, id]`, the
-//!   self-serve key id derivation) and `real_binary_refuses` (what a released case stated, when it
-//!   was captured, of the shipped binary's refusals; read by nothing: the shipped binary is the
-//!   target format's, so its judgment is that format's expected output, `to-<N>/refuses.txt`);
+//!   self-serve key id derivation), `fetch_paths` (`[{words, pointers}]`, each installed module's
+//!   declared `fetch` endpoint positions, `D_ENDPOINT_PATH`) and `real_binary_refuses` (what a
+//!   released case stated, when it was captured, of the shipped binary's refusals; read by
+//!   nothing: the shipped binary is the target format's, so its judgment is that format's expected
+//!   output, `to-<N>/refuses.txt`);
 //! - `records.tsv`, the record snapshot as the store emits it, where the case has one: for 1.5.5,
 //!   one `head` line per legacy table (`head <table> <role> <primary-key columns> <columns>`) and
 //!   one `row` line per row (`row <table> <cell>...`; a cell is `n` (NULL), `i:<integer>` or
@@ -65,7 +67,7 @@ use busbar_migrate::records::units::LegacyColumns;
 use busbar_migrate::records::{
     self, Candidate, Committed, Native, Page, RecordStore, StoreFail, HEAD, ROW, SUMMARY_KEY,
 };
-use busbar_migrate::{Change, Facts, Inputs, Moves, Operator, Written, CONFIG_FORMAT};
+use busbar_migrate::{Change, Facts, FetchPaths, Inputs, Moves, Operator, Written, CONFIG_FORMAT};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/corpus");
 const MANIFEST: &str = "MANIFEST";
@@ -94,7 +96,7 @@ const PLANE_CATALOG_KEYS: [&str; 5] = [
     "model_capabilities",
 ];
 /// The facts keys a case may state.
-const FACT_KEYS: [&str; 8] = [
+const FACT_KEYS: [&str; 9] = [
     "open_units",
     "catalog_keys",
     "env",
@@ -102,6 +104,7 @@ const FACT_KEYS: [&str; 8] = [
     "operator_modules",
     "legacy",
     "self_ids",
+    "fetch_paths",
     "real_binary_refuses",
 ];
 /// The scale of a 1.6.0 unit count: whole units x 10^6.
@@ -219,6 +222,7 @@ struct CaseFacts {
     operator_modules: Vec<String>,
     legacy: Option<(String, Vec<(String, String)>)>,
     self_ids: Vec<(String, u64, String)>,
+    fetch_paths: Vec<FetchPaths>,
 }
 
 enum Owned {
@@ -351,6 +355,15 @@ fn read_facts(text: &str) -> Result<CaseFacts, String> {
             }
         }
     }
+    let mut fetch_paths = Vec::new();
+    if let Some(list) = doc.get("fetch_paths") {
+        for entry in list.as_sequence().ok_or("fetch_paths is not a list")? {
+            fetch_paths.push(FetchPaths {
+                words: strings(entry.get("words"), "fetch_paths words")?,
+                pointers: strings(entry.get("pointers"), "fetch_paths pointers")?,
+            });
+        }
+    }
     Ok(CaseFacts {
         open_units: strings(doc.get("open_units"), "open_units")?,
         catalog_keys,
@@ -362,6 +375,7 @@ fn read_facts(text: &str) -> Result<CaseFacts, String> {
         operator_modules: strings(doc.get("operator_modules"), "operator_modules")?,
         legacy,
         self_ids,
+        fetch_paths,
     })
 }
 
@@ -815,6 +829,7 @@ fn run_records(case: &Case, tables: &[Table]) -> Result<(String, String), String
     let inputs = records::Inputs {
         seal: None,
         self_id: Some(&derive),
+        self_provider: None,
         stamped: false,
         // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
         grant_kind: Some("pool"),
@@ -930,6 +945,8 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
                 kind: "pool".to_owned(),
                 routed: vec![vec!["models".to_owned()]],
             }),
+            // The installed modules' declared `fetch` endpoint positions the case states.
+            fetch_paths: case.facts.fetch_paths.clone(),
             ..Moves::default()
         },
         operator: Operator {

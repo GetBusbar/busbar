@@ -8,6 +8,10 @@
 //! no D_ERRORS and no `docs/diagnostics.json` passes trivially.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+/// The disk-lane fault numbers (IF 12.21) a file-writing export plugin declares in its D_ERRORS.
+pub use busbar_contract::services::codes::{
+    DISK_FAULT_APPEND, DISK_FAULT_OPEN, DISK_FAULT_RENAME, DISK_FAULT_RETENTION, DISK_FAULT_SHIFT,
+};
 
 /// The highest number a plugin may declare (§3 D_ERRORS).
 const MAX_NUMBER: u64 = 9_999;

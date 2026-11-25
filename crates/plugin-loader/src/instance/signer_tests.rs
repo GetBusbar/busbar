@@ -17,6 +17,7 @@ fn described() -> Described {
         items: Vec::new(),
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     }
 }
 
@@ -128,4 +129,55 @@ fn a_dropped_in_secret_image_stating_resolves_offline_is_refused_and_a_linked_on
     assert!(images
         .described("linked-secret")
         .is_some_and(|d| d.resolves_offline()));
+}
+
+/// Boundary ruling (designer 2A-sec-A, 16:07, item 2): whether a value an image produces may name operator reach
+/// (R1 point 3) is a loader signer capability decided at admission and stored on the entry, apart from
+/// D_RESOLVES_OFFLINE. Every `Dropped` verdict answers false (an operator-trusted publisher, a release-key first
+/// party, an untrusted image the operator allowed); a compiled-in image answers true; an unknown identity false.
+#[test]
+fn only_a_compiled_in_image_may_name_operator_reach_and_no_dropped_verdict_may() {
+    let proof = busbar_artifact_metadata::rows::Verification::default;
+    let dropped = [
+        third_party(),
+        Signer::Dropped {
+            verdict: Verdict::Trusted {
+                publisher: "busbar".into(),
+                first_party: true,
+            },
+            proof: proof(),
+        },
+        Signer::Dropped {
+            verdict: Verdict::Allowed {
+                reason: "allow_untrusted".into(),
+                allow: crate::sign::AllowReason::Untrusted,
+            },
+            proof: proof(),
+        },
+    ];
+    for signer in &dropped {
+        assert!(
+            !signer.may_name_operator_reach(),
+            "a dropped-in image's value names no operator reach: {signer:?}"
+        );
+    }
+    assert!(Signer::Linked.may_name_operator_reach());
+    let mut images = builder();
+    images
+        .admit_described("reach-linked", &[0; 64], &[], Signer::Linked, described())
+        .expect("the linked image admits");
+    let names: Vec<String> = (0..dropped.len())
+        .map(|i| format!("reach-dropped-{i}"))
+        .collect();
+    for (name, signer) in names.iter().zip(dropped) {
+        images
+            .admit_described(name, &[0; 64], &[], signer, described())
+            .expect("the dropped-in image admits");
+    }
+    let images = images.finish();
+    assert!(images.may_name_operator_reach("reach-linked"));
+    for name in &names {
+        assert!(!images.may_name_operator_reach(name), "{name}");
+    }
+    assert!(!images.may_name_operator_reach("nobody"));
 }

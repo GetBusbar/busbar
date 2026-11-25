@@ -45,7 +45,7 @@ impl Open for Pinned {
     fn describe(d: &mut Describe<'_>) {
         PIN.with(|held| HELD.with(|cell| cell.set(held.0)));
         d.schema(r#"{"type":"object","properties":{"path":{"type":"string"}}}"#);
-        d.facts(wire::FB_EPHEMERAL);
+        d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
     }
 }
 

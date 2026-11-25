@@ -7,7 +7,7 @@ identity-providers:
   sso:
     module: oidc
     settings: {issuer: "https://idp.example", client_id: busbar-web, client_secret: {env: SSO_SECRET}}
-    browser_login: {max_failures: 3}
+    browser_login: {}
 auth:
   chain: [keys, sso]
   signing_key: { file: /var/lib/busbar/signing.key }

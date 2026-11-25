@@ -92,7 +92,7 @@ fn decode_recording(
         &mut |_| {},
     )?;
     if call == Call::Upstream
-        && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+        && declaration.facts() & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
     {
         declaration
             .validate_preparation(selected, recs)
@@ -126,15 +126,15 @@ fn walk(
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
         let feature = match rec.tag {
-            t::SELECTED_RESOURCE => p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
-            t::PREPARED_ESTIMATES => p::FB_PREPARED_ESTIMATES,
-            t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => p::FB_ATTEMPT_USAGE,
+            rt::SELECTED_RESOURCE => FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
+            rt::PREPARED_ESTIMATES => FB_PREPARED_ESTIMATES,
+            rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => FB_ATTEMPT_USAGE,
             _ => 0,
         };
         if feature != 0 && declaration.facts() & feature == 0 {
             return Err(misplaced(rec.tag));
         }
-        if matches!(rec.tag, t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END)
+        if matches!(rec.tag, rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END)
             && matches!(call, Call::Piece(_))
             && exchange != Some(0)
         {

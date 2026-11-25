@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Entitlements, tickets, host signing, replay claims and the KEYS_STALE refresh policy (IF §12.11).
+//! Entitlements, tickets, replay claims and the KEYS_STALE refresh policy (IF §12.11).
 //! The one Approve judgement of a caller's grant, which the request walk and ENTITLE both answer by, is [`grant`].
 //! The frozen contract is below; W1-K10's implementations: [`RequestGrants`] (entitle.rs), [`SealedTickets`]
-//! (tickets.rs), [`CoreJwsSigner`] (signer.rs), [`KeyRefresh`] (refresh.rs). The replay guard lives in
+//! (tickets.rs), [`KeyRefresh`] (refresh.rs). The replay guard lives in
 //! `crate::ingress::replay`. Core holds no signed-ingress verifier (D6): a signed route is verified only by its
 //! bound auth instance, whose REPLAY answer is claimed through [`ReplayGuard`].
 
@@ -16,12 +16,10 @@ use crate::plugin_records::RecordsDenied;
 mod entitle;
 pub mod grant;
 mod refresh;
-mod signer;
 mod tickets;
 
 pub use entitle::{GrantResolver, RequestGrants};
 pub use refresh::KeyRefresh;
-pub use signer::CoreJwsSigner;
 pub use tickets::{SealedTickets, TICKET_MARKER};
 
 /// A core-owned sub-namespace of `who`'s records namespace: (who.plugin, who.name, `tag`) (IF §12.11 "CoreStore
@@ -139,23 +137,6 @@ pub trait Tickets: Send + Sync + 'static {
         credential: &'a str,
         now_s: u64,
     ) -> BoxFut<'a, Result<TicketAdmitted, TicketDenied>>;
-}
-/// SIGN. The host's signing key (the existing notary/stamp signer seam, CRYPTO-SEAM §2.6 `Signer`), so keys may
-/// live in KMS/HSM. Core picks alg and kid. Never available to a plugin as key bytes.
-pub trait HostSigner: Send + Sync + 'static {
-    fn sign_jws<'a>(
-        &'a self,
-        who: &'a Caller<'_>,
-        payload: &'a [u8],
-        detached: bool,
-    ) -> BoxFut<'a, Result<SignedJws, RecordsDenied>>;
-}
-pub enum SignedJws {
-    Compact(Box<str>),
-    Detached {
-        protected: Box<str>,
-        signature: Box<str>,
-    },
 }
 /// Replay claims (auth REPLAY answers, a bound signed route's included). One atomic put-if-absent in the CoreStore namespace
 /// (who.plugin, who.name, "replay"), visible to every replica, ttl clamped 1..=86_400 s. Ok(true) = first

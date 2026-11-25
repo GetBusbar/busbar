@@ -14,8 +14,9 @@
 //!   `#![doc(test(attr(forbid(unsafe_code))))]`, except an `interim_roots` row.
 //! - **E3 and the owner's pins.** busbar-ffi's files are exactly the pinned list; each file's count
 //!   (`unsafe` tokens, doc code included, plus `allow`/`expect(unsafe_code)`) equals its pin; the total
-//!   equals the sum and never rises against the merge base or the target tip (`origin/dev`, never
-//!   `BUSBAR_LOC_BASE`); a net-zero move between files passes. The one exception is an owner-approved
+//!   equals the sum and never rises against the merge base or the target tip (`origin/dev`), or on
+//!   dev's own line against the named previous dev head (`BUSBAR_LOC_BASE`, an ancestor of HEAD) or
+//!   the first parent; a net-zero move between files passes. The one exception is an owner-approved
 //!   rise (`ffi.approved_rises`), honoured only exactly: from that base total to that total, all of it in
 //!   the named file behind its feature, the rest of busbar-ffi at or below the base. Its dependencies
 //!   and its dependents are pinned. No fail-open: an unresolvable base, a missing register at a base
@@ -706,71 +707,15 @@ fn manifest_roots(
 }
 
 /// The comparison revisions (UNSAFE-MIN A11): the merge base with the target tip and the tip itself,
-/// or, on the target branch itself, the first parent. Never `BUSBAR_LOC_BASE`.
+/// or, on the target branch itself, the first parent, or the named previous dev head
+/// (`super::choose_base`, which also refuses every unresolvable case).
 fn comparison_revisions(root: &Path) -> Result<Vec<String>, String> {
-    let resolve = |name: &str| {
-        super::git(
-            root,
-            &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
-        )
-    };
-    let head = resolve("HEAD").ok_or("HEAD does not resolve")?;
-    let tip = match resolve("refs/remotes/origin/dev") {
-        Some(tip) => tip,
-        None => {
-            let _ = super::git(
-                root,
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "origin",
-                    "+refs/heads/dev:refs/remotes/origin/dev",
-                ],
-            );
-            resolve("refs/remotes/origin/dev").ok_or(
-                "the target tip origin/dev does not resolve: fetch origin dev (no fail-open)",
-            )?
+    let chosen = super::comparison_base(root)?;
+    let mut revisions = vec![chosen.base];
+    if let Some(tip) = chosen.tip {
+        if !revisions.contains(&tip) {
+            revisions.push(tip);
         }
-    };
-    let base = super::git(root, &["merge-base", "HEAD", &tip])
-        .ok_or("no merge base with origin/dev: the history is too shallow (no fail-open)")?;
-    if base == head {
-        if let Some(parent) = resolve("HEAD^1") {
-            return Ok(vec![parent]);
-        }
-        // A depth-1 checkout (CI's on the target branch) holds HEAD without its parent: deepen the
-        // shallow boundary by one commit, as the target tip is fetched above when it is missing.
-        // The parent is then read from HEAD's own commit object, not through the shallow graft,
-        // which another test's `--depth=1` fetch may set back at HEAD; its objects stay.
-        let _ = super::git(
-            root,
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--deepen=1",
-                "origin",
-                "+refs/heads/dev:refs/remotes/origin/dev",
-            ],
-        );
-        let parent = super::git(root, &["cat-file", "commit", &head])
-            .and_then(|commit| {
-                commit
-                    .lines()
-                    .take_while(|line| !line.is_empty())
-                    .find_map(|line| line.strip_prefix("parent ").map(str::to_string))
-            })
-            .filter(|parent| {
-                super::git(root, &["cat-file", "-e", &format!("{parent}^{{commit}}")]).is_some()
-            })
-            .ok_or("HEAD has no first parent to compare against, even deepened (no fail-open)")?;
-        return Ok(vec![parent]);
-    }
-    let mut revisions = vec![base];
-    if !revisions.contains(&tip) {
-        revisions.push(tip);
     }
     Ok(revisions)
 }
@@ -876,21 +821,27 @@ fn dead_code_escapes_never_grow_and_forbids_stay() {
             ));
         }
     }
-    if let Some(base) = super::base_revision(&root) {
-        if let Some(text) = super::file_at(&root, &base, ESCAPES) {
-            if let Ok(before) = sonic_rs::from_str::<Escapes>(&text) {
-                for (file, count) in &escapes.dead_code {
-                    if *count > before.dead_code.get(file).copied().unwrap_or(0) {
-                        failures.push(format!(
-                            "dead code: the frozen count for {file} rose; it can only fall"
-                        ));
+    // Without Git history (an unpacked source archive) only the base comparison is skipped.
+    let history = super::git_history::present(&root, "the dead-code and forbid ratchet");
+    match history.then(|| super::base_revision(&root)) {
+        None => {}
+        Some(Err(error)) => failures.push(format!("no base revision for {ESCAPES}: {error}")),
+        Some(Ok(base)) => {
+            if let Some(text) = super::file_at(&root, &base, ESCAPES) {
+                if let Ok(before) = sonic_rs::from_str::<Escapes>(&text) {
+                    for (file, count) in &escapes.dead_code {
+                        if *count > before.dead_code.get(file).copied().unwrap_or(0) {
+                            failures.push(format!(
+                                "dead code: the frozen count for {file} rose; it can only fall"
+                            ));
+                        }
                     }
-                }
-                for file in &before.forbid {
-                    if !escapes.forbid.contains(file) && !escapes.admitted.contains_key(file) {
-                        failures.push(format!(
-                            "forbid: {file} left the forbid list; a forbid is never lifted"
-                        ));
+                    for file in &before.forbid {
+                        if !escapes.forbid.contains(file) && !escapes.admitted.contains_key(file) {
+                            failures.push(format!(
+                                "forbid: {file} left the forbid list; a forbid is never lifted"
+                            ));
+                        }
                     }
                 }
             }

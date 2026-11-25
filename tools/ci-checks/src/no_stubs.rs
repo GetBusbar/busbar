@@ -30,14 +30,10 @@ const IGNORE_ROOTS: [&str; 1] = ["crates"];
 /// The stub macros.
 const STUBS: [&str; 2] = ["todo", "unimplemented"];
 
-/// The ignores a named CI job runs explicitly (the three cost measurements, run by NO-SKIP-CIJOBS): the file
+/// The ignores a named CI job runs explicitly (the cost measurements, run by NO-SKIP-CIJOBS): the file
 /// and how many ignored tests it may hold.
-pub(crate) const ALLOWED_IGNORES: [(&str, usize); 3] = [
+pub(crate) const ALLOWED_IGNORES: [(&str, usize); 2] = [
     ("crates/busbar-kernel/src/channels/carrier_tests.rs", 1),
-    (
-        "crates/busbar-kernel/src/plane_driver/tests/port_observations_tests.rs",
-        1,
-    ),
     (
         "crates/busbar/src/root/plane_node/terminal_book_tests.rs",
         1,

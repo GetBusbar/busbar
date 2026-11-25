@@ -31,10 +31,8 @@ const LOOPBACK_CLASS: u32 = connector::EGRESS_LOOPBACK_ALLOWED;
 /// LOOPBACK AS 1.5.5'S EGRESS GUARD READ IT (v1.5.5 `crates/busbar/src/observability.rs:620-633`
 #[must_use]
 pub fn is_loopback(addr: IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4().is_some_and(|v4| v4.is_loopback()),
-    }
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the DENY reading, as 1.5.5's guard read it.
+    busbar_contract::net::ip_may_be_loopback(addr)
 }
 
 /// A HOST WRITTEN AS LOOPBACK, as 1.5.5's egress guards read the URL's host for
@@ -43,10 +41,8 @@ pub fn names_loopback(host: &str) -> bool {
     let Some(name) = norm(host) else {
         return false;
     };
-    match host_ip(&name) {
-        Some(ip) => is_loopback(ip),
-        None => name == "localhost" || name.ends_with(".localhost"),
-    }
+    // INTERFACE-MOVE row 26 (designer 2A R2a): the DENY reading, over the judged host.
+    busbar_contract::net::host_may_be_loopback(&name)
 }
 
 /// The classes a need whose config names its target is lifted out of, to operator infrastructure:

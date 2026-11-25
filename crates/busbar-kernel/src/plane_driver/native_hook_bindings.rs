@@ -169,7 +169,7 @@ impl Bindings {
             self.governance.budget_state(&self.cost, key, input.now_s)
         });
         budget.retain(|b| {
-            b.pool
+            b.member_set
                 .as_deref()
                 .is_none_or(|p| p == self.billing_member_set)
         });

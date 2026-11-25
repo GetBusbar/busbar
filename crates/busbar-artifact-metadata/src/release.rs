@@ -33,59 +33,8 @@ const _: () = assert!(
     "busbar-artifact-metadata's version is not busbar-plugin-abi's engine version"
 );
 
-/// The version a crate of version `package` reports when built with `stamp` (`BUSBAR_RELEASE_VERSION`): the stamp,
-/// which must be `package` itself or a pre-release of it (`<package>-<identifiers>`, each identifier non-empty and
-/// of `[0-9A-Za-z-]`); `package` when unstamped. A stamp of another release panics (in a const: does not compile).
-#[must_use]
-pub const fn release<'a>(package: &'a str, stamp: Option<&'a str>) -> &'a str {
-    match stamp {
-        None => package,
-        Some(stamp) => {
-            assert!(
-                stamps(package, stamp),
-                "BUSBAR_RELEASE_VERSION is not this crate's version or a pre-release of it"
-            );
-            stamp
-        }
-    }
-}
-
-/// Whether `stamp` is `package` or a pre-release of it (no build metadata, no other core).
-#[must_use]
-pub const fn stamps(package: &str, stamp: &str) -> bool {
-    let (p, s) = (package.as_bytes(), stamp.as_bytes());
-    if s.len() < p.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < p.len() {
-        if p[i] != s[i] {
-            return false;
-        }
-        i += 1;
-    }
-    if s.len() == p.len() {
-        return true;
-    }
-    if s[i] != b'-' {
-        return false;
-    }
-    i += 1;
-    let mut start = i;
-    while i < s.len() {
-        let b = s[i];
-        if b == b'.' {
-            if i == start {
-                return false;
-            }
-            start = i + 1;
-        } else if !(b.is_ascii_alphanumeric() || b == b'-') {
-            return false;
-        }
-        i += 1;
-    }
-    i > start
-}
+/// The stamp itself is busbar-plugin-abi's, the one definition a plugin's stamp uses too.
+pub use busbar_plugin_abi::versions::{release, stamps};
 
 /// Whether this engine ([`ENGINE`], reporting [`RELEASE`]) lies in a plugin stamp's engine range `[min, max]`.
 #[must_use]

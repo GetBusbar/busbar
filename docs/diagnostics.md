@@ -668,9 +668,9 @@ RETIRED. Configured providers retain private reach on their core-selected base/t
 - **Since:** 1.6.0
 - **Slug:** `config-rate-card-missing`
 
-A plugin declares billable classes for a configured lane, but that lane lacks one or more rates. Startup continues and raw counts remain available. With a present rate card, missing classes remain unpriced; a rate on another lane does not price them. With no rate card for the plane, usage-based pricing is disabled. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.
+A plugin declares billable classes for a configured lane, but the plane has no rate card, so usage-based pricing is disabled for it. Startup continues and raw counts remain available. A present rate card is judged instead: a lane it names that leaves a price-required class unpriced refuses startup (BUSBAR-3118), and a class the plane declares price-optional may stay unpriced and costs nothing. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.
 
-**What to do:** Configure the named lane and classes in the plane's rate_card. Use an explicit zero only for deliberately free usage. Invalid rates, unknown class names and other structural mistakes still prevent startup.
+**What to do:** None required while usage pricing is meant to be off. To bill usage, configure the plane's rate_card, pricing each declared class on each lane (0 explicitly makes it free). Invalid rates, unknown class names and other structural mistakes still prevent startup.
 
 <a id="config-legacy-overlay-not-imported"></a>
 ### BUSBAR-3027 — A 1.5.5 file overlay held settings this Store had not imported — RETIRED *(retired)*
@@ -910,9 +910,9 @@ A value under `limits:`, `health:`, `routing:` or `advanced:` is outside what bu
 - **Since:** 1.6.0
 - **Slug:** `config-rate-card-invalid`
 
-A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, or a negative per-request fee.
+A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the rate card names that leaves a price-required class unpriced, or a negative per-request fee.
 
-**What to do:** Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined lanes.
+**What to do:** Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the rate card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes.
 
 <a id="config-group-invalid"></a>
 ### BUSBAR-3119 — A group's limits are invalid
@@ -1255,6 +1255,17 @@ An `insecure_transport` block was refused at load: it is not a map, its `accept`
 
 **What to do:** Fix or delete the block. `accept` takes `plaintext`, `unverified_tls` or both, once each, with a `reason`; an acceptance an instance does not need is refused, so remove it.
 
+<a id="config-private-reach-unnamed"></a>
+### BUSBAR-3164 — A plugin instance asks to reach a private host its settings do not name
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-private-reach-unnamed`
+
+At `check`, a plugin instance declared an endpoint in a private-reach egress class (operator infrastructure, or loopback allowed), and no value the operator wrote at one of the module's declared `fetch` endpoint settings names that host and port, or such a setting names a host without a port. Only those settings count: a value anywhere else in the instance's settings, a `browser-redirect` setting, a default the plugin fills in and a value a dropped-in secret plugin produces grant nothing. The configuration is refused before any connection is opened; the line names the instance, its module and (for a missing port) the setting, never the host. Each refusal writes one `plugin.private_reach_refused` audit row per instance per minute. `busbar --validate` prints, per instance, which setting grants private reach to which host.
+
+**What to do:** Write the host the instance must reach, with its port, in the endpoint setting the module documents for it: state the port, as `host:port` or as a URL with its port (only an http, https, ws or wss URL may leave its default port). If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.
+
 <a id="config-grammar-changed"></a>
 ### BUSBAR-3170 — A configuration word, section or style changed its owner after it was read
 
@@ -1332,6 +1343,50 @@ Every plugin route's path is judged when the configuration is assembled, before 
 
 **What to do:** Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher.
 
+<a id="config-browser-login-no-authorize-origin"></a>
+### BUSBAR-3177 — Hosted login unserved: a redirect provider names no authorization endpoint
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-no-authorize-origin`
+
+A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`) with no user info in `authorize_base`, `authorization_endpoint` or `authorize_url` under `identity-providers.<name>.settings`. None of them names such a URL, so that provider's hosted login has no origin it may send a browser to: it is left unserved (its button is not shown, no sign-in through it is started, and a sign-in begun on it answers 404 naming this code) while the generation boots, or reloads, and serves every other login. A GitHub provider that leaves `authorize_base` to the plugin's default names none, and neither does an OIDC provider that names only its `issuer`: an issuer is not an authorization endpoint. This is a warning, once per such provider at boot and on each reload or apply, and under `--validate`; it names `identity-providers.<name>.browser_login`.
+
+**What to do:** Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `authorization_endpoint` for OIDC (even where the issuer's discovery document names it) and for OAuth.
+
+<a id="config-browser-login-plugin"></a>
+### BUSBAR-3178 — Hosted login refused: the provider's plugin cannot serve it
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-plugin`
+
+A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.
+
+**What to do:** Use a `kind: auth` plugin that offers hosted login for the provider, or remove its `browser_login` block to use the provider as a verifier only.
+
+<a id="config-browser-login-public-url"></a>
+### BUSBAR-3179 — Hosted login refused: public_url cannot carry its redirect
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-public-url`
+
+A provider has a `browser_login` block, so the identity provider sends each signing-in browser back to `<public_url>/auth/token` with the sign-in's code. Top-level `public_url` is unset, is not an absolute URL, carries user info, or is not `https` (`http` is accepted only for a loopback host: 127.0.0.0/8, `::1` or `localhost`), so the code could cross the network in the clear. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and never echoes the URL.
+
+**What to do:** Set top-level `public_url` to the absolute `https` URL your users reach Busbar at, with no user info (`http` only for a loopback host), or remove the provider's `browser_login` block.
+
+<a id="config-store-not-atomic"></a>
+### BUSBAR-3180 — A store does not declare that one commit applies whole or not at all
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-store-not-atomic`
+
+The configured store image's describe facts do not carry `FB_ATOMIC_COMMIT`, the store interface's declaration that one commit applies its slot row, every fence and condition and every write together or none of them, on any error, timeout, cancellation or lost connection, and a candidate it does not apply leaves none of its writes behind. Busbar keeps spend, budgets and its journal in the store, and a commit that could land in part could count a charge twice or lose it, so such a store is refused by its own declaration at `--validate` and at boot, before any read or write. The message names the instance and the module.
+
+**What to do:** Install a release of the store plugin built for this busbar that declares `FB_ATOMIC_COMMIT`, or select another store with `store.module`.
+
 <a id="config-auth-carrier-proof-field"></a>
 ### BUSBAR-3181 — A credential carrier is named as the proof-of-possession field
 
@@ -1339,9 +1394,20 @@ Every plugin route's path is judged when the configuration is assembled, before 
 - **Since:** 1.6.0
 - **Slug:** `config-auth-carrier-proof-field`
 
-A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.
+A data chain would read a credential from the head field that carries a proof of possession (RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.
 
 **What to do:** Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header.
+
+<a id="config-browser-login-signing-key"></a>
+### BUSBAR-3182 — Hosted login refused: auth.signing_key is unset
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-signing-key`
+
+A provider has a `browser_login` block, but `auth.signing_key` is unset or declared keyless. Hosted login keys its login cookie, the sealed plugin state and the attempt limiter from the signing key: without it every node would key them on its own, so a callback that lands on another node fails, and no self-serve key could be issued. The configuration is refused when it is built. The message names `identity-providers.<name>.browser_login`.
+
+**What to do:** Set `auth.signing_key` to the same secret on every node, or remove the provider's `browser_login` block.
 
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
@@ -1808,13 +1874,13 @@ A key-bound token or a proof-of-possession presentation was refused because its 
 **What to do:** Have the client present its key-bound token with the proof of possession the refusal names (an issuer that verifies such proofs must be configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client
 
 <a id="login-throttled-source"></a>
-### BUSBAR-4033 — Credential sign-in throttled: the client's source spent its budget
+### BUSBAR-4033 — Sign-in throttled (credential form or redirect start)
 
 - **Severity:** benign_recurring
 - **Since:** 1.6.0
 - **Slug:** `login-throttled-source`
 
-One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) exceeded the per-source failure ceiling or the submission rate inside the window, typically one client spraying many usernames. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window is logged at warn and audited; later ones log at debug.
+One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) spent its per-source budget inside the window: on the credential form, the failure ceiling or the submission rate (typically one client spraying many usernames); on a redirect sign-in start, the submissions a minute that starts share with credential form submissions. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window latches and is logged at warn; its audit row (`auth.login_throttled`) is written within the node's budget of 60 rejection rows a minute, and a row over that budget is counted in the `auth.login_throttled.suppressed` summary instead. Later refusals in the window log at debug.
 
 **What to do:** None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.
 
@@ -1841,13 +1907,13 @@ The per-account limiter keeps its counts in the core store so they hold fleet-wi
 **What to do:** Restore the core store (`store:`). Sign-ins resume on their own once it answers.
 
 <a id="login-client-address-unknown"></a>
-### BUSBAR-4036 — Client address unknown: per-source login limits skipped
+### BUSBAR-4036 — Client address unknown: one shared per-source login budget
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `login-client-address-unknown`
 
-busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Per-source limits are skipped for such requests; the per-account limiter still applies. Warned once, then at debug.
+busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Every such request is judged in one shared per-source bucket (sign-in begins, callbacks and credential form submissions of every unknown client together), so behind an ingress all users share one budget; the per-account limiter still applies. Warned once, then at debug.
 
 **What to do:** List the ingress or load balancer addresses in `client_address.trusted_proxies` (and set `client_address.header` if it sends `Forwarded`).
 
@@ -1946,7 +2012,7 @@ A PATCH /api/v1/admin/keys/{id} asked for `enabled: true` on a revoked key. Revo
 - **Since:** 1.6.0
 - **Slug:** `login-throttled-account`
 
-A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 "Too many sign-in attempts" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window is logged at warn and audited (`auth.login_throttled`); later ones log at debug.
+A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 "Too many sign-in attempts" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window latches and is logged at warn; its audit row (`auth.login_throttled`) is always written, once per account and window, and spends none of the node's budget of 60 rejection rows a minute, so no number of other accounts' lockouts hides it (their number is bounded by the node's credential submission ceiling). Later refusals in the window log at debug.
 
 **What to do:** None for a single burst: it expires on its own. Repeated refusals for one account are a targeted attack or a user who forgot a password: see BUSBAR-4041. Keep `browser_login.max_failures` x ceil(directory reset window / failure window) below the directory's lockout threshold.
 
@@ -2147,6 +2213,105 @@ A verified identity asked `POST /auth/token` for a self-serve key that `auth.pol
 A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).
 
 **What to do:** Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.
+
+<a id="login-authorize-origin-refused"></a>
+### BUSBAR-4064 — Hosted sign-in refused: the plugin's authorization URL is off the provider's origin
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-authorize-origin-refused`
+
+A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint` or `authorize_url`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.
+
+**What to do:** Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider names its `authorization_endpoint`; its issuer is not one), then check the plugin.
+
+<a id="login-authorize-url-refused"></a>
+### BUSBAR-4065 — Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-authorize-url-refused`
+
+A login plugin answered a sign-in BEGIN with an authorization URL that is not an absolute `https` URL (`http` only on a loopback host), carries user info, or is not spelled in printable ASCII, so core will not put it in a `Location` header. The user sees a 502 and no login cookie is set.
+
+**What to do:** Fix the login plugin or its settings so its authorization URL is an absolute `https` URL with no user info.
+
+<a id="login-state-unsealed"></a>
+### BUSBAR-4066 — Hosted sign-in refused: the login plugin's state was not sealed
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-state-unsealed`
+
+A redirect sign-in BEGIN reached the login page without the plugin's state sealed for the login cookie, so its callback could never complete. The user sees a 502 and no login cookie is set. This is a defect in the sign-in path, not a user error.
+
+**What to do:** Capture the line's method and report it as a bug; sign-ins through that method fail until it is fixed.
+
+<a id="login-state-too-large"></a>
+### BUSBAR-4067 — Hosted sign-in refused: the login plugin's state does not fit the login cookie
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-state-too-large`
+
+The login plugin's sealed state makes the login cookie larger than 4096 bytes, the most every browser keeps for one cookie. The cookie is refused rather than cut: the user sees a 502 and no cookie is set. The line names the method, the cookie's size and the cap.
+
+**What to do:** Reduce what the login plugin keeps in its state (fewer or shorter scopes or parameters), or use a plugin version that keeps less.
+
+<a id="login-plugin-not-run"></a>
+### BUSBAR-4068 — Hosted sign-in callback refused: the login plugin could not be started
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-plugin-not-run`
+
+A redirect sign-in callback passed core's checks, but its login plugin was never entered: no login offload permit came free in time (see BUSBAR-4002), the method is no longer bound, or the callback's redirect address is not this generation's. The user sees a 503 and may retry; the sign-in is audited as an outage.
+
+**What to do:** If BUSBAR-4002 is logged too, a login plugin is not returning: restore it. Otherwise check that the provider's auth plugin is running and its `browser_login` is still configured.
+
+<a id="login-plugin-deadline-exceeded"></a>
+### BUSBAR-4069 — Login plugin step dropped at core's deadline (sign-in refused, retryable)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-plugin-deadline-exceeded`
+
+A login plugin did not answer one login step (a begin, a callback or a credential check) within core's 30 s step deadline. Core drops the step, releases its offload permit so a wedged plugin cannot hold one for ever, and refuses the sign-in with a 503 the user may retry. The line names the method and the step.
+
+**What to do:** Investigate the login plugin: its directory bind or identity-provider round trip is hanging. Sign-ins through that method fail until it answers within the deadline.
+
+<a id="login-begin-ceiling"></a>
+### BUSBAR-4070 — Hosted sign-in begin throttled: the node's begin ceiling is spent
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-begin-ceiling`
+
+This node started as many redirect sign-ins in the current minute as its begin ceiling allows, whatever their sources, so the next begin is answered 429 with Retry-After before any plugin call. Each begin takes a login offload permit and a plugin call, so the ceiling keeps a flood from unknown or many sources from starving sign-ins. The first refusal per minute (each ceiling its own) is logged at warn and always audited, under source node and outside the node's budgets of login audit rows; later ones log at debug. Credential sign-in begins take a node ceiling of their own at the same cap (limiter=credential_begin_ceiling, also with the per-source limiter disabled), counted apart from the redirect begins and callbacks, before the begin step.
+
+**What to do:** If the traffic is real, spread sign-ins over more nodes; if it is a flood, block its sources upstream. Configure `client_address.trusted_proxies` so per-source limits see real client addresses.
+
+<a id="login-callback-throttled"></a>
+### BUSBAR-4071 — Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `login-callback-throttled`
+
+One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life), or this node took as many callbacks in the minute as its callback ceiling allows (20 x per_source.max_submissions_per_minute, whatever their sources and also with the per-source limiter disabled; counted apart from sign-in begins, so a begin flood never refuses a callback). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. With the per-source limiter disabled the node ceiling is the only bound: one replayed login cookie can spend it, and honest sign-ins on this node are then refused with this code until the minute passes. The first refusal per source and minute is logged at warn; its audit row (`auth.login_throttled`) is written within the node's budget of 60 rejection rows a minute, and a row over that budget is counted in the `auth.login_throttled.suppressed` summary instead. The node ceiling's first refusal each minute is logged at warn and always audited, under source `node` and outside that budget. Later refusals in the minute log at debug. Credential form submissions take a node ceiling of their own at the same cap (limiter=credential_submit_ceiling, also with the per-source limiter disabled), counted apart from every begin and callback, and charged to its source's per-source budget before that ceiling is spent (so a source over its own budget never spends the node's): the next submission is answered 429 before its state claim, the store or the plugin is reached; its first refusal each minute is logged at warn and always audited, under source node and outside that budget.
+
+**What to do:** If one source is refused, it spent its own per-source budget: a replayed login cookie is charged to its source before the node ceiling is spent, so it cannot spend the node's; nothing to do for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address. If honest sign-ins are refused by the node ceiling while `auth.login_limits.per_source` is disabled, enable it: the per-source limiter is the remedy, as it keeps one source (one replayed cookie) from spending the node's ceiling. If the node ceiling is reached with the per-source limiter on, the sign-ins come from many sources: spread them over more nodes, or block the sources upstream.
+
+<a id="self-key-binding-adopted"></a>
+### BUSBAR-4072 — A provider-less self-serve key was adopted by the first provider to sign its subject in
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `self-key-binding-adopted`
+
+A self-serve key carried from 1.5.5 names no identity provider when the 1.5.5 configuration named more than one provider able to mint self keys, because the upgrade cannot tell whose the key was. The first token exchange for the key's subject adopted the key for the identity provider that verified the caller; from then on every other provider is refused for that subject (BUSBAR-4043). The adoption is recorded in the admin audit log as `self_serve.adopt` / `applied` on `subject:<subject>#provider:<provider>`, and this line names the subject and the provider, never the key. It is logged once per adoption.
+
+**What to do:** Nothing, if the provider is the one that subject signed in through on 1.5.5. Otherwise the subject text was claimed by another provider's identity: DELETE /api/v1/admin/keys/{id} for that key, and the subject's next sign-in issues a new key through the right provider. A configuration that names one self-minting provider before the upgrade has that provider stamped on every carried key, so no key is adopted.
 
 ## 5xxx — Proxy & routing
 
@@ -2736,7 +2901,7 @@ A plugin failed a call or wrote a log line with an error number that is not in i
 **What to do:** Report the plugin to its author with the logged `number`: the plugin's docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance case catches this in its own CI).
 
 <a id="plugin-settled-host-refused"></a>
-### BUSBAR-6020 — A plugin's settled configuration names a host or port the operator did not write
+### BUSBAR-6020 — A plugin's settled configuration names a host, port or origin the operator did not write
 
 - **Severity:** fatal
 - **Since:** 1.6.0
@@ -2978,6 +3143,105 @@ Plane isolation is enforced: a unit may nest only into routes its own plane inst
 A plane instance asked core to judge destinations that need a name lookup (the JUDGE intent with `JUDGE_RESOLVE`) faster than its allowance: 64 lookups a second per plane instance, in bursts of 128. The lookup is not made: core answers `DEST_UNRESOLVABLE`, counts the refusal, audits it as `plane_judge_rate_limited` at most once a minute per plane instance (the row names the instance and states the refusals held since the last row, never the destination), and the plane's other work is unaffected. A judgement the name alone decides needs no lookup and costs none of the allowance. This bound sits on top of the limit on lookups in flight at once. busbar logs this once per process; later refusals log at debug.
 
 **What to do:** Fix the plane to judge fewer names, or to remember an answer instead of asking again for the same destination. A plane that stays inside 64 lookups a second never sees this.
+
+<a id="plane-retired-word"></a>
+### BUSBAR-7115 — A plane stated a word the plugin interface retired (its answer is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `plane-retired-word`
+
+A plane stated a record number or a value the plugin interface retired in 1.6.0 (the host-signing intent and its answer, the usage-observation intents and their answers, the selected-session attempt and estimate records and their fact bits, or a usage source estimated or floor). A retired number is never read as what it once meant. An answer stating one is refused as a plane fault, the plane sees only that generic fault, and nothing in the answer takes effect; a describe stating one is refused at load and the plane does not open. busbar logs this code with the instance or image name and the retired word, never the answer's bytes; for answers, on each instance's first refusal and on each power of two of that instance's count after it, with the count. `busbar_plane_retired_word_refusals_total` counts every refused answer of this code and of BUSBAR-7116.
+
+**What to do:** Rebuild the plane against this release's plugin interface. A plane that signed with the host key, kept usage-observation custody, stated attempt usage or prepared estimates, or stated estimated or floor usage now states usage it read (reported), marks usage it could not read with the usage-unread record, and states a long run's final usage once with the run-usage record.
+
+<a id="plane-run-lifetime-invalid"></a>
+### BUSBAR-7116 — A plane opened work without a valid run lifetime (its answer is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `plane-run-lifetime-invalid`
+
+A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of 30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, because the run's billing ceiling follows it; core never borrows a number of its own. The answer is refused as a plane fault and nothing in it takes effect: no work is opened and nothing is dispatched. busbar logs this code with the instance name on each instance's first coded refusal and on each power of two of that instance's count after it, with the count; `busbar_plane_retired_word_refusals_total` counts the refused answer.
+
+**What to do:** Rebuild the plane against this release's plugin interface: its WORK_OPEN states the provider's retention of the run in whole seconds, from 1 second to 30 days.
+
+<a id="run-statement-refused"></a>
+### BUSBAR-7117 — A plane's final-usage statement for a run was refused (nothing is billed for it)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `run-statement-refused`
+
+A plane stated a run's final usage (RUN_USAGE) and core did not take it. Every miss is one outcome, whatever the cause: the request has no verified principal (anonymous, delegated or none), the run is unknown, belongs to another instance or another principal, is settled or has expired, or the build does not take run statements at all. Nothing is billed, settled or written for it, and the plane is told nothing of which. busbar counts each refused statement per plane instance and logs this code with the instance name at most once a minute per instance, with the count of statements it held; the log never carries the run text.
+
+**What to do:** None if it is rare. A plane states a run's final usage once, with the reference its own WORK_OPEN answered, on a request whose caller is the principal that opened the run, while the run is live. Repeated refusals mean the plane states runs it did not open, states them for the wrong caller or twice, or states them after they settled: check the plane's run bookkeeping. On a build that does not take run statements, every one is refused by design.
+
+<a id="push-url-on-data-unit"></a>
+### BUSBAR-7120 — A data unit's plane stated a push with its own address (the session is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-url-on-data-unit`
+
+A push that names its own address, method or headers is driven only on a verified caller's unit. A data unit (a public callback among them) may push only to a held target a verified caller set, naming its reference and task (DATA-PUSH-HELD-TARGET). Core refused the plane's answer and dropped the session; nothing was delivered.
+
+**What to do:** Update the plane: a callback it serves pushes to the held target (PUSH_TARGET at the caller's set, then the held PUSH). The caller's address and credential stay in core's custody.
+
+<a id="push-held-ref-refused"></a>
+### BUSBAR-7121 — A held push named a target reference this node does not hold (refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-held-ref-refused`
+
+A data unit's held push named a reference that is unknown here, expired, malformed or another instance's; all are answered alike, so a reference cannot be probed. A reference another node set only minutes ago may not be learned yet (the cold path reloads held targets every 30 seconds): the plane answers it as retryable. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** None if it is rare. Repeated refusals mean a caller or a public callback presents references that were never set or have expired: check the plane's push configuration lifecycle.
+
+<a id="push-held-task-mismatch"></a>
+### BUSBAR-7122 — A held push named a task its target was not set for (refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-held-task-mismatch`
+
+A data unit's held push named a held target's reference with another task than the one the verified caller set it for. Nothing is delivered. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** Investigate the plane: a reference and its task travel together. A mismatch from an outside caller is a probe and is refused.
+
+<a id="push-held-over-bound"></a>
+### BUSBAR-7123 — A push target or held push is over its bound (refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-held-over-bound`
+
+A SET would hold more live push targets than a subject (64) or an instance (4096) may, or a held push exceeded its reference's rate (60 a minute), its body cap (64 KiB) or its target's waiting bodies. Nothing more is taken until the bound frees. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** None if it is rare. A flood on one reference is a replayed callback token: rotate the caller's push configuration.
+
+<a id="push-target-not-standing"></a>
+### BUSBAR-7124 — A push target's subject has no standing (refused, or its targets removed)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-target-not-standing`
+
+A SET came from a caller without a verified, standing subject, or a held target's subject was revoked, disabled or erased: it delivers nothing and every target it set is removed (one audit row each). Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** None: a subject that no longer stands has no deliveries. If it should stand, restore its key and have the caller set its push configuration again.
+
+<a id="push-target-refused"></a>
+### BUSBAR-7125 — A push target could not be set (its address, records or custody refused it)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-target-refused`
+
+A verified caller's SET named an address core does not deliver to (not https, with userinfo, or refused by the destination guard), malformed records or a zero expiry, or the node could not keep it (no signing key to seal the credential under, or the store did not take it). Nothing is held. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** Use an https address without userinfo that the destination rules allow. Without auth.signing_key no push target can be held: set it on every node that shares the store.
 
 ## 8xxx — Governance & cost
 
@@ -3395,7 +3659,7 @@ One segment of a ledger total (a bucket window's requests, its fee base in one e
 - **Since:** 1.6.0
 - **Slug:** `signing-key-in-use`
 
-A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.
+A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that the key in use was installed for sealing (from then on recoverable credentials and the other rows core seals may rest under the at-rest key derived from it). Applying it could leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.
 
 **What to do:** Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it, wait until a node logs 'auth.signing_key rotation complete' (the sealed state is re-sealed under the new key), then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none. A lost key has no bypass: state sealed under a lost key cannot be recovered. The node boots again only with that key restored (as auth.signing_key, or first in auth.signing_keys_verify_only to rotate away from it), or over a store that holds no sealed state, which in 1.6.0 means a new, empty store: everything the old store kept starts over. There is no supported way to remove only the sealed rows from a store.
 

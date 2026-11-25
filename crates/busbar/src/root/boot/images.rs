@@ -330,11 +330,18 @@ impl FileImages {
             let member_paths: Vec<&str> = described.all_member_paths().collect();
             let set_paths: Vec<&str> = described.set_paths().collect();
             let want_keys: Vec<&str> = describe.want_keys.iter().map(|key| &**key).collect();
+            // The classes it declared price-optional (INTERFACE-MOVE row 10), judged once at config apply.
+            let price_optional: Vec<&str> = describe
+                .price_optional
+                .iter()
+                .map(|class| &**class)
+                .collect();
             let plane = DescribedPlane {
                 instance,
                 section,
                 kinds: &kinds,
                 classes: &classes,
+                price_optional: &price_optional,
                 legacy: !describe.legacy_classes.is_empty(),
                 required_sections: &required,
                 record_attributes: &record_attributes,

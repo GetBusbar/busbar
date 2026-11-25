@@ -2555,7 +2555,14 @@ fn resolve_advised(
                 hooks: hooks_registry,
                 admin_auth: admin_auth_names,
                 groups: deploy.groups.clone(),
-                rate_card: compose_plane_rate_cards(None, &deploy.plane_rate_cards),
+                // INTERFACE-MOVE row 10, once at config apply: each price-optional class a named lane
+                // leaves unpriced is stated at 0 (free); a price-required one is validation's refusal.
+                rate_card: rate_card::with_optional_zeros(
+                    compose_plane_rate_cards(None, &deploy.plane_rate_cards),
+                    &(crate::plane_driver::registry::plane_decls().iter())
+                        .map(|d| &d.declaration)
+                        .collect::<Vec<_>>(),
+                ),
                 plane_fees: deploy.plane_fees.clone(),
                 store: deploy.store.clone(),
                 secrets: deploy.secrets.clone(),
@@ -2641,16 +2648,19 @@ pub fn judge_plugin_breakers<'a>(
     judged_plugin_breakers(breakers, &placed, &twice, errors).with_as_written(breakers.clone())
 }
 
+/// Plugin instances by name, each with the kind it is configured under.
+type PlacedInstances<'a> = std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind>;
+
+/// The instance names configured under more than one kind, each with those kinds.
+type TwiceNamed<'a> =
+    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<busbar_contract::plugin::Kind>>;
+
 /// The one judgement of [`plugin_breakers_of`] and [`judge_plugin_breakers`]: `breakers` against the
 /// instances `placed` (by name, with its kind) and the names configured under two kinds (`twice`).
-#[allow(clippy::type_complexity)]
 fn judged_plugin_breakers(
     breakers: &std::collections::BTreeMap<String, PluginBreakerCfg>,
-    placed: &std::collections::BTreeMap<&str, busbar_contract::plugin::Kind>,
-    twice: &std::collections::BTreeMap<
-        &str,
-        std::collections::BTreeSet<busbar_contract::plugin::Kind>,
-    >,
+    placed: &PlacedInstances<'_>,
+    twice: &TwiceNamed<'_>,
     errors: &mut Vec<String>,
 ) -> PluginBreakers {
     // Designer 2 on N3, point 2: a block names an instance by name alone, so a name configured
@@ -2684,14 +2694,10 @@ fn judged_plugin_breakers(
 /// plane section (`planes`). Beside it, every name configured under more than one kind. A transport
 /// has no section: its instance is its admitted image, placed by the root's one enumerator alone
 /// ([`judge_plugin_breakers`]), so a dropped-in one and a compiled-in one are judged alike.
-#[allow(clippy::type_complexity)]
 fn configured_plugin_instances<'a>(
     deploy: &'a DeployCfg,
     planes: impl Iterator<Item = &'a str>,
-) -> (
-    std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind>,
-    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<busbar_contract::plugin::Kind>>,
-) {
+) -> (PlacedInstances<'a>, TwiceNamed<'a>) {
     use busbar_contract::plugin::Kind;
     let mut named: Vec<(&'a str, Kind)> = Vec::new();
     named.extend(
@@ -2736,18 +2742,11 @@ fn configured_plugin_instances<'a>(
 /// `instances` by name, with its kind (a name given twice under one kind is one instance), and
 /// beside it every name given under more than one kind, with its kinds: a block naming one is
 /// ambiguous.
-#[allow(clippy::type_complexity)]
 fn placed_plugin_instances<'a>(
     instances: impl IntoIterator<Item = (&'a str, busbar_contract::plugin::Kind)>,
-) -> (
-    std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind>,
-    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<busbar_contract::plugin::Kind>>,
-) {
+) -> (PlacedInstances<'a>, TwiceNamed<'a>) {
     let mut placed = std::collections::BTreeMap::new();
-    let mut twice: std::collections::BTreeMap<
-        &'a str,
-        std::collections::BTreeSet<busbar_contract::plugin::Kind>,
-    > = std::collections::BTreeMap::new();
+    let mut twice: TwiceNamed<'a> = std::collections::BTreeMap::new();
     for (instance, kind) in instances {
         let first = *placed.entry(instance).or_insert(kind);
         if first != kind {
