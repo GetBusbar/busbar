@@ -533,6 +533,27 @@ async fn a_delivered_zero_token_unit_meters_one_request() {
     assert_eq!((metered(row, "input"), metered(row, "output")), (0, 0));
 }
 
+/// An upgraded (WebSocket) session's caller head is its 101 Switching Protocols: the caller was
+/// given its answer, so the unit is one metered request, as a 2xx answer is (a live session that
+/// ran and billed its usage files its request too).
+#[tokio::test]
+async fn an_upgrade_answered_101_meters_one_request() {
+    let r = rig(None, 0).await;
+    r.money.served(&ctx(1), "m", "acme");
+    r.money.settle_end(UnitKey::new(1), 101);
+    let rows = metering_rows(&r).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "a 101 is a delivered answer: one metering row"
+    );
+    let row = &rows[0];
+    assert_eq!(
+        (row.lane.as_str(), row.provider.as_str(), row.requests),
+        ("m", "acme", 1)
+    );
+}
+
 #[tokio::test]
 async fn a_door_unit_arriving_at_a_bucket_boundary_is_metered_in_the_bucket_it_arrived_in() {
     use crate::governance::metering_bucket;
