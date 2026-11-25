@@ -165,76 +165,146 @@ fn a_record_readable_before_is_readable_after_admission_under_a_declared_commit_
 /// store whose manifest is still in the retired one is refused at boot, whatever its format,
 /// saying a pre-release build wrote it, before any write: the dev manifest stays as it was, no
 /// manifest is written beside it, its rows are untouched and the old process is not fenced.
+///
+/// FORMATS2 (designer 1A-switch e1): the store is refused the same way whatever else the dev
+/// build left in it, and all of it is left as it was: its birth record (kept, or its first start
+/// published), a pre-release custody row (a fleet cap record of a pre-release format, the rows
+/// the deleted pre-step custody scan refused) and, at format 1, its 1 -> 2 step under way (the
+/// manifest's `migrating_to` tail and a step cursor beside it).
 #[test]
 fn a_store_a_pre_release_build_wrote_is_refused_at_boot() {
     const RETIRED_MANIFEST_NS: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
+    const DEV_FLEET_CAPS_NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
+    const DEV_FLEET_KEY: &[u8] = b"group:brick@total";
+    const DEV_FLEET_RECORD: &[u8] = br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#;
+    const DEV_STEP_CURSOR: &[u8] = b"dev 1 -> 2 step cursor";
     for written in [2u32, 1] {
-        let rt = runtime();
-        let backend = rt.block_on(crate::root::real_store::native_backend());
-        let old = Store::new(
-            rt.block_on(crate::root::real_store::core_over(backend.clone())),
-            rt.handle().clone(),
-        );
-        let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
-        let ns = NamespaceId(manifest.namespace);
-        let mut dev_manifest = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
-        for at in [8, 12, 16, 20] {
-            dev_manifest[at..at + 4].copy_from_slice(&written.to_le_bytes());
-        }
-        // The store as a dev build left it: its manifest only in the retired namespace, its first
-        // start published, a business row beside it.
-        let mut moved = Candidate::default();
-        moved.delete.push((ns, manifest.key.clone()));
-        moved
-            .delete
-            .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
-        assert_eq!(old.commit(moved).unwrap(), Committed::Applied);
-        let mut dev = Candidate::default();
-        dev.put.push((
-            RETIRED_MANIFEST_NS,
-            b"active".to_vec(),
-            SecureVec::from(dev_manifest.clone()),
-        ));
-        dev.put
-            .push((DATA_NS, vec![1], SecureVec::from(b"v".to_vec())));
-        assert_eq!(old.commit(dev).unwrap(), Committed::Applied);
+        for birth_kept in [false, true] {
+            let case = format!("format {written}, birth record kept {birth_kept}");
+            let mid_step = written == 1;
+            let rt = runtime();
+            let backend = rt.block_on(crate::root::real_store::native_backend());
+            let old = Store::new(
+                rt.block_on(crate::root::real_store::core_over(backend.clone())),
+                rt.handle().clone(),
+            );
+            let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+            let ns = NamespaceId(manifest.namespace);
+            let mut dev_manifest = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
+            for at in [8, 12, 16, 20] {
+                dev_manifest[at..at + 4].copy_from_slice(&written.to_le_bytes());
+            }
+            if mid_step {
+                dev_manifest[72..76].copy_from_slice(&2u32.to_le_bytes());
+            }
+            // The store as a dev build left it: its manifest only in the retired namespace, its
+            // birth record (or its first start published), a pre-release custody row, at format
+            // 1 its step under way, and a business row beside it.
+            let mut moved = Candidate::default();
+            moved.delete.push((ns, manifest.key.clone()));
+            if !birth_kept {
+                moved
+                    .delete
+                    .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
+            }
+            assert_eq!(old.commit(moved).unwrap(), Committed::Applied);
+            let birth = old
+                .read(witness::BIRTH_NAMESPACE, witness::BIRTH_KEY)
+                .unwrap()
+                .map(|b| b.to_vec());
+            assert_eq!(birth.is_some(), birth_kept, "{case}: the birth record");
+            let mut dev = Candidate::default();
+            dev.put.push((
+                RETIRED_MANIFEST_NS,
+                b"active".to_vec(),
+                SecureVec::from(dev_manifest.clone()),
+            ));
+            dev.put.push((
+                DEV_FLEET_CAPS_NS,
+                DEV_FLEET_KEY.to_vec(),
+                SecureVec::from(DEV_FLEET_RECORD.to_vec()),
+            ));
+            if mid_step {
+                dev.put.push((
+                    RETIRED_MANIFEST_NS,
+                    b"step".to_vec(),
+                    SecureVec::from(DEV_STEP_CURSOR.to_vec()),
+                ));
+            }
+            dev.put
+                .push((DATA_NS, vec![1], SecureVec::from(b"v".to_vec())));
+            assert_eq!(old.commit(dev).unwrap(), Committed::Applied);
 
-        let refused = match rt.block_on(crate::root::boot::admit_format(backend, false)) {
-            Ok(_) => panic!("a store a pre-release build wrote at format {written} was admitted"),
-            Err(refused) => refused,
-        };
-        for part in ["pre-release", "nothing was written"] {
-            assert!(
-                refused.contains(part),
-                "format {written}: {part:?} missing from {refused}"
+            let watched = std::sync::Arc::new(Watched::over(backend));
+            let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+                watched.clone();
+            let refused = match rt.block_on(crate::root::boot::admit_format(admitting, false)) {
+                Ok(_) => panic!("{case}: a store a pre-release build wrote was admitted"),
+                Err(refused) => refused,
+            };
+            for part in ["PRE-RELEASE", "pre-release", "nothing was written"] {
+                assert!(
+                    refused.contains(part),
+                    "{case}: {part:?} missing from {refused}"
+                );
+            }
+            assert_eq!(
+                watched.commits(),
+                0,
+                "{case}: nothing was written: no commit was even attempted ({refused})"
+            );
+            assert_eq!(
+                old.read(RETIRED_MANIFEST_NS, b"active")
+                    .unwrap()
+                    .map(|m| m.to_vec()),
+                Some(dev_manifest),
+                "{case}: the dev manifest is as the dev build wrote it"
+            );
+            assert_eq!(
+                old.read(ns, &manifest.key).unwrap().map(|m| m.to_vec()),
+                None,
+                "{case}: no manifest was written beside it"
+            );
+            assert_eq!(
+                old.read(RETIRED_MANIFEST_NS, b"step")
+                    .unwrap()
+                    .map(|c| c.to_vec()),
+                mid_step.then(|| DEV_STEP_CURSOR.to_vec()),
+                "{case}: the step cursor is as the dev build left it"
+            );
+            assert_eq!(
+                old.read(ns, b"step").unwrap().map(|c| c.to_vec()),
+                None,
+                "{case}: no step cursor was written beside the new manifest's place"
+            );
+            assert_eq!(
+                old.read(witness::BIRTH_NAMESPACE, witness::BIRTH_KEY)
+                    .unwrap()
+                    .map(|b| b.to_vec()),
+                birth,
+                "{case}: the birth record is as it was"
+            );
+            assert_eq!(
+                old.read(DEV_FLEET_CAPS_NS, DEV_FLEET_KEY)
+                    .unwrap()
+                    .map(|v| v.to_vec()),
+                Some(DEV_FLEET_RECORD.to_vec()),
+                "{case}: the custody row is untouched"
+            );
+            assert_eq!(
+                old.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
+                Some(b"v".to_vec()),
+                "{case}: the business row is untouched"
+            );
+            let mut late = Candidate::default();
+            late.put
+                .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
+            assert_eq!(
+                old.commit(late).unwrap(),
+                Committed::Applied,
+                "{case}: the old process is not fenced"
             );
         }
-        assert_eq!(
-            old.read(RETIRED_MANIFEST_NS, b"active")
-                .unwrap()
-                .map(|m| m.to_vec()),
-            Some(dev_manifest),
-            "format {written}: the dev manifest is as the dev build wrote it"
-        );
-        assert_eq!(
-            old.read(ns, &manifest.key).unwrap().map(|m| m.to_vec()),
-            None,
-            "format {written}: no manifest was written beside it"
-        );
-        assert_eq!(
-            old.read(RETIRED_MANIFEST_NS, b"step")
-                .unwrap()
-                .map(|c| c.to_vec()),
-            None
-        );
-        assert_eq!(
-            old.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
-            Some(b"v".to_vec())
-        );
-        let mut late = Candidate::default();
-        late.put
-            .push((DATA_NS, vec![9], SecureVec::from(b"late".to_vec())));
-        assert_eq!(old.commit(late).unwrap(), Committed::Applied);
     }
 }
 
