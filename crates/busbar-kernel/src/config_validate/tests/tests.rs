@@ -1653,6 +1653,7 @@ static CLASS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
+        price_optional: &[],
         billable_classes: &[bc("calls", "count"), bc("bytes", "byte")],
         class_parents: &[],
         fee_units: &[],
@@ -1685,6 +1686,7 @@ static MODELS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         fallback: false,
         config_section: "pools",
         subject_noun: "model",
+        price_optional: &[],
         billable_classes: &[
             bc("input", "token"),
             bc("output", "token"),
@@ -1997,6 +1999,7 @@ fn parent_classes_do_not_supply_prices_for_raw_child_counts() {
     const CLASSES: &[crate::plane_driver::registry::BillableClass] =
         &[bc("measure", "count"), bc("detail", "count")];
     let declaration = crate::plane_driver::registry::PlaneDeclaration {
+        price_optional: &[],
         billable_classes: CLASSES,
         class_parents: &[busbar_contract::plane::ClassParent {
             child: "detail",
@@ -2077,6 +2080,7 @@ fn changelog_rate_card_promise_matches_the_validator() {
 static DOOR_FEE_PLANE: crate::plane_driver::registry::PlaneDeclaration =
     crate::plane_driver::registry::PlaneDeclaration {
         key: "door-fee-plane",
+        price_optional: &[],
         billable_classes: &[
             bc("calls", "count"),
             bc("bytes", "byte"),
@@ -2139,6 +2143,7 @@ fn a_dropped_in_planes_declared_classes_are_honoured() {
         Box::leak(Box::new(crate::plane_driver::registry::PlaneDeclaration {
             key: "dropped-plane",
             config_section: "agents",
+            price_optional: &[],
             billable_classes: Box::leak(classes.into_boxed_slice()),
             ..CLASS_PLANE
         }));
@@ -2258,6 +2263,7 @@ fn a_fee_unit_declared_as_a_class_is_neither_owed_nor_priced_by_the_card() {
         Box::leak(Box::new(crate::plane_driver::registry::PlaneDeclaration {
             key: "session-plane",
             config_section: "live",
+            price_optional: &[],
             billable_classes: CLASSES,
             class_parents: &[],
             fee_units: &[PER_SESSION],
