@@ -202,7 +202,7 @@ operator-chosen and not listed.
 | `busbar_bucket_units` | gauge | `bucket`, `model`, `unit` | none | Per-(bucket, model, unit) count of each unit of the one list in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the ledger at scrape time) |
 | `busbar_budget_overshoot_micros_total` | counter | `limit` | none | Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last |
 | `busbar_build_info` | gauge | `version` | none | Build identity: always 1, labelled with the running version |
-| `busbar_caller_credential_refused_total` | counter | none | none | Attempts refused before dialling because the caller presented no upstream key on the carrier its passthrough member reads (upstream_credentials: passthrough) |
+| `busbar_caller_credential_refused_total` | counter | `cause` | none | Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth) |
 | `busbar_credential_issues_total` | counter | `outcome`, `reason` | none | Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |

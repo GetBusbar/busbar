@@ -2878,6 +2878,8 @@ fn each_caller_route_counts_and_names_its_own_refusals() {
             set,
             "p4-provider",
             "x-api-key",
+            false,
+            "anonymous",
             at,
         );
     };

@@ -2010,6 +2010,12 @@ impl EgressFarEnd<'_> {
                 );
                 return Pick::Refused(reason);
             }
+            // RB2 (ruled 16:32): the upstream or the member's outbound auth refused the caller's own key: the same key
+            // at the next member of the set (one provider, one carrier: B1) is the same refusal, so the walk ends
+            // here and answers 401 naming the carrier (BUSBAR-3187), one upstream call, never one per member.
+            if w.caller_key_refused && w.caller_carrier.is_some() {
+                return exhausted(&Shed::empty_set());
+            }
             if self.route.once && w.sent && w.local.is_none() {
                 tracing::warn!(
                     "DIAG-B10 walk exhausted before a pick: a send-once route has already sent"
@@ -2381,6 +2387,31 @@ impl EgressFarEnd<'_> {
                 self.route.admitted.as_ref(),
             )
             .await
+    }
+
+    /// RB2: a Caller-source attempt refused for the caller's own key on `field` (`refused`: the key was refused by
+    /// the upstream or the member's outbound auth; else none was presented), on the walk of `set` served by
+    /// `provider`: counted always and audited at most once per set per minute by that set's own latch, under the
+    /// unit's verified principal (anonymous when none).
+    fn caller_refused(&self, set: &str, provider: &str, field: &str, refused: bool) {
+        let principal = self
+            .route
+            .subject
+            .as_deref()
+            .unwrap_or(crate::auth::native_chain::ANONYMOUS);
+        crate::cold::far_end::caller_credential_refused(
+            self.egress
+                .caller_fields
+                .as_deref()
+                .and_then(|routes| routes.refusals(set))
+                .unwrap_or(&UNROUTED_REFUSALS),
+            set,
+            provider,
+            field,
+            refused,
+            principal,
+            self.egress.clock.now().mono_ns,
+        );
     }
 
     /// A caller-mode member's credential for this attempt: the walk's verified subject's own grant,
@@ -2830,21 +2861,12 @@ impl EgressFarEnd<'_> {
                 Err(error) => {
                     // A Caller-source attempt refused for the caller's own key (rule 7), its cause as the resolution
                     // point stated it: no key on the carrier, or the key on it refused by the member's outbound
-                    // auth. The walk ends 401 naming the carrier, with no Retry-After and nothing charged. A
-                    // missing key is counted always and audited rate-limited, under the set the attempt walked,
-                    // by that route's own latch (P4).
+                    // auth. The walk ends 401 naming the carrier, with no Retry-After and nothing charged. Either
+                    // cause is counted always and audited rate-limited, under the set the attempt walked, by that
+                    // route's own latch (P4, RB2).
                     let caller = credential.caller_refusal(&error);
-                    if let Some((field, false)) = caller {
-                        crate::cold::far_end::caller_credential_refused(
-                            e.caller_fields
-                                .as_deref()
-                                .and_then(|routes| routes.refusals(selected_set.as_str()))
-                                .unwrap_or(&UNROUTED_REFUSALS),
-                            &selected_set,
-                            &route.provider,
-                            field,
-                            e.clock.now().mono_ns,
-                        );
+                    if let Some((field, refused)) = caller {
+                        self.caller_refused(&selected_set, &route.provider, field, refused);
                     }
                     let mut walk = self.lock();
                     walk.unsent = Some(RefusalCode::UnsentAuthFailed);
@@ -4105,10 +4127,20 @@ impl EgressFarEnd<'_> {
         // code and the one sentence naming the carrier (BUSBAR-3187), never the upstream's body.
         if piece.fault == Some(WireFault::Hard) {
             if let Some(field) = live.credential.caller_carrier().map(Box::<str>::from) {
+                let set = live.member_set.clone();
                 live.failing = Some(classified);
                 w.credential_refused = true;
-                w.caller_carrier = Some(field);
+                w.caller_carrier = Some(field.clone());
                 w.caller_key_refused = true;
+                drop(w);
+                // RB2: counted and audited as an absent key is, under the set the attempt walked; the walk ends
+                // (`next_member`: the same key at the next member is the same refusal).
+                let provider = e
+                    .routes
+                    .get(&target.1)
+                    .map(|route| route.provider.clone())
+                    .unwrap_or_default();
+                self.caller_refused(&set, &provider, &field, true);
                 return fail_over();
             }
         }
