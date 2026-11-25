@@ -150,11 +150,18 @@ impl RunFees<'_> {
 /// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
 /// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
 /// answer's one [`Intent::RunUsage`] instead, one row per class with its last running total, in class order.
-/// An answer without RUN_USAGE keeps its rows; the unit bills them as before. A second RUN_USAGE in one answer
-/// is `BadRecords`, and a row that is not SRC_REPORTED is `Usage(Source)`: a run's final usage is what the
-/// far end reported, never an estimate or a floor (the unread form is the usage-unread record). Called on
-/// every answer as it is checked, before its usage reaches the session.
-pub fn route_run_usage(answer: &mut Answer, _fees: RunFees<'_>) -> Result<(), Violation> {
+/// R13-RUNBILL: but the rows of the plane's declared fee-unit classes (`fees`) are the answering request's fee
+/// report and stay on the answer: the stating unit's fee refund reads them, and they never enter the run's
+/// rows nor its receipt digest. An answer without RUN_USAGE keeps its rows; the unit bills them as before. A
+/// second RUN_USAGE in one answer is `BadRecords`, and a row the run takes that is not SRC_REPORTED is
+/// `Usage(Source)`: a run's final usage is what the far end reported, never an estimate or a floor (the unread
+/// form is the usage-unread record); a fee-unit row is judged as every USAGE of the request is. A fee-unit row
+/// on a recovery poll's answer is `BadRecords`: it has no caller, so no request holds a fee. Called on every
+/// answer as it is checked, before its usage reaches the session.
+pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {
+    if fees.recovery && answer.usage.iter().any(|row| fees.is_fee(&row.class)) {
+        return Err(Violation::BadRecords);
+    }
     let mut runs = answer
         .intents
         .iter()
@@ -168,13 +175,17 @@ pub fn route_run_usage(answer: &mut Answer, _fees: RunFees<'_>) -> Result<(), Vi
     if answer
         .usage
         .iter()
-        .any(|row| row.source != busbar_plugin_abi::plane::SRC_REPORTED)
+        .any(|row| !fees.is_fee(&row.class) && row.source != busbar_plugin_abi::plane::SRC_REPORTED)
     {
         return Err(Violation::Usage(UsageInvalid::Source));
     }
+    let (kept, moved): (Vec<UsageItem>, Vec<UsageItem>) = std::mem::take(&mut answer.usage)
+        .into_iter()
+        .partition(|row| fees.is_fee(&row.class));
+    answer.usage = kept;
     let mut last: std::collections::BTreeMap<Box<str>, UsageItem> =
         std::collections::BTreeMap::new();
-    for row in std::mem::take(&mut answer.usage) {
+    for row in moved {
         last.insert(row.class.clone(), row);
     }
     for intent in &mut answer.intents {
@@ -414,7 +425,8 @@ pub enum Intent {
     },
     /// RUN_USAGE (RUN-ONCE): the answer's USAGE rows are the final usage of the run whose work reference is
     /// `run` (WK_REF text). [`route_run_usage`] moves them here from the answer when it is checked, so the
-    /// stating unit bills none of them; `evidence` is recorded and never compared. No answer piece.
+    /// stating unit bills none of them, except the rows of the plane's declared fee-unit classes, which stay on
+    /// the answer as the request's fee report; `evidence` is recorded and never compared. No answer piece.
     RunUsage {
         run: Span,
         evidence: [u8; 32],
