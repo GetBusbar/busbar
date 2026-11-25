@@ -1832,9 +1832,11 @@ fn an_exhausted_walk_s_wait_rides_on_the_refusal_the_client_gets() {
 /// BYOK-MODEL rule 7 (designer 2A-sec T7, P2): a walk whose last member, a Caller source, found no key on its
 /// carrier ends the unit R_AUTH_REQUIRED; the answer the client gets is a 401 whose BODY names the carrier and
 /// holds no key, and it carries NO Retry-After, read from the answer itself, even when the walk states a wait.
-/// Red until byok-request's P2 fix (port_serve stamps the wait whatever the code).
+/// Red until byok-request's P2 fix (port_serve stamps the wait whatever the code). The walk is this file's STUB
+/// `Walk` (designer 2A-sec-B TC6): it states the end a Caller walk reaches (the refusal, the carrier, a wait); the
+/// real walk reaching that end is driven in `byok_far_end_tests` (rule 7, the 401/403 path).
 #[test]
-fn a_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_after() {
+fn a_stub_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_after() {
     const KEY: &str = "sk-provider-own-key";
     let silent = Plane {
         request: vec![It::Forward],
@@ -1878,9 +1880,10 @@ fn a_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_retry_a
 /// BYOK-MODEL rule 7 (designer 2A-sec P2): a walk that ends 401 for the caller's own upstream key never carries a
 /// Retry-After, whatever wait the walk states (a retry meets the same refusal), and each cause has its own
 /// published code and one sentence naming the carrier: no key on it (BUSBAR-4071), or the key on it refused
-/// (BUSBAR-4070). Read from the answer the client gets.
+/// (BUSBAR-4070). Read from the answer the client gets, over this file's STUB `Walk` (TC6).
 #[test]
-fn a_401_for_the_callers_own_key_names_its_cause_and_carrier_and_carries_no_retry_after() {
+fn a_stub_walks_401_for_the_callers_own_key_names_its_cause_and_carrier_and_carries_no_retry_after()
+{
     let body_of = |client: &[ToClient]| {
         client
             .iter()
