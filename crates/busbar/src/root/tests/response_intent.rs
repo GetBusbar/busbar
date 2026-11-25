@@ -341,3 +341,115 @@ async fn under_wait_for_commit_the_last_byte_waits_for_the_group_commit_holding_
         .collect::<Vec<_>>();
     assert_eq!(committed, [202], "the committed group holds the one line");
 }
+
+/// Q7 (PT1 audit gap): a verified answer with no unit whose release never comes (its body cut or
+/// its deadline passed before the head froze, so `finalize` is never called) still seals its one
+/// line when its scope ends: exactly one, never Completed, finish Error. Handed to the core's
+/// outbox from the scope's end: no store round trip, no wait.
+#[tokio::test]
+async fn a_staged_line_cut_before_its_release_still_seals_once_as_failed() {
+    let (_fixture, service, mut ledger, cores) = rig().await;
+    let connection = service.connection(cores.core()).unwrap();
+    let key = connection.key(1, None).unwrap();
+    let handles = ledger.admit(key).unwrap();
+    let (mut plan, finalizer) = connection
+        .admit(
+            key,
+            handles,
+            soon(),
+            ResponseRecord::Staged(Box::new(super::audit::tests::inputs(41))),
+        )
+        .unwrap();
+    plan.record_head(Some(200)).unwrap();
+    plan.record_body().unwrap();
+    // The body is cut: the plan is dropped unfrozen and the release never runs.
+    drop(plan);
+    drop(finalizer);
+    let pulled = cores.pull();
+    assert_eq!(pulled.lines.len(), 1, "the cut answer still seals one line");
+    let line = &pulled.lines[0].1;
+    assert!(
+        matches!(
+            line.outcome.unit_end,
+            busbar_contract::caps::Outcome::Failed(..)
+                | busbar_contract::caps::Outcome::Refused(..)
+        ),
+        "a cut answer is never sealed Completed: {:?}",
+        line.outcome.unit_end
+    );
+    assert_eq!(
+        line.outcome.finish,
+        busbar_kernel_audit::FinishClass::Error,
+        "and finishes in error"
+    );
+    assert!(cores.pull().lines.is_empty(), "and only once");
+}
+
+/// The same for the hook refusal's committed line: a refusal whose release never comes still seals
+/// its refusal, once.
+#[tokio::test]
+async fn a_hook_refusal_line_cut_before_its_release_still_seals_its_refusal_once() {
+    let (_fixture, service, mut ledger, cores) = rig().await;
+    let connection = service.connection(cores.core()).unwrap();
+    let key = connection.key(1, None).unwrap();
+    let handles = ledger.admit(key).unwrap();
+    let mut line = super::audit::tests::inputs(43);
+    line.outcome.unit_end =
+        busbar_contract::caps::Outcome::Refused(StepName::Approve, ReasonCode::HookVeto);
+    line.outcome.step = Some(StepName::Approve);
+    line.outcome.finish = busbar_kernel_audit::FinishClass::Error;
+    let (plan, finalizer) = connection
+        .admit(
+            key,
+            handles,
+            soon(),
+            ResponseRecord::Committed(Box::new(line)),
+        )
+        .unwrap();
+    drop(plan);
+    drop(finalizer);
+    let pulled = cores.pull();
+    assert_eq!(
+        pulled.lines.len(),
+        1,
+        "the cut refusal still seals one line"
+    );
+    assert_eq!(
+        pulled.lines[0].1.outcome.unit_end,
+        busbar_contract::caps::Outcome::Refused(StepName::Approve, ReasonCode::HookVeto),
+        "its own refusal"
+    );
+    assert!(cores.pull().lines.is_empty(), "and only once");
+}
+
+/// A staged line that was released seals once: the scope's end adds nothing.
+#[tokio::test]
+async fn a_released_staged_line_is_not_sealed_again_at_its_scope_end() {
+    let (_fixture, service, mut ledger, cores) = rig().await;
+    let connection = service.connection(cores.core()).unwrap();
+    let key = connection.key(1, None).unwrap();
+    let handles = ledger.admit(key).unwrap();
+    let (mut plan, finalizer) = connection
+        .admit(
+            key,
+            handles,
+            soon(),
+            ResponseRecord::Staged(Box::new(super::audit::tests::inputs(47))),
+        )
+        .unwrap();
+    plan.record_head(Some(200)).unwrap();
+    let intent = plan
+        .freeze(ResponseDisposition::End { status: Some(200) })
+        .unwrap();
+    assert_eq!(
+        finalizer.finalize(intent).await.unwrap(),
+        ReleasePublication::Published
+    );
+    drop(finalizer);
+    let pulled = cores.pull();
+    assert_eq!(pulled.lines.len(), 1, "one line");
+    assert_eq!(
+        pulled.lines[0].1.outcome.unit_end,
+        busbar_contract::caps::Outcome::Completed
+    );
+}
