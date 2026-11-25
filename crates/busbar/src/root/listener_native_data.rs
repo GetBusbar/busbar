@@ -196,6 +196,85 @@ fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     end
 }
 
+/// PLACE, THE PRE-HEAD GUARD (designer 1A-reds 16:28): from the moment its unit is installed in the
+/// Node's book until its [`DataSettlement`] takes it over, the unit's end is this value's. It holds
+/// what that end needs as the preparation makes it: the unit's node handle and stream owner, its
+/// money slot, its pending authority, its session's cut and task.
+// RED: not wired yet, and its drop settles nothing (the fix commit gives it both).
+#[allow(dead_code)]
+pub(super) struct PreHead {
+    node: NativeNodeHandle,
+    stream: Arc<StreamOwner>,
+    billing: Option<PortBilling>,
+    ordinary: Option<Arc<NativeOrdinaryTerminalSlot>>,
+    pending: Option<Arc<NativeDataPending>>,
+    cut: Option<tokio_util::sync::CancellationToken>,
+    work: Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+    /// Whether the unit's session ran, once its preparation joined it.
+    ran: bool,
+    /// The unit's node handle goes to its connection's slot (the preparation failed with it,
+    /// `DataPrepareError::HeldNode`): the slot's supervisor sends the carrier receipt.
+    handed: bool,
+    armed: bool,
+}
+
+#[allow(dead_code)]
+impl PreHead {
+    /// The guard of the unit just installed as `node`, of the request whose stream owner is
+    /// `stream`; its money slot `ordinary` settled through `billing` where the install made one.
+    pub(super) fn new(
+        node: NativeNodeHandle,
+        stream: Arc<StreamOwner>,
+        billing: Option<PortBilling>,
+        ordinary: Option<Arc<NativeOrdinaryTerminalSlot>>,
+    ) -> Self {
+        Self {
+            node,
+            stream,
+            billing,
+            ordinary,
+            pending: None,
+            cut: None,
+            work: None,
+            ran: false,
+            handed: false,
+            armed: true,
+        }
+    }
+
+    /// The unit's pending authority, once made: what names its admission, if its session made one.
+    pub(super) fn holds_pending(&mut self, pending: Arc<NativeDataPending>) {
+        self.pending = Some(pending);
+    }
+
+    /// The unit's cut, once made.
+    pub(super) fn holds_cut(&mut self, cut: tokio_util::sync::CancellationToken) {
+        self.cut = Some(cut);
+    }
+
+    /// The unit's session task, once spawned.
+    pub(super) fn holds_work(
+        &mut self,
+        work: tokio::task::JoinHandle<Result<NativeServed, ServeError>>,
+    ) {
+        self.work = Some(work);
+    }
+
+    /// Join the unit's session in place: a guard dropped while it waits here still holds the
+    /// session for its drop to join. What the session served, if it served.
+    pub(super) async fn joined(&mut self) -> Option<NativeServed> {
+        let work = self.work.as_mut()?;
+        let joined = work.await;
+        self.work = None;
+        joined.ok().and_then(Result::ok)
+    }
+
+    /// The unit's node handle goes to its connection's slot with the preparation's failure.
+    pub(super) fn handed_out(&mut self) {
+        self.handed = true;
+    }
+}
+
 /// SETTLE-ON-DROP (pm/designs/SPAWN-GEN.md): a settlement dropped before its unit's terminal was
 /// elected (its finish torn down while it waits, an early error of its finish or its
 /// registration's, a panic in its delivery, a prepared answer that found no feed) ends its unit
