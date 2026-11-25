@@ -17,11 +17,14 @@ pub(crate) const CALLER_CREDENTIAL_REFUSED: &str = "egress.caller_credential_ref
 /// a line the caller sent.
 #[cold]
 pub(crate) fn caller_key_refusal_text(field: &str) -> String {
-    format!("authentication required: present your own upstream key on `{field}` (BUSBAR-3190)")
+    format!(
+        "authentication required: present your own upstream key on `{field}` ({})",
+        crate::diagnostics::CALLER_KEY_ABSENT.banner()
+    )
 }
 
 /// The one sentence a Caller-source walk's 401 names its carrier in when the key the caller presented on it was
-/// refused, by the upstream or the member's outbound auth (BYOK-MODEL rule 7, BUSBAR-3187): the carrier's field
+/// refused, by the upstream or the member's outbound auth (BYOK-MODEL rule 7, BUSBAR-4070): the carrier's field
 /// name only, never the key, a line the caller sent or the upstream's own answer.
 #[cold]
 pub(crate) fn caller_key_refused_text(field: &str) -> String {

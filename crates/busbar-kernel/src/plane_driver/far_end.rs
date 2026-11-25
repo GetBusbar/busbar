@@ -2012,7 +2012,7 @@ impl EgressFarEnd<'_> {
             }
             // RB2 (ruled 16:32): the upstream or the member's outbound auth refused the caller's own key: the same key
             // at the next member of the set (one provider, one carrier: B1) is the same refusal, so the walk ends
-            // here and answers 401 naming the carrier (BUSBAR-3187), one upstream call, never one per member.
+            // here and answers 401 naming the carrier (BUSBAR-4070), one upstream call, never one per member.
             if w.caller_key_refused && w.caller_carrier.is_some() {
                 return exhausted(&Shed::empty_set());
             }
@@ -4138,7 +4138,7 @@ impl EgressFarEnd<'_> {
         // BYOK-MODEL rule 7 (designer 2A-sec P2): the upstream refused the key the caller presented on its carrier
         // (401/403 to a Caller-source attempt). Its answer is not relayed: the attempt fails over charged to no one
         // (the owner column read it as the caller's), and a walk this ends answers core's 401 with its published
-        // code and the one sentence naming the carrier (BUSBAR-3187), never the upstream's body.
+        // code and the one sentence naming the carrier (BUSBAR-4070), never the upstream's body.
         if piece.fault == Some(WireFault::Hard) {
             if let Some(field) = live.credential.caller_carrier().map(Box::<str>::from) {
                 let set = live.member_set.clone();
