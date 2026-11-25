@@ -1929,12 +1929,9 @@ fn first_metric_with(
     }
 }
 
-/// A unit's count on `cell`, the larger of its own and its pending correction branch's.
+/// A unit's count on `cell`.
 fn count_on(cell: &BudgetCell, name: &str) -> busbar_contract::count::Count {
-    let own = cell.unit_total(name);
-    cell.correction
-        .as_ref()
-        .map_or(own, |branch| own.max(branch.accepted.unit_total(name)))
+    cell.unit_total(name)
 }
 
 /// [`figures_with`] for a bucket with no further named unit.
@@ -1949,8 +1946,8 @@ fn figures(
     figures_with(caps, unit, &[], cell, window, cost)
 }
 
-/// The cell's figures for `window`, read the way admission reads them (a pending correction
-/// counts at its larger branch); a cell of an older window is all zeros. The count figure is the
+/// The cell's figures for `window`, read the way admission reads them; a cell of an older
+/// window is all zeros. The count figure is the
 /// cell's count of `unit`, and each further named unit's figure its count of that unit. `None`:
 /// the spend of a budget-capped bucket cannot be derived.
 fn figures_with(
@@ -1967,8 +1964,7 @@ fn figures_with(
             ..Figures::default()
         });
     };
-    let accepted = cell.correction.as_ref().map(|branch| &branch.accepted);
-    let requests = accepted.map_or(cell.requests, |a| cell.requests.max(a.requests));
+    let requests = cell.requests;
     // The count figure is the cell's count of the bucket's first named count cap's unit; a bucket
     // with no named count cap has no such unit and its figure is zero. A ledger record opened
     // then holds no entry for it, so the ledger raises the figure to the floor a claim reads once
@@ -1992,8 +1988,8 @@ fn figures_with(
 
 /// THE ONE SPEND RULE of a lease's figures (designer rule 4): the cell's spend for `window` read
 /// by `read` (whole cents, [`Money::minor_i64`], for [`figures_with`]; exact micros,
-/// [`Money::micros_i64`], for the cold read's spend carry in [`Lease::settle`]), a pending
-/// correction at its larger branch, a cell of an older window spending nothing; 0 when the bucket
+/// [`Money::micros_i64`], for the cold read's spend carry in [`Lease::settle`]),
+/// a cell of an older window spending nothing; 0 when the bucket
 /// caps no budget. `None`: the spend cannot be derived.
 fn cell_spend(
     caps: &Caps,
@@ -2008,26 +2004,21 @@ fn cell_spend(
     let Some(cell) = cell.filter(|cell| cell.window_start >= window) else {
         return Some(0);
     };
-    let spend = |cell: &BudgetCell| cell.spend(cost, true).and_then(read).ok();
-    let own = spend(cell)?;
-    match cell.correction.as_ref() {
-        Some(branch) => Some(own.max(spend(&branch.accepted)?)),
-        None => Some(own),
-    }
+    cell.spend(cost, true).and_then(read).ok()
 }
 
 /// Whether the merge `before` -> `after` LOWERS any figure of a lease of `window`, compared per
 /// segment of the cell with no cost basis (SW-FLEET BLOCKER 1 (b)): the requests, the fee base
 /// (each dated era and the undated rest) and each unit on each lane per era. A merge that lowers
 /// none raises no price-weighted sum below what it was either, so dropping it unmoved only reads
-/// this node's consumption higher. A pending correction on either side, or an `after` older than
+/// this node's consumption higher. An `after` older than
 /// the window, counts as lowering (never dropped). `before` absent or older than the window reads
 /// as nothing.
 fn lowers(before: Option<&BudgetCell>, after: &BudgetCell, window: u64) -> bool {
     let Some(before) = before.filter(|cell| cell.window_start >= window) else {
         return false;
     };
-    if after.window_start < window || before.correction.is_some() || after.correction.is_some() {
+    if after.window_start < window {
         return true;
     }
     if after.requests < before.requests || after.billable_requests < before.billable_requests {
