@@ -136,11 +136,11 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
     assert!(view
         .budgets
         .iter()
-        .any(|b| b.pool.as_deref() == Some("command")));
+        .any(|b| b.member_set.as_deref() == Some("command")));
     assert!(view
         .budgets
         .iter()
-        .all(|b| b.pool.as_deref() != Some("other")));
+        .all(|b| b.member_set.as_deref() != Some("other")));
     let (second, _lease2) = context_with_key(33, key.clone());
     let blocked = RequestAllocation::new(second.clone(), cost.clone(), 100)
         .unwrap()

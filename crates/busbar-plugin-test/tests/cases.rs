@@ -176,8 +176,6 @@ mod c_nested;
 mod c_no_licence;
 #[path = "c_null_empty.rs"]
 mod c_null_empty;
-#[path = "c_observe.rs"]
-mod c_observe;
 #[path = "c_opener_refuse.rs"]
 mod c_opener_refuse;
 #[path = "c_out_rewrite.rs"]

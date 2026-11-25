@@ -62,6 +62,18 @@ pub(crate) enum Out {
     WakeIn(Duration),
     /// The call itself fails (FAILED with this text) after the answer's other records.
     Fails(&'static str),
+    /// TAKEN: the bytes of the `ingest` input the framer consumed (row 18).
+    Taken(u32),
+    /// STREAM_END: the inbound message of a stream is whole (an accepted connection's request read to its end).
+    End(u64),
+    /// STREAM_RESET: the framer resets the stream (its own decision, e.g. a body it cannot frame).
+    Reset(u64),
+    /// The answer states no TAKEN at all. Without it (and without [`Out::Taken`]) the scripted framer,
+    /// as a framer the adapter has judged, states TAKEN of its whole input (a timer: 0).
+    NoTaken,
+    /// UPGRADE of this protocol, then LEFTOVER of these bytes when there are any (the answer to an
+    /// `emit(E_HEAD)` of a 101).
+    Upgrade(&'static str, &'static [u8]),
 }
 
 type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
@@ -99,7 +111,14 @@ impl Script {
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
         if let Some(lean) = self.lean {
-            lean(call, sink);
+            let mut stated = false;
+            lean(call, &mut |out: TransportOut<'_>| {
+                stated |= matches!(out, TransportOut::Taken(_));
+                sink(out);
+            });
+            if !stated {
+                take_all(call, sink);
+            }
             return Ok(());
         }
         if let Call::Emit { stream, piece, .. } = call {
@@ -182,7 +201,29 @@ impl Script {
                         .saturating_add(u64::try_from(after.as_nanos()).unwrap_or(u64::MAX)),
                 )),
                 Out::Fails(_) => {}
+                Out::Taken(n) => sink(TransportOut::Taken(*n)),
+                Out::End(stream) => sink(TransportOut::StreamEnd(*stream)),
+                Out::Reset(stream) => sink(TransportOut::StreamReset {
+                    stream: *stream,
+                    code: 0,
+                    not_processed: false,
+                }),
+                Out::NoTaken => {}
+                Out::Upgrade(protocol, leftover) => {
+                    sink(TransportOut::Upgrade {
+                        protocol: *protocol,
+                    });
+                    if !leftover.is_empty() {
+                        sink(TransportOut::Leftover(*leftover));
+                    }
+                }
             }
+        }
+        if !outs
+            .iter()
+            .any(|out| matches!(out, Out::Taken(_) | Out::NoTaken))
+        {
+            take_all(call, sink);
         }
         if let Some(text) = outs.iter().find_map(|out| match out {
             Out::Fails(text) => Some(*text),
@@ -204,6 +245,19 @@ impl Script {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(reason);
+    }
+}
+
+/// Row 18: a scripted framer that states no TAKEN of its own took its whole input (a timer has none:
+/// 0), as the in-repo fixtures state it. The adapter has proved every port's answer states exactly one,
+/// so the session itself never defaults it; [`Out::NoTaken`] leaves it out.
+fn take_all(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+    match call {
+        Call::Ingest(bytes) => sink(TransportOut::Taken(
+            u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+        )),
+        Call::Timer => sink(TransportOut::Taken(0)),
+        Call::Emit { .. } => {}
     }
 }
 
@@ -4700,4 +4754,405 @@ async fn an_accepted_connection_that_sends_nothing_is_released_at_the_idle_point
         matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
         "{outcome:?}"
     );
+}
+
+/// A scripted session of `role` (`ROLE_SERVER`: an accepted connection; `ROLE_CLIENT`: a dial) that
+/// carries one stream at a time, as `begin` would have stated it.
+fn scripted_role(respond: Respond, role: u32) -> Scripted {
+    let mut s = scripted_stating(
+        respond,
+        None,
+        false,
+        records::Session::stated(false, 0, 0),
+        Credits::default(),
+    );
+    s.conn.state_role(role);
+    s
+}
+
+/// Row 18, OUTBOUND RESIDUE (request-desync class): one read from the upstream holds a complete
+/// answer and, behind it, a second answer nobody asked for. The framer takes the first answer's
+/// bytes (TAKEN) and leaves the rest. The first answer stands; the rest is never framed; the session
+/// is over (never parked for reuse), counted, and the framer is not charged (the bytes are the far
+/// end's).
+#[test]
+fn a_second_answer_hidden_behind_the_first_closes_the_dial() {
+    const FIRST: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+    const SECOND: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\nforged";
+    let first = u32::try_from(FIRST.len()).unwrap();
+    let mut s = scripted_role(
+        Box::new(move |seen| match seen {
+            Seen::Ingest(_) => vec![Out::Head(1), Out::End(1), Out::Taken(first)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_CLIENT,
+    );
+    let counted = crate::RESIDUE_CLOSED.load(Ordering::Relaxed);
+    let read = [FIRST, SECOND].concat();
+    let acts = s
+        .conn
+        .ingest(&read, Instant::now())
+        .expect("the first answer stands");
+    assert!(acts
+        .iter()
+        .any(|act| matches!(act, Act::Head { stream: 1, .. })));
+    assert!(acts.iter().any(|act| matches!(act, Act::End(1))));
+    assert!(!s.conn.is_live(), "the line is never parked for reuse");
+    assert_eq!(
+        s.dropped.load(Ordering::Relaxed),
+        1,
+        "the session is closed"
+    );
+    assert!(
+        crate::RESIDUE_CLOSED.load(Ordering::Relaxed) > counted,
+        "counted"
+    );
+    assert!(
+        s.charges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
+        "the far end's bytes are not the framer's fault"
+    );
+    // The hidden answer was in the one read and is offered to nothing after it.
+    assert!(s.conn.ingest(SECOND, Instant::now()).is_err());
+    assert!(!s.conn.holds_input());
+    assert_eq!(seen(&s.seen), vec![Seen::Ingest(read)]);
+}
+
+/// Row 18, INBOUND, NOT READ TO ITS END: core refuses a request before reading its body, and the
+/// unread body holds a second request line. Those bytes are never offered to the framer as a
+/// request: the session closes after the refusal, and core reads nothing more for it.
+#[test]
+fn a_refused_request_whose_unread_body_holds_a_second_request_is_never_served() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 33\r\n\r\n";
+    const BODY: &[u8] = b"GET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            // The head is framed and taken whole; the request's body has not arrived.
+            Seen::Ingest(bytes) => vec![
+                Out::Head(1),
+                Out::Taken(u32::try_from(bytes.len()).unwrap()),
+            ],
+            Seen::Emit {
+                piece: E_REFUSE, ..
+            } => vec![
+                Out::Control(1, b"HTTP/1.1 403 Forbidden\r\n\r\n"),
+                Out::WireEnd(1),
+            ],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn.ingest(HEAD, now).expect("the head");
+    assert!(!s.conn.ends_after_answer());
+    s.conn
+        .refuse(1, 403, false, "refused", now)
+        .expect("core refuses before reading the body");
+    assert!(
+        s.conn.ends_after_answer(),
+        "the session closes after the refusal"
+    );
+    assert!(!s.conn.offers_input());
+    assert!(
+        s.conn.ingest(BODY, now).is_err(),
+        "the unread body is never framed"
+    );
+    assert!(!seen(&s.seen).contains(&Seen::Ingest(BODY.to_vec())));
+}
+
+/// Row 18, INBOUND PIPELINING: one read holds a request read to its end and a second request behind
+/// it. The framer takes the first (TAKEN); core keeps the rest, reads nothing more while it holds it,
+/// and offers it first once the first request is answered: the second request is served.
+#[test]
+fn a_pipelined_second_request_after_a_fully_read_one_is_served() {
+    const FIRST: &[u8] = b"GET /a HTTP/1.1\r\nhost: x\r\n\r\n";
+    const SECOND: &[u8] = b"GET /b HTTP/1.1\r\nhost: x\r\n\r\n";
+    let first = u32::try_from(FIRST.len()).unwrap();
+    let second = u32::try_from(SECOND.len()).unwrap();
+    let mut s = scripted_role(
+        Box::new(move |seen| match seen {
+            // One request per offer: the framer takes only its bytes.
+            Seen::Ingest(bytes) if bytes.starts_with(b"GET /a") => {
+                vec![Out::Head(1), Out::End(1), Out::Taken(first)]
+            }
+            Seen::Ingest(bytes) if bytes.as_slice() == SECOND => {
+                vec![Out::Head(3), Out::End(3), Out::Taken(second)]
+            }
+            Seen::Emit {
+                stream,
+                piece: E_END,
+                ..
+            } => vec![Out::WireEnd(*stream)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    let read = [FIRST, SECOND].concat();
+    s.conn.ingest(&read, now).expect("the first request");
+    assert!(s.conn.holds_input(), "the second request's bytes are kept");
+    assert!(!s.conn.offers_input(), "not before the first is answered");
+    s.conn
+        .emit(1, E_END, 0, &[], now)
+        .expect("the first is answered");
+    assert!(s.conn.offers_input());
+    assert!(!s.conn.ends_after_answer());
+    let acts = s.conn.reoffer(now).expect("the kept bytes, offered first");
+    assert!(
+        acts.iter()
+            .any(|act| matches!(act, Act::Head { stream: 3, .. })),
+        "the second request is served"
+    );
+    assert!(!s.conn.holds_input());
+    assert!(s.conn.is_live());
+    assert_eq!(
+        seen(&s.seen),
+        vec![
+            Seen::Ingest(read),
+            Seen::Emit {
+                stream: 1,
+                piece: E_END,
+                arg: 0,
+                bytes: Vec::new(),
+            },
+            Seen::Ingest(SECOND.to_vec()),
+        ]
+    );
+}
+
+/// Row 18 (designer 1, binding c): a framer that takes nothing of an input twice in a row is a fault
+/// (no spin): charged once, the session over.
+#[test]
+fn an_input_taken_by_nothing_twice_in_a_row_is_a_fault() {
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(_) => vec![Out::Taken(0)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn.ingest(b"partial", now).expect("once is no fault");
+    assert!(s.conn.offers_input());
+    assert_eq!(s.conn.reoffer(now).map(|_| ()), Err(Ended::Fault(GRAMMAR)));
+    assert_eq!(
+        *s.charges.lock().unwrap_or_else(PoisonError::into_inner),
+        vec![GRAMMAR]
+    );
+    assert!(!s.conn.is_live());
+}
+
+/// Row 18 T1 (designer 2A 15:31, request smuggling): the framer itself resets a request part-way
+/// through its body, and the unread rest of that body holds a second request. A reset request was
+/// not read to its end: the session closes after its answer, and the unread bytes are never offered
+/// to the framer as a request.
+#[test]
+fn a_request_the_framer_resets_mid_body_never_serves_the_request_in_its_unread_body() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\n\r\n";
+    const BODY: &[u8] = b"zz\r\nGET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let taken = u32::try_from(HEAD.len() + 4).unwrap();
+    let mut s = scripted_role(
+        Box::new(move |seen| match seen {
+            // The head is framed; four body bytes are taken and cannot be framed: the framer
+            // resets the request and leaves the rest of its body.
+            Seen::Ingest(bytes) if bytes.starts_with(b"POST") => {
+                vec![Out::Head(1), Out::Reset(1), Out::Taken(taken)]
+            }
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    let read = [HEAD, BODY].concat();
+    s.conn.ingest(&read, now).expect("the head and the reset");
+    assert!(
+        s.conn.ends_after_answer(),
+        "a request reset before it was read to its end closes the session"
+    );
+    assert!(!s.conn.offers_input(), "its unread body is never a request");
+    assert!(s.conn.reoffer(now).is_err());
+    assert!(s.conn.ingest(b"GET /third HTTP/1.1\r\n\r\n", now).is_err());
+    assert_eq!(
+        seen(&s.seen),
+        vec![Seen::Ingest(read)],
+        "the request in the unread body is never framed"
+    );
+}
+
+/// Row 18 T2: a request head the framer states in a TIMER answer is followed as one stated in an
+/// `ingest` answer: core refuses it before its body is read, and the unread body (holding a second
+/// request) is never framed.
+#[test]
+fn a_request_head_stated_in_a_timer_answer_is_followed() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 33\r\n\r\n";
+    const BODY: &[u8] = b"GET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            // The framer keeps the head as its own (TAKEN of all of it) and states it at its timer.
+            Seen::Timer => vec![Out::Head(1)],
+            Seen::Emit {
+                piece: E_REFUSE, ..
+            } => vec![
+                Out::Control(1, b"HTTP/1.1 403 Forbidden\r\n\r\n"),
+                Out::WireEnd(1),
+            ],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn
+        .ingest(HEAD, now)
+        .expect("the head, kept by the framer");
+    s.conn.timer(now).expect("the head, stated at the timer");
+    s.conn
+        .refuse(1, 403, false, "refused", now)
+        .expect("core refuses before reading the body");
+    assert!(
+        s.conn.ends_after_answer(),
+        "the session closes after the refusal"
+    );
+    assert!(
+        s.conn.ingest(BODY, now).is_err(),
+        "the unread body is never framed"
+    );
+    assert!(!seen(&s.seen).contains(&Seen::Ingest(BODY.to_vec())));
+}
+
+/// Row 18 T2: a reset the framer states in a TIMER answer, of a request not read to its end, closes
+/// the session as one stated in an `ingest` answer does.
+#[test]
+fn a_request_the_framer_resets_in_a_timer_answer_closes_the_session() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 33\r\n\r\n";
+    const BODY: &[u8] = b"GET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(_) => vec![Out::Head(1)],
+            Seen::Timer => vec![Out::Reset(1)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn.ingest(HEAD, now).expect("the head");
+    assert!(!s.conn.ends_after_answer());
+    s.conn.timer(now).expect("the reset, at the timer");
+    assert!(
+        s.conn.ends_after_answer(),
+        "a request reset before it was read to its end closes the session"
+    );
+    assert!(
+        s.conn.ingest(BODY, now).is_err(),
+        "the unread body is never framed"
+    );
+}
+
+/// Row 18 T3: the residue warning and audit row are rate-limited PER INSTANCE. Two instances whose
+/// slots fall in one cell of a slot-mod-64 table, alternating in one window, write one row each.
+#[test]
+fn two_instances_alternating_write_one_residue_row_each_per_window() {
+    let now = Instant::now();
+    // 1_000_001 % 64 == 1_000_065 % 64.
+    let rows = (0..8u32)
+        .filter(|&i| {
+            crate::cold::conns::residue_due(if i % 2 == 0 { 1_000_001 } else { 1_000_065 }, now)
+        })
+        .count();
+    assert_eq!(rows, 2, "one row per instance per window");
+}
+
+/// Row 18 T4: an `ingest` answer that states no TAKEN is a breach of the answer grammar, never "the
+/// framer took everything": the session takes the TAKEN the adapter proved, with no default.
+#[test]
+fn an_ingest_answer_without_taken_is_a_fault_not_all_consumed() {
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(_) => vec![Out::Head(1), Out::End(1), Out::NoTaken],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let read = b"GET /a HTTP/1.1\r\nhost: x\r\n\r\nGET /b HTTP/1.1\r\nhost: x\r\n\r\n";
+    assert_eq!(
+        s.conn.ingest(read, Instant::now()).map(|_| ()),
+        Err(Ended::Fault(GRAMMAR)),
+        "a missing TAKEN is a fault"
+    );
+    assert_eq!(
+        *s.charges.lock().unwrap_or_else(PoisonError::into_inner),
+        vec![GRAMMAR]
+    );
+    assert!(!s.conn.is_live());
+    assert!(!s.conn.holds_input());
+}
+
+/// Row 18 T7 (designer 2A-move 15:46, 15:54): one read holds an upgrade request read to its end and,
+/// behind it, the first bytes of the upgraded protocol. The framer takes the head (TAKEN < input) and
+/// core keeps the rest; core answers 101 and the framer answers UPGRADE. What core kept is the
+/// upgraded session's first read, exactly once: it travels in the UPGRADE's leftover (after the bytes
+/// the framer itself states, in the order they were read) and core holds nothing more, so it is never
+/// offered to the old framer as well.
+#[test]
+fn bytes_core_kept_past_an_upgrade_request_are_the_upgraded_sessions_first_read_once() {
+    const HEAD: &[u8] =
+        b"GET /chat HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n";
+    const FRAME: &[u8] = b"\x81\x05hello";
+    // (bytes of FRAME the framer took and states as its own LEFTOVER, the case)
+    let cases: [(usize, &str); 2] = [
+        (0, "the framer took the head only"),
+        (2, "the framer took two bytes past the head and states them"),
+    ];
+    for (own, case) in cases {
+        let taken = u32::try_from(HEAD.len() + own).unwrap();
+        let stated: &'static [u8] = &FRAME[..own];
+        let mut s = scripted_role(
+            Box::new(move |seen| match seen {
+                Seen::Ingest(_) => vec![Out::Head(1), Out::End(1), Out::Taken(taken)],
+                Seen::Emit {
+                    stream: 1,
+                    piece: E_HEAD,
+                    ..
+                } => vec![Out::Upgrade("websocket", stated)],
+                _ => Vec::new(),
+            }),
+            wire::ROLE_SERVER,
+        );
+        let now = Instant::now();
+        let read = [HEAD, FRAME].concat();
+        s.conn.ingest(&read, now).expect("the upgrade request");
+        assert!(
+            s.conn.holds_input(),
+            "{case}: core keeps what was not taken"
+        );
+        let acts = s
+            .conn
+            .emit(1, E_HEAD, 0, b"101", now)
+            .expect("the 101, answered UPGRADE");
+        let Some(Act::Upgrade { leftover, .. }) = acts.last() else {
+            panic!("{case}: the answer is an UPGRADE: {acts:?}");
+        };
+        let leftover = leftover.as_slice().to_vec();
+        assert_eq!(
+            leftover, FRAME,
+            "{case}: the kept bytes are the upgraded session's first read, after the framer's own"
+        );
+        assert!(
+            !s.conn.holds_input(),
+            "{case}: core holds no second copy of them"
+        );
+        assert!(
+            s.conn.reoffer(now).is_err(),
+            "{case}: never offered to the old framer as well"
+        );
+        assert_eq!(
+            seen(&s.seen)
+                .iter()
+                .filter(|call| matches!(call, Seen::Ingest(_)))
+                .count(),
+            1,
+            "{case}: the old framer saw the read once"
+        );
+    }
 }

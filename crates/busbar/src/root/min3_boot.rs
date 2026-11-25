@@ -37,7 +37,6 @@ use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
 use busbar_kernel::plane_driver::port_intents::{
     DurableDecider, DurableWork, KernelIntents, Namespace,
 };
-use busbar_kernel::plane_driver::port_observations::ObsCustody;
 use busbar_kernel::plane_driver::port_serve::TicketGate;
 use busbar_kernel::plane_driver::port_services::Services;
 use busbar_kernel::plane_driver::port_work::{Binder as WorkBinder, StoreWork};
@@ -93,8 +92,6 @@ struct Shared {
     records: Records,
     push: Arc<StorePushQueue>,
     signals: Arc<SignalRegistry>,
-    /// The observation custody every seat's OBS_SCOPE and OBSERVE run on (units register as requests bill).
-    observations: ObsCustody,
     /// Durable WORK for every seat (rows are scoped by instance name).
     work: Arc<StoreWork>,
     /// The verified principals being served on each plane instance: who a ticket minted now is for. One book
@@ -209,18 +206,16 @@ mod entitle;
 
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
-/// process has none. TICKETS is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
+/// process has none. TICKETS is the ticket store the seat is built with.
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
-/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN has no
-/// production owner at boot yet (no host signing key is built here), so it answers its fail-closed value.
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them.
 /// RENDEZVOUS is each seat's own ([`seat_media`]), set over these by the seat; here it is `None`. The member-set
 /// health reader is the serving kernel's reader of the published App's lanes ([`KernelServices::plane_sets`]);
 /// `None` answers `R_UNSUPPORTED` to every member-set health ask.
 fn plane_services(
-    observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
@@ -230,7 +225,6 @@ fn plane_services(
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
         tickets: Some(tickets),
-        observations: Some(Arc::new(observations.clone())),
         trust,
         connections,
         sets,
@@ -303,7 +297,6 @@ impl Shared {
             records,
             push,
             signals: SignalRegistry::new(),
-            observations: ObsCustody::new(Arc::new(busbar_kernel::store::now_ms)),
             // This generation's own custody, held to the bounds its sections wrote.
             work: Arc::new(
                 StoreWork::new(store, binder, Arc::new(busbar_kernel::store::now_ms))
@@ -355,6 +348,9 @@ pub(crate) struct Booted {
     /// The metric sinks this generation's opens staged, published once it serves
     /// ([`Self::publish_metrics`]).
     metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
+    /// INTERFACE-MOVE row 26: the authorization origins this generation's auth opens stated, compared with the
+    /// last installed generation's and audited once it serves ([`Self::publish_authorization_origins`]).
+    authorization_origins: busbar_plugin_loader::instance::authorization::StagedOrigins,
 }
 
 impl std::fmt::Debug for Booted {
@@ -415,6 +411,23 @@ impl Booted {
         if let Some(staged) = staged {
             staged.publish(busbar_kernel::recorder::process());
         }
+    }
+
+    /// INTERFACE-MOVE row 26, once this generation serves: one audit row per auth instance whose stated
+    /// authorization origin differs from the last installed generation's, and that memory moved. A refused
+    /// candidate never reaches here, so it writes no row and moves no memory (designer 2B 16:08).
+    pub(crate) fn publish_authorization_origins(&self) {
+        self.authorization_origins
+            .publish(&mut |instance, module, change| {
+                busbar_kernel::audit_ring::AUDIT.record_row(
+                    busbar_kernel::config_validate::authorization_origin::origin_changed_row(
+                        instance,
+                        module,
+                        change.before.as_deref(),
+                        change.after.as_deref(),
+                    ),
+                );
+            });
     }
 
     /// The boot's one summary line: what ran, never a value.
@@ -1717,6 +1730,15 @@ fn build(
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
+    // R1-CHECK-ENDPOINTS point 7: a refused private-reach check (BUSBAR-3164) writes one rejected audit row per
+    // instance per window. Installed once per process, before any check runs.
+    busbar_plugin_loader::instance::operator_hosts::set_reach_audit(|instance, module| {
+        busbar_kernel::audit_ring::AUDIT.record_row(
+            busbar_kernel::config_validate::private_reach::private_reach_refused_row(
+                instance, module,
+            ),
+        );
+    });
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // Both boot and --validate build this registry before opening any instance. A named
@@ -2251,17 +2273,12 @@ impl Steps<'_> {
         // An offer is accepted, and a leg dialled, only on a route that declares D_ROUTE_MEDIA (the
         // resolver's re-check).
         .with_media_routes(driver.media_routes())
+        // DATA-PUSH-HELD-TARGET: the held-target table exists only for a plane that declares held push.
+        .with_held_push(driver.held_push())
         .with_services(entitle::install(
             Services {
                 media: seat_media(self.media.as_ref(), spec.name, driver.port()),
-                ..plane_services(
-                    &self.shared.observations,
-                    tickets,
-                    judge,
-                    self.trust.clone(),
-                    connections,
-                    Some(sets),
-                )
+                ..plane_services(tickets, judge, self.trust.clone(), connections, Some(sets))
             },
             services.standing(),
         ));
@@ -3728,7 +3745,14 @@ pub(super) async fn finish_with_store(
     // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
     let push = Arc::new(
         StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
-            .with_binder(Arc::clone(&built.binder)),
+            .with_binder(Arc::clone(&built.binder))
+            // DATA-PUSH-HELD-TARGET: held push targets are sealed under keys derived from the node's signing
+            // secret and run as subjects the serving generation's standing re-check judges; without either no
+            // target is held.
+            .with_custody(
+                core_secrets.signing_key.as_ref().map(|key| key.as_slice()),
+                services.as_ref().and_then(|kernel| kernel.standing()),
+            ),
     );
     let shared = Arc::new(Shared::new(
         records.clone(),
@@ -3822,6 +3846,8 @@ pub(super) async fn finish_with_store(
     let mut export_doors = Vec::new();
     let mut opened_hooks = std::collections::BTreeMap::new();
     let mut opened_planes = Vec::new();
+    // INTERFACE-MOVE row 26: the authorization origins the auth opens state, published at install.
+    let staged_origins = busbar_plugin_loader::instance::authorization::StagedOrigins::default();
     // The opens stage their metric sinks: a candidate refused after this point leaves every
     // live series untouched; its generation publishes them when it serves
     // (`Booted::publish_metrics`).
@@ -3847,6 +3873,13 @@ pub(super) async fn finish_with_store(
                     .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
                     .await
                     .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
+                // INTERFACE-MOVE row 26: staged here, compared and audited only when this generation is
+                // installed (`Booted::publish_authorization_origins`): a refused candidate writes nothing.
+                staged_origins.stage(
+                    &who.name,
+                    &who.plugin,
+                    opening.authorization.stated.as_deref(),
+                );
                 let port = Arc::clone(&opening.port);
                 opened_auth.push(super::min3_auth::OpenedAuth {
                     who,
@@ -4224,6 +4257,14 @@ pub(super) async fn finish_with_store(
         )?
         .reading_keys_from(key_carriers),
     );
+    // Hosted login (FINISH-g4 B): each `browser_login` button of this candidate is bound to the
+    // auth instance this candidate opened for it, before the generation is published. Boot and
+    // every runtime candidate (reload, apply, rollback) pass here. A login with no pinned origin
+    // (BUSBAR-3177) is left unserved and warned by the bind, and the generation serves the others.
+    // An image that declares no login, invalid login facts, no opened instance or a `public_url`
+    // hosted login cannot redirect to refuses the generation: the boot exits with the text, a
+    // reload keeps the serving one.
+    let _unserved = busbar_kernel::auth::login::bind_native_logins(environment.app, auth.opened())?;
     steps.logins = Some(Arc::new(super::connect_mount::auth_logins(&auth)));
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
     let retry = RetryPolicyImpl::default();
@@ -4474,6 +4515,7 @@ pub(super) async fn finish_with_store(
         metrics: Mutex::new(Some(
             staged_metrics.configured(instances.iter().map(|i| (i.kind, i.name.as_str()))),
         )),
+        authorization_origins: staged_origins,
         journal,
     });
     // Retain dormant maintenance until root has published the serving routes.
@@ -4489,6 +4531,14 @@ pub(super) async fn finish_with_store(
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
+        // DATA-PUSH-HELD-TARGET (designer 2A B4): the held-target refresh is assembled only for an instance whose
+        // plane declares held push (D_HELD_PUSH); any other seat has no such task, timer or scan.
+        if seat.driver.held_push() {
+            workers.push(busbar_kernel::push::worker::refresh(
+                Arc::clone(&queue),
+                seat.who.clone(),
+            ));
+        }
         workers.push(busbar_kernel::push::worker::run(
             Arc::clone(&queue),
             seat.who.clone(),

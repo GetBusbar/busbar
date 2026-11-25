@@ -17,7 +17,7 @@ use std::sync::{Arc, Barrier};
 use busbar_contract::count::Count;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::UnitKey;
-use busbar_plugin_abi::fallback_usage::EstimateValue;
+use busbar_ports::codec::fallback_wire::EstimateValue;
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::PortError;
 
@@ -76,7 +76,7 @@ impl Calls for Widgets {
     type Session = ();
     fn usage_metadata(&self) -> (u64, Arc<[UsageClass]>, Arc<[Box<str>]>) {
         (
-            busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
+            busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
             self.0.as_slice().into(),
             self.1.as_slice().into(),
         )

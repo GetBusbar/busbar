@@ -98,6 +98,9 @@ pub struct DescribedPlane<'a> {
     /// Its declared usage classes (`D_USAGE_CLASS`), in declared order, each with the unit family
     /// its declared unit counts in.
     pub classes: &'a [BillableClassOf<'a>],
+    /// The declared usage classes that state `UC_PRICE_OPTIONAL` (INTERFACE-MOVE row 10), in
+    /// declared order: its row's `price_optional`.
+    pub price_optional: &'a [&'a str],
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,

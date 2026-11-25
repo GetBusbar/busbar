@@ -7,10 +7,13 @@
 //! Some record sets cross between kinds through the engine: request and response heads (plane and
 //! transport), verified identity (written by auth, read by plane and hook), the conversation (plane to
 //! hook), the route record (plane, export, hook). A kind contract states which vocabulary versions it uses
-//! (a `USES_*` line in its `consts`, which is in its fingerprint). Changing a vocabulary is a new module
-//! beside the old one (`head2` beside `head1`); each kind adopts it in its own next version, and the
-//! fingerprints of kinds that do not use it do not move. A module is deleted only when no supported kind
-//! version uses it.
+//! (a `USES_*` line in its `consts`). The kind fingerprint hashes that line's TEXT (the path
+//! `crate::vocab::head1::FP`), never the value it names, so a vocabulary's content is pinned on its own:
+//! each module's `FP` is on a `vocab.<name> 0x<FP>` line of `ci/abi.pin` ([`PINNED`]; designer 2A-move Z2),
+//! and editing a vocabulary in place moves that pinned value. Changing a vocabulary is a new module
+//! beside the old one (`head2` beside `head1`); each kind adopts it in its own next version (its `USES_*`
+//! text moves its fingerprint), and the fingerprints of kinds that do not use it do not move. A module is
+//! deleted only when no supported kind version uses it.
 //!
 //! `net1` (the network steps OPEN, STARTTLS, WRITE, READ, CLOSE, FETCH), `records1` (the record store step)
 //! and `custody1` (the secret step) name the step sets of `crate::need` as they stand; their definitions
@@ -27,6 +30,17 @@ macro_rules! vocab {
         pub const FP: u64 = $crate::fp::fp(TEXT.as_bytes());
     };
 }
+
+/// Every vocabulary module with its fingerprint, in declaration order: `ci/abi.pin` carries one
+/// `vocab.<name> 0x<FP>` line for each (designer 2A-move Z2; `tests/abi_frozen.rs` compares them and checks
+/// this list against every `vocab!` module of this file).
+pub const PINNED: [(&str, u64); 5] = [
+    ("head1", head1::FP),
+    ("identity1", identity1::FP),
+    ("conversation1", conversation1::FP),
+    ("net1", net1::FP),
+    ("route1", route1::FP),
+];
 
 /// Head records, version 1: HTTP-like request and response heads, shared by plane and transport.
 pub mod head1 {

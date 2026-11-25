@@ -297,7 +297,7 @@ fn secure_string_clone_first_unwind_leaves_no_secret_on_the_stack() {
 
 use busbar_ffi::host::Arena;
 use busbar_plugin_abi::host::{
-    crypto_status, CryptoReq, CryptoRet, Ctx, Hash, Host, HostExt, HostFns, SecretBytes,
+    crypto_status, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns, SecretBytes,
 };
 use std::cell::RefCell;
 
@@ -400,7 +400,8 @@ fn host_append_first_unwind_leaves_no_secret_on_the_stack() {
     );
 }
 
-/// `digest` (and `hmac`, `hmac_parts`) copies the host's output into a `Digest`.
+/// `digest_into` (and `hmac_into`, `hmac_parts_into`, `pbkdf2_sha256_into`) copies the host's output into the
+/// caller's `Digest`.
 #[test]
 #[cfg_attr(
     not(target_arch = "aarch64"),
@@ -413,15 +414,18 @@ fn host_digest_first_unwind_leaves_no_secret_on_the_stack() {
         WipeProof::new,
         |proof| {
             host_answers(canary_at(proof, 64, OFFSET), || {
-                let mut digest = None;
-                interrupted(|| digest = Some(HOST.digest(Hash::Sha512, b"m").expect("digest")));
+                let mut digest = Digest::empty();
+                interrupted(|| {
+                    HOST.digest_into(Hash::Sha512, b"m", &mut digest)
+                        .expect("digest");
+                });
                 drop(digest);
             });
         },
     );
 }
 
-/// `Digest::clone` copies the digest.
+/// `Digest::copy_into` copies the digest (the by-value `Clone` is gone, DIGEST-INTO).
 #[test]
 #[cfg_attr(
     not(target_arch = "aarch64"),
@@ -430,13 +434,15 @@ fn host_digest_first_unwind_leaves_no_secret_on_the_stack() {
 fn host_digest_clone_first_unwind_leaves_no_secret_on_the_stack() {
     first_unwind(
         "residue::host_digest_clone_first_unwind_leaves_no_secret_on_the_stack",
-        "Digest::clone before the process's first unwind",
+        "Digest::copy_into before the process's first unwind",
         WipeProof::new,
         |proof| {
             host_answers(canary_at(proof, 64, OFFSET), || {
-                let digest = HOST.digest(Hash::Sha512, b"m").expect("digest");
-                let mut copy = None;
-                interrupted(|| copy = Some(digest.clone()));
+                let mut digest = Digest::empty();
+                HOST.digest_into(Hash::Sha512, b"m", &mut digest)
+                    .expect("digest");
+                let mut copy = Digest::empty();
+                interrupted(|| digest.copy_into(&mut copy));
                 drop(copy);
                 drop(digest);
             });
