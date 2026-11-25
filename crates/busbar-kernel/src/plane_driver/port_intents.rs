@@ -3309,7 +3309,8 @@ mod run_usage_tests {
         };
         assert_eq!(answer.lent.text(*run), "wk-1");
         assert_eq!(*evidence, [3; 32]);
-        assert_eq!(*stated, rows);
+        // Every row the answer stated, one per class, in class order (`route_run_usage`).
+        assert_eq!(*stated, vec![rows[1].clone(), rows[0].clone()]);
     }
 
     #[test]
