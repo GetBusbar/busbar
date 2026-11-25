@@ -27,17 +27,24 @@ impl SeatVerify {
 }
 
 /// Verify refused `subject` of plane instance `plane` for `why`: one `destination_unverified` row,
-/// outcome rejected, on the kernel's audit chain the operator reads (`GET /audit`). It is a unit
-/// row, queued or held in order and never dropped (PERF-1-AUDIT C.2). Core text only: the
-/// instance, the destination name the walk had in hand (a name the operator configured) and the
-/// static why; never approval material or a byte of the request.
+/// outcome rejected, on the kernel's audit chain the operator reads (`GET /audit`), for a subject
+/// the trust book holds and distrusts only. It is a unit row, queued or held in order and never
+/// dropped (PERF-1-AUDIT C.2). Core text only: the instance, the destination name the book holds
+/// (a name the operator configured) and the static why; never approval material or a byte of the
+/// request.
 #[cold]
 pub(crate) fn unverified_row(plane: &str, subject: &str, why: Unverified) {
     unverified_into(unit_row, plane, subject, why);
 }
 
-/// [`unverified_row`], writing its row's resource to `sink`.
+/// [`unverified_row`], writing its row's resource to `sink`. An unregistered subject (no record
+/// names it) is whatever the request named: never-dropped rows of caller text would be unbounded,
+/// and a full outbox refuses traffic, so its refusal stays the log line `judged` writes
+/// (2A-sec a1).
 pub(crate) fn unverified_into(sink: fn(&str), plane: &str, subject: &str, why: Unverified) {
+    if !matches!(why, Unverified::Distrusted(_)) {
+        return;
+    }
     sink(&format!(
         "plane={plane} destination={subject} why={}",
         why.word()
