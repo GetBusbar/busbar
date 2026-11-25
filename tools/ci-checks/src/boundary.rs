@@ -48,7 +48,11 @@
 //! S2 does not read the config migrator's crate `MIGRATOR_HOME` (its input is 1.5.5 config, G08; KEEP),
 //! a retired `diagnostics!` row, or a `RETIRED_VALUES` table declaration (D9: a retired item keeps its name, G13),
 //! nor the segments of a `use` path into a third-party crate of the file's own `Cargo.toml` (that crate's API,
-//! which core cannot rename; an `as` alias is core's name and is read, G15).
+//! which core cannot rename; an `as` alias is core's name and is read, G15), nor the first segment of a
+//! repo-path string literal (`"<root>/..."`, `<root>` a top-level directory of the repository: a path, as S3
+//! reads a table of roots; designer 2A-move 07:05; the rest of the literal is read), nor, in G15's form (ruling
+//! 1B 07:06 Q2 (ii)), the host of a `scheme://` URL literal or a literal argument of a process command
+//! (`Command::new(..)` and the `.arg`/`.args` of a chain rooted at one): third-party names core cannot rename.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -579,6 +583,8 @@ struct S2Masks<'v> {
     labels: &'v BTreeSet<(String, String)>,
     /// The third-party crates the file's own crate depends on, as code names them (G15).
     external: &'v BTreeSet<String>,
+    /// The repository's top-level directory names (S3's roots): the first segment of a repo-path literal (S2).
+    roots: &'v BTreeSet<String>,
     masks: Vec<Mask>,
 }
 
@@ -623,6 +629,99 @@ impl S2Masks<'_> {
             if self.labels.contains(&(metric.clone(), label)) {
                 self.masks.extend(mask_of(lit.span()));
             }
+        }
+    }
+
+    /// A repo-path literal (designer 2A-move 07:05, as S3 reads a table of roots as paths): a plain string
+    /// literal whose text begins `<root>/`, `<root>` a top-level directory of the repository scanned
+    /// (`"crates/busbar-kernel/src/lib.rs"`), names that directory, which core cannot rename by a word: S2
+    /// does not read that one first segment. The rest of the path, any other literal, a raw or escaped
+    /// spelling, a bare `"<root>"`, the same text in a comment and every identifier are still read.
+    fn repo_path(&mut self, lit: &syn::LitStr) {
+        let value = lit.value();
+        let Some((first, _)) = value.split_once('/') else {
+            return;
+        };
+        if !self.roots.contains(first)
+            || !lit.token().to_string().starts_with(&format!("\"{first}/"))
+        {
+            return;
+        }
+        let start = lit.span().start();
+        let from = start.column + 1;
+        self.masks
+            .push((start.line, from, from + first.chars().count()));
+    }
+
+    /// A URL literal's host (ruling 1B 07:06 Q2 (ii), in G15's form): a plain string literal that is a
+    /// `scheme://` URL names a third-party host (`"https://<forge host>/GetBusbar/busbar"`), which core cannot
+    /// rename: S2 does not read its authority, up to the first `/`, `?` or `#`. The path and query, a host
+    /// with no scheme, a URL inside other text, a raw or escaped spelling, the same URL in a comment and
+    /// every identifier are still read.
+    fn url_host(&mut self, lit: &syn::LitStr) {
+        let value = lit.value();
+        let Some((scheme, rest)) = value.split_once("://") else {
+            return;
+        };
+        let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let prefix = format!("\"{scheme}://{host}");
+        if !scheme_ok || host.is_empty() || !lit.token().to_string().starts_with(&prefix) {
+            return;
+        }
+        let start = lit.span().start();
+        let from = start.column + 1 + scheme.chars().count() + 3;
+        self.masks
+            .push((start.line, from, from + host.chars().count()));
+    }
+
+    /// A process command's literal argument (ruling 1B 07:06 Q2 (ii)): the program of a `Command::new(..)`
+    /// call and each argument of an `.arg(..)`/`.args([..])` along a method chain rooted at one name a
+    /// third-party program and its own flags, which core cannot rename: S2 does not read those plain string
+    /// literals. A receiver not rooted at `Command::new` (its type is not known here), the command's other
+    /// calls (`.env`), a literal built by a macro and every other literal are still read.
+    fn command_program(&mut self, call: &syn::ExprCall) {
+        if is_command_new(&call.func) {
+            for arg in &call.args {
+                self.command_literal(arg);
+            }
+        }
+    }
+
+    fn command_args(&mut self, call: &syn::ExprMethodCall) {
+        let method = call.method.to_string();
+        if !matches!(method.as_str(), "arg" | "args") {
+            return;
+        }
+        let mut receiver = &*call.receiver;
+        while let Expr::MethodCall(inner) = receiver {
+            receiver = &inner.receiver;
+        }
+        let rooted = matches!(receiver, Expr::Call(root) if is_command_new(&root.func));
+        if rooted {
+            for arg in &call.args {
+                self.command_literal(arg);
+            }
+        }
+    }
+
+    /// A plain string literal, or each one of an array (`["a", "b"]`, `&["a"]`), masked whole.
+    fn command_literal(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(s), ..
+            }) => self.masks.extend(mask_of(s.span())),
+            Expr::Reference(r) => self.command_literal(&r.expr),
+            Expr::Paren(p) => self.command_literal(&p.expr),
+            Expr::Array(array) => {
+                for elem in &array.elems {
+                    self.command_literal(elem);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -684,18 +783,57 @@ impl<'ast> Visit<'ast> for S2Masks<'_> {
         visit::visit_macro(self, node);
     }
 
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        self.repo_path(node);
+        self.url_host(node);
+        visit::visit_lit_str(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        self.command_program(node);
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        self.command_args(node);
+        visit::visit_expr_method_call(self, node);
+    }
+
+    // A doc comment is an attribute literal: it is comment text, read whole, never a repo-path literal.
+    fn visit_attribute(&mut self, _node: &'ast syn::Attribute) {}
+
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
         self.external_use(&node.tree);
         visit::visit_item_use(self, node);
     }
 }
 
+/// Whether `func` is the path `Command::new` (`std::process::Command::new`, an imported `Command::new`).
+fn is_command_new(func: &Expr) -> bool {
+    let Expr::Path(path) = func else {
+        return false;
+    };
+    let segments: Vec<String> = path
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    segments.ends_with(&["Command".to_string(), "new".to_string()])
+}
+
 /// The token spans S2 does not read in `file`, from the registry data in `vocab` and the third-party crates
-/// `external` of the file's own crate.
-fn s2_masks(file: &syn::File, vocab: &Vocab, external: &BTreeSet<String>) -> Vec<Mask> {
+/// `external` of the file's own crate and the repository's top-level directory names `roots`.
+fn s2_masks(
+    file: &syn::File,
+    vocab: &Vocab,
+    external: &BTreeSet<String>,
+    roots: &BTreeSet<String>,
+) -> Vec<Mask> {
     let mut scan = S2Masks {
         labels: &vocab.contract_labels,
         external,
+        roots,
         masks: Vec::new(),
     };
     scan.visit_file(file);
@@ -1424,7 +1562,7 @@ pub(crate) fn core_file_findings_in(
         _ if rel.starts_with(MIGRATOR_HOME) => {}
         _ => {
             let masks = file
-                .map(|f| s2_masks(f, vocab, external))
+                .map(|f| s2_masks(f, vocab, external, roots))
                 .unwrap_or_default();
             let concept: Vec<(usize, String)> =
                 concept_hits(text, file, list, &vocab.compounds, &masks)

@@ -27,7 +27,7 @@ pub struct PreparedConfigRead {
     planes: Vec<crate::plane_driver::provider_catalog::ProviderPlane>,
     /// Every admitted plane image's D_PROVIDER_PROTOCOL words, a plane with no provider schema's among them.
     declared_protocols: Vec<String>,
-    /// BYOK-MODEL rule 2: the credential carriers (D_CARRIER) of the admitted auth image a `module:` word names,
+    /// CALLER-KEY rule 2: the credential carriers (D_CARRIER) of the admitted auth image a `module:` word names,
     /// read off this same admission. `None`: the read holds no auth images (a chain member is then unjudged).
     auth_carriers: Option<AuthCarriers>,
     context: Option<Arc<dyn std::any::Any + Send + Sync>>,

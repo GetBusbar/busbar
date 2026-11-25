@@ -191,7 +191,7 @@ struct Bound {
 
 /// THE RUN WORK of the published serving generation (IX-J): its durable WORK rows (IX-C
 /// `StoreWork`, one per generation) and the node's governance (the admission view a committed run
-/// final raises, with no tail). Attached by the generation ([`TailBook::attach_runs`]); until then
+/// final raises, with no tail). Published by the generation ([`TailBook::publish_runs`]); until then
 /// the run book is neither expired, resolved, ridden nor settled. Its work rows are written by its
 /// own [`RunWorkLane`], beside the money writer (IX-J REVIEW 15:53 CHANGE 5): the tick only queues.
 #[derive(Clone)]
@@ -215,7 +215,7 @@ impl RunWork {
         self.lane.work()
     }
 
-    /// After [`run_riders::after_commit`] queued this tick's decisions: wake the lane (spawned once).
+    /// After [`run_riders::after_commit`] queued this tick's verdicts: wake the lane (spawned once).
     /// A retired lane (a later generation attached while this tick ran) gets one last step of its
     /// own, so nothing it was handed waits for a server that left.
     fn wake(&self) {
@@ -419,8 +419,10 @@ impl TailBook {
     /// ADDED as the published one; the earlier one stays on the tick (its waiting run rows are
     /// written by its own lane, its expiry scanned) until nothing but its lane holds its StoreWork
     /// (designer 1A-switch 17:17, wiring CHANGE 3). The same StoreWork attached again (a
-    /// publication that is an in-place edit) keeps its lane and takes the new governance.
-    pub(crate) fn attach_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
+    /// publication that is an in-place edit) keeps its lane and takes the new governance. A
+    /// publication EVENT that adds one generation (concrete types, many per process), not a
+    /// late-bound seam: boot owns no slot this fills (A4, 40815 single_impl item (a)).
+    pub(crate) fn publish_runs(&self, work: Arc<StoreWork>, gov: Arc<GovState>) {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         let run_work = match runs
             .iter()
@@ -678,8 +680,9 @@ impl TailBook {
         // order (a create's binding before a final of its run stated after it). A book that is full
         // refuses an op, counted (`RunStats::full`): a refused binding never commits, so its create
         // is refused and nothing is dispatched; a refused final is stated again by the next read.
+        let node = writer.node();
         for op in self.take_inbox() {
-            runs.apply(op);
+            runs.apply(op, node);
         }
         let closed = seam::advance_generation();
         // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
@@ -697,13 +700,12 @@ impl TailBook {
         // has not handed out is closed into THIS book before its lane goes (nothing scans it
         // again: its generation and its recovery scan are gone). A run it already handed over is
         // in this book already: its receipt settles the row through the published lane (settle is
-        // by instance on the store, idempotent), and this tick's decisions still reach the leaving
+        // by instance on the store, idempotent), and this tick's verdicts still reach the leaving
         // lane (below). A run whose close time is still ahead is closed by the run book's
         // `expire_bound` on the published StoreWork's clock (its binding committed here), or, for
         // a row only an earlier process bound, by the expiry scan of the generation serving its
         // instance.
         let (run_works, leaving) = self.run_works();
-        let node = writer.node();
         if !run_works.is_empty() {
             let answered = self
                 .lookup
@@ -765,7 +767,7 @@ impl TailBook {
             // every live generation's lane: each lane, beside the writer, writes its own waiting
             // rows whose binding committed (their creates wake) and settles every receipted run
             // (IX-J REVIEW 15:53 CHANGE 5; wiring CHANGE 1 + 3). Work rows are not money.
-            // A generation leaving this tick is told this tick's decisions too (W1): a close of
+            // A generation leaving this tick is told this tick's verdicts too (W1): a close of
             // its run committed now settles on its lane's last step (a retired lane's wake runs
             // one step of its own).
             let lanes: Vec<&RunWorkLane> = run_works
@@ -937,6 +939,10 @@ impl busbar_kernel::plane_driver::port_intents::RunUsageSink for MoneyRuns {
 
     fn bind(&self, run: RunId, binding: RunBinding) -> bool {
         self.book.push_run(RunOp::Bind { run, binding })
+    }
+
+    fn unsent(&self, run: RunId) -> bool {
+        self.book.push_run(RunOp::Unsent { run })
     }
 
     fn state<'a>(

@@ -485,8 +485,13 @@ impl Node {
         }
         Ok(())
     }
-    /// Settle in-doubt store attempts (≤ 64 per tick) and publish `busbar_store_slots`.
+    /// Settle in-doubt store attempts (≤ 64 per tick) and publish `busbar_store_slots`: the
+    /// pulse's own upkeep, never a request's work (`work_count::upkeep`).
     pub(crate) async fn settle_store(&self) {
+        busbar_contract::work_count::upkeep(self.settle_store_pass()).await;
+    }
+
+    async fn settle_store_pass(&self) {
         let Some(journal) = self.lane.get() else {
             return;
         };

@@ -16,7 +16,7 @@ use busbar_plugin_abi::fail::refused::{R_BUDGET, R_UNSUPPORTED};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{AttemptNote, Reason, UnitEnd, UnitSummary};
-use crate::plane_driver::port_session::{ClientSink, ToClient};
+use crate::plane_driver::port_session::{ClientSink, SessionEnding, ToClient};
 
 type Fields = BTreeMap<String, String>;
 
@@ -245,4 +245,45 @@ fn request_summary_below_debug_makes_nothing() {
         },
     );
     assert!(summaries(&events).is_empty());
+}
+
+/// A caller side whose end core decided (`ending`), as the native DATA sink states it.
+struct Told(tokio::sync::watch::Receiver<Option<SessionEnding>>);
+
+impl ClientSink for Told {
+    fn ending(&self) -> Option<tokio::sync::watch::Receiver<Option<SessionEnding>>> {
+        Some(self.0.clone())
+    }
+
+    fn poll_items(&self, _: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+        items.clear();
+        Poll::Ready(true)
+    }
+}
+
+/// REALTIME-CLOSE-REASON (2A-sec): the watch the summary puts on a caller's side is the caller's
+/// side whole. The end core decided for the request (a revocation, a drain) is read through it as
+/// the cut is, so a held session that is watched closes its media sessions with that reason (its
+/// `media_session_closed` rows say `revoked` or `draining`), never as a client gone.
+#[test]
+fn request_summary_a_watched_caller_keeps_the_end_core_decided() {
+    use busbar_plugin_abi::plane::END_REVOKED;
+    let events = Events::default();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
+        let unit = UnitSummary::start(&Arc::from("streams")).expect("enabled at DEBUG");
+        let told = tokio::sync::watch::Sender::new(None);
+        let caller: Arc<dyn ClientSink> = Arc::new(Told(told.subscribe()));
+        let watched = unit.watch(caller);
+        told.send_replace(Some(SessionEnding {
+            reason: END_REVOKED,
+            remaining: std::time::Duration::ZERO,
+        }));
+        let ending = watched.ending();
+        let read = ending.as_ref().and_then(|ending| *ending.borrow());
+        assert_eq!(
+            read.map(|ending| ending.reason),
+            Some(END_REVOKED),
+            "the watched caller's side lost the end core decided: its call would close as client_gone"
+        );
+    });
 }

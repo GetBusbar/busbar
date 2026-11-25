@@ -9,11 +9,11 @@ pub(crate) fn insecure_dial_resource(destination: &str, member_set: &str) -> Str
     format!("dest:{destination}:{member_set}")
 }
 
-/// The audit action of a Caller-source attempt refused because its carrier held no key (BYOK-MODEL rule 7).
+/// The audit action of a Caller-source attempt refused because its carrier held no key (CALLER-KEY rule 7).
 pub(crate) const CALLER_CREDENTIAL_REFUSED: &str = "egress.caller_credential_refused";
 
 /// The one sentence a Caller-source walk's 401 names its carrier in when the caller presented no key on it
-/// (BYOK-MODEL rule 7): the carrier's field name, fixed at assembly from the plane's declaration, never a value or
+/// (CALLER-KEY rule 7): the carrier's field name, fixed at assembly from the plane's declaration, never a value or
 /// a line the caller sent.
 #[cold]
 pub(crate) fn caller_key_refusal_text(field: &str) -> String {
@@ -24,7 +24,7 @@ pub(crate) fn caller_key_refusal_text(field: &str) -> String {
 }
 
 /// The one sentence a Caller-source walk's 401 names its carrier in when the key the caller presented on it was
-/// refused, by the upstream or the member's outbound auth (BYOK-MODEL rule 7, BUSBAR-4073): the carrier's field
+/// refused, by the upstream or the member's outbound auth (CALLER-KEY rule 7, BUSBAR-4073): the carrier's field
 /// name only, never the key, a line the caller sent or the upstream's own answer.
 #[cold]
 pub(crate) fn caller_key_refused_text(field: &str) -> String {
@@ -34,7 +34,7 @@ pub(crate) fn caller_key_refused_text(field: &str) -> String {
     )
 }
 
-/// BYOK-MODEL rules 7-8 (with designer 2A-sec-B RB2): a Caller-source attempt refused for the caller's own key on
+/// CALLER-KEY rules 7-8 (with designer 2A-sec-B RB2): a Caller-source attempt refused for the caller's own key on
 /// its carrier `field`: none presented (`refused` false, refused before anything was dialled), or the key refused
 /// by the upstream or the member's outbound auth (`refused`), on the walk of `member_set` served by `provider`, at
 /// the host clock's monotonic `now_ns`, for the unit's verified `principal`. Counted every time, by cause; said at WARN and audited at most once per ROUTE (member set) per

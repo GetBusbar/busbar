@@ -30,8 +30,9 @@
 //!   reply): the run tail is dropped, counted, nothing billed twice;
 //! - present with a DIFFERENT digest: REFUSED (a final snapshot is final; a later change is an
 //!   admin correction): dropped, counted, nothing billed twice, nothing silently replaced;
-//! - present and closed unread (the ceiling passed, amendment D; or the plane stated the usage
-//!   unreadable): any later final is ALREADY APPLIED, counted, bills nothing.
+//! - present and closed unread (the ceiling passed, amendment D; the plane stated the usage
+//!   unreadable; or the create never reached the far end, GEMLEAK): any later final is ALREADY
+//!   APPLIED, counted, bills nothing.
 //!
 //! THE CEILING (amendment D). At the run's expiry the tick closes it ONCE with
 //! [`RunTail::closed`] (reason [`UnreadReason::Expired`]): no money (the create fee is already
@@ -100,6 +101,8 @@ const MARK_UNREAD: u8 = 2;
 const REASON_NONE: u8 = 0;
 const REASON_EXPIRED: u8 = 1;
 const REASON_UNREADABLE: u8 = 2;
+/// Appended (GEMLEAK): a run whose create never reached the far end. Never renumber the reasons above.
+const REASON_UNSENT: u8 = 3;
 
 /// The most buckets one payer chain names.
 pub const MAX_RUN_CHAIN: usize = 64;
@@ -502,6 +505,9 @@ pub enum UnreadReason {
     Expired,
     /// The plane stated the run's usage unreadable (fee + zero, marked; never estimated).
     Unreadable,
+    /// The run's create never reached the far end: its walk was not served and no attempt dialled it
+    /// (GEMLEAK). Nothing ran at the provider, so nothing is billed; closed at the walk's end.
+    Unsent,
 }
 
 /// How a run's receipt closed it.
@@ -531,6 +537,7 @@ impl RunReceipt {
             RunMark::Billed => (MARK_BILLED, REASON_NONE),
             RunMark::Unread(UnreadReason::Expired) => (MARK_UNREAD, REASON_EXPIRED),
             RunMark::Unread(UnreadReason::Unreadable) => (MARK_UNREAD, REASON_UNREADABLE),
+            RunMark::Unread(UnreadReason::Unsent) => (MARK_UNREAD, REASON_UNSENT),
         };
         let mut bytes = Vec::with_capacity(RECEIPT_BYTES);
         bytes.push(RECEIPT_VERSION);
@@ -554,6 +561,7 @@ impl RunReceipt {
             (MARK_BILLED, REASON_NONE) => RunMark::Billed,
             (MARK_UNREAD, REASON_EXPIRED) => RunMark::Unread(UnreadReason::Expired),
             (MARK_UNREAD, REASON_UNREADABLE) => RunMark::Unread(UnreadReason::Unreadable),
+            (MARK_UNREAD, REASON_UNSENT) => RunMark::Unread(UnreadReason::Unsent),
             _ => return Err(RunError::Corrupt),
         };
         let digest: [u8; 32] = cursor.take(32)?.try_into().map_err(|_| RunError::Corrupt)?;
@@ -630,6 +638,10 @@ pub enum RunOp {
     Bind { run: RunId, binding: RunBinding },
     /// A run's final usage, stated at `stated_ms` (the statement's one wall-clock reading).
     State { usage: RunUsage, stated_ms: u64 },
+    /// GEMLEAK: a run whose create never reached the far end (its walk not served, nothing
+    /// dialled), pushed once at the walk's end: closed unread ([`UnreadReason::Unsent`]), nothing
+    /// billed; its receipt settles the work and frees its live-run slot.
+    Unsent { run: RunId },
 }
 
 impl RunOp {
@@ -638,6 +650,7 @@ impl RunOp {
         match self {
             Self::Bind { run, .. } => run,
             Self::State { usage, .. } => &usage.run,
+            Self::Unsent { run } => run,
         }
     }
 }
@@ -1074,14 +1087,20 @@ fn row_value(entry: &RunEntry) -> Vec<u8> {
     }
 }
 
-/// Whether `entry` is a FINAL meeting the run's EXPIRED receipt `seen` (IX-C CHANGE 6).
-fn late_final(entry: &RunEntry, seen: &[u8]) -> bool {
+/// The reason of the run's UNREAD receipt `seen` that `entry`, a FINAL, met (IX-C CHANGE 6: Expired is a
+/// late final; GEMLEAK: Unsent is a final for a run whose create never reached the far end). `None`: `entry`
+/// is no final, or `seen` no unread receipt.
+fn final_met_unread(entry: &RunEntry, seen: &[u8]) -> Option<UnreadReason> {
     let RunEntry::Close(tail) = entry else {
-        return false;
+        return None;
     };
-    tail.receipt.mark == RunMark::Billed
-        && RunReceipt::decode(seen)
-            .is_ok_and(|held| held.mark == RunMark::Unread(UnreadReason::Expired))
+    if tail.receipt.mark != RunMark::Billed {
+        return None;
+    }
+    match RunReceipt::decode(seen).ok()?.mark {
+        RunMark::Unread(reason) => Some(reason),
+        RunMark::Billed => None,
+    }
 }
 
 /// What `entry` would have written, for a correction: the binding's payer, or the receipt and
@@ -1185,10 +1204,19 @@ impl RunBook {
     }
 
     /// A final that met the run's expired receipt (IX-C REVIEW 15:30 CHANGE 6): already applied,
-    /// nothing billed, counted [`RunStats::late`] and coded once with its bill.
+    /// nothing billed, counted [`RunStats::late`] and coded once with its bill. A final that met an
+    /// UNSENT receipt (GEMLEAK, ruled 07:37): already applied, nothing billed, one warning naming Unsent.
     fn late(&mut self, entry: &RunEntry, seen: &[u8]) {
-        if !late_final(entry, seen) {
-            return;
+        match final_met_unread(entry, seen) {
+            Some(UnreadReason::Expired) => {}
+            Some(UnreadReason::Unsent) => {
+                tracing::warn!(
+                    run = %entry.run(),
+                    "a final met the run's Unsent receipt (closed unread: its create never reached the far end): already applied, nothing billed"
+                );
+                return;
+            }
+            Some(UnreadReason::Unreadable) | None => return,
         }
         self.stats.late = self.stats.late.saturating_add(1);
         refused_report(
@@ -1216,11 +1244,16 @@ impl RunBook {
 
     /// THE BOOK'S INBOX STEP (RUN-ONCE-WIRE ruling (c)): one request-side op, drained by the node's
     /// money tick after its lock and before [`Self::resolve_with`]. `false`: the book is full
-    /// ([`MAX_BOOK_RUNS`]), refused and counted.
-    pub fn apply(&mut self, op: RunOp) -> bool {
+    /// ([`MAX_BOOK_RUNS`]), refused and counted. `node` is the writing node (an unsent close's receipt
+    /// names it, as the ceiling's close does).
+    pub fn apply(&mut self, op: RunOp, node: u64) -> bool {
         match op {
             RunOp::Bind { run, binding } => self.bind(run, binding),
             RunOp::State { usage, stated_ms } => self.state_at(usage, stated_ms),
+            RunOp::Unsent { run } => {
+                self.close(RunTail::closed(run, UnreadReason::Unsent, [0; 32], node));
+                true
+            }
         }
     }
 

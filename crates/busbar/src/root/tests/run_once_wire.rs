@@ -37,7 +37,7 @@ use busbar_kernel::host_services::{
     ServingGeneration,
 };
 use busbar_kernel::host_units::UnitRecord;
-use busbar_kernel::host_work::{parse_reference, RecoveryBinding};
+use busbar_kernel::host_work::{parse_reference, RecoveryBinding, WorkBounds};
 use busbar_kernel::persistence::facade::CoreStore;
 use busbar_kernel::plane_driver::port::Unit;
 use busbar_kernel::plane_driver::port_admission::{AdmittedUnit, Pending};
@@ -58,7 +58,7 @@ use busbar_kernel::registry::Generation;
 use busbar_kernel::teller::{Ended, UnitCtx};
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra, ENTRY_ID_LEN};
 use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-use busbar_plugin_abi::plane::{WorkAns, P_WORK, SRC_REPORTED, WORK_OPEN};
+use busbar_plugin_abi::plane::{WorkAns, P_WORK, SRC_REPORTED, WORK_FIND, WORK_LIVE, WORK_OPEN};
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -149,6 +149,11 @@ struct Host {
 }
 
 async fn host(core: &Arc<CoreStore>, book: Arc<TailBook>) -> Host {
+    host_bounded(core, book, WorkBounds::DEFAULT).await
+}
+
+/// [`host`] whose instances hold at most `bounds` (`max_live`: the live-run bound).
+async fn host_bounded(core: &Arc<CoreStore>, book: Arc<TailBook>, bounds: WorkBounds) -> Host {
     // `Shared::new`: the generation's custody, with the run sink the assembly decides.
     let runs = run_usage_sink(&book);
     let work = Arc::new(
@@ -157,6 +162,7 @@ async fn host(core: &Arc<CoreStore>, book: Arc<TailBook>) -> Host {
             standing(),
             Arc::new(busbar_kernel::store::now_ms),
         )
+        .with_bounds(bounds)
         .with_runs(Arc::clone(&runs)),
     );
     // The recovery scheduler runs (`min3_candidate`): ready only where the sink bills runs.
@@ -166,7 +172,7 @@ async fn host(core: &Arc<CoreStore>, book: Arc<TailBook>) -> Host {
         let gov = GovState::new_with_core(Arc::clone(core), None, None)
             .await
             .expect("governance over the store");
-        book.attach_runs(Arc::clone(&work), Arc::new(gov));
+        book.publish_runs(Arc::clone(&work), Arc::new(gov));
     }
     // The seat (`open_seat`): the production decider over the generation's custody, the same sink.
     let intents = KernelIntents::new(
@@ -731,10 +737,14 @@ impl Effects for Admitting<'_> {
 }
 
 /// The plane's create (Interactions-shaped): its request answer is a WORK_OPEN of `/runs/1` stating a lifetime;
-/// core's WORK_ANS is kept (its status and the run's reference) and answered 202.
+/// core's WORK_ANS is kept (its status and the run's reference) and answered 202. `forwards`: answered with a
+/// FORWARD instead (the paid create's walk), which core never drives to the far end here (no member walk).
 #[derive(Default)]
 struct Creates {
     answered: Mutex<Option<(u32, String)>>,
+    forwards: bool,
+    /// The plane fails its answer to the WORK_ANS (a session core ends before any walk, nothing dialled).
+    fails: bool,
 }
 
 impl Creates {
@@ -795,8 +805,21 @@ impl Calls for Creates {
             .answered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, reference));
-        sink(PlaneOut::Respond { status: 202 });
-        sink(PlaneOut::End);
+        if self.fails {
+            return Err(PortError::Failed {
+                code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+                text: "the plane failed after its run was opened".into(),
+                retry_after_s: None,
+                backend_status: None,
+                error: None,
+            });
+        }
+        if self.forwards {
+            sink(PlaneOut::Forward { stream: false });
+        } else {
+            sink(PlaneOut::Respond { status: 202 });
+            sink(PlaneOut::End);
+        }
         Ok(())
     }
 
@@ -929,4 +952,154 @@ async fn a_run_opened_through_a_real_admission_bills_one_statement_to_its_admitt
     );
     // The create's own admission (its request) may sit on the same cell: only the run's money is compared.
     assert_one_statement(&core, &payer, (stated, busbar_kernel::store::now()), false).await;
+}
+
+/// RED GEMLEAK (engine-green 07:05): a run whose create never reached the far end is closed at once, with no
+/// usage. The create's WORK_OPEN is admitted through the production request path (as (f) 5: the run opened, its
+/// binding the admission's payer, its work row written), then its walk is never dialled: the plane FORWARDs and
+/// core drives no member (as a walk every member of which is declined unsent, or a FORWARD core refuses). Nothing
+/// was dispatched, so nothing can ever finish at the provider: the run must not stay live to its ceiling holding
+/// its live-run slot, its binding and a recovery poll. By the next money ticks it is closed ONCE (its receipt
+/// written, no money moved) and its work no longer live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_create_never_reached_the_far_end_is_closed_with_no_usage_by_the_next_ticks() {
+    never_dialled_run_is_closed_unsent(
+        Creates {
+            forwards: true,
+            ..Creates::default()
+        },
+        9_506,
+    )
+    .await;
+}
+
+/// RED GEMLEAK (doctor read): a session CORE ENDS before any dial (here its plane fails its answer to the
+/// WORK_ANS: no FORWARD walked, nothing dialled) closes the run it opened exactly as an unserved walk does:
+/// "not served" is every end but a served one, and nothing reached the far end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_session_core_ended_before_any_dial_is_closed_unsent() {
+    never_dialled_run_is_closed_unsent(
+        Creates {
+            fails: true,
+            ..Creates::default()
+        },
+        9_507,
+    )
+    .await;
+}
+
+/// The create `plane` states is admitted on the production path (max_live 1, money node `node`); its session
+/// then ends with nothing dialled. By the next ticks its run is closed unread (unsent), its work no longer live,
+/// nothing refused, and a later create is admitted.
+async fn never_dialled_run_is_closed_unsent(plane: Creates, node: u64) {
+    priced();
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    // ONE live run per instance: a run held to its ceiling refuses every later create.
+    let one_live = WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    };
+    let host = host_bounded(&core, bound_book(&core, node).await, one_live).await;
+    let identity = alice();
+    let admitted = pending_request(&core).await;
+    let resolver = Resolver::new(&host.intents, None)
+        .with_principal(MEMBER, &identity)
+        .with_admission(Some(&admitted.pending))
+        .with_deadline(Some(std::time::Instant::now() + Duration::from_secs(10)));
+    let refusals = CoreRefusals::new();
+    let effects = Admitting {
+        pending: &admitted.pending,
+    };
+    let request = PlaneIn {
+        route: 1,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: "/runs",
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: UNIT,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let drive: Drive<'_> = Drive {
+        resolver: &resolver,
+        members: None,
+        send: None,
+        protocol: "",
+        refusals: &refusals,
+        effects: &effects,
+        books: &admitted.pending,
+        carrier: None,
+    };
+    let session = run_session(&plane, &request, b"", drive);
+    let ticks = async {
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            host.tick().await;
+        }
+    };
+    let (ran, ()) = tokio::join!(session, ticks);
+    assert!(
+        ran.is_err(),
+        "the session ends unserved: the far end is never dialled"
+    );
+    let (status, run) = plane.answered();
+    assert_eq!(
+        status, 0,
+        "the create's WORK_OPEN was admitted: its run is opened (R_UNSUPPORTED is {R_UNSUPPORTED})"
+    );
+    assert!(
+        !run.is_empty(),
+        "the create was answered its run's reference"
+    );
+    let find = WorkIntent {
+        op: WORK_FIND,
+        target: None,
+        reference: Some(&run),
+        identity: &identity,
+    };
+    let mut closed = None;
+    let mut live = true;
+    for _ in 0..40 {
+        host.tick().await;
+        closed = receipt(&core, &run).await;
+        let found = host.intents.work(&find).await;
+        live = found.status == 0 && found.state == WORK_LIVE;
+        if closed.is_some() && !live {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        closed.is_some(),
+        "a run never dispatched is closed once by the next money ticks (its receipt written), not left live to its \
+         ceiling"
+    );
+    assert!(
+        !live,
+        "a run never dispatched releases its work (settled): its live-run slot and recovery poll are not held to \
+         its ceiling"
+    );
+    assert_eq!(
+        closed.map(|held| held.mark),
+        Some(RunMark::Unread(UnreadReason::Unsent)),
+        "a run never dispatched is closed unread, reason unsent (never billed, never expired)"
+    );
+    let stats = host.stats().await;
+    assert_eq!(
+        stats.refused + stats.unbound + stats.late + stats.unwritable,
+        0,
+        "the close is taken, never refused: {stats:?}"
+    );
+    // Its live-run slot is released: at max_live 1, the next create is admitted (never R_RATE_LIMITED).
+    let next = host.create(&identity).await;
+    assert_eq!(
+        (next.status, next.state),
+        (0, WORK_LIVE),
+        "a later create at max_live is admitted once the unsent run is closed"
+    );
 }

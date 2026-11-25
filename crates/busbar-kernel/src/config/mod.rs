@@ -2516,7 +2516,7 @@ fn resolve_advised(
         &mut errors,
     );
 
-    // BYOK-MODEL rules 1-4, at assembly (boot, `--validate` and every admin apply resolve here): each
+    // CALLER-KEY rules 1-4, at assembly (boot, `--validate` and every admin apply resolve here): each
     // Caller-source member (`upstream_credentials: passthrough`) is given the ONE carrier its protocol
     // declares that the data chain does not consume, or the configuration is refused with a published
     // code; a Caller-source member set is one provider, all Caller members; every caller-credential
@@ -2787,7 +2787,7 @@ fn placed_plugin_instances<'a>(
     (placed, twice)
 }
 
-/// BYOK-MODEL rule 2 with B4 and B5 as ruled (designer 2A-sec-B and 2A-sec-A 16:12): what the gate of a data seat
+/// CALLER-KEY rule 2 with B4 and B5 as ruled (designer 2A-sec-B and 2A-sec-A 16:12): what the gate of a data seat
 /// of this configuration consumes, by the ONE derivation the gate itself uses
 /// ([`crate::auth::native_data::gate_consumed`]) over that seat's readers as this configuration states them: every
 /// position of `auth.chain` and of a route's explicit chain alike (an auth image's D_CARRIER items read off the

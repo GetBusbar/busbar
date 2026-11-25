@@ -630,6 +630,44 @@ async fn interleaved_non_audit_rows_do_not_stop_the_retention_floor() {
     task.stop().await.unwrap();
 }
 
+/// BUSBAR-2050 on a healthy idle node (e2e_no_phone_home air_gap, CI 40800/40804; realtime and
+/// a2a e2e logs too): a tick that lands while a page's sign is outstanding must not restart the
+/// unstamped-tail clock for lines that page already covers. With a 5 ms sign and 1 ms ticks
+/// several ticks always land in that window. Once the page is stamped no line is unstamped, so
+/// the stall gauge the 1 s watch reads is 0 and stays 0 while no new line arrives.
+#[tokio::test]
+async fn a_tick_during_a_sign_leaves_no_unstamped_tail_once_its_page_is_stamped() {
+    let fixture = NativeFixture::new(41).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let signs = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let pause = SigningPause(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let task = notary_over_signer(
+        &book,
+        1,
+        None,
+        LiveSigner::Delegated(Box::new(SlowNotary {
+            inner: busbar_contract::crypto::LocalSigner::from_seed(&SEED).unwrap(),
+            signs: signs.clone(),
+            paused: pause.0.clone(),
+        })),
+    );
+    seal_n(&book, 1, 1).await;
+    assert_eq!(stamped_through(&task, 1).await, 1);
+    assert_eq!(signs.load(std::sync::atomic::Ordering::Acquire), 1);
+    // The tick that saw the page applied published the gauge with it; idle, nothing moves it.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let oldest = task
+        .progress()
+        .oldest_unstamped_ms
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        oldest, 0,
+        "line 1 is stamped and no line follows it, yet the stall clock counts from {oldest} ms: \
+         the watch would raise BUSBAR-2050 on an idle node one second later"
+    );
+    task.stop().await.unwrap();
+}
+
 /// Test 6, `clean_shutdown_stamps_final_page` (notary half, §3.6.3 step 3): lines left unstamped at
 /// stop get one `final` page from `committed_through + 1` to the head, made by the notary task
 /// itself on the notary signer thread, staged before the journal's final flush; pages stay

@@ -71,6 +71,12 @@
 //! enter the decoded answer envelope (`/body/...`); captured strings fill `{name}` in later
 //! prerequisites and this request. Prerequisite cases must not themselves declare `before`.
 //! Each operation's sealed records are checked separately, preserving exact per-operation billing.
+//! A mode spelling stating `owns_record: true` reads a stored record only its creator may: on a
+//! served row the case that creates it (the one whole POST to the route's collection, the route up
+//! to its `/{id}`) runs first as an implicit prerequisite under the same key; a refused row runs none.
+//! Once per such row (its first run) the same read is also made under a second key, which created
+//! nothing: it is refused 404 `NOT_FOUND` "interaction is not attributable to this caller", judged
+//! as a refused row is (owner isolation).
 //!
 //! ## A case's upstream spelling (`upstream.<dialect>`)
 //!
@@ -4245,6 +4251,59 @@ pub enum Run {
     Refused,
 }
 
+/// The refusal (status, kind, words) a key that did not create a stored record reads for it: the
+/// record answers only its creator, and another caller's lookup misses it by scope.
+const NOT_ATTRIBUTABLE: (u16, &str, &str) = (
+    404,
+    "NOT_FOUND",
+    "interaction is not attributable to this caller",
+);
+
+/// The case whose whole exchange creates the record an `owns_record: true` spelling reads: of this
+/// cell's dialect pair, the one case (declaring no `before`) whose caller POSTs to the collection the
+/// row's route names the record in, the route up to its `/{id}` (`/v1beta/interactions/{id}` reads
+/// what `POST /v1beta/interactions` created). A stored record answers only the caller that created
+/// it, so the row's own key must have created it first.
+fn creator_of<'c>(table: &'c Table, cell: &Cell, spelling: &Value) -> Result<&'c str, String> {
+    let case = &cell.case;
+    let Some(route) = spelling["route"].as_str() else {
+        return Err(format!("{case}: an `owns_record` spelling names its route"));
+    };
+    let Some((collection, _)) = route.split_once("/{") else {
+        return Err(format!(
+            "{case}: the `owns_record` route {route} names no record (`/{{id}}`)"
+        ));
+    };
+    let mut creators = table
+        .cases
+        .iter()
+        .filter(|(_, required)| {
+            let creates = required.caller.get(&cell.caller).is_some_and(|caller| {
+                let whole = &caller["whole"];
+                caller["before"].is_null()
+                    && whole["path"].as_str() == Some(collection)
+                    && whole["method"].as_str().unwrap_or("POST") == "POST"
+            });
+            creates
+                && required
+                    .upstream
+                    .get(&cell.upstream)
+                    .is_some_and(|upstream| upstream["whole"].is_object())
+        })
+        .map(|(id, _)| id.as_str());
+    match (creators.next(), creators.next()) {
+        (Some(id), None) => Ok(id),
+        (None, _) => Err(format!(
+            "{case}: no case creates its record for {}->{} (a whole POST {collection})",
+            cell.caller, cell.upstream
+        )),
+        (Some(one), Some(other)) => Err(format!(
+            "{case}: both {one} and {other} create its record for {}->{}",
+            cell.caller, cell.upstream
+        )),
+    }
+}
+
 /// A cell's runs: a refused row's one refusal, a whole row's one exchange, a stream row's three
 /// cuts and then its failing far end.
 pub fn runs_of(cell: &Cell) -> Vec<Run> {
@@ -5199,10 +5258,25 @@ impl<'t> Matrix<'t> {
             answer: None,
         };
         let mut bindings = BTreeMap::new();
+        let mut prerequisites: Vec<Value> = Vec::new();
         if (run != Run::Refused || cell.unheld) && !caller["before"].is_null() {
-            let Some(prerequisites) = caller["before"].as_array() else {
+            let Some(listed) = caller["before"].as_array() else {
                 return vec![Fault::case(1, "before is a list of prerequisite cases")];
             };
+            prerequisites.extend(listed.iter().cloned());
+        }
+        // A served row whose mode spelling states `owns_record: true` reads a record its own caller
+        // created: the case that creates it runs first, under this run's key (`creator_of`).
+        let spelling = &caller[cell.mode.word()];
+        let owns_record =
+            run != Run::Refused && !cell.unheld && spelling["owns_record"].as_bool() == Some(true);
+        if owns_record {
+            match creator_of(table, cell, spelling) {
+                Ok(id) => prerequisites.insert(0, json!({ "case": id, "capture": {} })),
+                Err(why) => return vec![Fault::case(1, why)],
+            }
+        }
+        if !prerequisites.is_empty() {
             for prerequisite in prerequisites.iter() {
                 let Some(id) = prerequisite["case"].as_str() else {
                     return vec![Fault::case(1, "a prerequisite names its case")];
@@ -5351,13 +5425,52 @@ impl<'t> Matrix<'t> {
         } else {
             cell
         };
-        if bindings.is_empty() {
-            self.exchange(cell, case, caller, upstream, &mut context)
-        } else {
-            let caller = bind(caller, &bindings);
-            let case = bind_case(case, &cell.caller, &bindings);
-            self.exchange(cell, &case, &caller, upstream, &mut context)
+        let caller = bind(caller, &bindings);
+        let case = bind_case(case, &cell.caller, &bindings);
+        let mut faults = self.exchange(cell, &case, &caller, upstream, &mut context);
+        // Owner isolation: once per cell (its first run), the same read under a second key, one
+        // that created nothing, is refused 404 and never reaches the far end.
+        if owns_record && runs_of(cell).first() == Some(&run) {
+            faults.extend(self.stranger_read(cell, &case, &caller, upstream, caller_transport));
         }
+        faults
+    }
+
+    /// An `owns_record` row's read under a second key, not its creator's: refused
+    /// [`NOT_ATTRIBUTABLE`], as a refused row is judged (checks 2, 3 and 6).
+    fn stranger_read(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        caller_transport: Transport,
+    ) -> Vec<Fault> {
+        let (key, signer) = match self.mint(cell, caller_transport == Transport::SigV4) {
+            Ok(minted) => minted,
+            Err(why) => return vec![Fault::product(4, why)],
+        };
+        let mut stranger = cell.clone();
+        stranger.expect = Expect::Refused(Refusal {
+            status: NOT_ATTRIBUTABLE.0,
+            kind: NOT_ATTRIBUTABLE.1.to_owned(),
+            words: NOT_ATTRIBUTABLE.2.to_owned(),
+            audit: None,
+        });
+        let mut context = RunKey {
+            key: &key,
+            signer: signer.as_ref(),
+            run: Run::Refused,
+            sealed: BTreeSet::new(),
+            answer: None,
+        };
+        self.exchange(&stranger, case, caller, upstream, &mut context)
+            .into_iter()
+            .map(|mut fault| {
+                fault.why = format!("a second key reading the creator's record: {}", fault.why);
+                fault
+            })
+            .collect()
     }
 
     fn exchange(

@@ -359,7 +359,7 @@ fn discriminated_one_of_as_any_of(value: &mut Value) {
 
 /// A `const` written in an OpenAPI 3.0 document, said in draft 4 (which has no `const` and would
 /// ignore it, so every member of a `oneOf` told apart by a `const` would admit every payload): a
-/// one-value `enum`, as the llm plane's own reader (`vendor_spec/readers.rs` `const_as_enum`) reads
+/// one-value `enum`, as a plane's own vendor-spec reader (`vendor_spec/readers.rs` `const_as_enum`) reads
 /// the 3.0 document that writes it.
 fn const_as_enum(value: &mut Value) {
     if let Some(items) = value.as_array_mut() {

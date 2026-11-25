@@ -100,8 +100,5 @@
       "crates/busbar-kernel/src/hook_child.rs": "hook_child::Grant is the hook-child operation binding read from config (serde), not the capability token",
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
-  },
-  "admitted": {
-    "tools/ci-checks/src/ratchets/fleet_pins.rs Fleet": "1B RULING 25 Nov 04:50 (single_impl): Fleet is ADMITTED, its test fake stands for cargo run on fetched plugins, an external process boundary"
   }
 }

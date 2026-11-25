@@ -136,7 +136,7 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
         .collect()
 }
 
-/// BYOK-MODEL rule 3: the grant kind of each of `catalog`'s walks, in `member_sets()` order: the caller-credential
+/// CALLER-KEY rule 3: the grant kind of each of `catalog`'s walks, in `member_sets()` order: the caller-credential
 /// kind for a walk holding a Caller-source member (one whose carrier assembly fixed), else `seat`. Made once, when
 /// the seat's routes are built.
 fn caller_grant_kinds(catalog: &CatalogPlan, seat: Option<&Arc<str>>) -> Vec<Option<Arc<str>>> {
@@ -205,13 +205,13 @@ pub struct RequestRoutes {
     /// The catalog's walks, in `catalog.member_sets()` order, each with its members' qualified names.
     pub(crate) catalog_lanes: Vec<WalkLanes>,
     /// The grant kind each catalog walk is reached under, index for index with `catalog_lanes`, fixed at
-    /// construction: the seat's kind, or for a Caller-source walk (BYOK-MODEL rule 3) the caller-credential kind,
+    /// construction: the seat's kind, or for a Caller-source walk (CALLER-KEY rule 3) the caller-credential kind,
     /// so only `allow_caller_credential` reaches it. Data, never a request-time branch.
     catalog_grant_kinds: Vec<Option<Arc<str>>>,
     /// The operator names of the catalog's Caller-source walks (each reached under the caller-credential
     /// kind in `catalog_grant_kinds`), fixed at construction: the names a key's `allow_caller_credential`
     /// can reach on this seat. Empty on a seat with no Caller-source member, which then judges nothing
-    /// of it (BYOK-MODEL rule 9).
+    /// of it (CALLER-KEY rule 9).
     caller_sets: Vec<Box<str>>,
     /// The registration member set with its members' qualified names.
     pub(crate) registration_lanes: Option<WalkLanes>,
@@ -473,7 +473,7 @@ impl RequestRoutes {
     }
 
     /// Whether a member listing shows `key` the scoped name `name`: by the grant the walk of that name is reached
-    /// under, as the walk judges it (BYOK-MODEL rule 3): a Caller-source set by `allow_caller_credential` alone, any
+    /// under, as the walk judges it (CALLER-KEY rule 3): a Caller-source set by `allow_caller_credential` alone, any
     /// other name by the key's grant of the seat's kind ([`Self::key_admits`]).
     fn listed_admits(&self, key: &VirtualKey, name: &str) -> bool {
         if self.caller_sets.iter().any(|set| **set == *name) {

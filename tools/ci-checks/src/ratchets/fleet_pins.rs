@@ -9,7 +9,7 @@
 //! `rev`. One repository pinned at two revs is a finding. For each pinned repository, in order:
 //!
 //! 1. fetch it at the pinned rev (`git fetch --depth 1 <url> <rev>`; the forge credentials and the
-//!    github.com -> forge mapping are the job's `GIT_CONFIG_*`, pipeline/defaults.yml);
+//!    public-host -> forge mapping are the job's `GIT_CONFIG_*`, pipeline/defaults.yml);
 //! 2. the plugin checks at that commit, unchanged: `plugin-rules`, `plugin-boundary`, `no-host-link`;
 //! 3. `cargo check --workspace --all-targets --all-features --keep-going` with every crate of this
 //!    engine workspace patched to its directory here, for each spelling of the engine's git URL the
@@ -44,7 +44,7 @@ const EACH_DEFAULT: u64 = 900;
 /// One pinned plugin repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PluginPin {
-    /// The repository name (`busbar-plane-llm`).
+    /// The repository name, as its `plugins.yaml` entry's `repo:` states it.
     pub(crate) repo: String,
     /// The URL the engine names it by.
     pub(crate) url: String,
@@ -164,8 +164,8 @@ pub(crate) fn plugin_pins(manifest: &str) -> Result<(Vec<PluginPin>, Vec<String>
     Ok((pins, findings))
 }
 
-/// The engine URL spellings a plugin's manifests use: `https://(github.com|git.getbusbar.dev)/GetBusbar/busbar`
-/// (any case) closed by a quote, `.git` and a trailing `/` dropped; both hosts when none is named.
+/// The engine URL spellings a plugin's manifests use: `https://<host>/GetBusbar/busbar`, `<host>` either host of
+/// [`ENGINE_URLS`] (any case), closed by a quote, `.git` and a trailing `/` dropped; both hosts when none is named.
 pub(crate) fn engine_urls<'t>(manifests: impl Iterator<Item = &'t str>) -> BTreeSet<String> {
     let mut urls = BTreeSet::new();
     for text in manifests {

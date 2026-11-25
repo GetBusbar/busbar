@@ -911,6 +911,91 @@ fn core_scan_s2_leaves_a_use_path_into_a_third_party_crate() {
     assert_eq!(external, ["serde", "tokio", "windows_sys"]);
 }
 
+/// Designer 2A-move 07:05 (abi_frozen.rs's `"tools/ci-checks/..."` paths): a plain string literal that begins
+/// `<root>/`, `<root>` a top-level directory of the repository scanned, names that directory (as S3 reads a table
+/// of roots as paths), so S2 does not read that first segment. A plugin word later in the same path, a bare
+/// `"tools"`, the word as an inner segment, a raw spelling, the same path in a comment and an identifier holding
+/// the word are still S2 findings.
+#[test]
+fn core_scan_s2_reads_a_repo_path_literal_past_its_root_directory() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let root = scan_scratch("repo-path");
+    let lib = "pub const A: &str = \"tools/ci-checks/src/abi_frozen.rs\";\n\
+               pub const B: &str = \"tools/mcp/x.rs\";\n\
+               pub const C: &str = \"tools\";\n\
+               pub const D: &str = \"lib/tools/x.rs\";\n\
+               pub const E: &str = r\"tools/x.rs\";\n\
+               // tools/ci-checks/src/abi_frozen.rs\n\
+               pub fn tools_dir() -> &'static str {\n    \"tools/x.rs\"\n}\n";
+    scan_put(&root, "tools/conn/src/lib.rs", lib);
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "tools/conn/src/lib.rs:2",
+            "tools/conn/src/lib.rs:3",
+            "tools/conn/src/lib.rs:4",
+            "tools/conn/src/lib.rs:5",
+            "tools/conn/src/lib.rs:6",
+            "tools/conn/src/lib.rs:7",
+        ],
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Ruling 1B 07:06 Q2 (ii), in G15's form (third-party names core cannot rename; no allowlist): S2 does not
+/// read the host of a URL literal (a plain string literal that is a `scheme://host...` URL, the host its
+/// authority up to the first `/`, `?` or `#`), nor a plain string literal argument of a process command
+/// (`Command::new("..")`, and `.arg("..")`/`.args([..])` along a chain rooted at one). Still read: a plugin
+/// word in the URL's path or query, a host with no scheme, a URL inside prose, the same URL in a comment, an
+/// identifier, a literal that is not a command argument, `.arg` on a receiver not rooted at `Command::new`
+/// (a syntax scan does not know its type) and a command's other calls (`.env`).
+#[test]
+fn core_scan_s2_leaves_a_url_host_and_a_command_argument() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "tools/ci-checks/src/ratchets/egress.rs";
+    let text = "pub const ENGINE: &str = \"https://github.com/GetBusbar/busbar\";\n\
+                pub const FORK: &str = \"https://GitHub.com/x/sonic-rs\";\n\
+                pub const PATH_WORD: &str = \"https://github.com/GetBusbar/busbar-plane-mcp\";\n\
+                pub const QUERY: &str = \"https://example.com/?via=github\";\n\
+                pub const BARE: &str = \"github.com/GetBusbar/busbar\";\n\
+                pub const PROSE: &str = \"see https://github.com/GetBusbar/busbar\";\n\
+                // https://github.com/GetBusbar/busbar\n\
+                pub fn github_url() -> &'static str {\n    \"https://example.com\"\n}\n\
+                pub fn run() -> std::io::Result<std::process::ExitStatus> {\n\
+                \x20   std::process::Command::new(\"mcp-inspector\")\n\
+                \x20       .arg(\"llvm-tools\")\n\
+                \x20       .args([\"--tool\", \"x\"])\n\
+                \x20       .status()\n\
+                }\n\
+                pub fn hint() -> &'static str {\n    \"install llvm-tools\"\n}\n\
+                pub fn more(command: &mut std::process::Command) {\n    command.arg(\"llvm-tools\");\n}\n\
+                pub fn envs() -> std::io::Result<std::process::Output> {\n\
+                \x20   Command::new(\"x\").env(\"MCP_HOME\", \"y\").output()\n\
+                }\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            format!("{rel}:3"),
+            format!("{rel}:4"),
+            format!("{rel}:5"),
+            format!("{rel}:6"),
+            format!("{rel}:7"),
+            format!("{rel}:8"),
+            format!("{rel}:18"),
+            format!("{rel}:21"),
+            format!("{rel}:24"),
+        ],
+        "{found:#?}"
+    );
+}
+
 /// Ruling 2A-sec 15:33 (G08, G13, G15): each exception is keyed on its scope, not on the word. The very
 /// words the exceptions pass (`pools`, `S_STAGE_MODEL`, `W_MODEL`, a `tool` use path) stay S2 findings in
 /// first-party core code outside the scope: a core crate, a live constant outside a `RETIRED_VALUES`
