@@ -383,6 +383,21 @@ fn closed_lines(node: &Node) -> Vec<String> {
         .collect()
 }
 
+/// r3 (2A-sec REALTIME-CALLS-CORE): every `media_session_closed` row of the node says `word`, the
+/// end core decided, never `client_gone`.
+fn assert_closed_as(node: &Node, word: &str) {
+    let lines = closed_lines(node);
+    assert!(
+        !lines.is_empty()
+            && lines.iter().all(|line| {
+                line.contains(&format!("reason=\"{word}\""))
+                    || line.contains(&format!("reason={word} "))
+                    || line.ends_with(&format!("reason={word}"))
+            }),
+        "the call's close rows do not say {word}: {lines:#?}"
+    );
+}
+
 /// A connected closed-line call on a new key: the key, and its caller (driven by the test).
 fn connected_closed_line_call(
     node: &Node,
@@ -470,6 +485,7 @@ fn a_revoked_key_closes_its_closed_line_call() {
         "the revoked key's call was not closed; log:\n{}",
         node.log()
     );
+    assert_closed_as(&node, "revoked");
 }
 
 /// r2: a drain (SIGTERM) ends a live closed-line call at once.
@@ -487,4 +503,5 @@ fn a_drain_closes_a_closed_line_call() {
         "the drained node's call was not closed; log:\n{}",
         node.log()
     );
+    assert_closed_as(&node, "draining");
 }
