@@ -24,7 +24,9 @@ use crate::inbound::native::{
     PhysicalExecutionOwner, RequestBinding, RouteBinding, RouteTarget,
 };
 pub(crate) use crate::off_path::auth::native_data::instance_challenge;
-pub use crate::off_path::auth::native_data::{gate_consumed, withheld_carriers};
+pub use crate::off_path::auth::native_data::{
+    gate_consumed, withheld_carriers, withheld_on_seat, GateReader,
+};
 use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_routes::Mounted;
@@ -543,7 +545,6 @@ impl NativeDataRoute {
         {
             return Err(DataRefused::Binding);
         }
-        let withheld = withheld_carriers(&owners.chain);
         let admission = admission_of(&record);
         // The desk is the seat's own: the one its plane's I_ISSUE_FOR_RESOURCE is bound through. `admits` above
         // refused a ticket route on a seat with none.
@@ -554,6 +555,9 @@ impl NativeDataRoute {
         {
             return Err(DataRefused::Binding);
         }
+        // What the seat's gate consumes (BYOK B5, the ONE derivation): the chain's readers, and core's ticket verifier
+        // where the seat's desk is open (it reads `authorization`).
+        let withheld = withheld_on_seat(&owners.chain, ticket.is_some());
         Ok(Arc::new(Self {
             ticket,
             root_term: seat.driver.root_term().map(Arc::from),
@@ -1042,7 +1046,9 @@ pub(crate) fn refuse_foreign_audience(
         .with_auth_input(|request| {
             for field in request.headers {
                 let name = field.name.get();
-                let token = if name.eq_ignore_ascii_case("authorization") {
+                // `authorization` is scanned where the chain's gate consumes it (BYOK B5: the one consumed set); a
+                // chain that reads none never admits through it, and a caller's own key may ride it there.
+                let token = if name.eq_ignore_ascii_case("authorization") && chain.consumes(name) {
                     let Ok(value) = std::str::from_utf8(field.value.get()) else {
                         continue;
                     };
@@ -1217,7 +1223,9 @@ fn scan_bound_carriers(
                 let Ok(value) = std::str::from_utf8(field.value.get()) else {
                     continue;
                 };
-                let token = if name.eq_ignore_ascii_case("authorization") {
+                // `authorization` is scanned where the chain's gate consumes it (BYOK B5: the one consumed set); a
+                // chain that reads none never admits through it, and a caller's own key may ride it there.
+                let token = if name.eq_ignore_ascii_case("authorization") && chain.consumes(name) {
                     let Some((scheme, token)) = value.split_once(' ') else {
                         continue;
                     };
