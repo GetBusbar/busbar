@@ -1,7 +1,7 @@
 # The 1.5.5 to 1.6.0 mapping of the wire names of the hook signals, the hook rewrite reply keys, export streams and export fields.
 # kind, name in 1.5.5, name in 1.6.0 (- = removed from core), number in 1.6.0 (stream number, field bit, signal bit, reply key position; - = removed), note.
 # Every row of abi-1.5.5.tsv (signal, stream, field) and every 1.5.5 rewrite reply key (position in the reply, 1.5.5 reply.rs) is here exactly once; nothing is dropped silently.
-# Tests: crates/busbar-contract/tests/abi_1_5_5_wire_mapping.rs. Published in docs/migration-1.6.md and docs/plugin-sdk-migration-1.6.md.
+# Tests: crates/busbar-contract/tests/abi_1_5_5_wire_mapping.rs. Published in docs/migration-1.6.md (the 1.5.5 to 1.6.0 name table).
 export-stream	metrics	metrics	0	unchanged
 export-stream	logs	logs	1	unchanged
 export-stream	traces	traces	2	unchanged
