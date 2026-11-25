@@ -245,7 +245,7 @@ pub struct RoleBindingCfg {
     /// (fail closed: a typo'd verb must never sit inert while the operator believes it granted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<busbar_contract::json::Value>,
-    /// BYOK-MODEL rule 3: the Caller-source member sets (`upstream_credentials: passthrough`) this role may use,
+    /// CALLER-KEY rule 3: the Caller-source member sets (`upstream_credentials: passthrough`) this role may use,
     /// bringing its own upstream key on the carrier assembly fixed (`["*"]` = every such set). A grant of its own
     /// kind ([`crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND`]), judged by the ordinary reach check
     /// before any credential is read: no `allowed_<root term>` list reaches a Caller-source set by itself. Empty =
@@ -337,7 +337,7 @@ where
 
 pub const ALL_ADMIN_VERBS: &str = "*";
 
-/// BYOK-MODEL rule 3: the role-binding key that grants the Caller-source member sets it names (`["*"]` = every one).
+/// CALLER-KEY rule 3: the role-binding key that grants the Caller-source member sets it names (`["*"]` = every one).
 pub const ALLOW_CALLER_CREDENTIAL: &str = "allow_caller_credential";
 
 pub const UNGOVERNED_ROLE: &str = "*";
