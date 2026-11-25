@@ -1025,7 +1025,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=27745925ad9ff7b11fee04209ae9ba74898bea2e#27745925ad9ff7b11fee04209ae9ba74898bea2e"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=91af90bb8993a1917f858a8a507a29bb0039121f#91af90bb8993a1917f858a8a507a29bb0039121f"
 dependencies = [
  "busbar-plugin-abi",
  "rusqlite",

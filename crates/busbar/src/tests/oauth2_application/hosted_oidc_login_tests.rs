@@ -641,7 +641,7 @@ async fn oidc_image_signs_in_through_the_hosted_login() {
     let page = response.text().await.expect("the refusal page's body");
     assert_eq!(status, 400, "a nonce mismatch is refused: {page}");
     assert!(
-        page.contains("Sign-in couldn't be verified"),
+        page.contains("Sign-in couldn&#39;t be verified"),
         "the refusal says the sign-in couldn't be verified: {page}"
     );
     assert!(
@@ -672,7 +672,7 @@ async fn oidc_image_signs_in_through_the_hosted_login() {
         "the outage page carries the provider's Retry-After"
     );
     assert!(
-        page.contains("Couldn't reach your provider") && !page.contains("id=\"key\""),
+        page.contains("Couldn&#39;t reach your provider") && !page.contains("id=\"key\""),
         "the provider-unavailable page, with no key: {page}"
     );
 }
@@ -978,11 +978,27 @@ async fn an_issuer_only_1_5_5_hosted_login_document_boots_whole_with_its_login_u
     let config = directory.join("config.yaml");
     std::fs::write(&config, &source).expect("the 1.5.5 config.yaml");
     let no_probe = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
-    let plan = crate::root::migrate::step1(&config, false, false, &no_probe)
+    let mut plan = crate::root::migrate::step1(&config, false, false, &no_probe)
         .unwrap_or_else(|refusal| panic!("the issuer-only 1.5.5 hosted login upgrades: {refusal}"))
         .expect("an unstamped 1.5.5 config is planned");
-    let written = plan
-        .planned_with_operator_digest()
+    // Step 5's digest in production order, as the 1.5.5 document's upgrade above runs it: the
+    // operator judged in its settings shape, the offline secret instances opened over the held
+    // document, and only then the 1.5.5 `token:` resolved, off this runtime's thread.
+    plan.hold_judged_operator_tokens()
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 operator definition is judged: {refusal}"));
+    let judged = plan
+        .held(&config)
+        .expect("the plan holds config.yaml")
+        .to_owned();
+    let resolving = offline_secrets(&staged, &judged).await;
+    let (plan, digested) = tokio::task::spawn_blocking(move || {
+        let digested = plan.planned_with_operator_digest();
+        (plan, digested)
+    })
+    .await
+    .expect("the digest runs");
+    drop(resolving);
+    let written = digested
         .unwrap_or_else(|refusal| panic!("the 1.5.5 operator token resolves: {refusal}"))
         .unwrap_or_else(|| plan.planned().to_owned());
     let mut migrated: busbar_contract::json::Value =

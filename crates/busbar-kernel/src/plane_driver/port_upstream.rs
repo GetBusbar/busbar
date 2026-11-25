@@ -624,6 +624,9 @@ pub enum Attempted {
         /// The member that served, as the walk picked it: a held session sends the exchanges its plane opens
         /// after the walk to it ([`super::port_carrier::Follow`]).
         target: Box<Candidate>,
+        /// The last wake time the plane asked for in an answer to the served reply (WAKE_AT; an upgrade
+        /// session's goes to its relay instead): the session's, as one stated in any other answer is.
+        wake_at: Option<u64>,
     },
     /// No member is left.
     Exhausted { attempts: u32, local_quota: bool },
@@ -686,6 +689,10 @@ struct Fed {
     gone: bool,
     /// What the answers asked of a message exchange (an upgrade session's; empty for every other).
     asked: super::port_duplex::Asked,
+    /// The last WAKE_AT the answers stated, on every session but an upgrade one (its relay takes it, in
+    /// `asked`): a held session's wake (a placed call's checkpoint wake, asked as it accepts the
+    /// provider's answer) is handed to the session after the walk ([`Attempted::Served`]).
+    wake_at: Option<u64>,
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
     /// attempt failed in a way that continues the walk (ATT_RETRY or ATT_HARD, whatever its class).
     needs: Vec<Need>,
@@ -729,6 +736,10 @@ fn take<K: Calls + ?Sized>(
     if task.carries_messages() {
         // An upgrade session: what the answer asks of its message exchange is kept for the relay.
         fed.asked.take(&mut answer);
+    } else if answer.wake_at.is_some() {
+        // REALTIME-CUT: kept for the held session after the walk, as `port_serve::absorb` keeps a request
+        // answer's: dropped here, a call's checkpoint wake never comes and its running usage is never judged.
+        fed.wake_at = answer.wake_at;
     }
     fed.client.extend(answer.client);
     fed.follow.extend(
@@ -1392,6 +1403,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             attempts,
             attempt: fed.attempt,
             target: Box::new(member.clone()),
+            wake_at: fed.wake_at,
         });
     }
 }

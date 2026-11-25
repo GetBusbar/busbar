@@ -39,7 +39,9 @@ use crate::governance::batch::seam;
 use crate::governance::batch::{metering_totals, MoneyTail, Segment, TailEvent};
 use crate::governance::{budget_window, metering_bucket, GovState};
 use crate::off_path::governance::persistence::node_cells::{usage_ledger, Counter, UsageCell};
-use crate::plane_driver::MoneySeam;
+use crate::persistence::facade::CoreStore;
+use crate::plane_driver::{EndPost, MoneySeam, PlaneMoney};
+use crate::teller::{Ended, UnitCtx};
 use busbar_contract::count::Count;
 use busbar_contract::records::{LaneTokens, UsageLedger};
 use busbar_contract::UnitKey;
@@ -251,6 +253,27 @@ fn ended_unit() -> MoneyTail {
     ])
 }
 
+struct Silent;
+impl EndPost for Silent {
+    fn post(&self, _: &UnitCtx, _: Ended) {}
+}
+
+/// [`rig`]'s appliers over `store` (the process's own Store, not a fresh one).
+async fn rig_on(store: &Arc<CoreStore>) -> Rig {
+    let g = Arc::new(
+        GovState::new_with_core(Arc::clone(store), None, None)
+            .await
+            .expect("native Store constructs"),
+    );
+    let money = PlaneMoney::new(g.clone(), Arc::new(Silent));
+    Rig {
+        g,
+        money,
+        store: Arc::clone(store),
+        ..rig().await
+    }
+}
+
 /// THE REAL WRITER across real restarts (a new `CoreStore` over the same backend each time, a
 /// fresh node id): the committed prefix is charged once; a dead node's id is never reopened.
 #[tokio::test]
@@ -266,10 +289,15 @@ async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
         Flushed::Applied
     );
     assert_eq!(stored(&store, BUCKET).await, once, "charged once");
-    // The second unit, BUILT: admitted and served 100 widgets, still open when the process dies.
+    // The second unit, BUILT on the FIRST process's own Store: admitted and served 100 widgets,
+    // still open when the process dies.
     // An open unit builds no tail, so nothing of it can reach a committed batch (the ruled
     // change above: holds die with the process).
-    let open = rig().await;
+    let open = rig_on(&store).await;
+    assert!(
+        Arc::ptr_eq(&open.store, &store),
+        "the open unit is the first node's"
+    );
     let capture = seam::capture();
     admit(&open, 0x61, LANE);
     let _ = open.money.checkpoint(&ctx(0x61), &[reported(0, 100)]);
@@ -287,6 +315,7 @@ async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
         once,
         "the open unit is not charged"
     );
+    drop(open);
     drop(first);
     drop(store);
 

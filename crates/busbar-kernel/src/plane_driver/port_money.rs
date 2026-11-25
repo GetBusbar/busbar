@@ -91,21 +91,40 @@ pub fn write_unit_audit(
     row: &AuditRow,
     principal: Option<&str>,
 ) -> Result<(), RowRefused> {
+    sink.record_unit(unit, unit_row(row, principal)?);
+    Ok(())
+}
+
+/// [`write_unit_audit`] for a row the chain takes at once ([`AuditSink::record_unit_now`]): a row
+/// about a unit that may last long after its request (a held media session's open), read while
+/// the unit lasts.
+fn write_unit_audit_now(
+    sink: &dyn AuditSink,
+    unit: busbar_contract::UnitKey,
+    row: &AuditRow,
+    principal: Option<&str>,
+) -> Result<(), RowRefused> {
+    sink.record_unit_now(unit, unit_row(row, principal)?);
+    Ok(())
+}
+
+/// `row` as a row about a unit, under `principal` (`None` = anonymous). Err when the verdict or
+/// action is not one the chain takes.
+fn unit_row(
+    row: &AuditRow,
+    principal: Option<&str>,
+) -> Result<crate::audit::auditlog::UnitAuditRow, RowRefused> {
     let outcome = outcome_of(row.verdict).ok_or(RowRefused)?;
     if row.action.is_empty() {
         return Err(RowRefused);
     }
     let anonymous = PrincipalId::anonymous();
-    sink.record_unit(
-        unit,
-        crate::audit::auditlog::UnitAuditRow::new(
-            &row.action,
-            &row.resource,
-            outcome,
-            principal.unwrap_or_else(|| anonymous.as_str()),
-        ),
-    );
-    Ok(())
+    Ok(crate::audit::auditlog::UnitAuditRow::new(
+        &row.action,
+        &row.resource,
+        outcome,
+        principal.unwrap_or_else(|| anonymous.as_str()),
+    ))
 }
 
 /// A session's usage as the unit's counts.
@@ -502,6 +521,17 @@ impl PortMoney {
         principal: Option<&str>,
     ) -> Result<(), RowRefused> {
         write_unit_audit(&*self.audit, unit, row, principal)
+    }
+
+    /// [`Self::audit_for`] for a row the chain takes at once, never kept back until the unit
+    /// retires (`write_unit_audit_now`).
+    pub fn audit_now_for(
+        &self,
+        unit: busbar_contract::UnitKey,
+        row: &AuditRow,
+        principal: Option<&str>,
+    ) -> Result<(), RowRefused> {
+        write_unit_audit_now(&*self.audit, unit, row, principal)
     }
 }
 
