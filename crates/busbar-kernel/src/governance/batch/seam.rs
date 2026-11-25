@@ -62,6 +62,9 @@ thread_local! {
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     /// The tails a kernel test's capture keeps on this thread; `None`: no capture.
     static BUILT: RefCell<Option<Vec<Built>>> = const { RefCell::new(None) };
+    /// TEST ONLY: what a kernel test runs on this thread as each tail is finished ([`on_finish`]).
+    #[cfg(test)]
+    static ON_FINISH: RefCell<Option<Box<dyn FnMut(&Built)>>> = const { RefCell::new(None) };
 }
 
 /// Where a finished tail goes: the node's tail book (root `durability::money_tails::TailBook::hand`),
@@ -111,6 +114,14 @@ pub fn committed_before() -> u64 {
 /// Hand one finished tail on. `kept`: an end that hands its tail on even when it nets to nothing
 /// ([`UnitEnd::kept`]); any other empty tail is dropped here (nothing applied, nothing to carry).
 fn finish(built: Built, kept: bool) {
+    #[cfg(test)]
+    {
+        let hook = ON_FINISH.with(|hook| hook.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(&built);
+            ON_FINISH.with(|held| *held.borrow_mut() = Some(hook));
+        }
+    }
     if let Err(error) = &built.tail {
         refused(*error);
     }
@@ -341,6 +352,13 @@ impl Drop for Grouped {
 /// to take (a kernel test boots no node, so no sink is installed).
 #[cfg(test)]
 pub(crate) struct Capture(());
+
+/// TEST ONLY: run `hook` on this thread at each tail's finish, as it is handed on (before the
+/// sink or the capture takes it), until the thread's next `on_finish`.
+#[cfg(test)]
+pub(crate) fn on_finish(hook: impl FnMut(&Built) + 'static) {
+    ON_FINISH.with(|held| *held.borrow_mut() = Some(Box::new(hook)));
+}
 
 /// Start keeping this thread's finished tails (kernel tests only).
 #[cfg(test)]
