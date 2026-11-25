@@ -611,6 +611,14 @@ pub trait Writer {
     fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full>;
     fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full>;
     fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full>;
+    /// Appends every record of an already-built `Reply` as one step: room for ALL is checked first, then one
+    /// append. On Full the destination is byte-identical to before. Same limits as `put` (max_out, reply cap).
+    /// Every host writer overrides it (the SDK's `Out`, `Fixed`, `Reply`, `Nested` and the host's pooled
+    /// buffer). The default fails closed: a writer that does not override it refuses with Full and writes
+    /// nothing, never a loop over `put` that could leave a partial append.
+    fn put_records(&mut self, _records: &Reply) -> Result<(), Full> {
+        Err(Full)
+    }
     fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full>;
     fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full>;
     fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full>;
@@ -787,6 +795,16 @@ pub(crate) fn put_parts_iter<'a, W: RawWrite + ?Sized>(
     Ok(())
 }
 
+/// Every record of `records` in one step: room for all of their bytes first (the same `room` a single record
+/// asks, so max_out and the reply cap apply), then one append, so Full leaves `w` untouched. A `Reply` holds only
+/// records its own writer encoded, so nothing here can write a record `put` would refuse.
+pub(crate) fn put_records_in<W: RawWrite + ?Sized>(w: &mut W, records: &Reply) -> Result<(), Full> {
+    let bytes = records.as_bytes();
+    w.room(bytes.len())?;
+    w.append(bytes);
+    Ok(())
+}
+
 /// Starts a record whose body is `fixed` and then whatever the caller appends; `close_record` back-patches the
 /// length. Returns the record's start.
 fn open_record<W: RawWrite + ?Sized>(w: &mut W, tag: u16, fixed: &[u8]) -> Result<usize, Full> {
@@ -898,6 +916,9 @@ pub struct Nested<'w> {
     w: &'w mut dyn RawWrite,
 }
 impl Writer for Nested<'_> {
+    fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
+        put_records_in(self.w, records)
+    }
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         put_parts(self.w, tag, parts)
     }
@@ -987,6 +1008,9 @@ impl RawWrite for Out<'_> {
     }
 }
 impl Writer for Out<'_> {
+    fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
+        put_records_in(self, records)
+    }
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         put_parts(self, tag, parts)
     }
@@ -1088,6 +1112,9 @@ impl RawWrite for Fixed<'_> {
     }
 }
 impl Writer for Fixed<'_> {
+    fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
+        put_records_in(self, records)
+    }
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         put_parts(self, tag, parts)
     }
@@ -1259,6 +1286,9 @@ impl RawWrite for Reply {
     }
 }
 impl Writer for Reply {
+    fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
+        put_records_in(self, records)
+    }
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         put_parts(self, tag, parts)
     }
