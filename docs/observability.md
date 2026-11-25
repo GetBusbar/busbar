@@ -204,7 +204,6 @@ operator-chosen and not listed.
 | `busbar_audit_late_rows_served_total` | counter | `view` | none | Audit rows that arrived behind a reader's cursor (a fork of a read seq, a row stamped below the cursor, a chain new to the reader) and were served on the reader's next page, by view: fleet or chain |
 | `busbar_audit_queue_refusals_total` | counter | `class` | none | Admin audit rows the bounded queue refused, by class: an operator mutation refused before it acted, or a unit, engine or background row its owner holds; never a loss |
 | `busbar_audit_stage_failures_total` | counter | none | none | Terminal audit originals refused before native confirmation |
-| `busbar_billing_tap_decode_fail_total` | counter | `protocol`, `reason` | none | Same-protocol 2xx bodies the usage tap could not decode (billed 0 tokens), by protocol and reason |
 | `busbar_billing_truncated_total` | counter | none | none | Units whose answer the plane said was truncated before their usage could be read (each is also a plane-usage-unread row, unread:truncated); the unit bills only the usage the plane stated, never an estimate |
 | `busbar_breaker_trips_total` | counter | `pool`, `lane` | none | Circuit-breaker trips, by pool and lane |
 | `busbar_bucket_budget_remaining_cents` | gauge | `bucket`, `group`, `window` | count | Budget-group cap minus derived spend for the current window |

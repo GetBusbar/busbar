@@ -338,11 +338,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Units whose answer the plane said was truncated before their usage could be read (each is also a plane-usage-unread row, unread:truncated); the unit bills only the usage the plane stated, never an estimate",
     ),
-    carried(
-        BILLING_TAP_DECODE_FAIL_TOTAL,
-        &["protocol", "reason"],
-        "Same-protocol 2xx bodies the usage tap could not decode (billed 0 tokens), by protocol and reason",
-    ),
     row(
         METERING_PENDING_COALESCED_TOTAL,
         Counter,
