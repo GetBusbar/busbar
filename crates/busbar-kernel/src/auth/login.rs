@@ -48,20 +48,38 @@ pub(crate) struct NativeDoor {
 }
 
 impl NativeDoor {
-    /// Whether `url` is on an origin this door's pin holds.
+    /// Whether `url` is on an origin this door's pin holds, read by the one origin function that
+    /// decided the pin ([`redirect_origin`]): a URL it refuses (user info, plaintext off loopback)
+    /// is on no pinned origin.
     fn pins_origin_of(&self, url: &str) -> bool {
-        let Ok(parsed) = url::Url::parse(url) else {
-            return false;
-        };
-        let origin = parsed.origin();
-        if !origin.is_tuple() {
-            return false;
-        }
-        let origin = origin.ascii_serialization();
-        self.redirect_origins
-            .iter()
-            .any(|pinned| **pinned == *origin)
+        redirect_origin(url).is_some_and(|origin| {
+            self.redirect_origins
+                .iter()
+                .any(|pinned| **pinned == *origin)
+        })
     }
+}
+
+/// THE ONE ORIGIN FUNCTION of hosted login (2B-features 19:02 J2): the origin
+/// (`scheme://host[:port]`, as [`url::Origin::ascii_serialization`] spells it) a browser sent to
+/// `url` lands on, when hosted login may send one there: an absolute `https` URL, or `http` only
+/// on a loopback host ([`loopback_http_host`]), with no user info; `None` for anything else. The
+/// pin (the provider's authorization-endpoint settings, read at build into
+/// `LoginMethod::authorize_origins`) and the begin's `Location` check
+/// (`NativeDoor::pins_origin_of`) both read through it, so every spelling (four slashes, a
+/// %-encoded host, an upper-case scheme, a spelled default port) is read alike at both ends.
+#[must_use]
+pub fn redirect_origin(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let allowed = match (parsed.scheme(), parsed.host_str()) {
+        ("https", Some(_)) => true,
+        ("http", Some(host)) => loopback_http_host(host),
+        _ => false,
+    };
+    allowed.then(|| parsed.origin().ascii_serialization())
 }
 
 /// What binding one generation's hosted-login methods came to, login by login
@@ -98,6 +116,10 @@ pub(crate) struct LoginMethod {
     /// redirect login whose pin is empty is left unserved; an authorization URL off the pin is
     /// refused at BEGIN.
     pub(crate) authorize_origins: Arc<[Box<str>]>,
+    /// Set by the bind when it leaves this login UNSERVED (BUSBAR-3177: a redirect login with no
+    /// pinned origin): decided once per generation, so a begin on it answers that published code
+    /// ([`login_unserved`]) and never asks why it has no door.
+    pub(crate) unserved: Arc<OnceLock<()>>,
 }
 
 impl LoginMethod {
@@ -108,6 +130,7 @@ impl LoginMethod {
             door: Arc::default(),
             form: Arc::default(),
             authorize_origins: Arc::from(Vec::new()),
+            unserved: Arc::default(),
         }
     }
 }
@@ -458,6 +481,17 @@ pub fn login_method(app: &App, name: &str) -> Option<LoginMethodView> {
         .methods
         .get_key_value(name)
         .and_then(|(name, m)| method_view(name, m))
+}
+
+/// Whether the hosted-login method `name` is configured and was left UNSERVED by this generation's
+/// bind (BUSBAR-3177, decided once at bind: [`bind_native_logins`]). Read only where no bound
+/// method answers to `name`, so a begin on it answers its published code.
+#[must_use]
+pub fn login_unserved(app: &App, name: &str) -> bool {
+    app.login_methods
+        .methods
+        .get(name)
+        .is_some_and(|m| m.unserved.get().is_some())
 }
 
 /// The legacy step shape: a credential method's BEGIN answers core's form ([`core_login_form`])
