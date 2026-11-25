@@ -323,12 +323,14 @@ pub(crate) async fn preconditions(mut req: Request, next: Next) -> Response {
             note_config_generation_of(handle.clone());
         }
     }
-    if !is_read {
-        let key = req
-            .headers()
-            .get("idempotency-key")
-            .map(|v| v.to_str().unwrap_or("").to_string());
-        if let Some(key) = key.filter(|_| !self_idempotent(&req, &rel)) {
+    // The router's one `Idempotency-Key` rule (`verb::layer_replays`), the rule the OpenAPI
+    // document declares the header from.
+    let key = req
+        .headers()
+        .get("idempotency-key")
+        .map(|v| v.to_str().unwrap_or("").to_string());
+    if let Some(key) = key {
+        if crate::verb::layer_replays(method.as_str(), matched_row(&req, &rel)) {
             return idempotent(req, next, &app, &handle, key).await;
         }
     }
