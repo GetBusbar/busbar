@@ -114,13 +114,13 @@ pub fn default_trip_mode() -> BreakerTripMode {
     BreakerTripMode::ErrorRate
 }
 
-pub const DEFAULT_BREAKER_WINDOW_SECS: u64 = 30;
+pub const DEFAULT_BREAKER_WINDOW_SECS: u64 = busbar_kernel_breaker::cfg::DEFAULT_WINDOW_SECS;
 
-pub const DEFAULT_BREAKER_THRESHOLD: f64 = 0.5;
+pub const DEFAULT_BREAKER_THRESHOLD: f64 = busbar_kernel_breaker::cfg::DEFAULT_THRESHOLD;
 
-pub const DEFAULT_BREAKER_MIN_REQUESTS: usize = 5;
+pub const DEFAULT_BREAKER_MIN_REQUESTS: usize = busbar_kernel_breaker::cfg::DEFAULT_MIN_REQUESTS;
 
-pub const DEFAULT_BREAKER_CONSECUTIVE_N: u32 = 3;
+pub const DEFAULT_BREAKER_CONSECUTIVE_N: u32 = busbar_kernel_breaker::cfg::DEFAULT_CONSECUTIVE_N;
 
 pub fn default_window_secs() -> u64 {
     DEFAULT_BREAKER_WINDOW_SECS
@@ -163,9 +163,11 @@ impl Default for BreakerCfg {
     }
 }
 
-pub const DEFAULT_BREAKER_BASE_COOLDOWN_SECS: u64 = 15;
+pub const DEFAULT_BREAKER_BASE_COOLDOWN_SECS: u64 =
+    busbar_kernel_breaker::cfg::DEFAULT_BASE_COOLDOWN_SECS;
 
-pub const DEFAULT_BREAKER_MAX_COOLDOWN_SECS: u64 = 120;
+pub const DEFAULT_BREAKER_MAX_COOLDOWN_SECS: u64 =
+    busbar_kernel_breaker::cfg::DEFAULT_MAX_COOLDOWN_SECS;
 
 pub fn default_cooldown() -> u64 {
     DEFAULT_BREAKER_BASE_COOLDOWN_SECS

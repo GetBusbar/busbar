@@ -960,6 +960,17 @@ pub fn check_plugin_breakers(
                 .into(),
             );
         }
+        if merged.trip.consecutive_n > busbar_kernel_breaker::cfg::PLUGIN_CONSECUTIVE_CEILING {
+            errors.push(
+                coded::member_set_breaker_invalid(format!(
+                    "{kind} plugin '{instance}' breaker trip.consecutive_n must be <= {} (got {}); a count no \
+                     plugin reaches is a breaker that never opens",
+                    busbar_kernel_breaker::cfg::PLUGIN_CONSECUTIVE_CEILING,
+                    merged.trip.consecutive_n
+                ))
+                .into(),
+            );
+        }
         let judged = crate::config::BreakerCfg {
             base_cooldown_secs: merged.base_cooldown_secs,
             max_cooldown_secs: merged.max_cooldown_secs,
