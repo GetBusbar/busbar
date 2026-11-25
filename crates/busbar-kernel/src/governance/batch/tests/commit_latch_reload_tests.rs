@@ -11,15 +11,28 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::MoneyLatch;
+use crate::config::limits::{BuildScope, LimitsResolved};
+
+/// The configuration a test builds on this thread, with flush interval `ms`: the latch reads the
+/// one published interval (`config::limits::flush_interval`), which a building scope overrides on
+/// its own thread, as a config apply does.
+fn interval(ms: u64) -> BuildScope {
+    BuildScope::enter(&LimitsResolved {
+        usage_flush_interval_ms: ms,
+        ..LimitsResolved::default()
+    })
+}
 
 #[test]
 fn a_reload_that_shortens_the_interval_keeps_the_longer_limit_until_the_next_commit() {
     let start = Instant::now();
-    let latch = MoneyLatch::new(Duration::from_secs(5), 10, start);
+    let five_seconds = interval(5_000);
+    let latch = MoneyLatch::new(10, start);
     assert_eq!(latch.limit(), Duration::from_secs(15), "3 x 5 s");
     // Money is unsaved from 1 s; the reload then shortens the interval to 100 ms (limit 2 s).
     latch.unsaved(start + Duration::from_secs(1));
-    latch.set_interval(Duration::from_millis(100));
+    drop(five_seconds);
+    let _reloaded = interval(100);
     assert!(
         !latch.observe(start + Duration::from_secs(4)),
         "3 s unsaved under a 15 s limit is no stall: the shorter limit waits for the next commit"

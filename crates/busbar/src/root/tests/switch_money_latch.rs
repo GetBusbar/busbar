@@ -151,7 +151,7 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
     // the writer's held tails and sets the flag. Two tails held over a failing store reach it.
     let faults = NativeFaults::open().await;
     let core = crate::root::real_store::core_over(faults.clone()).await;
-    let latch = MoneyLatch::new(Duration::from_millis(100), 2, tokio::time::Instant::now());
+    let latch = MoneyLatch::new(2, tokio::time::Instant::now());
     let writer = MoneyWriter::open(core, 9101, Arc::clone(&latch))
         .await
         .expect("a fresh money node");

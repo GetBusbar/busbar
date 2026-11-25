@@ -238,7 +238,6 @@ pub fn stall_limit(interval: Duration) -> Duration {
 /// hung or dead flusher leaves the stamp standing and the next request's own check trips it.
 #[derive(Debug)]
 pub struct MoneyLatch {
-    interval_ms: AtomicU64,
     bound: usize,
     /// The latch's clock origin: every stamp below is milliseconds since it, plus one (0 = none).
     epoch: Instant,
@@ -272,10 +271,13 @@ fn min_stamp(a: u64, b: u64) -> u64 {
 }
 
 impl MoneyLatch {
-    /// A latch whose last committed batch is `now`, holding at most `bound` tails in the outbox.
-    pub fn new(interval: Duration, bound: usize, now: Instant) -> Arc<Self> {
+    /// THE NODE'S LATCH, whose last committed batch is `now`, holding at most `bound` tails in the
+    /// outbox. Its stall limit follows the one effective flush interval of the published
+    /// configuration (`config::limits::flush_interval`, set at each config apply), read at each
+    /// check with one load; no flusher has to run for a reload to reach it (15:33 point 9). There
+    /// is no second copy of the interval.
+    pub fn new(bound: usize, now: Instant) -> Arc<Self> {
         Arc::new(Self {
-            interval_ms: AtomicU64::new(u64::try_from(interval.as_millis()).unwrap_or(u64::MAX)),
             bound,
             epoch: now,
             held: AtomicUsize::new(0),
@@ -297,36 +299,15 @@ impl MoneyLatch {
         self
     }
 
-    /// THE NODE'S LATCH: its stall limit follows the one effective flush interval of the published
-    /// configuration (`config::limits::flush_interval`, set at each config apply), read at each
-    /// check with one load; no flusher has to run for a reload to reach it (15:33 point 9).
-    pub fn live(bound: usize, now: Instant) -> Arc<Self> {
-        Self::new(Duration::ZERO, bound, now)
-    }
-
     fn stamp(&self, now: Instant) -> u64 {
         u64::try_from(now.saturating_duration_since(self.epoch).as_millis())
             .unwrap_or(u64::MAX - 1)
             .saturating_add(1)
     }
 
-    /// A config apply changed the flush interval: the limit is derived from it at each check.
-    pub fn set_interval(&self, interval: Duration) {
-        self.interval_ms.store(
-            u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
-    }
-
-    /// The stall limit the interval gives now (a live latch, interval 0, follows the published
-    /// configuration), in ms.
+    /// The stall limit the published flush interval gives now, in ms.
     fn derived_ms(&self) -> u64 {
-        let ms = self.interval_ms.load(Ordering::Relaxed);
-        let limit = stall_limit(if ms == 0 {
-            crate::config::limits::flush_interval()
-        } else {
-            Duration::from_millis(ms)
-        });
+        let limit = stall_limit(crate::config::limits::flush_interval());
         u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
     }
 

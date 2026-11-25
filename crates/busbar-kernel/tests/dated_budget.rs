@@ -24,7 +24,6 @@ mod real_store;
 /// through the one reader (frozen shared base + every node's rows), as a restart's does.
 mod cold {
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use busbar_kernel::governance::batch::final_flush::commit::{
         MoneyLatch, MoneyWriter, TailId, TickEnd,
@@ -76,11 +75,7 @@ mod cold {
                 let identity = BootIdentity::new(Arc::clone(store)).expect("a boot identity");
                 publish_live(Arc::new(identity), NODE, "dated-budget".to_string());
             }
-            let latch = MoneyLatch::new(
-                Duration::from_millis(100),
-                1 << 20,
-                tokio::time::Instant::now(),
-            );
+            let latch = MoneyLatch::new(1 << 20, tokio::time::Instant::now());
             let writer = MoneyWriter::open(Arc::clone(store), NODE, latch)
                 .await
                 .expect("a fresh node opens its money writer");

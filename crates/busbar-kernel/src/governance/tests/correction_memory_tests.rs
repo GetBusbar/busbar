@@ -270,11 +270,7 @@ async fn writer(r: &Rig, node: u64) -> MoneyWriter {
     MoneyWriter::open(
         Arc::clone(&r.store),
         node,
-        MoneyLatch::new(
-            Duration::from_millis(100),
-            1_000_000,
-            tokio::time::Instant::now(),
-        ),
+        MoneyLatch::new(1_000_000, tokio::time::Instant::now()),
     )
     .await
     .expect("a fresh node opens")

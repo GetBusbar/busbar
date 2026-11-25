@@ -317,7 +317,7 @@ async fn an_exited_workers_outbox_is_retired_once_empty_and_its_slot_is_reused()
 // limit trips).
 #[tokio::test]
 async fn the_outbox_holds_at_most_its_bound_plus_what_one_interval_admitted() {
-    let latch = MoneyLatch::new(Duration::from_millis(100), 2, tokio::time::Instant::now());
+    let latch = MoneyLatch::new(2, tokio::time::Instant::now());
     let (faults, book) = book_over(9520, Arc::clone(&latch)).await;
     faults.refusing.store(true, Ordering::SeqCst);
     let mut admitted = 0;

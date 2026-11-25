@@ -378,7 +378,7 @@ fn tails(built: Vec<Built>) -> Vec<(TailId, MoneyTail)> {
 
 /// A fresh node's money writer over `store`.
 async fn open_writer(store: &Arc<CoreStore>, node: u64) -> MoneyWriter {
-    let latch = MoneyLatch::new(Duration::from_millis(100), 1 << 20, Instant::now());
+    let latch = MoneyLatch::new(1 << 20, Instant::now());
     MoneyWriter::open(Arc::clone(store), node, latch)
         .await
         .expect("a fresh node opens its money writer")
