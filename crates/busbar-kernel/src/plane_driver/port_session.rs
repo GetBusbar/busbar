@@ -83,7 +83,7 @@ impl<T> Owned<T> {
 use busbar_plugin_abi::plane::{
     UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
     AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO,
-    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, W_NEEDS,
+    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, WORK_OPEN, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -1222,6 +1222,17 @@ fn beside_forward(intent: &Intent) -> bool {
             | Intent::Commit { .. }
             | Intent::Handle { .. }
     )
+}
+
+/// The intents a deferred FORWARD carries: those [`beside_forward`] allows and, before the client response began,
+/// ONE WORK_OPEN, held with the writes and made at the one admission on that walk (ruling XD-REC259 (a), c1: a
+/// continuation's walk is known only after its LOOKUP). After the response the FORWARD carries no WORK_OPEN.
+fn forward_carries(intents: &[Intent], responded: bool) -> bool {
+    let open = |intent: &Intent| matches!(intent, Intent::Work { op: WORK_OPEN, .. });
+    intents.iter().filter(|intent| open(intent)).count() <= usize::from(!responded)
+        && intents
+            .iter()
+            .all(|intent| beside_forward(intent) || open(intent))
 }
 
 /// The once rules of one session.
@@ -2875,7 +2886,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let called = calls.piece(session, from, exchange, flags, bytes, &mut |out| {
             answer.take(&out, origin, once, &buffered);
         });
-        if answer.forward.is_some() && answer.intents.iter().any(|intent| !beside_forward(intent)) {
+        if answer.forward.is_some() && !forward_carries(&answer.intents, self.once.responded) {
             answer
                 .violation
                 .get_or_insert(Violation::ForwardBesideIntent);
