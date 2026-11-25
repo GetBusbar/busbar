@@ -185,6 +185,18 @@ pub(crate) fn seam_serves(handle: &IssuerHandle) -> bool {
     serving(handle).is_some()
 }
 
+/// The seam's `rewrap`: this owner's step of core's at-rest re-wrap pass over `store` under
+/// `custody` (Designer 2A-sec-A 16:17 B1).
+pub(crate) fn seam_rewrap(
+    store: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    custody: Arc<KeyCustody>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>> {
+    Box::pin(async move {
+        let _ = (store, custody);
+        Ok(false)
+    })
+}
+
 /// The issuer of `handle` that answers the public `path`: the serving one, or, while the
 /// generation is not yet settled, its publication at the metadata and JWKS paths only. `None`: the
 /// path is no route.
