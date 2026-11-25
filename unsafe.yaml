@@ -87,3 +87,19 @@ interim_roots:
   crates/busbar/src/main.rs: { by: "W3 (its crate holds interim rows)" }
   crates/plugin-loader/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
   crates/plugin-loader/src/pack.rs: { by: "W3 (its crate holds interim rows)" }
+# Vendored upstream packages under third_party/ that hold their upstream `unsafe` (not first-party code;
+# busbar-ffi stays the only first-party home of unsafe). Each row pins every file's exact count, which
+# never rises; the root is excused from #![forbid(unsafe_code)] because upstream unsafe cannot forbid
+# itself. A row arrives with its package and goes with it.
+vendored:
+  third_party/tikv-jemalloc-ctl:
+    upstream: "tikv-jemalloc-ctl 0.6.1 (crates.io, checksum 661f1f6a), src byte-identical"
+    files:
+      src/error.rs: 1
+      src/keys.rs: 22
+      src/macros.rs: 1
+      src/raw.rs: 15
+      src/stats_print.rs: 2
+      src/thread.rs: 5
+    reason: "test-only jemalloc per-thread counters of busbar and busbar-kernel (the unsafe is upstream's mallctl FFI); vendored only to rename paste (RUSTSEC-2024-0436, unmaintained) to pastey, which a [patch] cannot do (7ca96c4983, busbar#474). Before it was a crates.io dependency outside this scan."
+    by: "the first tikv-jemalloc-ctl release without paste (tikv/jemallocator#189): drop third_party/tikv-jemalloc-ctl and this row"
