@@ -94,7 +94,7 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
             &policy,
             3600,
             Some(&gov),
-            &std::sync::Mutex::default(),
+            &crate::auth::login_limits::LoginGuard::default(),
             claim,
         )
         .await
@@ -524,7 +524,7 @@ async fn rows_for(resource: &str) -> Vec<crate::audit_ring::AuditEntry> {
 }
 
 async fn run_admit(
-    refusals: &std::sync::Mutex<crate::auth::login_limits::node::AuditGate>,
+    refusals: &crate::auth::login_limits::LoginGuard,
     verdict: &crate::auth::ChainVerdict,
     bindings: &crate::config::RoleBindings,
     policy: &crate::governance::mint_policy::MintPolicy,
@@ -549,7 +549,7 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
     // The test's own audit gate (the node's is the login guard's).
-    let refusals = std::sync::Mutex::default();
+    let refusals = crate::auth::login_limits::LoginGuard::default();
 
     let f = Fixture::new("disabled");
     let policy = crate::governance::mint_policy::MintPolicy {
@@ -647,7 +647,7 @@ async fn exchange_refusal_audit_is_rate_limited_per_principal_and_reason() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
     // The test's own audit gate (the node's is the login guard's).
-    let refusals = std::sync::Mutex::default();
+    let refusals = crate::auth::login_limits::LoginGuard::default();
     let f = Fixture::new("rate");
     let verdict = f.verdict(&f.id);
     for _ in 0..5 {
@@ -688,7 +688,7 @@ async fn a_successful_exchange_admission_writes_no_refusal_row() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
     // The test's own audit gate (the node's is the login guard's).
-    let refusals = std::sync::Mutex::default();
+    let refusals = crate::auth::login_limits::LoginGuard::default();
     let f = Fixture::new("ok");
     let verdict = f.verdict(&f.id);
     assert!(run_admit(
@@ -720,7 +720,7 @@ async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
     let f = Fixture::new("count");
     // The test's own gate: the process sweep never moves its injected clock.
     let guard = crate::auth::login_limits::LoginGuard::default();
-    let table = guard.exchange_audit();
+    let table = &guard;
     let at = |secs: u64| {
         audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &f.id, secs * S)
     };
@@ -752,7 +752,7 @@ async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
     // The test's own audit gate (the node's is the login guard's).
-    let refusals = std::sync::Mutex::default();
+    let refusals = crate::auth::login_limits::LoginGuard::default();
 
     let f = Fixture::new("unsafe-off");
     let subject = format!("vk_{}", f.id);
@@ -807,8 +807,8 @@ async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
         );
         assert!(
             refusals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .audit_gates()
+                .exchange
                 .latches
                 .iter()
                 .all(|(action, subjects)| !action.contains(written.as_str())
@@ -828,7 +828,7 @@ const SEC: u64 = 1;
 async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let guard = crate::auth::login_limits::LoginGuard::default();
-    let table = guard.exchange_audit();
+    let table = &guard;
     let f = Fixture::new("owed");
     // Inside one window of the gate (whole minutes).
     for secs in [120, 121, 122] {
@@ -871,7 +871,7 @@ async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
 async fn the_table_empties_after_the_windows_expire() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let guard = crate::auth::login_limits::LoginGuard::default();
-    let table = guard.exchange_audit();
+    let table = &guard;
     let f = Fixture::new("empties");
     for n in 0..8u64 {
         let id = format!("{}-{n}", f.id);
@@ -880,10 +880,10 @@ async fn the_table_empties_after_the_windows_expire() {
             audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 121 * SEC);
         }
     }
-    assert_eq!(table.lock().unwrap().latched, 8);
+    assert_eq!(table.audit_gates().exchange.latched, 8);
     guard.write_owed(0, (121 + WINDOW_S) * SEC);
     assert!(
-        table.lock().unwrap().latches.is_empty(),
+        table.audit_gates().exchange.latches.is_empty(),
         "expired windows are removed, those that owed a count included"
     );
     assert_eq!(
@@ -900,12 +900,13 @@ async fn the_table_empties_after_the_windows_expire() {
 async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let guard = crate::auth::login_limits::LoginGuard::default();
-    let table = guard.exchange_audit();
+    let table = &guard;
     let f = Fixture::new("flood");
     {
         // The gate full of latches open in this window.
         use crate::auth::login_limits::node::{Latch, MAX_TRACKED};
-        let mut windows = table.lock().unwrap();
+        let mut gates = table.audit_gates();
+        let windows = &mut gates.exchange;
         for n in 0..MAX_TRACKED {
             windows.first_latch(
                 &format!("seed-{n}"),
@@ -923,14 +924,14 @@ async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
         audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
     }
     assert_eq!(
-        table.lock().unwrap().latched,
+        table.audit_gates().exchange.latched,
         crate::auth::login_limits::node::MAX_TRACKED + 1,
         "past the cap only the subject-less bucket of (module, reason) is added"
     );
     assert_eq!(
         table
-            .lock()
-            .unwrap()
+            .audit_gates()
+            .exchange
             .latches
             .get(&f.resource("unbound"))
             .and_then(|subjects| subjects.get(""))
@@ -1001,7 +1002,7 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
     }
 
     let guard = crate::auth::login_limits::LoginGuard::default();
-    let table = guard.exchange_audit();
+    let table = &guard;
     let f = Fixture::new("replay-warn");
     let lines = warn_lines(|| {
         for secs in [100, 101, 102] {

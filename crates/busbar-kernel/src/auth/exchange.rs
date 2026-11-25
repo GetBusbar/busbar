@@ -13,7 +13,7 @@ use super::self_keys::{
     admit_self_mint, issue_key, DeterministicEd25519Keys, ExchangeError, HandleProvisioner,
     IssuedKey, SelfMint,
 };
-use crate::auth::login_limits::node::AuditGate;
+use crate::auth::login_limits::LoginGuard;
 use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
@@ -131,7 +131,7 @@ pub(crate) async fn exchange(
         &app.mint_policy,
         app.self_key_ttl_secs,
         app.governance.as_ref(),
-        app.login_guard().exchange_audit(),
+        app.login_guard(),
         async {
             matches!(
                 prepared.claim_classified().await,
@@ -167,7 +167,7 @@ async fn admit_exchange_mint<'a>(
     policy: &crate::governance::mint_policy::MintPolicy,
     default_ttl: u64,
     governance: Option<&Arc<crate::governance::GovState>>,
-    refusals: &std::sync::Mutex<AuditGate>,
+    refusals: &LoginGuard,
     claim: impl std::future::Future<Output = bool>,
 ) -> Result<(SelfMint<'a>, &'a str, Arc<crate::governance::GovState>), ExchangeError> {
     // Every refusal of a verified identity below is audited once (through the node's one audit
@@ -349,7 +349,7 @@ fn refusal_class(
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal(
-    refusals: &std::sync::Mutex<AuditGate>,
+    refusals: &LoginGuard,
     error: &ExchangeError,
     module: &str,
     principal: &str,
@@ -361,7 +361,7 @@ fn audit_exchange_refusal(
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal_at(
-    refusals: &std::sync::Mutex<AuditGate>,
+    refusals: &LoginGuard,
     error: &ExchangeError,
     module: &str,
     principal: &str,
@@ -384,12 +384,8 @@ fn audit_exchange_refusal_at(
     // latch of (module, reason), so a flood of distinct subjects is never written or warned
     // unlimited.
     let resource = format!("exchange:{module}#{reason}");
-    let decision = refusals.lock().unwrap_or_else(|e| e.into_inner()).admit(
-        &resource,
-        principal,
-        REFUSAL_AUDIT_WINDOW_SECS,
-        now,
-    );
+    let decision =
+        refusals.admit_exchange_refusal(&resource, principal, REFUSAL_AUDIT_WINDOW_SECS, now);
     write_owed_refusals(decision.owed);
     if !decision.record {
         return;
