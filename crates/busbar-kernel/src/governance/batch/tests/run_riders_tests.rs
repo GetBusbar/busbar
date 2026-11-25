@@ -1185,3 +1185,214 @@ async fn a_lane_settles_at_most_its_cap_in_one_step_and_the_rest_in_the_next() {
         "the next step takes the rest"
     );
 }
+
+/// The cap test's admission view, alone: the key `MEMBER` in group "g", capped at 100 widget
+/// points a month on the run lane. No store and no writer: these tests tell the view a committed
+/// run tail directly ([`GovSpend`]), as [`ended`] does.
+struct Capped {
+    gov: crate::governance::GovState,
+    cost: crate::cost::CostBasis,
+    creator: Arc<crate::governance::VirtualKey>,
+    bucket: String,
+    lane: String,
+}
+
+impl Capped {
+    async fn new() -> Self {
+        use crate::config::groups::{GroupCfg, LimitCfg};
+        use crate::cost::CostBasis;
+        use crate::governance::units::{install_unit_sums, UnitSum};
+        use crate::governance::{GovState, VirtualKey};
+        use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
+
+        // The cap test's own plane and sum (installing an equal sum again is a no-op).
+        const PLANE: &str = "ixj-run-cap-plane";
+        const SUM: &str = "ixj_run_widget_points";
+        install_unit_sums(vec![UnitSum {
+            name: SUM.into(),
+            plane: PLANE.into(),
+            fallback: false,
+            classes: vec!["widgets".into()].into_boxed_slice(),
+        }])
+        .expect("the fixture sum installs");
+        let lane = format!("{PLANE}{PLANE_LANE_SEP}runs");
+        let limit: LimitCfg =
+            busbar_contract::yaml::from_str(&format!("{{ budget: 100, of: {SUM}, per: month }}"))
+                .expect("the limit parses");
+        let cost = CostBasis::resolve_parts(
+            None,
+            0,
+            &BTreeMap::from([(
+                "g".to_string(),
+                GroupCfg {
+                    parent: None,
+                    enabled: true,
+                    limits: vec![limit],
+                    ..Default::default()
+                },
+            )]),
+        );
+        let creator = Arc::new(VirtualKey {
+            id: MEMBER.into(),
+            generation_hash: format!("h:{MEMBER}"),
+            name: MEMBER.into(),
+            enabled: true,
+            group: Some("g".into()),
+            revision: 1,
+            ..Default::default()
+        });
+        let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .expect("native Store constructs");
+        let bucket = cost.groups()[0].buckets[0].bucket_id.clone();
+        Self {
+            gov,
+            cost,
+            creator,
+            bucket,
+            lane,
+        }
+    }
+
+    /// A create admitted (or refused) at `now`.
+    fn admit(&self, now: u64) -> bool {
+        self.gov
+            .try_admit(&self.cost, &self.creator, "", now)
+            .is_ok()
+    }
+
+    /// A committed run tail: `widgets` whole widgets on the run lane of `window`, undated.
+    fn final_of(&self, window: u64, widgets: u64) -> MoneyTail {
+        let mut tail = MoneyTail::new();
+        tail.add_cell(
+            CellKey {
+                bucket: self.bucket.clone(),
+                window,
+                segment: Segment::Unit {
+                    lane: self.lane.clone(),
+                    unit: "widgets".into(),
+                    era: None,
+                },
+            },
+            crate::governance::whole_count(widgets).micros(),
+        )
+        .expect("the run tail's cell");
+        tail
+    }
+
+    /// The bucket's cell as the view holds it now: its window, its widgets (count and flushed
+    /// watermark) on the run lane, and the same for its correction branch's accepted copy.
+    fn held(&self) -> (u64, (i128, i128), Option<(u64, (i128, i128))>) {
+        let cells = self.gov.budget.read(&self.bucket);
+        let cell = cells
+            .get(self.bucket.as_str())
+            .expect("the bucket's cell is held");
+        let widgets = |cell: &crate::governance::BudgetCell| {
+            let of = |counts: &BTreeMap<String, Count>| {
+                counts.get("widgets").map_or(0, |count| count.micros())
+            };
+            cell.lanes
+                .iter()
+                .filter(|row| *row.lane == *self.lane && row.cohort() == BudgetEra::from(0))
+                .fold((0, 0), |(cur, flushed), row| {
+                    (cur + of(&row.cur), flushed + of(&row.flushed))
+                })
+        };
+        (
+            cell.window_start,
+            widgets(cell),
+            cell.correction
+                .as_deref()
+                .map(|branch| (branch.accepted.window_start, widgets(&branch.accepted))),
+        )
+    }
+}
+
+/// IX-J REVIEW 17:17 BLOCKER (own run spend never enters the view): the bucket's cell is still on
+/// an EARLIER window (its last create was admitted in W1) when the run's final for W2 commits.
+/// The view rolls the cell to W2 (the roll the cold-read merge takes) and raises it there, so the
+/// next create in W2 is refused by that run's spend now, not after a restart.
+#[tokio::test]
+async fn a_committed_final_for_a_later_window_rolls_the_cell_and_the_cap_refuses_the_next_create() {
+    let capped = Capped::new().await;
+    assert!(
+        capped.admit(NOW),
+        "the create is admitted under its cap in W1"
+    );
+    let later = NOW + 31 * 86_400;
+    let (w1, w2) = (
+        crate::governance::budget_window("month", NOW),
+        crate::governance::budget_window("month", later),
+    );
+    assert!(w2 > w1, "the fixture's second month is a later window");
+    assert_eq!(capped.held().0, w1, "the cell is on W1");
+
+    let spend = GovSpend { gov: &capped.gov };
+    let untaken = spend.spent(&capped.final_of(w2, 150));
+    assert_eq!(untaken, 0, "the view takes the W2 final's cell");
+    let spent = crate::governance::whole_count(150).micros();
+    assert_eq!(
+        capped.held(),
+        (w2, (spent, spent), None),
+        "rolled to W2 and raised there, count and flushed watermark together (no debt)"
+    );
+    assert!(
+        !capped.admit(later),
+        "the cap refuses the next create in W2 by the run's own spend"
+    );
+}
+
+/// IX-J REVIEW 17:17 BLOCKER: a cell carrying an unresolved correction branch is raised in BOTH
+/// copies (whichever the correction resolves to keeps the run's spend), still with no debt.
+#[tokio::test]
+async fn a_committed_final_raises_both_copies_of_a_cell_under_a_correction() {
+    let capped = Capped::new().await;
+    assert!(capped.admit(NOW), "the create is admitted under its cap");
+    let window = crate::governance::budget_window("month", NOW);
+    {
+        let mut cells = capped.gov.budget.write(&capped.bucket);
+        let cell = cells
+            .get_mut(capped.bucket.as_str())
+            .expect("the admitted cell");
+        let mut accepted = cell.clone();
+        accepted.correction = None;
+        cell.correction = Some(Box::new(crate::governance::CorrectionBranch {
+            op_id: busbar_contract::records::OpId::from_parts(7, 1),
+            window,
+            accepted,
+        }));
+    }
+
+    let spend = GovSpend { gov: &capped.gov };
+    let untaken = spend.spent(&capped.final_of(window, 150));
+    assert_eq!(untaken, 0, "the view takes the final under the correction");
+    let spent = crate::governance::whole_count(150).micros();
+    assert_eq!(
+        capped.held(),
+        (window, (spent, spent), Some((window, (spent, spent)))),
+        "both copies raised, count and flushed watermark together"
+    );
+}
+
+/// IX-J REVIEW 17:17 BLOCKER, the one skip: a cell already on a LATER window than the final's is
+/// left alone (that window's spend no longer caps anything here); the cell is counted untaken.
+#[tokio::test]
+async fn a_committed_final_for_an_earlier_window_leaves_a_later_cell_alone() {
+    let capped = Capped::new().await;
+    let later = NOW + 31 * 86_400;
+    assert!(capped.admit(later), "the create is admitted in W2");
+    let (w1, w2) = (
+        crate::governance::budget_window("month", NOW),
+        crate::governance::budget_window("month", later),
+    );
+
+    let spend = GovSpend { gov: &capped.gov };
+    let untaken = spend.spent(&capped.final_of(w1, 150));
+    assert_eq!(untaken, 1, "the W1 cell is not taken: counted");
+    assert_eq!(
+        capped.held(),
+        (w2, (0, 0), None),
+        "the W2 cell is unchanged: no roll back, no widgets"
+    );
+    assert!(capped.admit(later), "W2's cap is untouched by W1's spend");
+}
