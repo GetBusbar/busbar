@@ -80,6 +80,16 @@ head proves an old prefix, not that it is the current tip. A signature proves po
 signing key, not an honest clock or absence of events that were never recorded. A key holder can
 rewrite and re-sign a chain; an independently preserved head detects rewrites affecting its prefix.
 
+What the record cannot prove on its own. `busbar-audit-verify` takes exactly three inputs: the
+trusted keys, one range, and optionally one retained head (`--keys`, `--range`, `--trusted-head`;
+`crates/busbar-kernel-audit/src/bin/busbar-audit-verify.rs:11`). It reads no store, no node list
+and no clock. Two cuts therefore pass without a retained head: a chain cut back to an earlier
+signed stamp (the shorter window reports `signed-consistent-window`), and a chain removed
+altogether (the verifier is never shown it). Each is detected only against evidence you keep
+outside the record: a retained head or stamp (`--trusted-head`) for the first, and your own list
+of the nodes that should have a chain for the second. Every report says so by carrying
+`freshness_verified: false` (`crates/busbar-kernel-audit/src/bin/audit_verify/mod.rs:410`).
+
 Exit status **1** means an input or verification failed; the reason is written to standard error.
 A short API response is reported as an incomplete requested fetch, not automatically as tampering.
 The API allows short responses, but this tool requires the exact requested window. It refuses an
