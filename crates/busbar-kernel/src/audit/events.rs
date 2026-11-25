@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use super::auditlog::{try_emit_engine_row, AuditRowInput};
 use crate::audit_ring::AuditData;
-use busbar_contract::vocab::OUTCOME_APPLIED;
+use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED};
 
 /// Principal of every engine event on a node whose identity is not yet published.
 const UNPUBLISHED_NODE: &str = "node:unpublished";
@@ -78,6 +78,10 @@ pub fn event_row(event: &EngineEvent, node_id: Option<&str>, folded: u64) -> Aud
     }
 }
 
+/// The most transition rows a refusing audit queue holds apart, in order ([`Coalescer`]); the rest are counted into
+/// one summary row per key.
+pub(crate) const TRANSITIONS_HELD_MAX: usize = 1_024;
+
 /// Per (action, instance) state: the second of the last row and the events folded since.
 #[derive(Debug, Default)]
 pub struct Coalescer {
@@ -86,6 +90,10 @@ pub struct Coalescer {
     /// later event of its key folded into its `data.coalesced`, until the queue takes it. At most
     /// one per key, so this is bounded by the key set.
     held: HashMap<(&'static str, String), (EngineEvent, u64)>,
+    /// Transition rows (`engine_transition`) the queue refused, each due on its own, in order: never
+    /// coalesced. At most [`TRANSITIONS_HELD_MAX`]; past it a refused transition folds into its key's one held
+    /// summary row in `held`, which counts it.
+    transitions: Vec<EngineEvent>,
 }
 
 impl Coalescer {
@@ -121,6 +129,24 @@ impl Coalescer {
         let key = (event.action, event.instance.clone().unwrap_or_default());
         let entry = self.held.entry(key).or_insert((event, 0));
         entry.1 = entry.1.saturating_add(folded);
+    }
+
+    /// Keep a transition row the queue refused, in order and apart from every other: a later transition of the
+    /// same instance is never folded into it.
+    fn hold_distinct(&mut self, event: EngineEvent) {
+        if self.transitions.len() < TRANSITIONS_HELD_MAX {
+            self.transitions.push(event);
+            return;
+        }
+        // Full (designer 2A point 8): the row is not kept on its own, and it is not lost either: the first past the
+        // cap is its key's summary row, and every later one is counted into it (`data.coalesced`).
+        let key = (event.action, event.instance.clone().unwrap_or_default());
+        match self.held.get_mut(&key) {
+            Some((_, folded)) => *folded = folded.saturating_add(1),
+            None => {
+                self.held.insert(key, (event, 0));
+            }
+        }
     }
 
     /// Every held row, to be offered again (each with the events folded into it).
@@ -174,6 +200,27 @@ fn seal(event: EngineEvent, folded: u64) {
     }
 }
 
+/// Write a state TRANSITION as its own row: never coalesced (PLUGIN-FAULT-POLICY v3 N8: two transitions of one
+/// instance in one second are two rows, each with its own state). Cold path only, like [`engine_event`]; a row
+/// the queue refuses is held apart and offered again in order, never folded into another.
+pub fn engine_transition(event: EngineEvent) {
+    if EMITTING.with(Cell::get) {
+        return;
+    }
+    seal_transition(event);
+}
+
+/// Offer a transition row; a refusal holds it apart.
+fn seal_transition(event: EngineEvent) {
+    let node = crate::persistence::boot_identity::live().map(|live| live.node_id());
+    EMITTING.with(|flag| flag.set(true));
+    let queued = try_emit_engine_row(event_row(&event, node.as_deref(), 0));
+    EMITTING.with(|flag| flag.set(false));
+    if !queued {
+        with_coalescer(|c| c.hold_distinct(event));
+    }
+}
+
 /// Offer every held engine row again: the drain freed room.
 pub fn retry_held_events() {
     if EMITTING.with(Cell::get) {
@@ -181,6 +228,9 @@ pub fn retry_held_events() {
     }
     for (event, folded) in with_coalescer(Coalescer::take_held) {
         seal(event, folded);
+    }
+    for event in with_coalescer(|c| std::mem::take(&mut c.transitions)) {
+        seal_transition(event);
     }
 }
 
@@ -267,6 +317,76 @@ pub fn store_restored(
     }
 }
 
+/// `store.disconnected`: the audit flusher has not committed to the Store for longer than the stall
+/// limit (BUSBAR-2060), so requests that need a record are refused. Written once per outage, when
+/// the stall is first reported; the row is queued in memory and is sealed once the Store commits
+/// again. The flusher's error text is not carried: it may name the Store's endpoint (see the log).
+/// If the process exits before the Store commits again, this row is lost: the Store is the audit
+/// medium, so that outage's record is the BUSBAR-2060 log line and the `DURABILITY_STALLED`
+/// diagnostic count, not an audit row.
+#[must_use]
+pub fn store_disconnected() -> EngineEvent {
+    EngineEvent {
+        action: "store.disconnected",
+        kind: Some("store".into()),
+        severity: "error",
+        outcome: Some(OUTCOME_DEGRADED),
+        message: "records have not been committed to the Store for longer than the stall limit; \
+                  requests that need a record are refused"
+            .into(),
+        ..Default::default()
+    }
+}
+
+/// `store.connected`: the audit flusher committed again after a reported stall; durable service
+/// resumed. Written only after a `store.disconnected`, so the two bound every outage.
+#[must_use]
+pub fn store_connected() -> EngineEvent {
+    EngineEvent {
+        action: "store.connected",
+        kind: Some("store".into()),
+        severity: "info",
+        message: "records commit to the Store again; durable service resumed".into(),
+        ..Default::default()
+    }
+}
+
+/// `plugin.health`: the live plugin instance `instance` of `kind` changed health state, one row per
+/// transition of its breaker (PLUGIN-FAULT-POLICY v3), written with [`engine_transition`] so no two
+/// are folded. `data` carries two closed words (the host's `HealthState` and `HealthCause`,
+/// plugin-loader `instance`): `state` is `open` (its callers are refused until it recovers by
+/// itself), `probing` (one recovery probe may enter), `closed` (recovered), `stopped` (integrity
+/// evidence: refused until a restart or a reload opens it again from a verified image) or `reopened`
+/// (the operator reopened an open instance); `cause` is `fault`, `hung`, `integrity`, `cooldown`, `probe`, `returned` or `operator`.
+/// `open` and `stopped` are errors, `probing` a warning, the rest info. Nothing the plugin said is
+/// carried.
+#[must_use]
+pub fn plugin_health(
+    kind: &str,
+    instance: &str,
+    state: &'static str,
+    cause: &'static str,
+) -> EngineEvent {
+    let (severity, outcome) = match state {
+        "closed" | "reopened" => ("info", None),
+        "probing" => ("warning", Some(OUTCOME_DEGRADED)),
+        _ => ("error", Some(OUTCOME_DEGRADED)),
+    };
+    EngineEvent {
+        action: "plugin.health",
+        kind: Some(kind.to_string()),
+        instance: Some(instance.to_string()),
+        severity,
+        outcome,
+        message: "a plugin instance changed health state".into(),
+        data: format!(
+            "{{\"cause\":{},\"state\":{}}}",
+            json_str(cause),
+            json_str(state)
+        ),
+    }
+}
+
 /// `diagnostic.raised`: a diagnostic of severity `Actionable` fired (`count` is the times so far).
 #[must_use]
 pub fn diagnostic_raised(code: u16, name: &str, count: u64) -> EngineEvent {
@@ -302,3 +422,7 @@ pub fn note_diagnostic(code: u16, name: &str) {
 #[cfg(test)]
 #[path = "tests/events_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/transition_rows_tests.rs"]
+mod transition_rows_tests;

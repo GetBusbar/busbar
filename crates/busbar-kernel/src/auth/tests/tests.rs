@@ -321,17 +321,21 @@ fn synthesize_table_key(
 }
 
 #[test]
-fn test_synth_key_omitted_pools_grants_all_pools() {
+fn test_synth_key_omitted_pools_states_no_grant() {
     let table = role_table(&[("dev", binding(None, None, None))]);
     let p = grp_principal("test:dev", &["dev"]);
     let key = synthesize_table_key(&p, &table).expect("a bound role must synthesize a key");
     assert_eq!(
         key.allowed_scopes, None,
-        "omitted allowed_pools = ALL pools = None on the key"
+        "omitted allowed_pools states no list: None on the key"
     );
     assert!(key.enabled);
     assert_eq!(key.id, "test:dev");
     assert!(key.group.is_none());
+    assert!(
+        !crate::plane_grants::grant::Grants::of(&key).permits("pool", "p1"),
+        "a key with no stated pool list is refused every pool (deny by default)"
+    );
 }
 
 #[test]
@@ -358,7 +362,8 @@ fn test_synth_key_explicit_empty_pools_fails_closed_c6_flip() {
         ("ops", binding(None, None, None)),
     ]);
     let p = grp_principal("test:dev", &["dev", "ops"]);
-    let key = synthesize_table_key(&p, &table).expect("an omitted-pools binding grants all pools");
+    let key =
+        synthesize_table_key(&p, &table).expect("an omitted-pools binding still synthesizes a key");
     assert_eq!(key.allowed_scopes, None);
 }
 

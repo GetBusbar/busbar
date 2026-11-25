@@ -102,6 +102,7 @@ const fn audit_action_of(verb: KernelVerb) -> Option<&'static str> {
         V::PostPluginsReload => "plugin.reload",
         V::PostPluginsRollback => "plugin.rollback",
         V::DeletePluginsFile => "plugin.remove",
+        V::PostPluginsKindNameReopen => "plugin.reopen",
         V::PostRestart => "admin.restart",
         V::PlaneRecordWrite => "plane_record_write",
         V::ChainBreak => "chain_break",
@@ -279,6 +280,8 @@ pub enum KernelVerb {
     PostPluginsRollback,
     DeletePluginsFile,
     GetPluginsFileSchema,
+    /// PLUGIN-FAULT-POLICY v3 N10: the operator's reopen of an OPEN plugin instance (never a stopped one).
+    PostPluginsKindNameReopen,
 
     PostRestart,
 
@@ -395,6 +398,7 @@ pub const TABLE: &[VerbRow] = table! {
     New TrustApprove "POST" "/api/v1/admin/trust/approve" "trust_approve";
     New TrustRevoke "POST" "/api/v1/admin/trust/revoke" "trust_revoke";
     New MemberApprove "POST" "/api/v1/admin/{term}/{name}/approve" "member_approve";
+    New PostPluginsKindNameReopen "POST" "/api/v1/admin/plugins/{kind}/{name}/reopen" "post_plugins_kind_name_reopen";
     Ledger GetLedgerTotals "GET" "/api/v1/admin/ledger/totals" "get_ledger_totals";
     Ledger GetLedgerCheckpoints "GET" "/api/v1/admin/ledger/checkpoints" "get_ledger_checkpoints";
     Ledger GetLedgerReconciliation "GET" "/api/v1/admin/ledger/reconciliation" "get_ledger_reconciliation";
