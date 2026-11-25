@@ -220,6 +220,32 @@ async fn read_adjustment(
     Err(changing())
 }
 
+/// THE ADMIN VIEW of the two reserved audit rows of `day` (`adjust:usage+`, `adjust:usage-`):
+/// the frozen shared row plus every node's adjustment rows, both read at one generation of the
+/// adjustment partition (SW-ADMIN NEEDS-1: the cold correction writes its audit rows as
+/// NODE_ADJUSTMENT, never the shared rows). Node 0 names no node: no own rows are kept.
+pub(crate) async fn adjustment_pair(
+    store: &CoreStore,
+    day: u64,
+) -> RecordStoreResult<(UsageLedger, UsageLedger)> {
+    for _ in 0..=store.limits().conflict_retries {
+        let seen = generation(store, time_partition(NODE_ADJUSTMENT, day)).await?;
+        let up = read_adjustment(store, 0, correction::ADJUST_UP_BUCKET, day).await?;
+        let down = read_adjustment(store, 0, correction::ADJUST_DOWN_BUCKET, day).await?;
+        let mut expects = vec![seen];
+        expects.extend(up.expects);
+        expects.extend(down.expects);
+        if store
+            .guards_hold(&predicates(&expects))
+            .await
+            .map_err(failure)?
+        {
+            return Ok((up.ledger, down.ledger));
+        }
+    }
+    Err(changing())
+}
+
 /// What one read of a correction holds: its expectations and this node's own rows it read.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RowsSeen {
