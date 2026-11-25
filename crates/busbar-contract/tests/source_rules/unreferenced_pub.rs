@@ -68,8 +68,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
         "is_legal_header_value",
         "named in a busbar-auth-header doc comment",
     ),
-    // Built for tests that live outside this scan (core's `tests/` directories).
-    ("services.rs", "for_test", "test-support constructor"),
     // Security and caps files: cut by their own tasks (C17 T3), not this one.
     ("secret_ref.rs", "resolve_template", "C17 T3"),
     ("secret_ref.rs", "reference_for_role", "C17 T3"),
