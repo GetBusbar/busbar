@@ -2183,7 +2183,7 @@ fn price_metering_row(
     // no fee. On a plane's fee lane (`"<plane>\u{1f}"`), every kept fee unit is filed; the read
     // omits the classes the rate card that prices this row (its era's, else the current one)
     // prices at zero, so an Amend that later prices one brings it back.
-    let fee_card = lane
+    let fee_rates = lane
         .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
         .filter(|(_, subject)| subject.is_empty())
         .map(|(plane, _)| {
@@ -2194,7 +2194,7 @@ fn price_metering_row(
     let classes: std::collections::BTreeMap<String, Count> = r
         .usage_units
         .iter()
-        .filter(|(class, _)| fee_card.is_none_or(|card| card.fee_of(class) != Some(0)))
+        .filter(|(class, _)| fee_rates.is_none_or(|rates| rates.fee_of(class) != Some(0)))
         .map(|(class, n)| (class.clone(), Count::from_micros(*n)))
         .collect();
     // A fee row whose every class was such a unit is no row.
