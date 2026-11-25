@@ -182,7 +182,8 @@ pub struct PlaneDescribe {
     pub upstream_carriers: Vec<Box<str>>,
     /// D_PROTOCOL_CALLER_CARRIER*: per protocol word (one of [`Self::protocols`]), the head fields a caller may present
     /// its own upstream credential on, in describe (preference) order: at most
-    /// `plane::CALLER_CARRIERS_PER_PROTOCOL` per word, no field twice for one word, header place only, no proof flag.
+    /// `plane::CALLER_CARRIERS_PER_PROTOCOL` per word and [`CALLER_CARRIERS_PER_DESCRIBE`] in all, no field twice for one
+    /// word, header place only, no proof flag.
     /// Empty: no protocol of the plane can be a Caller source.
     pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
@@ -658,7 +659,11 @@ pub fn decode_describe(
                 d.issue_routes.push(fact.value);
             }
             t::D_PROTOCOL_CALLER_CARRIER => {
-                // Bound at push: at most CALLER_CARRIERS_PER_PROTOCOL per word, no field twice for one word.
+                // Bound at push: at most CALLER_CARRIERS_PER_DESCRIBE in all and CALLER_CARRIERS_PER_PROTOCOL per
+                // word, no field twice for one word.
+                if d.caller_carriers.len() >= CALLER_CARRIERS_PER_DESCRIBE {
+                    return Err(DescribeInvalid("describe.protocol_caller_carrier"));
+                }
                 let one = caller_carrier(rec)?;
                 let mut same_word = d
                     .caller_carriers
@@ -1147,7 +1152,7 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
 }
 
 /// The most D_PROTOCOL_CALLER_CARRIER items one describe may state, all words together (designer 2A-sec-B TC7):
-/// sixteen protocol words of `plane::CALLER_CARRIERS_PER_PROTOCOL` each. RED STUB: not yet judged.
+/// sixteen protocol words of `plane::CALLER_CARRIERS_PER_PROTOCOL` each. Judged at each item's push.
 pub const CALLER_CARRIERS_PER_DESCRIBE: usize = 64;
 
 /// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
