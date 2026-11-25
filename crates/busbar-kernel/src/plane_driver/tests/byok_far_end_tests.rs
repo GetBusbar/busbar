@@ -920,7 +920,7 @@ async fn rb2_a_refused_caller_key_ends_the_walk_after_one_upstream_call_counted_
     );
     drop(far);
     assert_eq!(
-        caller.table.opened(),
+        caller.table.opened.lock().unwrap().len(),
         1,
         "one upstream call, never one per member"
     );
@@ -1175,7 +1175,11 @@ async fn rc7_an_upstream_403_to_the_callers_key_ends_the_walk_naming_the_carrier
         "no Retry-After is stated for it"
     );
     drop(far);
-    assert_eq!(caller.table.opened(), 1, "one upstream call");
+    assert_eq!(
+        caller.table.opened.lock().unwrap().len(),
+        1,
+        "one upstream call"
+    );
     assert_eq!(
         counted.get("busbar_caller_credential_refused_total{cause=refused}"),
         1

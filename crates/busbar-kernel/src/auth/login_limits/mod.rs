@@ -935,7 +935,13 @@ fn outcome_label(v: &CredentialVerdict) -> &'static str {
 /// claim ([`LoginGuard::credential_submit_admitted`]), and calls [`judge_admitted`].
 pub async fn judge(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialVerdict {
     let policy = cx.guard.policy();
-    match cx.guard.source_admitted(&policy, attempt.source, cx.now) {
+    // The source table under the guard's one lock, released before any audit, store or plugin call.
+    let admitted = {
+        let mut limits = lock(&cx.guard.limits);
+        cx.guard
+            .source_admitted(&mut limits.sources, &policy, attempt.source, cx.now)
+    };
+    match admitted {
         Ok(admitted) => judge_admitted(cx, attempt, admitted).await,
         Err(label) => CredentialVerdict::Throttled {
             retry_after_secs: cx
