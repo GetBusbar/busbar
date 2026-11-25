@@ -9,6 +9,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **Busbar does not back up or restore the Store.** 1.6.0 Removed: `POST /api/v1/admin/store-restore`, which only ever refused, is gone (it answers `404` like any unknown path); back up and restore the Store with your database's own tools, and Busbar detects a restored Store at start (see [backup and restore](docs/operations.md#backup-and-restore)).
 
+- **A request's credential lines are paid for before any token is decoded.**
+  1.6.0 Changed: the credential judges of a native route (sender constraint, bound-carrier scan, audience check, core keys, core-issued credentials) share one reading of the head's `authorization`, carrier and proof lines, and core asks the owner of core-issued credentials once per line whether its token is key-bound (the same reading that answers the head's sender constraint) instead of asking again in the bound-carrier scan. That reading is charged to the request before any judge decodes a token. A request that cannot pay for it gets the capacity outcome the walks gave before, now before any token is decoded: on a data, upgrade or core-key route the request is ended unanswered and the connection closed; on a data route it is also counted in the refusal counts the flusher writes (`authenticate` / `credential_budget`, status 0, only this charge: every other capacity failure keeps its own count) and warned at most once a minute per listener; the unrouted judgement answers it as a denial (its `401` path, as when an earlier walk could not pay) and the token exchange and the delegate surface answer `503`. Before, a presentation the sender constraint refused was answered `401` even when the request could not pay, because that reading was not charged. Every outcome for a request that can pay is unchanged. A `keys` entry carrier, or a chain member's credential header, named as the proof-of-possession field (`dpop`) is now refused when the configuration is loaded, validated or applied (BUSBAR-3181) (previously accepted, and a proof presented on it was read as a credential); a member that declares that field as its proof carrier is unaffected.
+
 - **`/metrics` and `/metrics/hooks` are served on the admin listener only.**
   1.6.0 Changed: 1.5.5 served them on the data listener (`listen`, default `:8080`) behind a virtual key, once a `module: prometheus` export instance was configured. 1.6.0 serves them only on the admin listener (`admin_listen`, default `127.0.0.1:8081`) behind the admin chain (read-only scope is enough), governed by `telemetry.enabled`; the data listener answers `404`. Repoint scrape jobs at the admin listener and give them an admin credential. See [the upgrade guide](docs/migration-1.6.md#metrics-moves-to-the-admin-listener).
 
@@ -496,6 +499,13 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
   empty value from vault or a `kind: secret` plugin changes from `... to an EMPTY value; a secret
   must be non-empty` to `... resolved to an EMPTY or whitespace-only (BLANK) value; a secret must
   have content`. The admin-token refusal text is unchanged.
+
+- **A secret source's own refusal text reached errors and logs.** When a secret did not resolve, the
+  boot, `busbar validate` and the plugin error printed the source's own text after `cannot resolve:`,
+  and a source can put the value or part of it in that text. Every source (env, file, vault and
+  `kind: secret` plugins) is now stated by core's fixed text for the refusal kind: an unset `env:`
+  variable reads `secret env:VAR cannot resolve: not found (the source cannot resolve it)` where
+  1.5.5 read `... environment variable 'VAR' is unset`.
 
 - **A plugin's settings schema could hang the packaging tool.** `busbar-plugin-pack`'s `$ref`/`allOf`
   resolver had a cycle guard and no depth bound, and the walk that calls it advances its own depth
