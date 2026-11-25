@@ -48,38 +48,37 @@ fn key(bucket: &str, window: u64, segment: Segment) -> CellKey {
     }
 }
 
-/// The fee segment of a charge in `era`: the flat base, or one `per_request` unit on the plane's
+/// The fee segment of one fee of a charge in `era`: the flat base, or one fee unit on the plane's
 /// fee lane.
-fn fee_segment(lane: Option<&str>, era: Option<String>) -> Segment {
-    match lane {
+fn fee_segment(leg: Option<(&str, &str)>, era: Option<String>) -> Segment {
+    match leg {
         None => Segment::Fee { era },
-        Some(lane) => Segment::Unit {
+        Some((lane, unit)) => Segment::Unit {
             lane: String::from(lane),
-            unit: String::from(busbar_kernel_ledger::cost::PER_REQUEST),
+            unit: String::from(unit),
             era,
         },
     }
 }
 
-/// THE ADMISSION: one request and one fee on every cell the charge reached, at the window it
+/// THE ADMISSION: one request and its fees on every cell the charge reached, at the window it
 /// landed on (`FeeCharge::cells`), in the admission's cohort.
 pub fn admitted(tail: &mut MoneyTail, charge: &FeeCharge) -> Result<(), TailError> {
     let era = era_tag(charge.era);
-    // The flat base counts whole requests; the plane fee is one `per_request` unit (micro-units).
-    let fee = match charge.fee_lane() {
-        None => 1,
-        Some(_) => Count::ONE.micros(),
-    };
     for (bucket, window) in &charge.cells {
         tail.add_cell(key(bucket.as_str(), *window, Segment::Requests), 1)?;
-        tail.add_cell(
-            key(
-                bucket.as_str(),
-                *window,
-                fee_segment(charge.fee_lane(), era.clone()),
-            ),
-            fee,
-        )?;
+        // The flat base counts whole requests; a plane fee is one unit (micro-units) of each fee
+        // unit the route charged.
+        for leg in charge.fee_legs() {
+            let fee = match leg {
+                None => 1,
+                Some(_) => Count::ONE.micros(),
+            };
+            tail.add_cell(
+                key(bucket.as_str(), *window, fee_segment(leg, era.clone())),
+                fee,
+            )?;
+        }
     }
     Ok(())
 }
@@ -403,8 +402,9 @@ pub fn count_session_clamped() {
 }
 
 /// RULING 5, the unit side: the usage counts a unit's tail moves, per class, on each
-/// (bucket, window) it names: every lane and every cohort summed, the plane fee unit (a
-/// `per_request` count on a plane's fee lane, whose name ends with the plane separator) left out.
+/// (bucket, window) it names: every lane and every cohort summed, the plane fee units (a
+/// `per_request` or `per_session` count on a plane's fee lane, whose name ends with the plane
+/// separator) left out.
 /// A tail folds to its signed line's counts when every bucket it names states exactly the line's
 /// usage counts.
 pub fn unit_counts(tail: &MoneyTail) -> BTreeMap<(String, u64), BTreeMap<String, i128>> {
@@ -436,7 +436,7 @@ pub fn unit_counts(tail: &MoneyTail) -> BTreeMap<(String, u64), BTreeMap<String,
 }
 
 /// RULING 5, the fee side: the fees a unit's tail moves on `(bucket, window)`, in whole requests:
-/// the flat base in every cohort, or the plane fee unit.
+/// the flat base in every cohort, or each plane fee unit.
 pub fn fee_count(tail: &MoneyTail, bucket: &str, window: u64) -> i128 {
     tail.cells()
         .filter(|(key, _)| key.bucket == bucket && key.window == window)
@@ -451,6 +451,6 @@ pub fn fee_count(tail: &MoneyTail, bucket: &str, window: u64) -> i128 {
 }
 
 fn is_plane_fee(lane: &str, unit: &str) -> bool {
-    unit == busbar_kernel_ledger::cost::PER_REQUEST
+    busbar_kernel_ledger::cost::FeeUnits::EVERY.charges(unit)
         && lane.ends_with(busbar_kernel_ledger::cost::PLANE_LANE_SEP)
 }

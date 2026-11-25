@@ -750,8 +750,13 @@ impl GovState {
         if !self.fleet.enabled() {
             return None;
         }
-        // The unit's member set may be qualified by its plane or not: cover the larger of the two fees.
-        let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
+        // The unit's member set may be qualified by its plane or not, and its route may charge any
+        // of the plane's fee units: cover the largest admission fee (the admission itself records
+        // its route's own fee on the lease, `FleetCaps::check`).
+        let every = busbar_kernel_ledger::cost::FeeUnits::EVERY;
+        let fee = cost
+            .request_fee_on(plane, every)
+            .max(cost.request_fee_on("", every));
         // The capped buckets are read straight off the cost scheme's chain: their ids are the
         // member's, borrowed for the whole top-up, never copied for it. The walk is a plain slice
         // loop: no closure-typed iterator is held across the awaits below, so the future stays

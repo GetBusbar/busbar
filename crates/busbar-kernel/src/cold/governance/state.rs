@@ -31,15 +31,17 @@ pub(crate) fn state_missing_group(group: &str) -> LimitBlocked {
     LimitBlocked::MissingGroup(Text::from(Arc::<str>::from(group)))
 }
 
-/// `state`: the one-fee-request unit map, built once per process.
+/// `state`: the fee unit maps of an admission, one per set of fee units a route charges (one of
+/// each unit in the set), built once per process.
 #[cold]
-pub(crate) fn state_per_request_one() -> BTreeMap<String, Count> {
-    let mut one = BTreeMap::new();
-    one.insert(
-        busbar_kernel_ledger::cost::PER_REQUEST.to_owned(),
-        Count::ONE,
-    );
-    one
+pub(crate) fn state_fee_units_one(
+) -> [BTreeMap<String, Count>; busbar_kernel_ledger::cost::FeeUnits::SETS] {
+    std::array::from_fn(|at| {
+        busbar_kernel_ledger::cost::FeeUnits::at(at)
+            .units()
+            .map(|unit| (unit.to_owned(), Count::ONE))
+            .collect()
+    })
 }
 
 /// `state`: the key's own budget bucket named by the key's id, made shared text: the one name a

@@ -547,6 +547,18 @@ impl RouteRecord {
                 Charges::Only(names) => !names.is_empty(),
             }
     }
+
+    /// The fee units a unit on this route charges (designer 1A CHANGE (a)): core's fee units
+    /// among its stated charges, every fee unit where it stated none (fails closed, as
+    /// [`Charges::Every`]), none where no money moves. Its admission fee is the sum of their fees.
+    pub fn fee_units(&self) -> busbar_kernel_ledger::cost::FeeUnits {
+        use busbar_kernel_ledger::cost::FeeUnits;
+        match (&self.money, &self.charges) {
+            (Money::None, _) => FeeUnits::NONE,
+            (Money::Unit, Charges::Every) => FeeUnits::EVERY,
+            (Money::Unit, Charges::Only(names)) => FeeUnits::of(names.iter().map(|name| &**name)),
+        }
+    }
 }
 
 /// One plane image's claim on scope kinds, for the rule that every kind belongs to the one image

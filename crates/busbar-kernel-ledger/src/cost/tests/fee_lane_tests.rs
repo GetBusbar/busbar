@@ -78,8 +78,7 @@ fn tallied(rate_card: &RateCard, p: &Posting) -> Result<u128, crate::cost::Money
     crate::cost::nanos_of_exact(tally.exact()?)
 }
 
-/// A present plane rate card: four request units and one session on `p`'s fee lane are 4 × (3 + 40)
-/// + 1 × 40: a fee lane's `per_request` count is an admission, priced at the admission fee (R11-FEE)
+/// A present plane rate card: four request units and one session on `p`'s fee lane are 4 × 3 + 1 × 40
 #[test]
 fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every_read() {
     let rate_card = rate_card();
@@ -88,7 +87,7 @@ fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every
         &[(PER_REQUEST, 4), (PER_SESSION, 1)],
         0,
     );
-    let expected = (4 * (3 + 40) + 40) * NANOS_PER_CENT;
+    let expected = (4 * 3 + 40) * NANOS_PER_CENT;
 
     assert_eq!(
         tallied(&rate_card, &p),
@@ -112,7 +111,7 @@ fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every
             .find(|l| l.class == class)
             .map(|l| (l.unit_price_nanos, l.unpriced))
     };
-    assert_eq!(unit(PER_REQUEST), Some(((3 + 40) * NANOS_PER_CENT, false)));
+    assert_eq!(unit(PER_REQUEST), Some((3 * NANOS_PER_CENT, false)));
     assert_eq!(unit(PER_SESSION), Some((40 * NANOS_PER_CENT, false)));
 
     let history = crate::cost::History::opening(rate_card, 0);
@@ -164,7 +163,7 @@ fn a_stray_class_on_a_fee_lane_still_refuses_and_an_ordinary_lane_is_untouched()
         &[("calls", 2)],
         2,
     );
-    let expected = 2 * 7_000 + 2 * (3 + 40) * NANOS_PER_CENT;
+    let expected = 2 * 7_000 + 2 * 3 * NANOS_PER_CENT;
     assert_eq!(tallied(&rate_card, &served), Ok(expected));
     let priced =
         price_at_rate_card(EntryKey::new(0, [0; 8], 0), &rate_card, &served).expect("priced");
