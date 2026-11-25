@@ -81,6 +81,58 @@ fn selected_rule_ids_are_unique_across_metrics_in_each_group() {
     );
 }
 
+/// The selected-resource rate rule (`id`, `upstream_resource`, `per_key`, `enforcement: process`)
+/// was never released: no loadable plane could enforce it, so a `groups.<g>.limits[]` entry (or a
+/// `child_default` one) carrying any of its four keys is refused at config read, naming the
+/// retirement and the key, never accepted and silently ignored and never a bare unknown key.
+#[test]
+fn a_selected_rate_rule_is_refused_by_name() {
+    const RULE: &str =
+        "id: r, upstream_resource: p/r, per_key: true, enforcement: process, requests: 1, per: minute";
+    let cases: [(String, &[&str]); 5] = [
+        (
+            format!("{{{RULE}}}"),
+            &["id", "upstream_resource", "per_key", "enforcement"],
+        ),
+        ("{id: r, requests: 1, per: minute}".into(), &["id"]),
+        (
+            "{upstream_resource: p/r, requests: 1, per: minute}".into(),
+            &["upstream_resource"],
+        ),
+        (
+            "{per_key: true, requests: 1, per: minute}".into(),
+            &["per_key"],
+        ),
+        (
+            "{enforcement: process, requests: 1, per: minute}".into(),
+            &["enforcement"],
+        ),
+    ];
+    for (limit, keys) in cases {
+        for yaml in [
+            format!("team:\n  limits:\n    - {limit}\n"),
+            format!("team:\n  child_default:\n    limits:\n      - {limit}\n"),
+        ] {
+            let err = match busbar_contract::yaml::from_str::<BTreeMap<String, GroupCfg>>(&yaml) {
+                Ok(ok) => panic!("a selected rate rule must be refused at read, parsed {ok:?}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                err.contains("selected-resource rate rules were never released"),
+                "{yaml}: the refusal must name the retirement: {err}"
+            );
+            assert!(
+                keys.iter().any(|key| err.contains(&format!("`{key}`"))),
+                "{yaml}: the refusal must name the key: {err}"
+            );
+            assert!(
+                !err.contains("unknown field"),
+                "{yaml}: not a bare unknown key: {err}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_unknown_field_list_is_1_5_5s() {
     crate::tests::bind_llm_plane();
