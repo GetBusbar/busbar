@@ -248,7 +248,8 @@ impl Node {
         let shutdown = busbar_kernel::detached::worker_shutdown();
         self.cores.started(tokio::time::Instant::now());
         // THE SWITCH (designer 1 point 2): money ticks on its OWN loop, never behind an audit
-        // await; this loop is the audit flush only. Both stop at the same signal and seal.
+        // await; this loop is the audit flush only. This loop stops flushing at the worker stop;
+        // money keeps ticking through the drain until the final pass seals (FX-B5).
         let money = tokio::spawn(Arc::clone(&self).run_money_flusher(shutdown.clone()));
         // ITS OWN WATCH (15:33 point 7): a task of its own, never this loop's select, so a hung
         // audit flush or a panic of this loop neither delays nor drops the money flusher's judge.
@@ -277,9 +278,13 @@ impl Node {
                 // A queued admin audit row is handed to the audit log once more on the way out, so
                 // the final pass's audit flush can still carry it (never awaited).
                 busbar_kernel::audit::auditlog::drain_queued_audit();
-                // The money loop stops at its own next boundary (never cancelled mid-commit); its
-                // watch judges its end (a panic while stopping is logged there; the exit is decided
-                // by shutdown::incomplete through `tails.holds()`).
+                // THE HAND-OVER (FX-B5): the money loop keeps committing through the drain ([1]
+                // requests, [S] settle, [3], [4]) and stops at its first boundary after the final
+                // flush seals (never cancelled mid-commit). This join is therefore the hand-over:
+                // the final pass waits for it (`final_batch`), so the money flusher and the final
+                // pass never commit concurrently. Its watch judges its end (a panic while stopping
+                // is logged there; the exit is decided by shutdown::incomplete through
+                // `tails.holds()`).
                 if let Err(error) = money.await {
                     tracing::error!(%error, "the money flusher's watch failed while stopping");
                 }
@@ -374,9 +379,20 @@ impl Node {
     /// THE MONEY FLUSHER (owner rule AUDIT-FINAL, designer 1 point 2): every
     /// `advanced.usage_flush_interval_ms` (read at each tick), money's own per-node writer commits
     /// every tail handed since the last tick. It never awaits the audit flush, works with no
-    /// journal bound, and keeps its own stall latch (`TailBook::refuses_money`). It returns
-    /// BEFORE a tick once stopping or once the final batch sealed (B13): the final batch is the
-    /// one last money commit.
+    /// journal bound, and keeps its own stall latch (`TailBook::refuses_money`).
+    ///
+    /// It TICKS FIRST (FX-B5): the latch's last commit was stamped when the latch was made at
+    /// boot, so a flusher that slept first would leave a slow boot's age on the first billable
+    /// open and trip the latch on a healthy store; the first tick (an empty one writes nothing)
+    /// restarts that clock as the flusher starts.
+    ///
+    /// It KEEPS TICKING THROUGH THE DRAIN (FX-B5): the worker stop fires before the drain's
+    /// requests, settle and seal phases, and every tail handed in them is committed here, so a
+    /// kill inside the drain loses only the tails since the last tick, and a drain longer than
+    /// the stall limit raises no BUSBAR-2060. It returns BEFORE a tick once the final flush
+    /// sealed (B13): the final batch is the one last money commit, and the final pass starts only
+    /// after this task ended (the hand-over: `final_batch` joins the core flusher, which joins
+    /// this task), so the two never commit concurrently.
     async fn run_money_flusher(
         self: Arc<Self>,
         shutdown: Option<tokio::sync::watch::Receiver<bool>>,
@@ -386,31 +402,92 @@ impl Node {
         }
         let mut changes = busbar_kernel::config::limits::flush_interval_changes();
         loop {
+            if !self.final_flush.admits_flush() {
+                return;
+            }
+            // The tick timer's latch judgement, then the tick.
+            self.tails.observe();
+            let _committed = self.tails.commit().await;
             // The one effective interval (15:33 point 4), the one the latch's limit reads.
             let every = busbar_kernel::config::limits::flush_interval();
             // A config publish that changes it wakes this wait (16:00 FREEZE ITEM): the latch's
             // limit follows a reload at once, so a flusher finishing an old, longer sleep would
             // leave the last commit older than the new limit and refuse money on a healthy store.
             // It ticks at once and then sleeps the new period.
-            let stopping = tokio::select! {
+            tokio::select! {
                 biased;
-                () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
                 changed = changes.changed() => {
                     if changed.is_err() {
                         // The sender is process-wide and never dropped; never spin if it were.
                         std::future::pending::<()>().await;
                     }
-                    false
                 }
-                () = tokio::time::sleep(every) => false,
-            };
-            if stopping || !self.final_flush.admits_flush() {
-                return;
+                () = tokio::time::sleep(every) => {}
+                // The hand-over is prompt: once the worker stop fired, a sealed final flush ends
+                // this wait within one poll, never a whole (possibly long) interval later.
+                () = self.sealed(shutdown.clone()) => {}
             }
-            // The tick timer's latch judgement, then the tick.
-            self.tails.observe();
-            let _committed = self.tails.commit().await;
         }
+    }
+
+    /// Ends once the final flush has sealed, polled only after the worker stop fired (during the
+    /// drain, never while serving): the money flusher's wait ends within `SEAL_POLL` of the seal.
+    async fn sealed(&self, shutdown: Option<tokio::sync::watch::Receiver<bool>>) {
+        busbar_kernel::detached::shutdown_fired(shutdown).await;
+        while self.final_flush.admits_flush() {
+            tokio::time::sleep(SEAL_POLL).await;
+        }
+    }
+
+    /// THE GRACEFUL STOP'S ONE FINAL BATCH WITH ITS HAND-OVER (FX-B5): `FinalFlush::run` seals
+    /// (from then on the money flusher stops at its next boundary and never ticks again), and its
+    /// FIRST pass joins `core_flusher` before anything is committed. The core flusher stopped its
+    /// audit flushes at the worker stop and ends only once the money flusher it joins has ended,
+    /// so the final pass never commits beside a periodic flusher. A core flusher that failed is
+    /// answered as the second value (a failure the stop reports; the pass still runs); one that
+    /// never ends holds the run, which the caller's drain bound detaches.
+    pub(crate) async fn final_batch<R, RF>(
+        self: Arc<Self>,
+        core_flusher: tokio::task::JoinHandle<()>,
+        retire: R,
+        until: tokio::time::Instant,
+        retry: std::time::Duration,
+    ) -> (
+        busbar_kernel::governance::batch::final_flush::Ended,
+        Option<String>,
+    )
+    where
+        R: FnOnce() -> RF,
+        RF: std::future::Future<Output = Result<(), String>>,
+    {
+        let failed: Arc<std::sync::OnceLock<String>> = Arc::default();
+        let mut flusher = Some(core_flusher);
+        let passes = Arc::clone(&self);
+        let seen = Arc::clone(&failed);
+        let ended = self
+            .final_flush
+            .run(
+                || (),
+                move || {
+                    let flusher = flusher.take();
+                    let node = Arc::clone(&passes);
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        if let Some(flusher) = flusher {
+                            if let Err(error) = flusher.await {
+                                let _ = seen
+                                    .set(format!("periodic core audit flusher failed: {error}"));
+                            }
+                        }
+                        node.final_pass().await
+                    }
+                },
+                retire,
+                until,
+                retry,
+            )
+            .await;
+        (ended, failed.get().cloned())
     }
 
     /// THE GRACEFUL STOP'S FINAL PASS (B6 `FlushPass`): the audit flush when audit is on, then the
@@ -461,6 +538,9 @@ impl Node {
         }
     }
 }
+
+/// How often the draining money flusher looks for the final flush's seal (FX-B5 hand-over).
+const SEAL_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Each native serving generation binds its money seam once, where the generation is composed
 /// (a start or a reload), never per request.
