@@ -943,6 +943,29 @@ mod tests {
         );
     }
 
+    /// J1a: the run text reaches core's log fields and its WORK_FIND as the plane wrote it, so decode takes it only
+    /// as a work reference (32 lowercase hex digits), the one form WORK_FIND and WORK_SETTLE accept.
+    #[test]
+    fn run_usage_whose_run_is_not_a_work_reference_is_refused_at_decode() {
+        let not_references: [&[u8]; 7] = [
+            b"wk-1",
+            b"run\nBUSBAR-0000 forged log line",
+            b"00112233445566778899AABBCCDDEEFF",
+            b"00112233445566778899aabbccddeef",
+            b"00112233445566778899aabbccddeeff0",
+            b"00112233445566778899aabbccddeefg",
+            b"../../00112233445566778899aabbcc",
+        ];
+        for run in not_references {
+            let w = run_usage_body(&[(tag::WK_REF, run), (tag::RU_EVIDENCE, &[7; 32])]);
+            assert!(
+                decode_run_usage(w.as_bytes()).is_err(),
+                "a run that is not a work reference is refused: {:?}",
+                String::from_utf8_lossy(run)
+            );
+        }
+    }
+
     #[test]
     fn run_usage_that_names_no_run_or_no_whole_digest_is_refused() {
         let too_long = "w".repeat(MAX_RUN_ID + 1);
