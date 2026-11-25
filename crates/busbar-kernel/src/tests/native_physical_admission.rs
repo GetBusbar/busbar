@@ -230,7 +230,7 @@ fn fixture_for(class: AdmissionClass, auth: RouteAuth) -> Fixture {
         listener,
         app,
         prepared,
-        budget: crate::limits::process_admission::ProcessAdmission::with_limits(3, 1024, 128),
+        budget: crate::limits::process_admission::ProcessAdmission::with_limits(2, 1024, 128),
     }
 }
 pub(crate) fn accepted() -> AcceptedConnection {

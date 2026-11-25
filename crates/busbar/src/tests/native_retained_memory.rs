@@ -275,7 +275,7 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
 }
 
 /// PERF-1 B (T-B1): a slow notary holds a finished unit's bytes, never its place. With
-/// `max_inbound_concurrent: 2` the gateway has one Data place (the other is the Operator reserve)
+/// `max_inbound_concurrent: 1` the gateway has one Data place (the Operator reserve sits above it)
 /// and the notary signs no page, so no unit can retire: 100 sequential calls are each answered
 /// 200, the place is back as each answer is delivered, the book holds all 100 finished units and
 /// what they keep charged is bytes, at most [`RETAINED_UNIT_BYTES`] each. A unit that kept its
@@ -295,7 +295,7 @@ async fn a_finished_unit_gives_its_place_back_while_the_notary_holds_its_receipt
     let mut deployment = deployment(card, &upstream);
     deployment
         .sections
-        .push_str("limits:\n  max_inbound_concurrent: 2\n");
+        .push_str("limits:\n  max_inbound_concurrent: 1\n");
     with_native_fixture(deployment, |fixture| async move {
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));

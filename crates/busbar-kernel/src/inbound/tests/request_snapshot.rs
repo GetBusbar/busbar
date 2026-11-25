@@ -27,7 +27,7 @@ fn input<'a>(
 
 #[test]
 fn http_header_values_and_uri_share_original_backing_through_clones() {
-    let budget = ProcessAdmission::with_limits(2, 4096, 0);
+    let budget = ProcessAdmission::with_limits(1, 4096, 0);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let headers = [
         ("x-token", b"first".as_slice()),
@@ -88,7 +88,7 @@ fn invalid_http_header_projection_releases_its_snapshot_share() {
 
 #[test]
 fn native_snapshot_preserves_all_original_fields_and_duplicate_header_order() {
-    let budget = ProcessAdmission::with_limits(2, 4096, 0);
+    let budget = ProcessAdmission::with_limits(1, 4096, 0);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let headers = [
         ("x-token", b"first".as_slice()),
@@ -135,7 +135,7 @@ fn native_snapshot_preserves_all_original_fields_and_duplicate_header_order() {
 
 #[test]
 fn independent_captures_pay_independently_and_empty_input_keeps_count() {
-    let budget = ProcessAdmission::with_limits(2, 4096, 0);
+    let budget = ProcessAdmission::with_limits(1, 4096, 0);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let first = ChargedRequestSnapshot::capture(input(&[]), &request).unwrap();
     let used = budget.used().0;
@@ -222,7 +222,7 @@ fn exact_capture_limit_and_invalid_query_reclaim_every_reservation() {
 
 #[test]
 fn frozen_selection_shares_native_backing_and_rejects_equal_legacy_or_foreign_snapshots() {
-    let budget = ProcessAdmission::with_limits(2, 4096, 0);
+    let budget = ProcessAdmission::with_limits(1, 4096, 0);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let snapshot = ChargedRequestSnapshot::capture(input(&[]), &request).unwrap();
     let used = budget.used();
@@ -354,7 +354,7 @@ fn header_extent_overflow_is_rejected_before_copy_or_iteration() {
 
 #[test]
 fn retained_body_bytes_keep_the_complete_snapshot_charge_and_original_admission() {
-    let budget = ProcessAdmission::with_limits(2, 4096, 0);
+    let budget = ProcessAdmission::with_limits(1, 4096, 0);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let snapshot = ChargedRequestSnapshot::capture(input(&[]), &request).unwrap();
     let charged = budget.used();

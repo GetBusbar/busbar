@@ -10,7 +10,7 @@ use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
 #[tokio::test]
 async fn opaque_source_and_gathered_backing_are_independently_charged() {
-    let budget = ProcessAdmission::with_limits(2, 64, 8);
+    let budget = ProcessAdmission::with_limits(1, 64, 8);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let source = request.copy_input(b"payload").unwrap().into_bytes();
     let gathered = gather(Body::from(source.clone()), &request, 7)
@@ -46,7 +46,7 @@ async fn gather_refuses_independent_copy_without_releasing_source_credit() {
 
 #[tokio::test]
 async fn gather_cancellation_releases_partial_output_without_restarting_reader() {
-    let budget = ProcessAdmission::with_limits(2, 64, 8);
+    let budget = ProcessAdmission::with_limits(1, 64, 8);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let source = request.copy_input(b"part").unwrap().into_bytes();
     let input = stream::iter([Ok::<_, std::io::Error>(source)]).chain(stream::pending());
