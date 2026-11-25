@@ -9,12 +9,14 @@
 //! - Written BEFORE sealing starts under a key: each time a signing key is to be installed as the
 //!   at-rest key on a node with a store (from then on any owner may seal under it), the marker
 //!   first names it and the previous key, and a write that fails refuses the apply or the boot
-//!   (Designer 2A-sec 22:02 P1); then the keys are installed and re-wrapped. A re-wrap pass that
-//!   completed drops the previous key the config names and adds the current one; ids its keys do
-//!   not open stay named (it re-sealed nothing under them). Otherwise the current key and the
-//!   previous key are added to what it already names (a pending pass names its previous key
-//!   again, Designer 2A-sec 21:45 F2). A pass completes only when EVERY owner of sealed state
-//!   answered with nothing left on the previous key (Designer 2A-sec-A 16:17 B1, asked of the owners): the
+//!   (Designer 2A-sec 22:02 P1); then the keys are installed and re-wrapped. An apply names them
+//!   as its build's last fallible step, and a boot that fails before it installs them restores
+//!   what the marker named (Designer 2A-sec 22:17 c1): a key a failed build never installed is
+//!   not left named. A re-wrap pass that completed drops the previous key the config names and
+//!   adds the current one; ids its keys do not open stay named (it re-sealed nothing under them).
+//!   Otherwise the current key and the previous key are added to what it already names (a pending
+//!   pass names its previous key again, Designer 2A-sec 21:45 F2). A pass completes only when
+//!   EVERY owner of sealed state answered with nothing left on the previous key (Designer 2A-sec-A 16:17 B1, asked of the owners): the
 //!   identity credential rows; the deployment keyset row (`busbar.keyset.v1`), which is the seal
 //!   of the audit chain's live key certificate (the certificate is signed by keys derived from that
 //!   keyset); and the issuer's kept signing key (`IssuerSeam::rewrap`).
@@ -207,8 +209,17 @@ impl AtRestMarker {
     /// marker still names exactly what that call wrote: a later write (a re-seal pass, another
     /// node's naming) is left as it is. `true` when it restored.
     pub async fn unname(&self, named: Named) -> Result<bool, String> {
-        // Scaffolding (red): nothing is restored yet.
-        Ok(named.before.is_some() && named.after.is_empty())
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        loop {
+            let (held, marked) = self.read().await?;
+            if held.is_none() || marked != named.after {
+                return Ok(false);
+            }
+            if self.put(held, named.before.as_deref()).await? {
+                return Ok(true);
+            }
+        }
     }
 
     /// One compare-and-set write of the marker row over `held` (what [`Self::read`] answered):
