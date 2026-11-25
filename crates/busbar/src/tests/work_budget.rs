@@ -1033,6 +1033,8 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
         // run opened, its binding held for the money candidate, then (once the tick recorded
         // it) the paid FORWARD through `dispatch_after`. Every piece of the request is counted;
         // the tick between them is counted apart.
+        // Every store round trip counted in the request's windows is named, with where it came from.
+        let _ = busbar_contract::work_count::watch_store_trips(true);
         let before = Tally::now();
         let opening = work
             .open_run(&who, identity.as_bytes(), "/runs/1", 60)
@@ -1040,6 +1042,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
         let reference = opening.run();
         book.bind(RunId::new("widgets", reference).expect("a run id"), binding);
         let mut create = Tally::now().since(before);
+        let mut trips = busbar_contract::work_count::watch_store_trips(false);
 
         let before = Tally::now();
         run_riders::ride(&mut book, &mut money);
@@ -1054,6 +1057,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
         );
 
         let forwarded = std::sync::atomic::AtomicUsize::new(0);
+        let _ = busbar_contract::work_count::watch_store_trips(true);
         let before = Tally::now();
         let sent = opening
             .dispatch_after(std::time::Instant::now() + Duration::from_secs(5), |text| {
@@ -1066,6 +1070,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
             .await
             .expect("the run is recorded: the paid forward goes");
         let dispatch = Tally::now().since(before);
+        trips.extend(busbar_contract::work_count::watch_store_trips(false));
         create.store_round_trips += dispatch.store_round_trips;
         assert_eq!(
             forwarded.load(std::sync::atomic::Ordering::SeqCst),
@@ -1092,7 +1097,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
         assert!(
             create.store_round_trips <= max,
             "[{SECTION}]: a run create made {} store calls on its request (budget {max}); the \
-             request never touches a store, the tick does",
+             request never touches a store, the tick does: {trips:#?}",
             create.store_round_trips
         );
         assert!(
