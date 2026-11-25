@@ -773,7 +773,7 @@ pub mod seam {
         /// `GET /auth/token` of a generation with a bound method: the hosted browser login page.
         pub browser: fn(Arc<AppHandle>, Request<Body>) -> Answer<Response>,
         /// `GET /auth/token` of a generation with no bound method (assembled so when its router is
-        /// built, [`super::LoginRoutes`]): the no-login page it was given, or the sign-out, begin
+        /// built, `LoginRoutes`): the no-login page it was given, or the sign-out, begin
         /// and callback answers of a generation that has nothing to sign in through.
         pub no_login: NoLoginFn,
         /// The no-login page for a generation whose top-level `public_url` is this, rendered once
