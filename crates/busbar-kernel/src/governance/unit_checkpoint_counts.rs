@@ -291,18 +291,31 @@ impl GovState {
 
     /// A host-measured unit's terminal counts, accrued in memory to its targets (UNWIRE of the
     /// host measurement terminal, SW-B3): the accrual reports what it applied to the dark seam,
-    /// so the tail rides the batch. Refused whole on overflow; nothing is posted then.
+    /// so the tail rides the batch. Its metering row ([`measured_meter`]) is accrued with the
+    /// cells, as an ordinary unit's is (SW-HOST, SW2I-1): after every cell is staged and before
+    /// any is published, so a refused meter posts no cell and a refused cell meters nothing. A
+    /// user measurement's cells and meter are ONE tail (its unit's end); a system measurement has
+    /// no target and no unit, so its meter is a tail of its own. Refused whole on overflow;
+    /// nothing is posted then.
     pub(crate) fn accrue_measured_terminal(
         &self,
         snapshot: &UnitCheckpoint,
     ) -> Result<(), CountError> {
+        let _tail = (snapshot.unit != 0).then(|| super::batch::seam::unit_end(snapshot.unit));
+        let (key, counts) = measured_meter(snapshot);
         self.accrue_lanes_targets(
             &snapshot.targets,
             &[(snapshot.lane.as_str(), &snapshot.units)],
             snapshot.budget_era(),
             snapshot.arrived,
             false,
-            || Ok(()),
+            || {
+                if counts.is_zero() {
+                    Ok(())
+                } else {
+                    self.pending_metering.try_accrue(key, counts)
+                }
+            },
             || {},
         )
     }
@@ -583,6 +596,36 @@ impl GovState {
         super::batch::seam::add(|tail| super::batch::build::accrued(tail, &posted, lanes, era));
         Ok(())
     }
+}
+
+/// A HOST MEASUREMENT'S METERING ROW, filed as the old path's terminal transfer filed it
+/// (`GovState::unit_terminal_events`, the `measurement` arm): the measured principal (the user's
+/// key, or the system identity of a system measurement, never a user's), the arrival's metering
+/// day, the dedicated measurement lane kept whole with no provider (it never merges with a member
+/// or plane lane), the era's start and its pricing version, the admission's group; no request
+/// count (the admission meters the request), every non-zero class of the snapshot.
+fn measured_meter(snapshot: &UnitCheckpoint) -> (MeterKey, MeterCounts) {
+    let counts = MeterCounts {
+        usage_units: crate::off_path::governance::runtime::unit_checkpoint_counts_usage_units(
+            &snapshot.units,
+            |_, count| !count.is_zero(),
+        ),
+        ..MeterCounts::default()
+    };
+    let key: MeterKey = (
+        snapshot.principal.clone(),
+        metering_bucket(snapshot.arrived),
+        snapshot.lane.clone(),
+        String::new(),
+        snapshot.era_at,
+        snapshot.group.clone(),
+        snapshot
+            .era()
+            .entry_id
+            .map(|id| id.metering_version())
+            .unwrap_or_default(),
+    );
+    (key, counts)
 }
 
 /// The selected unit's meters, fed to the caller one at a time: one usage meter per partition

@@ -148,12 +148,8 @@ async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across
     }
 }
 
-/// RED ON money/SWITCH-2 (marker kept, FINDING SW2I-1 for designer 1A): on the cold path a host
-/// measurement's terminal release accrues BUDGET cells only (`accrue_measured_terminal` ->
-/// `build::accrued`, cells on its targets; a measurement snapshot is never `metered`), so no
-/// metering row is built and the 0.125 widgets the source (unit_checkpoint_tests:1671) metered are
-/// never metered. The test is NOT weakened: it goes green when the cold path meters a host
-/// measurement. It must not reach dev red (ci/known-failures.txt only shrinks).
+/// SW2I-1 (fixed by SW-HOST): a system measurement's terminal tail carries its metering row under
+/// the system identity (`accrue_measured_terminal` -> `measured_meter`), and no budget cell.
 #[tokio::test]
 async fn a_system_measurement_never_lands_on_a_user_budget() {
     let r = rig().await;
