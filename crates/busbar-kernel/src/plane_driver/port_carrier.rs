@@ -289,6 +289,11 @@ fn not_sent(text: &str) -> Reply {
     reply
 }
 
+/// Whether core already ended the session (`core_ending`: a revocation or a drain; level), asked without waiting.
+fn core_ended(effects: &dyn Effects) -> bool {
+    futures::FutureExt::now_or_never(super::port_session::core_ending(effects)).is_some()
+}
+
 /// The REFUSAL a plane reads on an exchange whose channel or media session is gone.
 fn unavailable() -> Reply {
     let mut reply = Reply::new();
@@ -538,10 +543,12 @@ impl CarrierSession {
     /// hand has ended (the far end continues from a completed reply, `UpSend::follow`). A session lent no member
     /// tells the plane `P_ERROR` on the exchange; so does one whose exchange could not be sent, or whose reply was cut.
     ///
-    /// `cut` is the held session's core end as the hold loop read it for this pass (no second read): every wait
-    /// on a far end here (a datagram leg's dial, a follow, a reply's next piece) is raced against it, biased, cut
-    /// first. At the cut the wait in hand is dropped, nothing more is sent, and carry returns: the hold loop's
-    /// next pass ends the session once, through its own core-end arm (`ending_with_drain`) or cut arm.
+    /// `cut` is the held session's cut as the hold loop read it, once per hold loop (no second read). Every wait on
+    /// a far end here (a datagram leg's dial, a follow, a reply's next piece) is raced, biased, against core's end
+    /// of the session (`core_ending`, a revocation or a drain) and, for a media-owned call (`Task::media_owned`,
+    /// asked at each wait, so a mark the answer just applied set is seen), against the cut. When either fires the
+    /// wait in hand is dropped, nothing more is sent, and carry returns: both are level, so the hold loop's next
+    /// pass ends the session once, through its own core-end arm (`ending_with_drain`) or cut arm.
     async fn carry<K: Calls + ?Sized, S: UpSend>(
         task: &mut Task<'_, K>,
         ran: &mut Ran,
@@ -557,10 +564,13 @@ impl CarrierSession {
             // SECURITY-MONEY: a unit its money cut sends nothing more; the pump ends it `R_BUDGET` next (as a walk
             // stops reading once cut, `within_budget`). Every exchange sent is a dial of the unit and is admitted by the
             // far end as a further exchange on the served member (`UpSend::follow`), budgets and limits included.
-            // ADMITTED-UNIT c5: nor does a held session already cut (revoked, drained, retired): its hold loop ends it.
+            // ADMITTED-UNIT c5: nor does a held session core already ended (revoked, drained) or cut: its hold loop
+            // ends it.
+            let owned = cut.filter(|_| task.media_owned());
             if ran.finished
                 || effects.budget_cut()
-                || cut.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                || owned.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                || core_ended(effects)
             {
                 return Ok(());
             }
@@ -571,16 +581,20 @@ impl CarrierSession {
             }
             // A datagram leg (UP_NEW on CARRIER_DATAGRAM, §12.13) is dialled through the media rendezvous and its
             // bridge held under the exchange; it is never sent to a member.
-            // ADMITTED-UNIT c5: its dial is raced against the held session's cut (`dial_leg`); a dial dropped at
-            // the cut holds nothing under the exchange, and the hold loop ends the session.
+            // ADMITTED-UNIT c5: its dial is raced against core's end and the held session's cut (`dial_leg`); a dial
+            // dropped at either holds nothing under the exchange, and the hold loop ends the session.
             if super::port_upstream::datagram_leg(&exchange) {
-                let answer =
-                    match super::port_upstream::dial_leg(task, &exchange, cut, resolver, effects)
-                        .await
-                    {
-                        Err(SessionError::Cut) => return Ok(()),
-                        answer => answer?,
-                    };
+                let dial =
+                    super::port_upstream::dial_leg(task, &exchange, owned, resolver, effects);
+                let dialled = tokio::select! {
+                    biased;
+                    _ = super::port_session::core_ending(effects) => return Ok(()),
+                    dialled = dial => dialled,
+                };
+                let answer = match dialled {
+                    Err(SessionError::Cut) => return Ok(()),
+                    answer => answer?,
+                };
                 queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
                 continue;
             }
@@ -597,10 +611,11 @@ impl CarrierSession {
             };
             effects.dialled();
             // ADMITTED-UNIT c5 (2A-sec 07:17: a revoked or drained call ends at once): a far end that holds the
-            // follow is let go at the held session's cut, not at the carrier's own timeout.
+            // follow is let go at core's end or the held session's cut, not at the carrier's own timeout.
             let sent = tokio::select! {
                 biased;
-                () = super::port_upstream::cut_fired(cut) => return Ok(()),
+                () = super::port_upstream::cut_fired(owned) => return Ok(()),
+                _ = super::port_session::core_ending(effects) => return Ok(()),
                 sent = lent.send.follow(lent.member, exchange) => sent,
             };
             let Ok(mut reply) = sent else {
@@ -624,11 +639,14 @@ impl CarrierSession {
                 // The piece is lent from whichever owns it: the reply's own body, or the record built for it.
                 let body: Vec<u8>;
                 let record;
-                // ADMITTED-UNIT c5: a far end that holds its reply's body is let go at the cut: the reply in hand is
-                // dropped (as the walk's read drops it at its cut), never read to its end.
+                // ADMITTED-UNIT c5: a far end that holds its reply's body is let go at core's end or the cut: the reply
+                // in hand is dropped (as the walk's read drops it at its cut), never read to its end. Media-owned is
+                // asked again here: the piece just applied may be the answer that marked it.
+                let owned = cut.filter(|_| task.media_owned());
                 let next = tokio::select! {
                     biased;
-                    () = super::port_upstream::cut_fired(cut) => return Ok(()),
+                    () = super::port_upstream::cut_fired(owned) => return Ok(()),
+                    _ = super::port_session::core_ending(effects) => return Ok(()),
                     next = reply.rest.next() => next,
                 };
                 let (flags, bytes): (_, &[u8]) = match next {
@@ -764,6 +782,9 @@ impl CarrierSession {
         // What `expires` is: the cause a media session the held session holds at that bound ends with.
         let mut bound = MediaEnd::HeldMax;
         let mut gone = false;
+        // The held session's cut (`ClientSink::cut`), read once per hold loop: raced by each pass's wait and by
+        // [`Self::carry`] while the call is media-owned (asked where it is awaited).
+        let cut = effects.client().and_then(|sink| sink.cut());
         // The held session is bounded by the plane's ceiling for the first media session it holds.
         let mut ceiled = false;
         loop {
@@ -836,13 +857,10 @@ impl CarrierSession {
             // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's outlives its
             // connection and its deadline, so its request's cut is waited on here: a cancel core decides
             // (a revocation, a drain, a reset, its owner's retirement, a failed delivery) closes its media
-            // sessions at once rather than at its next piece. Read each pass: the mark is set by the answer
+            // sessions at once rather than at its next piece. The token is read once per hold loop (`cut`,
+            // above); whether the call is media-owned is asked here, each pass: the mark is set by the answer
             // that ends the response, which this loop may be the one to deliver.
-            let cut = task
-                .data()
-                .filter(|data| data.binding().media_owned())
-                .and_then(|_| effects.client())
-                .and_then(|sink| sink.cut());
+            let held_cut = cut.as_ref().filter(|_| task.media_owned());
             let event = tokio::select! {
                 biased;
                 ending = super::port_session::core_ending(effects) => {
@@ -854,12 +872,7 @@ impl CarrierSession {
                     }
                     return Ok(None);
                 }
-                () = async {
-                    match &cut {
-                        Some(cut) => cut.cancelled().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
+                () = super::port_upstream::cut_fired(held_cut) => {
                     return Ok(Some(MediaEnd::ClientGone));
                 }
                 event = self.wait(
@@ -951,7 +964,7 @@ impl CarrierSession {
             };
             let opened = Self::apply(task, answer, ran, resolver, effects, books).await?;
             // The upstream exchanges the delivery opened go out now, one at a time, each reply delivered as it comes.
-            // ADMITTED-UNIT c5: raced against this pass's cut, the one read above (no second read).
+            // ADMITTED-UNIT c5: raced against core's end and the hold loop's one cut (no second read).
             Self::carry(
                 task,
                 ran,

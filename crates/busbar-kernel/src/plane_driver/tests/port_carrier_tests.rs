@@ -1767,6 +1767,10 @@ fn carry_mid_flight(body_held: bool, revoked: bool) -> (Carried, Vec<u32>, bool,
     let (mut task, first) =
         crate::plane_driver::port_session::Task::begin(&plane, &req(), b"{}", &Quiet).unwrap();
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    // The cut is raced for a media-owned call only (reviewer 1 07:39 c2); a revoked session here is none.
+    if !revoked {
+        task.own_media_for_test();
+    }
     let mut ran = Ran::default();
     let mut follow = Some(super::Follow {
         send: &mut far,
