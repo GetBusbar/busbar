@@ -340,8 +340,8 @@ fn charged_cells(
     use crate::governance::batch::build::era_tag;
     use crate::governance::batch::{CellKey, Segment};
     let mut out = BTreeMap::new();
-    for (bucket, _) in &charge.cells {
-        let cells = gov.budget.read(bucket.as_str());
+    for (bucket, _) in charge.cells_for_test() {
+        let cells = gov.budget.read_for_test(bucket.as_str());
         let Some(cell) = cells.get(bucket.as_str()) else {
             continue;
         };
@@ -402,7 +402,11 @@ async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
     let capture = seam::capture();
     let admitted = pending(&gov, &unit);
     let charge = admitted.facts().1.charge().clone();
-    assert_eq!(charge.cells, reached.cells, "the same cells");
+    assert_eq!(
+        charge.cells_for_test(),
+        reached.cells_for_test(),
+        "the same cells"
+    );
     assert!(
         capture.take().is_empty(),
         "an admission is in memory only: nothing before its end"
