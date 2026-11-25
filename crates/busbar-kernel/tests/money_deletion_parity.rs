@@ -11,7 +11,13 @@
 //! refuses to delete while it fails. A test deleted from a file that stays (DEL-SELECTED step 2,
 //! the script's MANUAL cuts) has its row in `tools/money-deletion/parity-partial.tsv`.
 //!
-//! The second test keeps the switch's red markers out of the money tests: a test the switch
+//! The guard checks completeness against BASE, not against the tip's tree: `tools/money-deletion/base-tests.tsv`
+//! (FROZEN, written by `tools/money-deletion/base-tests.sh` from the deletion commits' parents) lists every
+//! test fn of every file the deletion removed a test from, as it stood before. Each one is still a test of its file
+//! at the tip or has a row in one of the two tables; a deleted file's tests are read from that list once the file
+//! is gone, so a deleted test with no row is red.
+//!
+//! The last test keeps the switch's red markers out of the money tests: a test the switch
 //! turned green is green on the frozen branch, and its comment must say what it proves, not
 //! that it once failed.
 
@@ -32,6 +38,9 @@ const EXTRA: &[&str] = &[
 /// Tests deleted outside the whole-file set (DEL-SELECTED step 2's from kept files, the script's
 /// MANUAL cuts inside kept files): one row each, the same verdicts.
 const PARTIAL: &str = "tools/money-deletion/parity-partial.tsv";
+/// The FROZEN list: `<file> <base sha> <line at base> <fn>`, one line per test fn a file the deletion
+/// removed a test from held before that deletion.
+const BASE: &str = "tools/money-deletion/base-tests.tsv";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -128,21 +137,107 @@ fn table() -> BTreeMap<(String, String), String> {
     rows
 }
 
+/// The frozen list's lines: (file, fn, "<base sha>:<line>"), in file order.
+fn base_list() -> Vec<(String, String, String)> {
+    let text = read(BASE).expect("tools/money-deletion/base-tests.tsv is in the tree");
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert!(
+            cols.len() == 4 && !cols[3].is_empty(),
+            "{BASE}:{}: want <file> <base sha> <line at base> <fn>",
+            n + 1
+        );
+        out.push((
+            String::from(cols[0]),
+            String::from(cols[3]),
+            format!("{}:{}", cols[1], cols[2]),
+        ));
+    }
+    out
+}
+
+/// The (old file, old fn) keys of a table's rows.
+fn row_keys(rel: &str) -> BTreeSet<(String, String)> {
+    let text = read(rel).unwrap_or_else(|| panic!("{rel} is in the tree"));
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            (cols.len() >= 4).then(|| (String::from(cols[0]), String::from(cols[2])))
+        })
+        .collect()
+}
+
+#[test]
+fn every_test_of_the_frozen_base_list_is_still_in_its_file_or_has_a_row() {
+    let base = base_list();
+    assert!(base.len() > 1000, "read {} lines from {BASE}", base.len());
+    let mut rows = row_keys(TABLE);
+    rows.extend(row_keys(PARTIAL));
+    let mut faults = String::new();
+
+    // Every file the whole-file table names is in the frozen list (the list covers the table).
+    let listed: BTreeSet<&str> = base.iter().map(|(file, _, _)| file.as_str()).collect();
+    let tabled: BTreeSet<String> = row_keys(TABLE).into_iter().map(|(file, _)| file).collect();
+    for file in &tabled {
+        if !listed.contains(file.as_str()) {
+            writeln!(faults, "{TABLE} names {file}, which {BASE} does not list").unwrap();
+        }
+    }
+
+    let mut tip: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (file, name, at) in &base {
+        let fns = tip.entry(file.as_str()).or_insert_with(|| {
+            read(file)
+                .map(|t| test_fns(&t).into_iter().collect())
+                .unwrap_or_default()
+        });
+        if fns.contains(name) || rows.contains(&(file.clone(), name.clone())) {
+            continue;
+        }
+        writeln!(
+            faults,
+            "no row: {file}::{name} (a test at {at}, not in the file at the tip)"
+        )
+        .unwrap();
+    }
+    assert!(
+        faults.is_empty(),
+        "money deletion parity against the frozen base ({BASE}):\n{faults}"
+    );
+}
+
 #[test]
 fn every_test_the_deletion_removes_has_a_row_and_every_port_exists() {
     let deleted = deleted_paths();
     let deleted_set: BTreeSet<&str> = deleted.iter().map(String::as_str).collect();
     let rows = table();
+    let base = base_list();
+    let partial = row_keys(PARTIAL);
     let mut faults = String::new();
 
-    // Every test fn of a deleted file that is still in the tree has a row.
+    // Every test fn of a deleted file has a row: read from the file while it is in the tree, and
+    // from the frozen base list once it is gone (never skipped). A frozen test cut before its file
+    // went (DEL-SELECTED step 2, LEGACY) may have its row in the partial table instead.
     let mut present: BTreeSet<(String, String)> = BTreeSet::new();
     for path in &deleted {
-        let Some(text) = read(path) else {
-            continue;
+        let (names, from_base): (Vec<String>, bool) = match read(path) {
+            Some(text) => (test_fns(&text), false),
+            None => (
+                base.iter()
+                    .filter(|(file, _, _)| file == path)
+                    .map(|(_, name, _)| name.clone())
+                    .collect(),
+                true,
+            ),
         };
-        for name in test_fns(&text) {
-            if !rows.contains_key(&(path.clone(), name.clone())) {
+        for name in names {
+            let key = (path.clone(), name.clone());
+            if !rows.contains_key(&key) && !(from_base && partial.contains(&key)) {
                 writeln!(faults, "no row: {path}::{name}").unwrap();
             }
             present.insert((path.clone(), name));
@@ -151,14 +246,14 @@ fn every_test_the_deletion_removes_has_a_row_and_every_port_exists() {
 
     let mut port_tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for ((old, name), verdict) in &rows {
-        // A row names a deleted file, and (while that file exists) a test fn of it.
+        // A row names a deleted file, and a test fn of it (in the tree, or in the frozen list).
         if !deleted_set.contains(old.as_str()) {
             writeln!(
                 faults,
                 "row for a file the deletion does not remove: {old}::{name}"
             )
             .unwrap();
-        } else if read(old).is_some() && !present.contains(&(old.clone(), name.clone())) {
+        } else if !present.contains(&(old.clone(), name.clone())) {
             writeln!(faults, "row for a test that is not in {old}: {name}").unwrap();
         }
         if let Some(rest) = verdict.strip_prefix("ported ") {
