@@ -772,7 +772,7 @@ async fn read_rows(
     let seal = crate::seal::lend();
     Ok(values
         .into_iter()
-        .map(|value| value.map(|bytes| bytes.expose(&seal).clone()))
+        .map(|value| value.map(|bytes| bytes.into_exposed(&seal)))
         .collect())
 }
 
