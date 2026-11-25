@@ -11,7 +11,7 @@
 //! compiled into the TEST-BUILT binary only (`tikv-jemallocator/profiling` is a Linux-gnu
 //! dev-dependency feature of busbar-default; `cargo build --release --bin busbar` builds no
 //! dev-dependency, so the shipped allocator is unchanged) and switched on for this node alone by its
-//! environment (`_RJEM_MALLOC_CONF`, the workspace's inherited value kept first). It samples one
+//! environment (`_RJEM_MALLOC_CONF`, the profiler options alone). It samples one
 //! allocation per [`LG_SAMPLE`] bytes with its backtrace and writes a heap profile every
 //! [`LG_INTERVAL`] bytes allocated into a directory of this test. The test reads the newest profile
 //! at the warm reading and at the end of load, subtracts them site by site (estimates unsampled as
@@ -77,21 +77,16 @@ impl HeapDiag {
         }
     }
 
-    /// The node's allocator environment: what the test process carries (the workspace's decay
-    /// setting, unchanged), then the profiler's options.
+    /// The node's allocator environment: the profiler's options alone. The test process's own
+    /// value (the wipe proofs' decay-off setting) is not carried: the node runs the shipped
+    /// allocator settings (e2e_load_smoke_node_runs_the_shipped_allocator_settings).
     pub fn conf(&self) -> (&'static str, String) {
-        let inherited = std::env::var(CONF).unwrap_or_default();
         let prof = format!(
             "prof:true,prof_active:true,lg_prof_sample:{LG_SAMPLE},\
              lg_prof_interval:{LG_INTERVAL},prof_prefix:{}/jeprof",
             self.dir.display()
         );
-        let value = if inherited.trim().is_empty() {
-            prof
-        } else {
-            format!("{},{prof}", inherited.trim())
-        };
-        (CONF, value)
+        (CONF, prof)
     }
 
     /// At the warm reading: keep the newest profile, then remove older ones while load runs.

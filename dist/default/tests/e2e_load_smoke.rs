@@ -414,9 +414,12 @@ impl Summary {
 /// node a test boots inherits the test process's environment.
 const ALLOCATOR_CONF: &str = "_RJEM_MALLOC_CONF";
 
-/// The node the load smoke judges: the model on the scripted upstream at `upstream`.
+/// The node the load smoke judges: the model on the scripted upstream at `upstream`, on the shipped
+/// allocator settings (an empty value names no option: the build's own `malloc_conf` stands, the
+/// test process's decay-off value does not reach the node).
 fn deployment(tag: &str, upstream: u16) -> Deployment {
     Deployment::new(tag)
+        .env(ALLOCATOR_CONF, "")
         .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{upstream}"))
         .section(&pools())
 }
