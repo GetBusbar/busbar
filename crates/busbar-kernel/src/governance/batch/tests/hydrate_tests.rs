@@ -607,6 +607,9 @@ async fn the_cold_read_merges_another_node_and_never_counts_its_own_twice() {
     // This node admits 3; its batch commits them as its own rows.
     assert_eq!(admit_until_refused(&g, &cost, 3), 3);
     let own_debt = ExactUsageDelta::of(&cell_of(&g, &bucket).unwrap(), false);
+    // Admission dates its fee by the arrival day (a legacy-zero era with a source day is its own
+    // segment): this node's own uncommitted debt has a dated side too.
+    let own_dated = ExactUsageDelta::of(&cell_of(&g, &bucket).unwrap(), true);
     let mut one = Node::new(1);
     one.commit(
         &core,
@@ -656,7 +659,11 @@ async fn the_cold_read_merges_another_node_and_never_counts_its_own_twice() {
         own_debt,
         "others never become this node's debt"
     );
-    assert!(ExactUsageDelta::of(&cell, true).is_zero());
+    assert_eq!(
+        ExactUsageDelta::of(&cell, true),
+        own_dated,
+        "others' dated rows never become this node's dated debt"
+    );
 
     // Node 2 adds 2 more; a read near the cap sees them once, and a second read adds nothing.
     two.commit(&core, &[(requests_row(&bucket, window), 2)])
