@@ -571,7 +571,8 @@ impl RevocationSync {
             .ok()
             .or_else(|| self.runtime.clone())
         {
-            handle.spawn(async move {
+            // The re-sync is the node's upkeep: no request waits for it (`work_count::upkeep`).
+            handle.spawn(busbar_contract::work_count::upkeep(async move {
                 let source = &flight.0.native;
                 let result = crate::off_path::governance::state::reload_native(
                     &source.core,
@@ -590,7 +591,7 @@ impl RevocationSync {
                             "native identity re-sync failed; retaining confirmed caches");
                     }
                 }
-            });
+            }));
         }
     }
 }
