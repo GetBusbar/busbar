@@ -815,6 +815,7 @@ fn import_role(
 const STAMPED: records::Inputs<'static> = records::Inputs {
     seal: None,
     self_id: None,
+    self_provider: None,
     stamped: true,
     // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
     grant_kind: Some("pool"),

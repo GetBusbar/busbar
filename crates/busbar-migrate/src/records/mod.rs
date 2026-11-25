@@ -366,6 +366,12 @@ pub struct Inputs<'a> {
     pub seal: Option<Seal<'a>>,
     /// The self-serve key id derivation, `None` when no signing key is configured.
     pub self_id: Option<SelfId<'a>>,
+    /// The identity provider every verified self-serve binding is stamped with
+    /// (`VirtualKey::idp_provider`): the one provider the 1.5.5 configuration could mint self keys
+    /// through ([`self_keys::sole_self_key_provider`]). `None` when it named none or several: the
+    /// binding then names no provider, and the first token exchange of its subject adopts it
+    /// (audited `self_serve.adopt`, BUSBAR-4072).
+    pub self_provider: Option<&'a str>,
     /// The stored scope kind of a 1.5.5 grant (1.5.5 judged one kind): the scope kind the plane that
     /// declares the 1.5.5 names checks a grant under (`busbar_migrate::LegacyReach::kind`), handed in
     /// by the boot. `None` when no installed plane declares them: a 1.5.5 KEY row then refuses CONFIG,
@@ -374,6 +380,26 @@ pub struct Inputs<'a> {
     /// Whether config.yaml is stamped: the final commit then carries MIGRATION_COMPLETED, else
     /// RECORDS_MIGRATED.
     pub stamped: bool,
+}
+
+/// How the conversion resolves a 1.5.5 self-serve key: its id derivation and the provider a
+/// verified binding is stamped with ([`Inputs::self_provider`]).
+#[derive(Clone, Copy)]
+pub struct SelfKeys<'a> {
+    /// The self-serve key id derivation.
+    pub id: SelfId<'a>,
+    /// The provider stamped on a verified binding, `None` for none.
+    pub provider: Option<&'a str>,
+}
+
+impl<'a> Inputs<'a> {
+    /// The self-serve key resolution these inputs give, `None` when no signing key is configured.
+    pub(crate) fn self_keys(&self) -> Option<SelfKeys<'a>> {
+        self.self_id.map(|id| SelfKeys {
+            id,
+            provider: self.self_provider,
+        })
+    }
 }
 
 /// The CONFIG refusal when plain rows reach the records step and no at-rest key is configured
@@ -832,8 +858,13 @@ pub fn run_renamed(
         let mut taken: BTreeSet<Vec<u8>> = BTreeSet::new();
         for (key, value) in &page {
             if cells::tag_of(key) != Some(ROW) {
-                let mut row =
-                    convert::row(key, value, inputs.seal, inputs.self_id, inputs.grant_kind)?;
+                let mut row = convert::row(
+                    key,
+                    value,
+                    inputs.seal,
+                    inputs.self_keys(),
+                    inputs.grant_kind,
+                )?;
                 regrant(&mut row.native);
                 let tag = usize::from(cells::tag_of(key).unwrap_or(0));
                 next.tags[tag][2] += row.fold;
@@ -850,7 +881,7 @@ pub fn run_renamed(
             if taken.contains(key) {
                 continue;
             }
-            match legacy_rows::read(key, value, &found.heads, legacy, inputs.self_id)? {
+            match legacy_rows::read(key, value, &found.heads, legacy, inputs.self_keys())? {
                 Read::Record {
                     mut native,
                     self_unverified,

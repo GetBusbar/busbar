@@ -815,6 +815,7 @@ fn run_records(case: &Case, tables: &[Table]) -> Result<(String, String), String
     let inputs = records::Inputs {
         seal: None,
         self_id: Some(&derive),
+        self_provider: None,
         stamped: false,
         // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
         grant_kind: Some("pool"),
