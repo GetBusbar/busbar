@@ -1008,9 +1008,15 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                         member,
                         attempts,
                         target,
+                        wake_at,
                         ..
                     } => {
                         served = Some(target);
+                        // A wake its plane asked for on the served reply (a placed call's checkpoint wake) is
+                        // the held session's, as `absorb` keeps a request answer's.
+                        if wake_at.is_some() {
+                            ran.wake_at = wake_at;
+                        }
                         // MEDIA-ANSWER-FIRST R2: a member is admitted; the inert window is over.
                         task.admit_member();
                         // Screened window by window as the reply was fed (`port_upstream`).
