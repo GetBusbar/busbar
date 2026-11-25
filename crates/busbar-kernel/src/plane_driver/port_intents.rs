@@ -967,8 +967,8 @@ pub fn record_issue(audit: &dyn super::AuditSink, issue: &IssueRecord<'_>) {
 pub(crate) struct RefusedOpen {
     /// The refusal code core answered the session's WORK_OPEN with, set once ([`Resolver::works`]).
     code: std::sync::OnceLock<u32>,
-    /// That code, set once a FORWARD is dropped on it, beside the WORK_OPEN or stated after it (`Task::piece`).
-    dropped: std::sync::OnceLock<u32>,
+    /// Set once a FORWARD is dropped on that refusal, beside the WORK_OPEN or stated after it (`Task::piece`).
+    dropped: std::sync::OnceLock<()>,
 }
 
 impl RefusedOpen {
@@ -980,10 +980,8 @@ impl RefusedOpen {
 
     /// Drops `forward` once the session's WORK_OPEN was refused, recording that a FORWARD was dropped on it.
     pub(super) fn drop_on(&self, forward: &mut Option<Forward>) {
-        if let Some(&code) = self.code.get() {
-            if forward.take().is_some() {
-                let _ = self.dropped.set(code);
-            }
+        if self.code.get().is_some() && forward.take().is_some() {
+            let _ = self.dropped.set(());
         }
     }
 }
@@ -1329,7 +1327,8 @@ impl<'h> Resolver<'h> {
     /// before it (core decides, never the plane's decline): no member is dialled, the walk ends unsent on the work's
     /// refusal code.
     pub(super) fn work_refused(&self) -> Option<u32> {
-        self.refused_open.dropped.get().copied()
+        self.refused_open.dropped.get()?;
+        self.refused_open.code.get().copied()
     }
 
     /// 2A-sec XD-REC259 n1: where this session's refused WORK_OPEN is recorded, lent to its task, which drops a
