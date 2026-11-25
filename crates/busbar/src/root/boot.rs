@@ -106,12 +106,11 @@ pub(crate) async fn admit_format(
         // Include framing above the existing 16-MiB issuer logical cell.
         scan_bytes: 32 * 1024 * 1024,
     };
-    // THE SWITCH (SW-BRICK; designer 1A-switch 15:39 BLOCKER 1): a store at an older record
-    // format is scanned for pre-release custody BEFORE any step opens. A step advances the
-    // manifest, and the build that wrote the store refuses it after that (`Format::Newer`), so a
-    // store refused BUSBAR-9029 only later (OpenJournal) could be settled by no build. Refused
-    // here, nothing was written: the store stays at its format and its own build can settle it.
-    let fleet = refuse_older_format_custody(&stored, limits).await?;
+    // FORMATS (VERSIONS-ARE-155-PLUS-ONE, designer 1A-switch d1): 1.6.0 has no record-format
+    // step, so the switch's pre-step guards (SW-BRICK's custody scan, freeze bar 1's live-lease
+    // refusal, LEASE's re-read and opening predicates) were deleted with nothing to guard. The
+    // first production step restores them first: `format_admission.rs`
+    // `a_production_record_format_step_restores_the_pre_step_guards_first` fails until it does.
     let mut startup = Startup::new(
         backend,
         limits,
@@ -122,25 +121,12 @@ pub(crate) async fn admit_format(
     .map_err(|error| format!("Store format admission refused: {error:?}"))?
     // An older record format this release converts is opened and converted here, before any
     // ordinary admission, overlay read, hydration or listener (#319 r4 §5).
-    .with_format_chain(Arc::new(super::migrate_records::Chain))
-    // THE SWITCH, freeze bars 1 + 3 (LEASE): every node-registry lease row observed when no
-    // other node was live is an exact predicate of the one-way opening, so a node that renews or
-    // takes a lease between that read and the opening fails it (refused below, nothing written).
-    .with_opening_predicates(fleet);
+    .with_format_chain(Arc::new(super::migrate_records::Chain));
     let mut waits = 0u32;
     loop {
         let advanced = match startup.advance().await {
             Err(busbar_kernel::persistence::startup::Error::UnsupportedFormat) => {
                 return Err(stored_format_refusal(stored.as_ref()).await);
-            }
-            Err(_) if startup.opening_refused() => {
-                return Err(format!(
-                    "{}: Store format admission refused: a lease row of this store's node \
-                     registry changed after the check found no other node live (a node of the \
-                     older build renewed its lease or started); stop every node of the older \
-                     build first, then retry; nothing was written",
-                    busbar_kernel::diagnostics::FORMAT_MIGRATION_WAITING.banner()
-                ));
             }
             other => other,
         };
@@ -184,197 +170,6 @@ pub(crate) async fn admit_format(
                 startup
                     .migration_finished()
                     .map_err(|error| format!("Store format admission refused: {error:?}"))?;
-            }
-        }
-    }
-}
-
-/// THE SWITCH (SW-BRICK): the pre-release custody scan (BUSBAR-9029, `refuse_leftover_custody`)
-/// of a store whose records the record-format step would convert, run on the store as it is, before any step
-/// opens. Only a manifest reading an older format, or a step under way that does not yet end at
-/// this build's format, is scanned: a current store is scanned at OpenJournal as before, an empty
-/// one holds nothing, and any other manifest is the admission's own refusal. The scan reads
-/// through a read-only attachment and writes nothing; a scan that cannot complete refuses too.
-/// Before it, the step is refused while another node's lease is live (freeze bar 1, BAR13); after
-/// it, the node registry must read exactly as before it (LEASE). Returns the lease rows observed,
-/// as exact predicates the opening carries (empty when no step is due).
-///
-/// # Errors
-/// The manifest could not be read (or was answered under another clock authority), another
-/// node's lease is live (or the node registry could not be read), the node registry changed
-/// during the custody scan, or the store holds (or could not be proven free of) pre-release
-/// custody: refused, nothing written.
-async fn refuse_older_format_custody(
-    backend: &busbar_contract::persistence::axis::OpenedBackend,
-    limits: busbar_kernel::persistence::facade::Limits,
-) -> Result<Vec<busbar_contract::persistence::Predicate>, String> {
-    use busbar_kernel::persistence::startup::{classify, Format, RECORD_FORMAT};
-    let read = backend
-        .read(Arc::new(busbar_contract::persistence::Read {
-            dataset: backend.info().dataset,
-            addresses: vec![busbar_kernel::persistence::import_target::target::manifest_address()],
-            time: None,
-        }))
-        .await
-        .map_err(|error| {
-            format!(
-                "Store format admission refused: the format record could not be read \
-                 ({error:?}); nothing was written"
-            )
-        })?;
-    let busbar_contract::persistence::ReadResult::Values {
-        observed_at,
-        values,
-    } = read
-    else {
-        return Err(
-            "Store format admission refused: the format record read answered no values; \
-             nothing was written"
-                .into(),
-        );
-    };
-    // As every other raw read (SW-BRICK CHANGE, designer 1A-switch): an answer stamped by another
-    // clock authority than the store's own is not this store's answer; never classified from it.
-    if observed_at.authority != backend.info().clock_authority {
-        return Err(
-            "Store format admission refused: the format record read answered under another \
-             clock authority than the store's own; nothing was written"
-                .into(),
-        );
-    }
-    if values.len() != 1 {
-        return Err(
-            "Store format admission refused: the format record read answered the wrong shape; \
-             nothing was written"
-                .into(),
-        );
-    }
-    let Some(manifest) = values.into_iter().next().flatten() else {
-        return Ok(Vec::new());
-    };
-    // The admission's own rule (`Startup::supports`): the chain converts `from` all the way.
-    let converts = |from: u32| {
-        from < RECORD_FORMAT && (from..RECORD_FORMAT).all(busbar_migrate::records::has_step)
-    };
-    let older = match classify(manifest.expose(&busbar_kernel::seal::lend()), converts) {
-        Format::Older(_) => true,
-        Format::Migrating { to, .. } => to < RECORD_FORMAT,
-        Format::Current | Format::Newer | Format::Unsupported | Format::Corrupt => false,
-    };
-    // FORMATS (VERSIONS-ARE-155-PLUS-ONE): 1.6.0 has no record-format step (`has_step` is false
-    // for every format), so no store is older here and the checks below guard the next release's
-    // first step. A store a 1.6.0 development build wrote never reaches them: admission refuses it
-    // by its retired manifest namespace (`stored_format_refusal`, PRE-RELEASE).
-    if !older {
-        return Ok(Vec::new());
-    }
-    // THE SWITCH, freeze bar 1 (designer 1A-switch, SW-BRICK CHANGE): the scan below is bound to
-    // the step only if no node of the build that wrote the store still runs: such a node could
-    // commit custody after the scan and before the opening, which then fences it, strands its
-    // custody at the new format and loses its unsaved counts. So the one-way step is refused while
-    // another node's lease is live in the node registry: the ONE function the principal
-    // transition's apply uses too. Nothing was written.
-    let leases = busbar_kernel::governance::principal_transition::node_leases_before_admission(
-        Arc::clone(backend),
-        limits,
-    )
-    .await
-    .map_err(|error| {
-        format!(
-            "Store format admission refused: the node registry could not be read, so no \
-                 node of the older build can be proven stopped ({error}); nothing was written"
-        )
-    })?;
-    if let Some(refusal) = leases.refusal("Store format admission") {
-        return Err(format!(
-            "{}: {refusal}",
-            busbar_kernel::diagnostics::FORMAT_MIGRATION_WAITING.banner()
-        ));
-    }
-    // Recovery heads count as custody only WITHOUT a ledger receipt (designer 1A-switch 16:23:
-    // ACCEPTED; the receipt is put in the same commit as the ledger change). The owed note on
-    // child chains: an ADOPTED chain carries the SAME operation id as the head it adopts
-    // (`AdoptionProof::validate_compact`, kernel `persistence/recovery.rs`: `operation_id ==
-    // child.link.operation_id`), so it has the same receipt address and is decided exactly when its
-    // root is. A LINKED child (a correction handoff, `RecoveryChild`) has its OWN operation id and
-    // its own head in `busbar.recover1`, which the scan judges on its own receipt, whatever its
-    // root's: a child undecided under a decided root is still refused. Not covered (BAR13 ledger,
-    // NOT VERIFIED): a handoff named only in a decided parent's payload whose child head was never
-    // written; the scan reads keys, never head payloads.
-    let scanned = with_progress(
-        "scanning the store for pre-release custody before the record-format step (one pass \
-         over every recovery head, settled ones included)",
-        busbar_kernel::governance::persistence::custody_leftover::leftover_custody_before_admission(
-            Arc::clone(backend),
-            limits,
-        ),
-    )
-    .await;
-    super::boot_app::refuse_leftover_custody(scanned)
-        .map_err(|refusal| format!("{refusal}; nothing was written"))?;
-    // LEASE (freeze bars 1 + 3; BAR13 NEEDS, now bound): the check above is a READ, and the scan
-    // between it and the opening can be long. So the registry is read again after the scan and
-    // must read exactly as before it: a node that renewed, took a lease, or STARTED during the
-    // scan (even on a host never seen, whose new rows no exact predicate can name in advance; even
-    // one that started and stopped again) could have committed custody the scan did not see.
-    // Then every lease row observed is an exact predicate of the opening itself
-    // (`Startup::with_opening_predicates`): a node that writes one between this read and the
-    // opening fails it, and the step is refused with nothing written.
-    let again = busbar_kernel::governance::principal_transition::node_leases_before_admission(
-        Arc::clone(backend),
-        limits,
-    )
-    .await
-    .map_err(|error| {
-        format!(
-            "Store format admission refused: the node registry could not be read again after the \
-             custody scan, so no node of the older build can be proven stopped ({error}); nothing \
-             was written"
-        )
-    })?;
-    if let Some(refusal) = again.refusal("Store format admission") {
-        return Err(format!(
-            "{}: {refusal}",
-            busbar_kernel::diagnostics::FORMAT_MIGRATION_WAITING.banner()
-        ));
-    }
-    if !leases.same_rows(&again) {
-        return Err(format!(
-            "{}: Store format admission refused: this store's node registry changed during the \
-             custody scan (a node of the older build renewed its lease or started); stop every \
-             node of the older build first, then retry; nothing was written",
-            busbar_kernel::diagnostics::FORMAT_MIGRATION_WAITING.banner()
-        ));
-    }
-    Ok(again.observed)
-}
-
-/// `work`, with a progress line when it starts, every 10 s while it runs, and when it ends: the
-/// custody scan before the record-format step is O(all recovery heads), settled ones included, so
-/// a store with many heads must show it is working, not hung.
-async fn with_progress<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
-    let started = std::time::Instant::now();
-    tracing::info!(target: "busbar::migrate", "{what}: started");
-    tokio::pin!(work);
-    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(10));
-    // The first tick completes at once: the start line above already said so.
-    ticks.tick().await;
-    loop {
-        tokio::select! {
-            done = &mut work => {
-                tracing::info!(
-                    target: "busbar::migrate",
-                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    "{what}: finished"
-                );
-                return done;
-            }
-            _ = ticks.tick() => {
-                tracing::info!(
-                    target: "busbar::migrate",
-                    elapsed_s = started.elapsed().as_secs(),
-                    "{what}: still running"
-                );
             }
         }
     }
