@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
-use crate::auth::login_limits::node::AuditGate;
+use crate::auth::login_limits::node::{AuditBudget, AuditGate};
 use crate::plane_driver::verify_step::{SeatVerify, Unverified, AUDIT_DESTINATION_UNVERIFIED};
 use crate::trust::book::TrustBook;
 use crate::trust::plane_book::TrustAudit;
@@ -26,6 +26,10 @@ impl SeatVerify {
         }
     }
 }
+
+/// One `destination_unverified` row per (plane, destination, why) per this window; the repeats
+/// are counted.
+const UNVERIFIED_WINDOW_SECS: u64 = 60;
 
 /// The gate over `destination_unverified` rows: the login audit gate's latch
 /// (`auth::login_limits::node::AuditGate`), with its per-minute budget and its bound on latches.
@@ -55,6 +59,13 @@ pub(crate) fn unverified_row(plane: &str, subject: &str, why: Unverified) {
 /// `sink`. An unregistered subject (no record names it) is whatever the request named:
 /// never-dropped rows of caller text would be unbounded, and a full outbox refuses traffic, so its
 /// refusal stays the log line `judged` writes (2A-sec a1).
+///
+/// A book-held refusal is latched as the login audit gate latches its rows (2A-sec a2): the first
+/// refusal of a (plane, destination, why) in its window is written, within the gate's per-minute
+/// budget; every other is held back and counted, never dropped: on its latch, written with the
+/// key's next row (`;suppressed=<n>`) or by the sweep once its window has passed. A destination
+/// the budget or a full gate holds back is counted under its (plane, why) latch, so neither rows
+/// nor latches grow with a flood.
 pub(crate) fn unverified_into(
     gate: &UnverifiedGate,
     sink: fn(&str),
@@ -66,9 +77,22 @@ pub(crate) fn unverified_into(
     if !matches!(why, Unverified::Distrusted(_)) {
         return;
     }
-    let _ = (gate, now);
+    // The latch's action is the row's resource without its destination; its subject the
+    // destination.
     let key = format!("plane={plane} why={}", why.word());
-    sink(&resource(&key, subject, 0));
+    let decision = gate.lock().unwrap_or_else(PoisonError::into_inner).admit(
+        &key,
+        subject,
+        UNVERIFIED_WINDOW_SECS,
+        AuditBudget::Shared,
+        now,
+    );
+    // Rows are written outside the gate's lock.
+    write_owed(sink, decision.owed);
+    if decision.record {
+        let subject = if decision.bucketed { "" } else { subject };
+        sink(&resource(&key, subject, decision.carried));
+    }
 }
 
 /// The resource of a row of latch `key` (`plane=<instance> why=<word>`) about `subject`:

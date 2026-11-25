@@ -146,7 +146,8 @@ fn judged(
     };
     if let Err(why) = verdict {
         audit.record(AUDIT_DESTINATION_UNVERIFIED, plane, subject, why.word());
-        // The durable row: only for a subject the trust book holds (2A-sec a1).
+        // The durable row: only for a subject the trust book holds (2A-sec a1), one per (plane,
+        // subject, why) per window with its repeat count (a2).
         crate::off_path::plane_verify_step::unverified_row(plane, subject, why);
     }
     verdict
