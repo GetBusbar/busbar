@@ -631,13 +631,20 @@ async fn admit_line_limits(
     let Some(gov) = current.governance.as_ref() else {
         return Ok(None);
     };
+    admit_line_on(gov, &current.cost, key, lane).await.map(Some)
+}
+
+/// [`admit_line_limits`] on the generation's governance `gov` and cost table `cost`: the fleet
+/// credit topped up, then the line charged once.
+async fn admit_line_on(
+    gov: &busbar_kernel::governance::GovState,
+    cost: &busbar_kernel::cost::CostBasis,
+    key: &busbar_contract::records::VirtualKey,
+    lane: &str,
+) -> Result<busbar_kernel::governance::AdmitGrant, busbar_kernel::refusal::ClientRefusal> {
     let now = busbar_kernel::store::now();
-    let claiming = gov
-        .prepare_fleet_admission(&current.cost, key, lane, now)
-        .await;
-    let admitted = gov.try_admit(&current.cost, key, lane, now);
+    let claiming = gov.prepare_fleet_admission(cost, key, lane, now).await;
+    let admitted = gov.try_admit(cost, key, lane, now);
     drop(claiming);
-    admitted
-        .map(Some)
-        .map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)
+    admitted.map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)
 }

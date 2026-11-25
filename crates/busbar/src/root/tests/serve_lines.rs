@@ -1126,3 +1126,82 @@ async fn a_panicked_line_returns_failure_after_input_ends() {
     .await;
     assert_eq!(code, 1);
 }
+
+/// R12-NARROW (reviewer 1, RULED 06:27 (3)): a line is charged only the fee units its plane
+/// declares, never a zero-priced leg of one it does not, as a mounted route is (75b52e72ec). A
+/// plane declaring `per_request` alone among its usage classes, priced `per_request` 3 and no
+/// session fee: its line's admission records the `per_request` leg and no `per_session` leg.
+#[tokio::test]
+async fn a_line_of_a_plane_declaring_only_per_request_is_charged_no_per_session_leg() {
+    use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees, PER_REQUEST, PER_SESSION};
+    use std::collections::BTreeMap;
+
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            limits: vec![LimitCfg {
+                of: None,
+                metric: LimitMetric::Budget,
+                amount: 1_000,
+                per: Some(LimitWindow::Total),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+                on_exhaustion: None,
+            }],
+            ..GroupCfg::default()
+        },
+    )]);
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &groups).with_plane_fees(
+        &BTreeMap::from([(
+            "tools".to_string(),
+            PlaneFees {
+                per_request: 3,
+                per_session: 0,
+            },
+        )]),
+    );
+    let gov = busbar_kernel::governance::GovState::new_with_core(
+        crate::root::real_store::core().await,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let key = busbar_contract::records::VirtualKey {
+        id: "k".into(),
+        enabled: true,
+        group: Some("g".into()),
+        ..Default::default()
+    };
+    let lane = busbar_kernel::plane_driver::port::PortSeat::instance_lane("tools");
+
+    let _grant = admit_line_on(&gov, &cost, &key, lane.as_str())
+        .await
+        .expect("the line is admitted");
+
+    let rows = gov
+        .bucket_lane_tokens_async(
+            "group:g@total",
+            busbar_kernel::governance::WINDOW_TOTAL,
+            busbar_kernel::store::now(),
+        )
+        .await
+        .unwrap();
+    let fee_lane = plane_fee_lane("tools");
+    let fee_row = rows
+        .iter()
+        .find(|(at, _)| *at == fee_lane)
+        .map(|(_, units)| units)
+        .expect("the plane's fee lane");
+    assert_eq!(
+        fee_row.get(PER_REQUEST),
+        Some(&busbar_contract::count::Count::ONE),
+        "the per_request leg is recorded"
+    );
+    assert!(
+        !fee_row.contains_key(PER_SESSION),
+        "no per_session leg on a plane that declares none: {fee_row:?}"
+    );
+}

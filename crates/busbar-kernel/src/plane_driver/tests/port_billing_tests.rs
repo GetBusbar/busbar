@@ -420,6 +420,80 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
     (r, gov, parent)
 }
 
+/// R12-NARROW (reviewer 1, RULED 06:27 (3)): a request a seat opens ([`PortBilling::open`]) is
+/// charged only the fee units its plane declares, never a zero-priced leg of one it does not, as
+/// a mounted route is (75b52e72ec). A plane declaring `per_request` alone among its usage
+/// classes, priced `per_request` 3 and no session fee: its unit's admission records the
+/// `per_request` leg and no `per_session` leg.
+#[test]
+fn a_seat_declaring_only_per_request_opens_a_unit_with_no_per_session_leg() {
+    use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow};
+    use crate::governance::WINDOW_TOTAL;
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees, PER_REQUEST, PER_SESSION};
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            limits: vec![LimitCfg {
+                of: None,
+                metric: LimitMetric::Budget,
+                amount: 1_000,
+                per: Some(LimitWindow::Total),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+                on_exhaustion: None,
+            }],
+            ..GroupCfg::default()
+        },
+    )]);
+    let store = ready(crate::real_store::core());
+    let gov = Arc::new(ready(GovState::new_with_core(store, None, None)).unwrap());
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups).with_plane_fees(
+        &BTreeMap::from([(
+            "tools".to_string(),
+            PlaneFees {
+                per_request: 3,
+                per_session: 0,
+            },
+        )]),
+    ));
+    let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
+    let billing = PortBilling::new(
+        Arc::clone(&money),
+        Arc::clone(&gov),
+        Arc::new(UnitKeyMint::default()),
+        Arc::new(crate::plane_driver::CoreAudit),
+    );
+    let classes: Arc<[String]> = Arc::from(vec![PER_REQUEST.to_string(), "tokens".to_string()]);
+
+    let _unit = billing
+        .open(Admit {
+            lane: PortSeat::instance_lane("tools"),
+            classes,
+            key: key(Some("g")),
+            cost,
+            arrived: NOW,
+        })
+        .expect("the request is admitted");
+
+    let rows = ready(gov.bucket_lane_tokens_async("group:g@total", WINDOW_TOTAL, NOW)).unwrap();
+    let fee_lane = plane_fee_lane("tools");
+    let fee_row = rows
+        .iter()
+        .find(|(at, _)| *at == fee_lane)
+        .map(|(_, units)| units)
+        .expect("the plane's fee lane");
+    assert_eq!(
+        fee_row.get(PER_REQUEST),
+        Some(&busbar_contract::count::Count::ONE),
+        "the per_request leg is recorded"
+    );
+    assert!(
+        !fee_row.contains_key(PER_SESSION),
+        "no per_session leg on a plane that declares none: {fee_row:?}"
+    );
+}
+
 /// PROOF-093-F rows 275-277, 281, 284-288, 345 (OWED-095 batch P095-20): `on_exhaust: downgrade`
 /// and the routed unit that reaches no member, on the native route admission a port request takes
 /// (`RequestAllocation::forward`, then `PlaneMoney::admit_existing`, then `PortBilling::settle`).
