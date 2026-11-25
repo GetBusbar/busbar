@@ -305,3 +305,70 @@ fn busbar_4033_names_the_credential_form_and_the_redirect_start() {
         "docs/errors/1.6/BUSBAR-4033.md says a redirect start is throttled under it too: {page}"
     );
 }
+
+const BUSBAR_4045_MD: &str = include_str!("../../../../docs/errors/1.6/BUSBAR-4045.md");
+const BUSBAR_4071_MD: &str = include_str!("../../../../docs/errors/1.6/BUSBAR-4071.md");
+
+/// FIX ROUND 6 (c): after binding A a source's or an account's first refusal of a window latches
+/// and warns whether or not its audit row fits its budget, so neither page may say that first
+/// refusal is "logged at warn and audited"; each says its row is written within its budget and
+/// otherwise counted in the suppressed summary.
+#[test]
+fn the_4033_and_4045_pages_say_the_first_refusal_warns_and_its_row_is_written_within_its_budget() {
+    for (page, text, budget) in [
+        ("BUSBAR-4033", BUSBAR_4033_MD, "60 rejection rows a minute"),
+        (
+            "BUSBAR-4045",
+            BUSBAR_4045_MD,
+            "30 account throttle rows a minute",
+        ),
+    ] {
+        let text = flat(text);
+        assert!(
+            !text.contains("is logged at warn and audited"),
+            "{page} still says its first refusal is always audited: {text}"
+        );
+        assert!(
+            text.contains(budget) && text.contains("`auth.login_throttled.suppressed`"),
+            "{page} names the budget its row is written within ({budget}) and the summary: {text}"
+        );
+    }
+}
+
+/// 2B-features 17:20 C4 and STATED: BUSBAR-4071 also answers a credential form submission, so its
+/// title names it; its action says what an operator does (never "None for a single client"), and
+/// configuration.md says once that a caller who knows a username can keep that account's hosted
+/// sign-in refused, and the operator's remedy.
+#[test]
+fn busbar_4071_names_the_form_submission_and_the_account_lockout_is_stated() {
+    const TITLE: &str = "Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget";
+    assert_eq!(
+        busbar_kernel::diagnostics::LOGIN_CALLBACK_THROTTLED.title,
+        TITLE
+    );
+    assert!(
+        BUSBAR_4071_MD.starts_with(&format!("---\ntitle: \"BUSBAR-4071: {TITLE}\"\n")),
+        "docs/errors/1.6/BUSBAR-4071.md carries the title: {BUSBAR_4071_MD}"
+    );
+    let fix = flat(
+        BUSBAR_4071_MD
+            .split("## How to fix it")
+            .nth(1)
+            .expect("BUSBAR-4071 has a How to fix it section"),
+    );
+    assert!(
+        !fix.starts_with("None for a single client"),
+        "BUSBAR-4071's action says what to do: {fix}"
+    );
+    assert!(
+        fix.contains("per-source budget") && fix.contains("before the node ceiling"),
+        "BUSBAR-4071's action says a source is charged before the node ceiling: {fix}"
+    );
+    let config = flat(CONFIGURATION_MD);
+    assert!(
+        config.contains(
+            "A caller who knows a username can keep that account's hosted sign-in refused"
+        ),
+        "configuration.md states the account lockout a username alone allows"
+    );
+}
