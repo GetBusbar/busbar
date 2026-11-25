@@ -9,7 +9,8 @@
 //!   NO unnamed-lane row in any bucket of its chain; its request stays counted; it prices at zero
 //!   and the group keeps admitting.
 //! - laneless.rs:290 (UPG-H9): a trip, an in-cooldown refusal, then a served unit: three requests
-//!   counted, only the served unit's units billed, no unnamed-lane row.
+//!   counted, only the served unit's units billed, no unnamed-lane row: in the batch, in memory
+//!   (every chain bucket prices at the served unit's spend) and in the Store.
 //! - laneless.rs:585 (PROOF-106, LEDGER F-6) and :1115 (R0 test 3): a restart charges the
 //!   committed prefix exactly once (a restart is a FRESH node; a third process adds nothing), and
 //!   two passes over the same pulled range bill once; and the restarted process RELOADS those
@@ -121,7 +122,8 @@ async fn a_laneless_failed_unit_writes_no_unnamed_lane_row_and_the_group_keeps_s
 
 #[tokio::test]
 async fn a_laneless_trip_then_refusal_then_serve_counts_three_and_bills_the_served_unit_only() {
-    let r = rig().await;
+    // Priced (laneless.rs:290 priced the chain): the served unit's spend is checked in memory.
+    let r = priced_rig().await;
     let capture = seam::capture();
     let mut tails = Vec::new();
     let mut buckets = BTreeSet::new();
@@ -176,6 +178,56 @@ async fn a_laneless_trip_then_refusal_then_serve_counts_three_and_bills_the_serv
         );
     }
     drop(capture);
+
+    // MEMORY (laneless.rs:290): every bucket's cell counts the three requests, holds no
+    // unnamed-lane row, and every bucket of the chain prices (no LaneUnpriced) at the served
+    // unit's spend only: 100 widgets and 50 gadgets.
+    for (bucket, window) in &buckets {
+        assert_eq!(
+            requests_in_memory(&r.g, bucket, *window),
+            Some(3),
+            "bucket `{bucket}`: both refusals and the served request are counted in memory"
+        );
+        let cells = r.g.budget.read(bucket.as_str());
+        if let Some(cell) = cells.get(bucket.as_str()) {
+            assert!(
+                cell.lanes.iter().all(|row| !row.lane.is_empty()),
+                "bucket `{bucket}` holds an unnamed-lane row in memory"
+            );
+        }
+    }
+    assert_eq!(
+        spend_by_bucket(&r.g, &r),
+        chain_at(150 * MICROS_PER_UNIT),
+        "every bucket of the chain spends the served unit's units only"
+    );
+
+    // THE STORE: the batch commits through the real writer; each bucket holds the three requests,
+    // the served unit's units on its named lane, and no unnamed-lane row.
+    let mut node = Node::fresh(&r.store, 5).await;
+    assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
+    for (bucket, window) in &buckets {
+        let held = stored_at(&r.store, bucket, *window).await;
+        assert_eq!(
+            laneless(&held),
+            Vec::<UsageCell>::new(),
+            "bucket `{bucket}`"
+        );
+        assert_eq!(
+            held,
+            of_bucket(&cells, bucket)
+                .into_iter()
+                .filter(|(cell, _)| cell.window == *window)
+                .collect::<BTreeMap<_, _>>(),
+            "bucket `{bucket}`: the Store holds exactly the batch, once"
+        );
+        assert_eq!(
+            requests_of(&held, &(bucket.clone(), *window)),
+            3,
+            "bucket `{bucket}`: three requests stored"
+        );
+    }
+
     r.g.try_admit(&r.cost, &r.key, "", NOW)
         .expect("the bucket stays admissible");
 }
@@ -214,6 +266,27 @@ async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
         Flushed::Applied
     );
     assert_eq!(stored(&store, BUCKET).await, once, "charged once");
+    // The second unit, BUILT: admitted and served 100 widgets, still open when the process dies.
+    // An open unit builds no tail, so nothing of it can reach a committed batch (the ruled
+    // change above: holds die with the process).
+    let open = rig().await;
+    let capture = seam::capture();
+    admit(&open, 0x61, LANE);
+    let _ = open.money.checkpoint(&ctx(0x61), &[reported(0, 100)]);
+    let handed = capture.take();
+    assert!(
+        handed.is_empty(),
+        "an open unit hands nothing to the writer: {} tails",
+        handed.len()
+    );
+    drop(capture);
+    assert_eq!(first.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(first.chunks(), 0, "the open unit sends nothing");
+    assert_eq!(
+        stored(&store, BUCKET).await,
+        once,
+        "the open unit is not charged"
+    );
     drop(first);
     drop(store);
 
