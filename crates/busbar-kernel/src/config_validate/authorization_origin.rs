@@ -130,12 +130,14 @@ mod tests {
             "{}",
             row.message
         );
-        // 2A 16:21 R5a: the row records an install (written before the listeners bind).
+        // 2A 16:21 R5a: the row records an install. Designer 2B 16:26 / 2A 19:09: never "before the listeners bind"
+        // (false on a reload, where the listeners are already bound): the row says only that it records an install.
         assert!(
-            row.message.contains("recorded at install"),
+            row.message.ends_with("(recorded at install)"),
             "{}",
             row.message
         );
+        assert!(!row.message.contains("listeners"), "{}", row.message);
         let first = origin_changed_row("oidc", "m", None, Some("https://b.example"));
         assert!(
             first.message.contains("from none to https://b.example"),
