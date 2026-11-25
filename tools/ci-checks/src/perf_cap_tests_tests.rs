@@ -309,9 +309,12 @@ fn the_nextest_perf_cap_profiles_are_generated_from_the_list() {
         "{DIST_NEXTEST}: retries beyond the perf-cap override"
     );
     assert_eq!(
-        settings(&config, "test-group"),
+        config
+            .lines()
+            .filter(|l| l.trim() == format!("test-group = \"{GROUP}\""))
+            .count(),
         usize::from(!dist.is_empty()),
-        "{DIST_NEXTEST}: a second override uses a test group"
+        "{DIST_NEXTEST}: a second override uses the `{GROUP}` test group"
     );
     assert_eq!(
         settings(&core_config, "retries"),
