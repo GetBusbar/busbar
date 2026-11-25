@@ -2316,6 +2316,63 @@ mod tests {
         drop((response, producer));
     }
 
+    /// XD-LLM-R1 (plane ABI, piece flags: a withheld END): a session whose answer began and that ends
+    /// with no END (its plane withheld it after the far end failed) cuts the caller: what was written
+    /// goes out, then the body fails ("native DATA producer ended without END"), so the transfer never
+    /// ends in order; and its plane is charged nothing for it.
+    #[tokio::test]
+    async fn a_session_that_ends_without_its_end_cuts_the_caller_and_charges_the_plane_nothing() {
+        let (charged, pipe, producer) = charging();
+        let sink = producer.sink();
+        let ClientPipe {
+            head: stated,
+            body: receiver,
+            ended,
+            ..
+        } = pipe;
+        let mut items = vec![
+            head(200, &[("content-type", "text/event-stream")]),
+            ToClient::Body(b"half".to_vec()),
+        ];
+        assert!(
+            std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
+            "the head and the first piece go out"
+        );
+        assert_eq!(stated.await.expect("a head").0, 200);
+        let mut body = DataBody {
+            receiver,
+            ended,
+            trailer_credit: None,
+            failed: false,
+            first_write: None,
+        };
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "half"
+        );
+        let mut failure = vec![ToClient::Body(b"failed".to_vec())];
+        assert!(
+            std::future::poll_fn(|cx| sink.poll_items(cx, &mut failure)).await,
+            "the plane's in-stream failure goes out"
+        );
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "failed"
+        );
+        // The session ends with no END: its task closes the producer, as `prepare_for`'s does.
+        drop(sink);
+        producer.close();
+        assert_eq!(
+            body.frame().await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof,
+            "the caller's transfer is cut, never ended in order"
+        );
+        assert!(
+            charged.lock().unwrap().is_empty(),
+            "a withheld END charges the plane nothing"
+        );
+    }
+
     /// PROOF-093-F:91 (cut-root/TESTS.tsv:360, owed by P095): a native head the HTTP wire cannot carry
     /// (a status outside HTTP's, a field name that is no token, a field value with a line break) is the
     /// plane's fault: nothing of it is published (the request is answered as the gateway failure, with
