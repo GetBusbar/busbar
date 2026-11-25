@@ -71,7 +71,9 @@ impl Dedupe {
     fn of(values: Values<'_>) -> Self {
         let mut f = Feed(Sha256::new());
         let quantities = matches!(values, Values::Usage(_) | Values::Metering(_));
-        // Quantity receipts use a distinct domain and signed 16-byte mantissas.
+        // Quantity receipts use a distinct domain and signed 16-byte mantissas. `/1`, `/3` and
+        // `add_metering_batch/2` are domain TAGS of one 1.6.0 identity, not successor versions
+        // (FORMATS, VERSIONS-ARE-155-PLUS-ONE): renumbering `/3` to `/1` would merge two domains.
         // A narrow-format receipt cannot prove this operation and must conflict.
         f.text(if quantities { "busbar.store.op/3" } else { TAG });
         match values {
