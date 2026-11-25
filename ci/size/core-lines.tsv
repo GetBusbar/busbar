@@ -18,6 +18,7 @@
 # pt1/batch-11: total 424184 -> 424105, the exact count at the batch tip; -79 = pt1/remove-store-restore 337316fe17 (the store-restore verb and its store call removed; designer REVIEW: APPROVED 20:26). Lowering needs nothing.
 # pt1/batch-11 (designer 1B STANDING TERM 19:42), second count: total 424105 -> 424129, the exact count at the batch tip, no headroom; +24 = designer-approved PT1 fix pt1/UNIT-COMPLETED-SEAL 62e7878374 (kernel inbound/native.rs +17, listener_native_delivery.rs +3, listener_native_serve.rs +4; designer 1 APPROVED 20:32 naming these +24 under the standing term, 2A-sec serving half APPROVED 21:34). SA15-MARKER and AUDIT-CATALOGUE are test-only. Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # pt1/batch-13 (designer 1B STANDING TERM 19:42): total 424129 -> 424240, the exact count at the batch tip, no headroom; +111 = designer-approved PT1 fixes: zero/m6-rows-2 d6f5c3ed08 +99 (auditlog.rs +83, core-admin handlers.rs +9, units_admin live.rs +6, audit_ring.rs +1; 2A-sec REVIEW: APPROVED 21:39), pt1/XD-MCP-3 3c5f757527 + x1 d6afeac374 +12 (port_session.rs, incl. the cfg(test) hold_for_test; 2A-sec APPROVED 20:29 + 21:40). PFP-BREAKER-SCHEMES and OPENAPI-4 add no product line. Repaid under 421041 by row CORE-LINES-REPAY (PT2).
+# pt1/batch-14 (designer 1B STANDING TERM 19:42): total 424240 -> 424473, the exact count at the batch tip, no headroom; +233 = designer-approved PT1 fixes: zero/cred-once-2 5f2e8d4065 +218 (BUSBAR-3181 CRED-ONCE: kernel auth native_keys +114, native_chain +16, issuer seam +16, request_snapshot +16, core-oauth2 sender +11, config/auth +8, delegate +7, diagnostics +5, root listener_native* +35, native_data -14 and the rest; 2A-sec REVIEW: APPROVED 21:39), zero/sa14-2 f5de78a768 +15 (busbar-contract secret.rs refusal class; 2A-sec REVIEW: APPROVED 21:39). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # 40545 fix-forward: g5 7c46042db2 reverted with its rev bump (its a2a pin d588a550 does not compile: E0599 as_array x3), -236; +1 for PLAN_ATTEMPTS moved out of the test-only module: total 421777 -> 421542, the exact count.
 # crate	lines
 busbar	54494
@@ -45,4 +46,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	424240
+total	424473
