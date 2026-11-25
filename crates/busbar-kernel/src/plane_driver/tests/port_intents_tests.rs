@@ -26,8 +26,8 @@ use busbar_ports::PortError;
 
 use super::{
     DurableDecider, DurableWork, IntentHost, IssueRecord, KernelIntents, Looked, Namespace,
-    Resolver, RunCaller, RunStated, RunStatement, RunTail, TrustItems, WorkDecider, WorkIntent,
-    WorkOutcome,
+    Resolver, RunCaller, RunOwned, RunStated, RunStatement, RunUsageSink, TrustItems, WorkDecider,
+    WorkIntent, WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_session::{
@@ -3259,17 +3259,35 @@ struct Tail {
     stated: Mutex<Vec<String>>,
 }
 
-impl RunTail for Tail {
+impl RunUsageSink for Tail {
+    fn bills(&self) -> bool {
+        true
+    }
+
+    fn bind(
+        &self,
+        _run: crate::governance::batch::run_tail::RunId,
+        _binding: crate::governance::batch::run_tail::RunBinding,
+    ) -> bool {
+        false
+    }
+
     fn state<'a>(
         &'a self,
         who: &'a Namespace,
         statement: &'a RunStatement<'a>,
+        owned: RunOwned<'a>,
     ) -> BoxFut<'a, RunStated> {
-        self.stated
-            .lock()
-            .unwrap()
-            .push(format!("{} {}", who.name, statement.run));
-        Box::pin(std::future::ready(RunStated::Stated))
+        Box::pin(async move {
+            if !owned.await {
+                return RunStated::Refused;
+            }
+            self.stated
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", who.name, statement.run));
+            RunStated::Stated
+        })
     }
 }
 
@@ -3300,7 +3318,7 @@ async fn production(
         Box::new(|_: &str| false),
     )));
     match tail {
-        Some(tail) => host.with_run_tail(Arc::clone(tail) as Arc<dyn RunTail>),
+        Some(tail) => host.with_run_usage(Arc::clone(tail) as Arc<dyn RunUsageSink>),
         None => host,
     }
 }
