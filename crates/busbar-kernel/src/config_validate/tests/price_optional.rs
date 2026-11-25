@@ -177,3 +177,42 @@ fn an_absent_card_is_billing_off_as_before() {
     );
     assert!(with_optional_zeros(None, &[&METERS]).is_none());
 }
+
+/// Review 1A 21:51 r1, one judge per fact: a present card naming a lane that leaves ONE
+/// price-required class unpriced is refused by exactly ONE BUSBAR-3118 line, judged as
+/// `judge_pricing` judges a present card (the plane's row, then what its admitted image declared).
+#[test]
+fn one_unpriced_required_class_is_refused_by_exactly_one_3118_line() {
+    let card = card(&[("a", "units: { calls: 1 }")]);
+    let lanes = vec![key("a")];
+    // What the plane's admitted image declared: the same classes, `bytes` price-optional.
+    let admitted = super::PlaneUnits {
+        instance: PLANE.to_owned(),
+        section: "meters".to_owned(),
+        classes: vec!["calls".to_owned(), "bytes".to_owned(), "pings".to_owned()],
+        price_optional: vec!["bytes".to_owned()],
+        legacy: false,
+    };
+    let mut errors = Vec::new();
+    let mut advisories = super::Advisories::default();
+    super::judge_completeness(
+        &[&METERS],
+        || Some(Ok(vec![admitted])),
+        &card,
+        &lanes,
+        &mut errors,
+        &mut advisories,
+    );
+    let coded: Vec<&String> = (errors.iter())
+        .filter(|error| error.starts_with("BUSBAR-3118: "))
+        .collect();
+    assert_eq!(
+        coded.len(),
+        1,
+        "one judge per fact: one BUSBAR-3118 line for the one unpriced required class: {errors:?}"
+    );
+    assert!(
+        coded[0].contains("meters.rate_card['a'] leaves price-required class(es) pings unpriced"),
+        "the line names the lane and the class: {errors:?}"
+    );
+}
