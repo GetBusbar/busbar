@@ -267,6 +267,9 @@ pub const HOOK_CALL_FAILURES_TOTAL: &str = "busbar_hook_call_failures_total";
 /// How long a hook call took, in seconds, by hook name and call point.
 pub const HOOK_CALL_DURATION_SECONDS: &str = "busbar_hook_call_duration_seconds";
 
+/// The 1.5.5 family, name kept: units whose plane stated USAGE_UNREAD UR_TRUNCATED (INTERFACE-MOVE
+/// row 11), counted by core once per unit with its one `plane-usage-unread` row
+/// (`plane_driver::port_money`). Described at 0 from boot, as in 1.5.5.
 pub const BILLING_TRUNCATED_TOTAL: &str = "busbar_billing_truncated_total";
 
 /// Micros a live session or stream unit ran past an `on_exhaustion: finish` budget limit, by limit
@@ -557,6 +560,7 @@ fn install(source: &'static source::Source, bucket: Duration) -> Option<&'static
         Ok(()) => {
             describe();
 
+            // 1.5.5 exposed this series from boot: an alert on it keeps a series to read.
             metrics::counter!(BILLING_TRUNCATED_TOTAL).absolute(0);
 
             spawn_maintenance(source, drain_interval(bucket));

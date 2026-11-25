@@ -331,10 +331,12 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last",
     ),
-    carried(
+    row(
         BILLING_TRUNCATED_TOTAL,
+        Counter,
         &[],
-        "Same-protocol non-stream responses whose billing-side buffer hit the translate-body cap before the usage block, so the request billed zero tokens",
+        None,
+        "Units whose answer the plane said was truncated before their usage could be read (each is also a plane-usage-unread row, unread:truncated); the unit bills only the usage the plane stated, never an estimate",
     ),
     carried(
         BILLING_TAP_DECODE_FAIL_TOTAL,
