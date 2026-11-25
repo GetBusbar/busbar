@@ -103,7 +103,7 @@ async fn a_present_seal_row_binds_its_outcome_kind_and_sealer() {
         stamp_body, AuditSigningKey, AuditVerifyingKey, BootstrapSigner, Fingerprint, LiveSigner,
         Notary, Stamp, StampKind,
     };
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
     use std::time::Instant;
 
     let fixture = NativeFixture::new(73).await;
@@ -141,7 +141,7 @@ async fn a_present_seal_row_binds_its_outcome_kind_and_sealer() {
     live_page.down_from_ms = 0;
     live_page.down_to_ms = 0;
     let live_page = live.sign_stamp(live_page).unwrap();
-    let handles = signer::spawn(live, boot, Arc::new(OnceLock::new())).unwrap();
+    let handles = signer::spawn(live, boot).unwrap();
     let (_stop_tx, stop) = tokio::sync::watch::channel(false);
     let mut sealer = Sealer {
         fence: PredecessorFence::new(Arc::clone(&fixture.core), "seal-row-test").unwrap(),
@@ -212,7 +212,7 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     use busbar_kernel_wal::{Entry, RecordClass};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex, OnceLock,
+        Mutex,
     };
     use std::time::Instant;
     let (backend, advance_clock) = crate::root::real_store::clocked_native_backend();
@@ -350,7 +350,7 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
         }
         Box::pin(async { Ok(()) })
     }));
-    let handles = signer::spawn(live, boot, Arc::new(OnceLock::new())).unwrap();
+    let handles = signer::spawn(live, boot).unwrap();
     let (_stop_tx, stop) = tokio::sync::watch::channel(false);
     let mut sealer = Sealer {
         fence: fence.clone(),

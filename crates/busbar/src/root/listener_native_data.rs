@@ -463,10 +463,9 @@ struct Unverdicted<'a> {
 ///    answer the request was given once its head came, so its line seals that answer's status.
 /// 2. A node handle never handed to a slot means nothing was fed to a writer: this is the
 ///    carrier's one receipt.
-/// 3. Money: an admitted unit (not a selected one, whose money is not the ordinary callback's)
-///    closes as the 502 cut it is ([`cut_end`]), transferred and sealed together under the entry,
-///    its transfer result at the one site of this end, [`SITE_LISTENER_NO_HEAD`]; a unit nothing
-///    admitted bills nothing and has its line sealed only.
+/// 3. Money: an admitted unit closes as the 502 cut it is ([`cut_end`]), transferred and sealed
+///    together under the entry, its transfer result at the one site of this end,
+///    [`SITE_LISTENER_NO_HEAD`]; a unit nothing admitted bills nothing and has its line sealed only.
 ///
 /// Every step is first-wins (the terminal, the receipt, the money intent), so a second end of the
 /// same unit settles nothing twice. Each refused step is logged here; the first refusal is
@@ -494,10 +493,7 @@ fn end_unverdicted(end: &Unverdicted<'_>) -> Result<(), InputError> {
             );
         }
     }
-    let admitted = end
-        .pending
-        .and_then(NativeDataPending::admitted)
-        .filter(|admitted| admitted.selected.is_none());
+    let admitted = end.pending.and_then(NativeDataPending::admitted);
     let settled = match (admitted, end.money) {
         // The session admitted the unit: its money closes as the cut it is (502, cut).
         (Some(admitted), Some((ordinary, billing))) => ordinary
@@ -766,10 +762,7 @@ impl DataSettlement {
             );
         }
         let settled = match self.authority.admitted() {
-            // A selected unit's money is not the ordinary callback's (its finish refuses it, above):
-            // its line is sealed only, until the selected admission is deleted
-            // (CORRECT-NOW-MONEY section 1; no production path admits one today).
-            Some(admitted) if admitted.selected.is_none() => self
+            Some(admitted) => self
                 .ordinary_terminal(&admitted.request, cut_end(self.ran))
                 .map(drop),
             _ => self.node.seal_ended().map(drop),
@@ -808,10 +801,7 @@ impl DataSettlement {
         // The end ran: a refused stage is the Node pulse's to retry, not the drop's.
         self.armed = false;
         ended?;
-        let billed = self
-            .authority
-            .admitted()
-            .is_some_and(|admitted| admitted.selected.is_none());
+        let billed = self.authority.admitted().is_some();
         if failed || !billed {
             Err(InputError::Invalid)
         } else {
@@ -919,12 +909,6 @@ impl DataSettlement {
         )?;
         self.record_request(Some(admitted.request.member_set()), ended_ns);
         let set = Some(admitted.request.member_set());
-        // This first cohort uses the adopted ordinary DATA callback. Selected activation
-        // requires its finite route ceiling and actual Node audit admission producer.
-        if admitted.selected.is_some() {
-            self.export_log(answered, set, None);
-            return Err(InputError::Invalid);
-        }
         // The record is delivered as the unit's line seals, carrying what that line states.
         let line = self.ordinary_terminal(original, end);
         // The money terminal ran: a refused stage is the Node pulse's to retry, not the drop's.

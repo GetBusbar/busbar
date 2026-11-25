@@ -17,13 +17,12 @@
 //! revocation lands at once).
 //!
 //! `turn` is the mutual exclusion of the writers: the publication ([`AdmissionGate::publishing`],
-//! from `AppHandle::swap_with_commit`) and the selected-policy rate reservation and commit
-//! ([`AdmissionGate::exclusive`], from `state::selected_rates`), which write shared rate and money
-//! state and must not interleave with a publication's activation of the next policy. A write
-//! cannot be validated and retried as a read is, so they exclude each other; an admission reads
-//! none of that state, so a reservation neither delays nor invalidates one. Poisoning is not a
-//! refusal here: a panic inside a section still ends it, and what the decision reads
-//! (`AppHandle::torn` against the serving App) is what refuses a half-published generation.
+//! from `AppHandle::swap_with_commit`) is the one production writer (the selected-policy rate
+//! reservation was retired with the selected-resource rule; tests still open a plain writer
+//! section). A write cannot be validated and retried as a read is, so writers exclude each other;
+//! an admission reads none of a writer's state, so a writer neither delays nor invalidates one.
+//! Poisoning is not a refusal here: a panic inside a section still ends it, and what the decision
+//! reads (`AppHandle::torn` against the serving App) is what refuses a half-published generation.
 //!
 //! Ordering (the sequence lock with fences, Boehm, MSPC 2012): the section's first write to the
 //! sequence comes before a release fence, then its effects; the reads of the decision come before an
@@ -61,7 +60,9 @@ mod test_sync {
 pub const PUBLICATION_SECTION: &str =
     "the publication's exclusive section (AdmissionGate::publishing)";
 
-/// The name of a selected-rate reservation's or commit's exclusive section.
+/// The name of a test writer's exclusive section (the selected-rate reservation that opened it
+/// was retired with the selected-resource rule; the gate tests still open one).
+#[cfg(test)]
 const RESERVATION_SECTION: &str = "a selected-rate exclusive section (AdmissionGate::exclusive)";
 
 /// Spins on an open publication section before an arriving admission waits on `turn` (one under
@@ -156,8 +157,10 @@ impl AdmissionGate {
         self.sequence.load(Ordering::SeqCst) == at
     }
 
-    /// Open a writer's exclusive section (the selected-policy rate reservation and commit): one
-    /// writer at a time, so no publication lands inside it. Admissions do not wait for it.
+    /// Open a writer's exclusive section: one writer at a time, so no publication lands inside it.
+    /// Admissions do not wait for it. Test-only: its production writer (the selected-policy rate
+    /// reservation) was retired with the selected-resource rule.
+    #[cfg(test)]
     pub(super) fn exclusive(&self) -> Exclusive<'_> {
         self.writer(RESERVATION_SECTION)
     }

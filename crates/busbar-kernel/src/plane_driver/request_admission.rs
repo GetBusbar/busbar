@@ -1063,6 +1063,7 @@ impl AdmittedRequest {
                         .is_some_and(|(asked, key)| *asked == domain && *key == walk)
             })
     }
+    #[cfg(test)]
     pub(in crate::plane_driver) fn matches_money(
         &self,
         book: &Arc<()>,
