@@ -425,11 +425,12 @@ enum Written {
 }
 
 impl Registry {
-    /// Whether `module` answers to an admitted image that is not compiled into this build. A module no image
-    /// answers to (a core-served source) is not dropped in.
-    fn dropped_in(&self, module: &str) -> bool {
+    /// Whether a value `module` produces names nothing (R1 point 3): it answers to an admitted image whose
+    /// admission did not grant it [`Images::may_name_operator_reach`](super::Images::may_name_operator_reach)
+    /// (every dropped-in image). A module no image answers to (a core-served source) keeps its answer: it names.
+    fn names_no_reach(&self, module: &str) -> bool {
         self.resolve_module(module)
-            .is_some_and(|(identity, _, _)| !self.images.linked(identity))
+            .is_some_and(|(identity, _, _)| !self.images.may_name_operator_reach(identity))
     }
 
     /// OPERATOR-INFRASTRUCTURE R1 at CHECK, after the DRY_RUN answer and before the freeze: the plain values the
@@ -531,12 +532,13 @@ impl Registry {
                         .binder
                         .secret(id, handle)
                         .ok_or_else(|| unresolvable(s.name, &pointer))?;
-                    // Point 3: a value a dropped-in secret image produces is that plugin's, not the operator's: it
-                    // names nothing, and it is not resolved for the comparison.
+                    // Point 3: a value a secret image produces speaks for the operator only when its admission
+                    // granted that (a dropped-in image's value is that plugin's): else it names nothing, and it
+                    // is not resolved for the comparison.
                     if reference.is_none()
                         || reference
                             .source_module()
-                            .is_some_and(|m| self.dropped_in(m))
+                            .is_some_and(|m| self.names_no_reach(m))
                     {
                         continue;
                     }
