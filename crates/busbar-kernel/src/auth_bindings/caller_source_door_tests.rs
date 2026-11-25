@@ -235,7 +235,7 @@ fn b5_the_1_5_5_recipe_names_authorization_as_the_caller_carrier_at_every_door()
 fn b5_a_seat_whose_keys_carrier_or_ticket_verifier_reads_authorization_still_refuses_it() {
     for auth in [
         KEYS.to_owned(),
-        format!("{OPEN}signing_key: {{ env: BUSBAR_TEST_SIGNING_KEY }}\n"),
+        format!("{OPEN}signing_key: {{ module: fixture-source, settings: {{ slot: SIGNING }} }}\n"),
     ] {
         refused_at_every_door(
             "BUSBAR-3414",
