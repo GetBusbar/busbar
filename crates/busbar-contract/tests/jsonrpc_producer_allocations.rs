@@ -3,9 +3,12 @@
 
 //! Every JSON-RPC producer allocates only its final output, even with heavy escaping (moved here from
 //! `protocol_producer_custody.rs`, whose wipe proofs run on plain jemalloc). The count is
-//! `stats_alloc`'s over the shipped allocator, process-wide (UNSAFE-MIN §4.4); this binary holds this
-//! one test, so nothing else allocates while a producer is measured.
+//! `stats_alloc`'s over the shipped allocator, process-wide (UNSAFE-MIN §4.4). The binary has no test
+//! harness (`harness = false`, [`main_thread`]): the test runs on the main thread with no other
+//! thread in the process, so nothing else allocates while a producer is measured.
 #![forbid(unsafe_code)]
+
+mod main_thread;
 
 use stats_alloc::{Region, StatsAlloc};
 #[cfg(target_env = "msvc")]
@@ -28,8 +31,21 @@ fn measured_output(write: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     out
 }
 
-#[test]
+fn main() {
+    main_thread::run(&[(
+        "every_jsonrpc_producer_allocates_only_its_final_output_even_with_heavy_escaping",
+        every_jsonrpc_producer_allocates_only_its_final_output_even_with_heavy_escaping,
+    )]);
+}
+
 fn every_jsonrpc_producer_allocates_only_its_final_output_even_with_heavy_escaping() {
+    // The counts are process-wide: they hold only on the main thread of a binary with no test
+    // harness thread beside it (libtest's main thread allocates while its test thread runs).
+    assert_eq!(
+        std::thread::current().name(),
+        Some("main"),
+        "measured beside a test harness thread"
+    );
     const ID: &[u8] = br#""private-id""#;
     const BODY: &[u8] = br#"{"credential":"private-body"}"#;
     let text = "private\u{0}\n\r\t\"\\雪".repeat(4096);
