@@ -16,6 +16,9 @@ pub use caller::{
     CallerProtectedRecords, CallerRecordContext, CallerRecordError, CallerRecordKind,
 };
 
+#[path = "at_rest/marker.rs"]
+pub mod marker;
+
 pub const LABEL: &[u8] = b"busbar credential-at-rest v1";
 
 pub(crate) const KID_LABEL: &[u8] = b"busbar credential-at-rest kid v1";
@@ -190,6 +193,12 @@ impl AtRestKeys {
             .and_then(|p| p.open_sealed(meta, rest))
             .map(|plain| (plain, false))
     }
+}
+
+/// The at-rest key id (kid) of the signing-key `material` (as [`AtRestKeys::kid`] names it).
+#[must_use]
+pub fn kid_of(material: &[u8]) -> String {
+    CredentialKek::derive(material).kid
 }
 
 #[must_use]

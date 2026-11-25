@@ -505,3 +505,88 @@ async fn a_reload_that_removes_the_signing_key_refuses_a_cursor_minted_under_it(
         "a cursor minted before the reload removed the signing key is refused"
     );
 }
+
+fn rotation_meta() -> busbar_contract::records::CredentialMeta {
+    busbar_contract::records::CredentialMeta {
+        id: "cred_rotation".into(),
+        key_id: "key_rotation".into(),
+        kind: "hmac".into(),
+        slot: 0,
+        public_id: "pub_rotation".into(),
+        secret_form: busbar_contract::records::SecretForm::Recoverable,
+        created_at: START,
+        updated_at: START,
+        expires_at: None,
+        revoked_at: None,
+        revoke_reason: None,
+        revision: 0,
+    }
+}
+
+/// Designer 2A 15:08 point 1 (the remedy): a rotation names the old key first in
+/// `auth.signing_keys_verify_only`; a row sealed under the old key still opens through it, and the
+/// re-wrap pass sees it as stale (re-sealed under the new key), so every sealed row stays readable.
+#[tokio::test]
+async fn a_rotation_keeps_a_row_sealed_under_the_old_key_readable_through_the_rewrap() {
+    const OLD: [u8; 32] = [0x31; 32];
+    const NEW: [u8; 32] = [0x32; 32];
+    let (gov, _root) = fixture().await;
+    gov.set_signing_keys(Some(super::SigningKeys {
+        signer: TokenSigner::from_secret_bytes(&OLD, DEFAULT_KID),
+        verify_only: Vec::new(),
+    }));
+    let meta = rotation_meta();
+    let sealed = gov
+        .at_rest_keys()
+        .expect("at-rest keys under the old signing key")
+        .seal(&meta, b"row secret")
+        .unwrap();
+    gov.set_signing_keys(Some(super::SigningKeys {
+        signer: TokenSigner::from_secret_bytes(&NEW, DEFAULT_KID),
+        verify_only: vec![OLD],
+    }));
+    let keys = gov
+        .at_rest_keys()
+        .expect("at-rest keys under the new signing key");
+    assert_eq!(
+        keys.previous_kid(),
+        Some(super::at_rest::kid_of(&OLD).as_str()),
+        "the previous at-rest key is the old signing key's"
+    );
+    let opened = super::at_rest::open(Some(&keys), &meta, &sealed).expect("opens mid-rotation");
+    assert_eq!(opened.as_str(), "row secret");
+    let stale = super::at_rest::stale(&keys, &meta, &sealed).expect("the re-wrap re-seals it");
+    let resealed = keys.seal(&meta, stale.as_str().as_bytes()).unwrap();
+    assert!(super::at_rest::stale(&keys, &meta, &resealed).is_none());
+}
+
+/// Designer 2A 15:08 point 4: no key material outlives its config. The old key named as previous
+/// keeps its cursors (and its at-rest key) live; the config that drops it drops both together.
+#[tokio::test]
+async fn dropping_the_previous_key_drops_its_cursor_key_and_its_at_rest_key_together() {
+    use crate::audit::cursor::{decode, encode, CursorEvidence};
+    const OLD: [u8; 32] = [0x41; 32];
+    const NEW: [u8; 32] = [0x42; 32];
+    let scope = "audit.previous-key-dropped";
+    let (gov, _root) = fixture().await;
+    let install = |signer: [u8; 32], verify_only: Vec<[u8; 32]>| {
+        gov.set_signing_keys(Some(super::SigningKeys {
+            signer: TokenSigner::from_secret_bytes(&signer, DEFAULT_KID),
+            verify_only,
+        }));
+    };
+    install(OLD, Vec::new());
+    let minted = encode("base", &CursorEvidence::default(), scope).expect("a cursor is minted");
+    install(NEW, vec![OLD]);
+    assert!(
+        decode(&minted, scope).is_some(),
+        "a cursor minted under the previous key verifies mid-rotation"
+    );
+    install(NEW, Vec::new());
+    assert_eq!(
+        decode(&minted, scope),
+        None,
+        "the dropped previous key's cursor key is gone"
+    );
+    assert_eq!(gov.at_rest_keys().unwrap().previous_kid(), None);
+}

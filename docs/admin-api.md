@@ -176,6 +176,21 @@ longer carries its admin grant) and `binding_or_ceiling_changed` (the provider's
 changed, or the bindings or ceiling no longer admit the write). The row never carries a
 credential, header or token.
 
+A plane's own rejected rows (for example, an A2A browser line that refuses an
+unlisted `Origin` or an unparsable body before any credential is judged) are limited
+per plane instance by two gates: one for rows with no verified principal (including
+a caller an open chain admits as `anonymous`) and one for rows about a verified
+principal. Each gate has its own budget of 60 rows a minute and
+writes the first row of an identical (action, resource, principal) once per minute,
+so anonymous traffic can never use up the budget for rows about verified principals.
+Every row a gate holds back is counted. The count is written as one
+`plane_audit_suppressed` row: `resource` is the count, `principal` is
+`plane-audit-limiter/<instance>/anonymous` or `.../verified`. That row is written at
+the gate's next rejected row in a later minute, when a reload retires the instance,
+or at a graceful node stop, before the stop's final audit flush. A killed process
+(SIGKILL, crash, out of memory) loses the counts it still holds: at most one minute
+of held-back repeats per gate. No first row is lost.
+
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
@@ -238,7 +253,9 @@ per process: its cursors do not survive a restart (`400 malformed_cursor`: resta
 no other node can verify them, so where more than one node is `live` (the `core/process` view
 `nodes`; a process that crashed stays `live` until its lease lapses, at most 9 s) and no
 `auth.signing_key` is configured, every `/audit` read and `/audit/stream` is `409 conflict` with
-`error.reason: cursor_key_unshared`: configure the same `auth.signing_key` on every node.
+`error.reason: cursor_key_unshared`: configure the same `auth.signing_key` on every node. That
+refusal comes before any other answer that carries a cursor (a `410 cursor_expired` restart
+included). An audit read uses the roster as one scan of it saw it, at most 9 s old.
 
 The cursor names the chains that can still produce rows. A chain whose node is retired from the
 roster (`stopped` in `nodes`: it released its lease, or its lease was closed) and that the reader has
@@ -246,7 +263,10 @@ read to its end (every row of it behind the cursor) leaves the cursor: its rows 
 fixed-size digest, so the cursor grows with the LIVE chains behind it, not with every node a
 deployment ever ran. A row that later arrives on such a chain (a fork restored on it), or a whole
 ended chain whose rows arrive behind the cursor, still moves that digest: the ended chains are then
-re-read once (flagged `late`, rows repeat, none is skipped). A node that crashed is `lost`, not
+re-read once (flagged `late`, rows repeat, none is skipped). When rows of ended chains the reader was
+handed are gone instead (removed by retention, or deleted), the page that finds it says `missing:
+true` and the node logs one WARN saying rows are missing; the ended chains still held are re-read
+the same way. A node that crashed is `lost`, not
 `stopped`, and stays in the cursor until its lease row is closed. Each live chain costs about 57
 bytes of cursor (more with gaps or forks behind the cursor, up to about 500). `?cursor=` carries
 at most 2048 bytes; a longer cursor is sent in the `X-Busbar-Cursor` request header instead (any

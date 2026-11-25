@@ -190,6 +190,18 @@ impl Context {
         Ok(())
     }
 
+    /// The principal this admitted admin effect acts for (who asked for it), `None` when its door
+    /// names none. Read off the request path, by a refusal that must say who tried (Designer 2A
+    /// 15:08 binding 5).
+    #[must_use]
+    pub fn principal(&self) -> Option<String> {
+        if let Some(execution) = &self.native {
+            let door = execution.door_for(self.retained_generation()?)?;
+            return actor(&door).map(str::to_owned);
+        }
+        self.legacy.as_ref()?.actor.clone()
+    }
+
     fn retained_generation(&self) -> Option<&Arc<App>> {
         self.native
             .as_ref()?

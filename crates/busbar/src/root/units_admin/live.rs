@@ -602,7 +602,9 @@ const AUDIT_PARAMETERS: [&str; 7] = [
 /// `GET /audit/stream`: `GET /audit`'s filters over one chain (this node's own unless `chain`
 /// names another). An unknown or repeated parameter, or a value that does not parse, is refused:
 /// a mistyped filter must not widen a stream.
+/// `principal` (the presenting one) is the subject of the audit row a forged event id writes.
 pub(crate) async fn audit_stream(
+    principal: &str,
     query: Option<&str>,
     headers: &HeaderMap,
     stall: Duration,
@@ -684,6 +686,13 @@ pub(crate) async fn audit_stream(
         None => None,
         // One cursor format: an id of a form from before v4 is never read; the stream restarts.
         Some(None) if last.as_deref().is_some_and(AuditPosition::is_legacy_key) => {
+            // A restart is a cursor too: none is minted where it would not verify on every node
+            // that serves (Designer 2A 15:10 row 4).
+            match AUDIT_LOG.cursor_key_shared().await {
+                Ok(()) => {}
+                Err(AuditReadError::Unshared) => return unshared_stream(),
+                Err(_) => return stream_answer(Ended(Some(End::Unavailable)), limit, stall, drain),
+            }
             let start = AuditPosition {
                 chain: chain.clone(),
                 ..AuditPosition::walk_start()
@@ -691,12 +700,16 @@ pub(crate) async fn audit_stream(
             return audit_restart(&start, &scope);
         }
         Some(None) => {
+            // A forged or edited id is counted and audited as `GET /audit` does a cursor.
+            if let Some(key) = last.as_deref() {
+                AuditPosition::note_refused(key, &scope, principal);
+            }
             return refused(
                 400,
                 Some("malformed_cursor"),
                 "the `Last-Event-ID` is not an audit position",
                 &json::json!({}),
-            )
+            );
         }
         Some(Some(at)) if at.chain != chain => {
             return refused(
@@ -714,18 +727,22 @@ pub(crate) async fn audit_stream(
         }
         Err(AuditReadError::Expired(restart)) => return audit_restart(&restart, &scope),
         // No key every node shares: no event id this stream hands out would verify on another node.
-        Err(AuditReadError::Unshared) => {
-            return busbar_kernel::admin::gate::admin_error_envelope_with(
-                409,
-                "conflict",
-                Some("cursor_key_unshared"),
-                "more than one node serves and no `auth.signing_key` is configured, so an audit event id minted on one node is refused by the others; configure the same `auth.signing_key` on every node",
-                &json::json!({}),
-            )
-        }
+        Err(AuditReadError::Unshared) => return unshared_stream(),
         Ok(events) => feed.opened = events.unwrap_or_default(),
     }
     stream_answer(feed, limit, stall, drain)
+}
+
+/// `409 cursor_key_unshared`: more than one node serves and no `auth.signing_key` is configured,
+/// so no event id (a restart included) this stream would hand out verifies on another node.
+fn unshared_stream() -> Response {
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        409,
+        "conflict",
+        Some("cursor_key_unshared"),
+        "more than one node serves and no `auth.signing_key` is configured, so an audit event id minted on one node is refused by the others; configure the same `auth.signing_key` on every node",
+        &json::json!({}),
+    )
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -773,12 +790,19 @@ fn no_chain() -> Response {
     ))
 }
 
-async fn serve_audit(live: Option<Extension<NodeLive>>, uri: Uri, headers: HeaderMap) -> Response {
+async fn serve_audit(
+    live: Option<Extension<NodeLive>>,
+    principal: Option<Extension<busbar_kernel::auth::AuthPrincipal>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     if live.is_none() {
         return no_chain();
     }
+    // The presenting principal is the subject of a refused event id's audit row.
+    let principal = principal.map_or_else(String::new, |p| p.0.actor_id().to_string());
     let drain = busbar_core_admin::restart::shutdown_requests();
-    audit_stream(uri.query(), &headers, WAIT, drain).await
+    audit_stream(&principal, uri.query(), &headers, WAIT, drain).await
 }
 
 async fn serve_records(
@@ -792,3 +816,7 @@ async fn serve_records(
     let drain = busbar_core_admin::restart::shutdown_requests();
     records_stream(audit, planes, uri.query(), &headers, WAIT, drain).await
 }
+
+#[cfg(test)]
+#[path = "tests/live_audit_cursor_tests.rs"]
+mod live_audit_cursor_tests;
