@@ -1191,15 +1191,54 @@ async fn the_admin_listener_is_exempt_from_the_cap_the_data_listener_is_refused_
         .expect("the administrative request is exempt on the same zero-cap table");
     assert_eq!(admitted.key(), key);
     assert_eq!(full.len(), 1, "the admitted unit is actually retained");
+    // The request's WARN-and-above lines, captured for as long as it runs (this test's runtime is
+    // current-thread, so the request and the tasks it spawns log on this thread): two refusing
+    // gates share one body text, and only their WARN line (the door's no-verdict, the claim's
+    // refusal) tells them apart.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
     let answer = request.answered_by(&node).await;
+    drop(capture);
+    let logged = String::from_utf8_lossy(
+        &captured
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
     // Every 503 on this path is a different gate (audit place, audit Store, auth no-verdict, claim,
-    // audit publication, dispatch): the body names which one refused.
+    // audit publication, dispatch): the body names which one refused, the WARN lines the rest.
     assert_eq!(
         answer.status,
         200,
-        "the admin listener answers while shedding; it answered headers {:?} body {}",
+        "the admin listener answers while shedding; it answered headers {:?} body {}; \
+         WARN lines during the request:\n{}",
         answer.headers,
-        String::from_utf8_lossy(&answer.body)
+        String::from_utf8_lossy(&answer.body),
+        logged
     );
     assert_ne!(answer, unavailable_answer());
     assert_ne!(
