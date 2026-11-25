@@ -735,7 +735,16 @@ mod mutation_hardening;
 fn template_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SecureString, D::Error> {
     let mut held = crate::plugin_settings::Tree::deserialize(deserializer)?;
     match &mut held.0 {
-        serde_json::Value::String(text) => Ok(SecureString::from(std::mem::take(text))),
+        serde_json::Value::String(text) => {
+            let text = SecureString::from(std::mem::take(text));
+            // A template's text is a secret position: a serialized marker written back is not it.
+            if text.is_serialized_marker() {
+                return Err(de::Error::custom(
+                    "template text is the serialized secret marker, not a secret (value not echoed)",
+                ));
+            }
+            Ok(text)
+        }
         _ => Err(de::Error::custom(
             "template text must be a string (value not echoed)",
         )),

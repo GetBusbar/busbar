@@ -515,12 +515,10 @@ impl CredentialMeta {
 /// The owned secret allocation is erased on drop, including hydrated rows and decoded mint
 /// requests. This does not erase copies made by a caller or a serializer's internal scratch.
 ///
-/// Carries `Serialize`/`Deserialize`, but serde is NOT the persistence path: the store writes
-/// `secret` through its own byte accessor. `Serialize` writes the fixed `<redacted>` marker for
-/// `secret` (the `SecureString` impl), and reading the marker back is refused, so no serde output
-/// (record, log, admin view) ever carries the value (SA-15). The manual `Debug` below never prints
+/// Carries no serde: the store writes `secret` through its own byte accessor, so no serde output
+/// (record, log, admin view) can carry the value (SA-15). The manual `Debug` below never prints
 /// `secret` either, mirroring `VirtualKey`'s own `generation_hash`.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq)]
 pub struct CredentialSecret {
     pub meta: CredentialMeta,
     /// SECRET-EQUIVALENT for a `Recoverable`-form credential — never log it. Format
