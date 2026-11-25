@@ -164,6 +164,8 @@ pub const fn base_of(kind: KindCode) -> &'static [u16] {
 /// The common record tags (`records::tag`, 0x0000..=0x00FF; same meaning in every kind): every image of every
 /// kind understands them, so `Additions::knows` answers true for each. Kept here, not in `records.rs`, so the
 /// hashed core block is unchanged. Retired numbers (0x000A, 0x0048, 0x004A, 0x004B, 0x004D) are not listed.
+/// A new common tag adds its line here in the same commit that adds it to `records::tag` (test
+/// `common_lists_each_live_common_tag_once_and_no_retired_or_kind_tag` holds the list's shape).
 pub const COMMON: &[u16] = &[
     crate::records::tag::TEXT,
     crate::records::tag::FAIL,
@@ -858,6 +860,27 @@ mod tests {
                     kind.word()
                 );
             }
+        }
+    }
+
+    /// INTERFACE-MOVE R4a (2A-move 20:22): `COMMON` names each live common tag once, no retired number
+    /// (0x000A, 0x0048, 0x004A, 0x004B, 0x004D) and nothing outside the common range 0x0000..=0x00FF.
+    #[test]
+    fn common_lists_each_live_common_tag_once_and_no_retired_or_kind_tag() {
+        const RETIRED: [u16; 5] = [0x000A, 0x0048, 0x004A, 0x004B, 0x004D];
+        for (i, &t) in COMMON.iter().enumerate() {
+            assert!(
+                t <= 0x00FF,
+                "COMMON[{i}] = {t:#06x} is outside the common range"
+            );
+            assert!(
+                !RETIRED.contains(&t),
+                "COMMON[{i}] = {t:#06x} is a retired common number"
+            );
+            assert!(
+                !COMMON[..i].contains(&t),
+                "COMMON[{i}] = {t:#06x} is listed twice"
+            );
         }
     }
 }
