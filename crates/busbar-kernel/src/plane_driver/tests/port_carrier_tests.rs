@@ -29,7 +29,7 @@ use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace, Resolver,
 use crate::plane_driver::port_money::AuditRow;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran};
 use crate::plane_driver::port_session::{
-    finish, Calls, Effects, MediaRule, SessionError, ToClient, Violation,
+    finish, Calls, Effects, MediaRule, SessionEnding, SessionError, ToClient, Violation,
 };
 use crate::plane_driver::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::plane_driver::usage::{Ending, SessionUsage};
@@ -1638,6 +1638,9 @@ struct CutFar {
     cut: tokio_util::sync::CancellationToken,
     sent: Vec<u32>,
     dropped: Arc<std::sync::atomic::AtomicBool>,
+    /// Set: the held follow is not cut but its session revoked (core's end, `ClientSink::ending`), as core ends a
+    /// session that is no media-owned call.
+    revoke: Option<tokio::sync::watch::Sender<Option<SessionEnding>>>,
 }
 
 impl crate::plane_driver::port_upstream::UpSend for CutFar {
@@ -1675,9 +1678,19 @@ impl crate::plane_driver::port_upstream::UpSend for CutFar {
             });
         }
         let _flag = flag;
-        // The held session is cut while the far end holds the follow; the far end never answers it (only the
-        // carrier's own timeout would end it).
-        self.cut.cancel();
+        // The held session is cut (or revoked) while the far end holds the follow; the far end never answers it
+        // (only the carrier's own timeout would end it).
+        match &self.revoke {
+            Some(revoke) => {
+                revoke.send_modify(|ending| {
+                    *ending = Some(SessionEnding {
+                        reason: busbar_plugin_abi::plane::END_REVOKED,
+                        remaining: Duration::ZERO,
+                    });
+                });
+            }
+            None => self.cut.cancel(),
+        }
         std::future::pending().await
     }
 }
@@ -1701,6 +1714,43 @@ type Carried = Result<Result<(), SessionError>, tokio::time::error::Elapsed>;
 /// follow itself) while the held session's cut fires, bounded so an unraced carry fails rather than hangs:
 /// what carry came to, what was sent, whether what was held was let go, and every piece the plane was handed.
 fn carry_cut_mid_flight(body_held: bool) -> (Carried, Vec<u32>, bool, Handed) {
+    carry_mid_flight(body_held, false)
+}
+
+/// A client side with core's end of its request (`ClientSink::ending`): what it is handed is taken.
+struct EndingClient(tokio::sync::watch::Receiver<Option<SessionEnding>>);
+
+impl crate::plane_driver::port_session::ClientSink for EndingClient {
+    fn ending(&self) -> Option<tokio::sync::watch::Receiver<Option<SessionEnding>>> {
+        Some(self.0.clone())
+    }
+
+    fn poll_items(
+        &self,
+        _: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        items.clear();
+        std::task::Poll::Ready(true)
+    }
+}
+
+struct EndingEffects(EndingClient);
+
+impl Effects for EndingEffects {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn client(&self) -> Option<&dyn crate::plane_driver::port_session::ClientSink> {
+        Some(&self.0)
+    }
+}
+
+/// [`carry_cut_mid_flight`]; `revoked`: the far end holding the follow revokes the session (core's end on its
+/// client side) instead of cutting it, as core ends a held session that is no media-owned call.
+fn carry_mid_flight(body_held: bool, revoked: bool) -> (Carried, Vec<u32>, bool, Handed) {
+    let (revoke, ending) = tokio::sync::watch::channel(None);
+    let ending = EndingEffects(EndingClient(ending));
+    let effects: &dyn Effects = if revoked { &ending } else { &Quiet };
     let plane = plane(Vec::new(), Vec::new());
     let store = Store;
     let resolver = Resolver::new(&store, Some([1; 32]));
@@ -1711,6 +1761,7 @@ fn carry_cut_mid_flight(body_held: bool) -> (Carried, Vec<u32>, bool, Handed) {
         cut: cut.clone(),
         sent: Vec::new(),
         dropped: Arc::clone(&dropped),
+        revoke: revoked.then_some(revoke),
     };
     let member = candidate("member");
     let (mut task, first) =
@@ -1727,7 +1778,7 @@ fn carry_cut_mid_flight(body_held: bool) -> (Carried, Vec<u32>, bool, Handed) {
             &mut task,
             &mut ran,
             &resolver,
-            &Quiet,
+            effects,
             &NoBooks,
             &mut follow,
             vec![further(2), further(3)],
@@ -1779,6 +1830,27 @@ fn a_held_session_cut_while_its_far_end_holds_a_reply_body_lets_the_reply_go_at_
         pieces,
         [(FROM_UPSTREAM, 2, busbar_plugin_abi::plane::P_HEAD)],
         "exchange 2's head alone reaches the plane; nothing after the cut"
+    );
+}
+
+/// ADMITTED-UNIT c5, reviewer 1 07:39 c1: a held session that is no media-owned call has no cut raced (the hold
+/// loop races the cut for a media-owned call only); core ends it by its end on the client side (`core_ending`,
+/// a revocation or a drain). Revoked while its far end holds the follow it sent, it lets the follow go at once:
+/// carry returns (the hold loop then ends the session once, through `ending_with_drain`), the held follow is
+/// dropped, exchange 3 is never sent and the plane is handed nothing. Bounded: were the follow raced against the
+/// cut alone, carry would wait out the bound and fail here.
+#[test]
+fn a_held_session_revoked_while_its_far_end_holds_a_follow_lets_the_follow_go_at_once() {
+    let (out, sent, dropped, handed) = carry_mid_flight(false, true);
+    assert!(
+        matches!(out, Ok(Ok(()))),
+        "carry returns at the revocation, not when the far end lets go: {out:?}"
+    );
+    assert!(dropped, "the held follow was let go at the revocation");
+    assert_eq!(sent, [2], "nothing is sent after the revocation");
+    assert!(
+        handed.is_empty(),
+        "nothing of the held follow reaches the plane: {handed:?}"
     );
 }
 
