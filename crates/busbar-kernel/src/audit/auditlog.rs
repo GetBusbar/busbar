@@ -3299,15 +3299,18 @@ pub fn emit_unit_row_now(action: &str, resource: &str, outcome: &str, principal:
 }
 
 /// ONE AUDIT ROW ABOUT A UNIT, IN THAT UNIT'S CUSTODY (PERF-1-AUDIT C.2): its facts and the
-/// second it was written are final when it is made, so the row it becomes when the unit's
-/// retirement hands it to the queue is the row it would have been at once.
+/// moment it was written are final when it is made, so the row it becomes when the unit's
+/// retirement hands it to the queue is the row it would have been at once. It is sealed under
+/// scheme 4 with the unit's id as its `request_id` (ADMIN-API-1.6 §3.4 C5: the unit id IS the
+/// request id), stamped once by the root that keeps the unit ([`Self::of_unit`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitAuditRow {
-    ts: u64,
+    at_ms: u64,
     action: String,
     resource: String,
     outcome: &'static str,
     principal: String,
+    request_id: Option<String>,
 }
 
 impl UnitAuditRow {
@@ -3315,12 +3318,21 @@ impl UnitAuditRow {
     #[must_use]
     pub fn new(action: &str, resource: &str, outcome: &'static str, principal: &str) -> Self {
         Self {
-            ts: busbar_kernel::store::now(),
+            at_ms: busbar_kernel::store::now_ms(),
             action: action.into(),
             resource: resource.into(),
             outcome,
             principal: principal.into(),
+            request_id: None,
         }
+    }
+
+    /// The row as the unit `request_id` wrote it: the root that keeps the unit names it once,
+    /// when it takes the row into the unit's custody (`None`: no node seals the unit yet).
+    #[must_use]
+    pub fn of_unit(mut self, request_id: Option<String>) -> Self {
+        self.request_id = request_id;
+        self
     }
 
     #[must_use]
@@ -3346,16 +3358,23 @@ impl UnitAuditRow {
     /// The bytes the row keeps in its unit's custody.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.action.len() + self.resource.len() + self.principal.len()
+        self.action.len()
+            + self.resource.len()
+            + self.principal.len()
+            + self.request_id.as_ref().map_or(0, String::len)
     }
 
     fn original(&self) -> PendingAudit {
-        let (suffix, _) = admin_suffix(
-            self.ts,
-            &self.action,
-            &self.resource,
-            self.outcome,
-            &self.principal,
+        let suffix = row4_suffix(
+            self.at_ms,
+            &AuditRowInput {
+                action: self.action.clone(),
+                resource: self.resource.clone(),
+                outcome: self.outcome.to_string(),
+                principal: self.principal.clone(),
+                request_id: self.request_id.clone(),
+                ..Default::default()
+            },
         );
         pending_audit_of(ADMIN_LOG, suffix, EventOrigin::Mutation, AuditClass::Unit)
     }
