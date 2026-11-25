@@ -853,3 +853,54 @@ fn a_drifted_item_reapproved_in_configuration_serves_after_reload() {
     b.admit_decided(&i, [&demotion]);
     assert_eq!(b.judge(&i, &at("t")), Ok(()), "a stale demotion row");
 }
+
+fn items_held(b: &TrustBook, counterparty: &str) -> Option<usize> {
+    b.lock()
+        .get("inst")
+        .and_then(|book| book.subjects.get(counterparty))
+        .map(|s| s.items.len())
+}
+
+#[test]
+fn a_counterparty_holds_at_most_the_cap_of_distinct_items() {
+    let (b, i) = book(entry(None, 0, 0));
+    for n in 0..MAX_SUBJECT_ITEMS {
+        assert_eq!(
+            b.sight_item(&i, "cp", &format!("t{n}"), "d1"),
+            Ok(Sight::New)
+        );
+    }
+    assert_eq!(items_held(&b, "cp"), Some(MAX_SUBJECT_ITEMS));
+    assert_eq!(
+        b.sight_item(&i, "cp", "one-more", "d1"),
+        Err(Unjudged::ItemRefused),
+        "a unique item past the cap is refused"
+    );
+    assert_eq!(
+        items_held(&b, "cp"),
+        Some(MAX_SUBJECT_ITEMS),
+        "the refused item is not held"
+    );
+    assert_eq!(
+        b.sight_item(&i, "cp", "t0", "d1"),
+        Ok(Sight::Same),
+        "an item already held is still sighted at the cap"
+    );
+}
+
+#[test]
+fn an_item_name_longer_than_the_name_cap_is_refused() {
+    let (b, i) = book(entry(None, 0, 0));
+    let longest = "n".repeat(crate::trust::plane_book::MAX_NAMED);
+    assert_eq!(b.sight_item(&i, "cp", &longest, "d1"), Ok(Sight::New));
+    let over = "n".repeat(crate::trust::plane_book::MAX_NAMED + 1);
+    assert_eq!(
+        b.sight_item(&i, "cp", &over, "d1"),
+        Err(Unjudged::ItemRefused)
+    );
+    assert_eq!(
+        items_held(&b, "cp"),
+        Some(1),
+        "the over-long name is not held"
+    );
+}
