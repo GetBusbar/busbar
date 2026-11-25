@@ -12441,6 +12441,18 @@
       "UpdateKeyReq": {
         "additionalProperties": false,
         "description": "Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is\nauth-shaped only. Every field is optional; only the present ones change. The credential and name are\nimmutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.\n\n`group` is THREE-STATE via serde double-option (`Option<Option<String>>`):\n- absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.\n- JSON `null` (`Some(None)`): UNBIND to no group (authed + unlimited).\n- a value (`Some(Some(name))`): REBIND to that group (must exist; mint-parity check).\n\nA single `Option<T>` could not tell absent from present-null, so a binding could never be\ncleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x\nper-key budget and rate cap fields are GONE: limits live on the group.\n\nGrants are each loaded plane's `allowed_<root term>` (a plane's member sets among the kinds it\ngrants), lifted from the body before it is read here: each stated field replaces the key's grant\nof every kind its plane declares, by the mint's rules (a list = those items, `[\"*\"]` alone = every\nitem, `[]` = none); a kind not stated keeps its grant, except on a key minted with no grant at\nall, which is then held deny-by-default like a mint stating only these kinds. A field naming no\nloaded plane's grant is an unknown member and refuses the body.",
+        "patternProperties": {
+          "^allowed_[a-z][a-z0-9_]*$": {
+            "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "properties": {
           "allow_caller_credential": {
             "description": "The passthrough member sets (`upstream_credentials: passthrough`) this key may use bringing its own upstream key on the carrier those members read: the role binding's own `allow_caller_credential`. A list = those sets, `[\"*\"]` = every such set, `[]` or absent none; no `allowed_<root term>` grant reaches such a set. Each name is a passthrough member set of the running configuration or `*`, else the mint or PATCH is refused 400 (BUSBAR-3188); a minter holding a mint ceiling may mint only what the ceiling's `allow_caller_credential` states. A view states `[]` on a key that holds none and `null` on a key that states no grant list.",
