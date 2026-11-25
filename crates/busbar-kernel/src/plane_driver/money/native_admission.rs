@@ -352,7 +352,7 @@ impl PlaneMoney {
                     state: Mutex::new(FeeState {
                         children: 0,
                         parent_refund: None,
-                        child_incurred: false,
+                        children_refund: busbar_kernel_ledger::cost::FeeUnits::EVERY,
                         release_owed: false,
                     }),
                     completion: Arc::default(),
@@ -362,7 +362,11 @@ impl PlaneMoney {
                     money.clone(),
                     Some(grant.clone()),
                     // Rollback is owned by PendingAdmission until activation succeeds.
-                    FeeParticipation::new(account, true, false),
+                    FeeParticipation::new(
+                        account,
+                        true,
+                        busbar_kernel_ledger::cost::FeeUnits::NONE,
+                    ),
                     checkpoint_audit,
                 );
                 open_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
