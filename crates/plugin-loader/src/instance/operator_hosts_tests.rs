@@ -811,6 +811,86 @@ fn an_endpoint_path_overlapping_any_core_written_position_is_refused_and_an_unre
     }
 }
 
+/// A describe of `kind` (its REQUIRED methods; an export also states M_RENDER, which D_SCOPES_PATH needs) stating
+/// the core-written positions `core` (tag, raw pointer bytes) and the D_ENDPOINT_PATH `items` (purpose, pointer),
+/// judged as admission judges it.
+fn decode_core(
+    kind: KindCode,
+    core: &[(u16, &[u8])],
+    items: &[(u32, &str)],
+) -> Result<Described, crate::refusal::Refusal> {
+    let mask = match kind {
+        KindCode::Export => {
+            busbar_plugin_abi::kinds::export::export::REQUIRED
+                | busbar_plugin_abi::kinds::export::export::M_RENDER
+        }
+        _ => busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+    };
+    let mut frame = Reply::new();
+    frame.put_pod(tag::D_METHODS, &MaskRec { mask }).unwrap();
+    for (core_tag, pointer) in core {
+        frame.put(*core_tag, pointer).unwrap();
+    }
+    for (purpose, pointer) in items {
+        frame
+            .put_pod_tail(
+                tag::D_ENDPOINT_PATH,
+                &EndpointPathRec {
+                    purpose: *purpose,
+                    _r: 0,
+                },
+                pointer.as_bytes(),
+            )
+            .unwrap();
+    }
+    crate::chains::decode_described(kind, Records::new(frame.as_bytes()))
+}
+
+/// ROW26 j1 (designer 2A-move 20:28, at the join once PUBLIC-URL-ECHO f3390c4248 is merged): admission's overlap
+/// walks `instance::CORE_WRITTEN` (export D_SCOPES_PATH included) plus D_CALLER_UPSTREAMS_PATH, not its own
+/// three-tag match. Every position core writes into a bag before `check` and `open`, of whichever kind, refuses a
+/// D_ENDPOINT_PATH at, above or under it, and an unreadable pointer there, by the one overlap function.
+#[test]
+fn admission_overlap_walks_every_core_written_position_and_the_caller_upstreams() {
+    let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
+    let mut positions: Vec<(KindCode, u16)> = CORE_WRITTEN
+        .iter()
+        .map(|(kind, core_tag, ..)| (*kind, *core_tag))
+        .collect();
+    positions.push((
+        KindCode::Plane,
+        busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
+    ));
+    assert!(positions.contains(&(
+        KindCode::Export,
+        busbar_plugin_abi::export::tag::D_SCOPES_PATH
+    )));
+    for (kind, core_tag) in positions {
+        let at: &[(u16, &[u8])] = &[(core_tag, b"/core")];
+        for items in [
+            &[(f, "/core")][..],
+            &[(b, "/core/0/path")],
+            &[(f, "/core/*/path")],
+            &[(f, "/url"), (f, "/core/scope")],
+        ] {
+            assert!(
+                decode_core(kind, at, items).is_err(),
+                "{kind:?} {core_tag:#06x} {items:?}: an endpoint path overlapping a core-written position is refused"
+            );
+        }
+        assert!(
+            decode_core(kind, at, &[(f, "/url"), (b, "/cores/*")]).is_ok(),
+            "{kind:?} {core_tag:#06x}: an endpoint path apart from the core-written position is admitted"
+        );
+        for unreadable in [&b"core"[..], b"", b"/a~2b", b"/\xff"] {
+            assert!(
+                decode_core(kind, &[(core_tag, unreadable)], &[(f, "/url")]).is_err(),
+                "{kind:?} {core_tag:#06x} {unreadable:?}: an unreadable core pointer is refused, not dropped"
+            );
+        }
+    }
+}
+
 /// Designer 2A-move E2: a settled write-back may not put a secret reference at a declared `fetch` position
 /// unless the operator's own bag holds that same reference at one: the next boot would resolve it and grant
 /// whatever host it names. Moving the operator's reference is allowed; a new one, or a different one, is refused
