@@ -1031,6 +1031,25 @@ async fn admit_signing_keys(
         .await
 }
 
+/// BEFORE the signing keys whose at-rest ids are `kids` (`config_kids`) are installed for sealing
+/// (Designer 2A-sec 22:02 P1): the marker names the new key and the previous one. A write that
+/// fails is the refusal of the apply or the boot: nothing is installed, the running keys and the
+/// generation are unchanged. Once per apply or boot, off the request path.
+async fn name_before_sealing(
+    marker: Option<&governance::at_rest::marker::AtRestMarker>,
+    kids: &[String],
+) -> Result<(), String> {
+    let Some(marker) = marker else {
+        return Ok(());
+    };
+    marker.name_before_sealing(kids).await.map_err(|error| {
+        format!(
+            "auth.signing_key: the at-rest key marker could not name the signing key before it \
+             is installed for sealing ({error}); refused, the key is not installed"
+        )
+    })
+}
+
 /// After the signing keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
 /// previous key's) were installed and the re-wrap pass ran: sealing runs under the first from now
 /// on, so the marker records it (alone once the pass `completed`; with the previous key while the
@@ -2464,14 +2483,17 @@ async fn build_app_native(
                 gs.core_store_handle().map_err(|error| error.to_string())?,
                 gs.is_storeless(),
             )?;
+            let kids = governance::at_rest::marker::config_kids(signer.as_ref());
             if governance::at_rest::marker::changes_key(
                 gs.at_rest_keys().as_deref(),
                 signer.as_ref(),
             ) {
                 admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
+                // The new key (and the previous one) is named BEFORE the rotation below installs
+                // it for sealing; a failed write refuses this apply (Designer 2A-sec 22:02 P1).
+                name_before_sealing(marker.as_deref(), &kids).await?;
             }
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
-                let kids = governance::at_rest::marker::config_kids(signer.as_ref());
                 rotate_gov_credentials = Some(Box::pin(async move {
                     if install_gov_signing_keys(&gs, signer) {
                         let completed = rewrap_at_rest(&gs).await;
@@ -2525,6 +2547,9 @@ async fn build_app_native(
         let marker = at_rest_marker(core.clone(), storeless)?;
         admit_signing_keys(marker.as_deref(), signer.as_ref()).await?;
         let kids = governance::at_rest::marker::config_kids(signer.as_ref());
+        // The key (and the previous one) is named BEFORE governance below installs it for sealing;
+        // a failed write refuses the boot (Designer 2A-sec 22:02 P1).
+        name_before_sealing(marker.as_deref(), &kids).await?;
 
         // The operator credential is the operator row's own instance (OPERATOR-FROM-ADMITTED-AUTH
         // §3.8): core holds no operator token digest.

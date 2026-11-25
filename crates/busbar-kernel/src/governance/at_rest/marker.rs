@@ -6,8 +6,10 @@
 //! against it ONCE, at config apply and at boot, from this one row: never a scan of the sealed
 //! rows themselves.
 //!
-//! - Written when sealing starts under a key: each time a signing key is installed as the at-rest
-//!   key on a node with a store (from then on any owner may seal under it). A re-wrap pass that
+//! - Written BEFORE sealing starts under a key: each time a signing key is to be installed as the
+//!   at-rest key on a node with a store (from then on any owner may seal under it), the marker
+//!   first names it and the previous key, and a write that fails refuses the apply or the boot
+//!   (Designer 2A-sec 22:02 P1); then the keys are installed and re-wrapped. A re-wrap pass that
 //!   completed drops the previous key the config names and adds the current one; ids its keys do
 //!   not open stay named (it re-sealed nothing under them). Otherwise the current key and the
 //!   previous key are added to what it already names (a pending pass names its previous key
@@ -163,11 +165,18 @@ impl AtRestMarker {
     }
 
     /// Name the keys whose at-rest ids are `kids` (`config_kids`: the signing key's, then the
-    /// previous key's) BEFORE they are installed for sealing (Designer 2A-sec 22:02 P1). Red
-    /// scaffolding: nothing is written yet.
+    /// previous key's) BEFORE they are installed for sealing (Designer 2A-sec 22:02 P1): the new
+    /// key and the previous one are added to what the marker names (as a pending pass adds them),
+    /// so nothing is ever sealed under a key the marker does not name. An error is the refusal the
+    /// apply or the boot answers with: the keys are then not installed. The re-seal pass and the
+    /// completed [`Self::keep`] follow the install as before.
     pub async fn name_before_sealing(&self, kids: &[String]) -> Result<(), String> {
-        let _ = kids;
-        self.marked().await.map(drop)
+        let Some((current, previous)) = kids.split_first() else {
+            return Ok(());
+        };
+        self.keep(current, previous.first().map(String::as_str), false)
+            .await
+            .map(drop)
     }
 
     /// Record that sealing runs under `current` (the at-rest id of the signing key just installed):
