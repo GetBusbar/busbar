@@ -42,7 +42,7 @@ fn no_standing(_: &str, _: u64) -> Result<RecoveryBinding, &'static str> {
 struct Fixture {
     store: Arc<CoreStore>,
     binder: Arc<Binder>,
-    work: StoreWork,
+    work: Arc<StoreWork>,
     core: Arc<CoreStore>,
 }
 
@@ -50,7 +50,11 @@ async fn fixture() -> Fixture {
     let core = crate::real_store::core().await;
     let store = Arc::clone(&core);
     let binder: Arc<Binder> = Arc::new(binding_of);
-    let work = StoreWork::new(store.clone(), binder.clone(), Arc::new(|| 1_000_000));
+    let work = Arc::new(StoreWork::new(
+        store.clone(),
+        binder.clone(),
+        Arc::new(|| 1_000_000),
+    ));
     work.set_recovery_ready(true);
     Fixture {
         store,
@@ -1859,7 +1863,9 @@ async fn a_create_forwards_only_after_the_money_tick_commits_its_binding_and_wri
     run_riders::ride(&mut book, &mut money);
     let outcome = money.tick(Vec::new()).await;
     run_riders::ended(&mut book, &outcome, None);
-    let flush = run_riders::after_commit(&mut book, &f.work).await;
+    let lane = run_riders::RunWorkLane::new(Arc::clone(&f.work));
+    run_riders::after_commit(&mut book, &lane).await;
+    let flush = lane.run().await;
     assert_eq!(
         flush.written, 1,
         "the work row follows the committed binding"
@@ -1900,12 +1906,13 @@ async fn store_down_at_create_answers_503_and_forwards_nothing_to_the_far_end() 
 
     let backend = Arc::new(Backend::default());
     let core = Arc::new(attach(backend.clone()).await);
-    let work = StoreWork::new(
+    let work = Arc::new(StoreWork::new(
         Arc::clone(&core),
         Arc::new(binding_of),
         Arc::new(|| 1_000_000),
-    );
+    ));
     work.set_recovery_ready(true);
+    let lane = run_riders::RunWorkLane::new(Arc::clone(&work));
     let (mut book, mut money) = join_node(&core, 22).await;
     let from = backend.state.lock().unwrap().sent.len();
     let who = who();
@@ -1928,7 +1935,8 @@ async fn store_down_at_create_answers_503_and_forwards_nothing_to_the_far_end() 
         stuck.is_err(),
         "the store never answers the money candidate"
     );
-    let flush = run_riders::after_commit(&mut book, &work).await;
+    run_riders::after_commit(&mut book, &lane).await;
+    let flush = lane.run().await;
     assert_eq!(
         (flush.written, flush.unbound),
         (0, 1),

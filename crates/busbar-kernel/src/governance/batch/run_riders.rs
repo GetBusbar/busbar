@@ -19,14 +19,16 @@
 //!    (`RUN_RIDER_IDS` and above) are told: a correction rider's end never reaches the book. A
 //!    committed final's usage is told to the node's admission view ([`RunSpend`]): it is real
 //!    spend, posted in full even past a cap, and the cap then refuses the next create.
-//! 5. [`after_commit`]: StoreWork writes each waiting run work row whose binding COMMITTED and
-//!    wakes its create (the create's paid dispatch waits on that), then every run whose receipt
-//!    committed is settled (amendment E).
+//! 5. [`after_commit`]: in memory only, it queues on the [`RunWorkLane`] the runs whose binding
+//!    COMMITTED and the runs whose receipt committed. The lane, BESIDE the writer (never inside
+//!    the tick, IX-J REVIEW 15:53 CHANGE 5), writes each waiting run work row whose binding
+//!    committed and wakes its create (the create's paid dispatch waits on that), then settles every
+//!    run whose receipt committed (amendment E).
 //!
 //! DARK until the switch: nothing in production calls these yet (the flip wires them into the
 //! node's money tick).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_contract::count::Count;
@@ -124,24 +126,24 @@ pub fn expire(book: &mut RunBook, work: &StoreWork, node: u64) -> usize {
     closed + book.expire_bound(work.wall_now_ms(), node)
 }
 
-/// AFTER THE MONEY COMMIT: write each waiting run work row whose binding the book knows
-/// COMMITTED (and wake its create), then settle every run whose receipt is committed. The
-/// `bound` answer is an owned snapshot: no borrow of the book is held across the await. A run
-/// whose close was REFUSED with no receipt (its final refused alone, IX-D REVIEW 15:26 CHANGE 3,
-/// or its expiry close refused) is handed back to StoreWork's expiry: closed at its ceiling like
-/// any other run, one owner of expiry.
-pub async fn after_commit(book: &mut RunBook, work: &StoreWork) -> RunFlush {
+/// AFTER THE MONEY COMMIT, IN THE TICK (IX-J REVIEW 15:53 CHANGE 5): no store call. The book's
+/// decided ends are drained; a run whose close was REFUSED with no receipt (its final refused
+/// alone, IX-D REVIEW 15:26 CHANGE 3, or its expiry close refused) is handed back to StoreWork's
+/// expiry (in memory: closed at its ceiling like any other run, one owner of expiry); and the work
+/// the store must do is QUEUED on `lane`: the runs whose binding is known COMMITTED now (an owned
+/// snapshot, no borrow of the book held anywhere) and the runs whose receipt committed. The lane
+/// writes those work rows and settles those runs on its own step ([`RunWorkLane::run`], beside
+/// the writer), so a slow or hung work store never delays the next money commit nor feeds the
+/// money stall latch. Order is kept: a work row is only ever written for a binding that
+/// committed before it was queued, and only a committed receipt settles a run.
+/// It awaits nothing (async only so the tick's step keeps one shape).
+pub async fn after_commit(book: &mut RunBook, lane: &RunWorkLane) {
     let bound = book.bound_runs();
-    let flush = work
-        .flush_runs(&|instance: &str, run: &Reference| {
-            RunId::new(instance, *run).is_ok_and(|id| bound.contains(&id))
-        })
-        .await;
-    let mut receipted = Vec::new();
+    let mut receipted = BTreeSet::new();
     let mut unclosed = Vec::new();
     book.settle(|run, end, settled| {
         if settled {
-            receipted.push(run.clone());
+            receipted.insert(run.clone());
         } else if matches!(end, RunEnd::Refused(_)) {
             unclosed.push(run.clone());
         }
@@ -149,15 +151,93 @@ pub async fn after_commit(book: &mut RunBook, work: &StoreWork) -> RunFlush {
     for run in unclosed {
         let instance: Arc<str> = Arc::from(run.instance());
         // No-op unless StoreWork holds the run's expiry: then the next scan hands it out again.
-        work.expiry_failed(&instance, *run.reference());
+        lane.work.expiry_failed(&instance, *run.reference());
     }
-    for run in receipted {
-        let instance: Arc<str> = Arc::from(run.instance());
-        if let Err(code) = work.settle_run(&instance, *run.reference()).await {
-            tracing::warn!(run = %run, code, "a receipted run's work did not settle; its ceiling closes it");
+    lane.queue(bound, receipted);
+}
+
+/// THE RUN WORK LANE (IX-J REVIEW 15:53 CHANGE 5): the run work rows' store calls, off the money
+/// tick. [`after_commit`] queues (in memory) what each committed tick decided; [`Self::run`]
+/// does the store work of everything queued so far, one step at a time, in tick order; the node
+/// runs it beside its money writer ([`Self::serve`], woken by every [`after_commit`]). Steps
+/// queued while one runs are merged and taken by the next: bounded by the runs the book knows
+/// (never more than its bound and receipted runs).
+pub struct RunWorkLane {
+    work: Arc<StoreWork>,
+    queued: std::sync::Mutex<Queued>,
+    /// Held by the one step running: steps never overlap, so their order is the ticks'.
+    running: tokio::sync::Mutex<()>,
+    wake: tokio::sync::Notify,
+}
+
+/// What committed ticks queued for the lane and no step has taken yet.
+#[derive(Default)]
+struct Queued {
+    /// Runs whose binding is known committed (the union of every queued tick's snapshot).
+    bound: BTreeSet<RunId>,
+    /// Runs whose receipt committed: settled after the work rows are written.
+    receipted: BTreeSet<RunId>,
+}
+
+impl RunWorkLane {
+    pub fn new(work: Arc<StoreWork>) -> Self {
+        Self {
+            work,
+            queued: std::sync::Mutex::default(),
+            running: tokio::sync::Mutex::new(()),
+            wake: tokio::sync::Notify::new(),
         }
     }
-    flush
+
+    /// The run work this lane writes.
+    pub fn work(&self) -> &Arc<StoreWork> {
+        &self.work
+    }
+
+    fn queued(&self) -> std::sync::MutexGuard<'_, Queued> {
+        self.queued
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn queue(&self, bound: BTreeSet<RunId>, receipted: BTreeSet<RunId>) {
+        let mut queued = self.queued();
+        queued.bound.extend(bound);
+        queued.receipted.extend(receipted);
+        drop(queued);
+        self.wake.notify_one();
+    }
+
+    /// ONE STEP: write each waiting run work row whose binding a queued tick knew COMMITTED (and
+    /// wake its create: the create's paid dispatch waits on that), then settle every run whose
+    /// receipt a queued tick committed (amendment E). Waits for a step already running.
+    pub async fn run(&self) -> RunFlush {
+        let _step = self.running.lock().await;
+        let bound = std::mem::take(&mut self.queued().bound);
+        let flush = self
+            .work
+            .flush_runs(&|instance: &str, run: &Reference| {
+                RunId::new(instance, *run).is_ok_and(|id| bound.contains(&id))
+            })
+            .await;
+        let receipted = std::mem::take(&mut self.queued().receipted);
+        for run in receipted {
+            let instance: Arc<str> = Arc::from(run.instance());
+            if let Err(code) = self.work.settle_run(&instance, *run.reference()).await {
+                tracing::warn!(run = %run, code, "a receipted run's work did not settle; its ceiling closes it");
+            }
+        }
+        flush
+    }
+
+    /// Beside the money writer: one step each time [`after_commit`] queued work (a wake while a
+    /// step runs is kept, so nothing queued waits for a later tick's wake).
+    pub async fn serve(&self) {
+        loop {
+            self.wake.notified().await;
+            let _ = self.run().await;
+        }
+    }
 }
 
 /// The node's ADMISSION VIEW of a committed run final (design rule 7): the usage is real spend,

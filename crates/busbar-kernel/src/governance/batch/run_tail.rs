@@ -816,6 +816,10 @@ pub struct RunStats {
     /// A final or binding refused because the book was full ([`MAX_BOOK_RUNS`]): not billed, not
     /// settled; the next GET or poll states it again.
     pub full: u64,
+    /// A rider end told to the book (an id at or above [`RUN_RIDER_IDS`]) for an id that is not
+    /// riding: never issued by this book, or ended twice. Nothing is marked bound, billed or
+    /// settled by it; it is counted and logged, never ignored (IX-D REVIEW 15:26 CHANGE 5).
+    pub unknown: u64,
 }
 
 /// The rider ids the run book hands out ([`Boarding::id`]) are at and above this: the money
@@ -1175,9 +1179,17 @@ impl RunBook {
     /// refused, coded; absent: held again); the loser is out of the batch, which commits without
     /// it. Refused alone: `Unwritable`, its own counter, coded with the bill it would have written
     /// (a close's cells, deltas and pricing version: a lost bill is correctable, IX-D REVIEW 15:26
-    /// CHANGE 2). An id not riding is ignored.
+    /// CHANGE 2). An id not riding (never issued by this book, or ended already) is COUNTED
+    /// ([`RunStats::unknown`]) and logged, never ignored; it changes nothing else (IX-D REVIEW
+    /// 15:26 CHANGE 5).
     pub fn rode(&mut self, id: u64, end: Rode) {
         let Some(entry) = self.riding.remove(&id) else {
+            self.stats.unknown = self.stats.unknown.saturating_add(1);
+            tracing::warn!(
+                rider = id,
+                end = ?end,
+                "a money rider end names no run entry riding in this book; counted, nothing marked"
+            );
             return;
         };
         match end {
