@@ -191,6 +191,13 @@ or at a graceful node stop, before the stop's final audit flush. A killed proces
 (SIGKILL, crash, out of memory) loses the counts it still holds: at most one minute
 of held-back repeats per gate. No first row is lost.
 
+A destination the operator has not approved is never dialled: core's Verify step
+refuses it (the caller gets 403, not trusted) and writes one `destination_unverified`
+row, outcome `rejected`, principal `kernel`. Its `resource` is
+`plane=<instance> destination=<name> why=<word>`, where `<word>` is `unregistered`,
+`unknown`, `unsighted`, `quarantined`, `not_approved`, `changed` or `unknown_item`.
+The row never carries approval material or any byte of the request.
+
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
