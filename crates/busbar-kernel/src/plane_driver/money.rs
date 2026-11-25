@@ -254,12 +254,27 @@ impl FeeRefund {
         }
     }
 
-    fn refunds(&self, caller_status: u32, last: &[UnitCount]) -> bool {
+    /// The fee units a unit's end gives back, leg by leg (reviewer 1 r1, designer 1A CHANGE (a)):
+    /// under the caller-status rule every fee on an undelivered end, else none; under the plane's
+    /// report every fee unit the unit did not report a count above zero of (`classes` names the
+    /// reported classes). An end that reports none of its fee units gives back the whole fee, as
+    /// before; one that reports some keeps those and gives back the rest.
+    fn refunds(
+        &self,
+        caller_status: u32,
+        last: &[UnitCount],
+        classes: &[String],
+    ) -> busbar_kernel_ledger::cost::FeeUnits {
+        use busbar_kernel_ledger::cost::FeeUnits;
         match self {
-            FeeRefund::CallerStatus => !delivered(caller_status),
-            FeeRefund::PlaneFeeUnits(fees) => !last
-                .iter()
-                .any(|u| units_bill(u.source) && u.amount > 0 && fees.contains(&u.class)),
+            FeeRefund::CallerStatus if delivered(caller_status) => FeeUnits::NONE,
+            FeeRefund::CallerStatus => FeeUnits::EVERY,
+            FeeRefund::PlaneFeeUnits(fees) => FeeUnits::EVERY.without(FeeUnits::of(
+                last.iter()
+                    .filter(|u| units_bill(u.source) && u.amount > 0 && fees.contains(&u.class))
+                    .filter_map(|u| classes.get(usize::try_from(u.class).ok()?))
+                    .map(String::as_str),
+            )),
         }
     }
 }
@@ -490,8 +505,10 @@ impl ReturnedReservation {
 
 struct FeeState {
     children: usize,
-    parent_refund: Option<bool>,
-    child_incurred: bool,
+    /// The fee units the owner gives back at its end (`None` until it ended).
+    parent_refund: Option<busbar_kernel_ledger::cost::FeeUnits>,
+    /// The fee units every ended child gives back too: a unit a child incurred is kept.
+    children_refund: busbar_kernel_ledger::cost::FeeUnits,
     /// SW-SEG: the fee owner ended refused with nothing spent, so the request its admission took
     /// is released; the release is a reversal of the admission's charge, so it is applied by the
     /// LAST participant, inside the end that reports the charge ([`FeeParticipation`]'s drop).
@@ -514,7 +531,8 @@ struct FeeAccount {
 struct FeeParticipation {
     account: Arc<FeeAccount>,
     owner: bool,
-    refundable: bool,
+    /// The fee units this participant gives back at its end (none until its end decides).
+    refund: busbar_kernel_ledger::cost::FeeUnits,
     /// FREEZE ITEM N1: the admission's grant, held by the participation ITSELF (strong), so the
     /// last participant to end always finds it alive in its drop, whatever other holder (its
     /// `Open` or `ReservationMoney` sibling, a native slot, a node entry) went first: the charge
@@ -530,12 +548,16 @@ impl FeeParticipation {
     /// account's link while the joining caller still holds a strong reference: the new `Open`'s
     /// grant, the parent `Open`'s in the shard, the captured `ParentMoney`'s, or the pending
     /// native admission's).
-    fn new(account: Arc<FeeAccount>, owner: bool, refundable: bool) -> Self {
+    fn new(
+        account: Arc<FeeAccount>,
+        owner: bool,
+        refund: busbar_kernel_ledger::cost::FeeUnits,
+    ) -> Self {
         let grant = account.grant.upgrade();
         Self {
             account,
             owner,
-            refundable,
+            refund,
             grant,
         }
     }
@@ -550,24 +572,35 @@ impl Drop for FeeParticipation {
         // of their own, handed when this drop ends: never apart, so no money commit can fall
         // between a charge and its give-back.
         let _one = crate::governance::batch::seam::grouped();
-        let (result, release) = {
+        let (result, release, refund) = {
             let mut state = locked(&self.account.state);
             if self.owner {
-                state.parent_refund = Some(self.refundable);
+                state.parent_refund = Some(self.refund);
             } else {
                 state.children -= 1;
-                state.child_incurred |= !self.refundable;
+                state.children_refund = state.children_refund.and(self.refund);
             }
-            let result = (state.children == 0 && state.parent_refund.is_some()).then(|| {
-                if state.parent_refund == Some(true) && !state.child_incurred {
+            // PER LEG (reviewer 1 r1): a fee unit comes back when the owner and every child give
+            // it back, and only one the admission charged. The result is Refunded when something
+            // is given back and nothing charged is kept (a charge of no fee unit, as before, when
+            // its participants give back the fee).
+            let charged = self.account.money.charge.fee_units();
+            let given = state
+                .parent_refund
+                .filter(|_| state.children == 0)
+                .map(|owner| owner.and(state.children_refund));
+            let result = given.map(|given| {
+                let none = busbar_kernel_ledger::cost::FeeUnits::NONE;
+                if given != none && charged.without(given) == none {
                     FeeResult::Refunded
                 } else {
                     FeeResult::Charged
                 }
             });
+            let refund = given.map(|given| given.and(charged));
             // SW-SEG: the owner's owed release, taken once, by the last participant only.
             let release = result.is_some() && std::mem::take(&mut state.release_owed);
-            (result, release)
+            (result, release, refund)
         };
         // M10 net at end: the admission's last participant ended here, inside its end: its charge
         // rides that ONE tail now, netted with the refund below, even when a holder (a native
@@ -586,10 +619,14 @@ impl Drop for FeeParticipation {
         if release {
             self.account.gov.release_request(&self.account.money.charge);
         }
-        if result == Some(FeeResult::Refunded) {
-            // Fee reports decide whether this admission earned its charge. Only the charge
-            // receipt identifies which counts this owner actually paid on each wallet.
-            self.account.gov.refund_charge(&self.account.money.charge);
+        if let Some(refund) =
+            refund.filter(|refund| *refund != busbar_kernel_ledger::cost::FeeUnits::NONE)
+        {
+            // Fee reports decide which of its fees this admission earned. Only the charge receipt
+            // identifies which counts this owner actually paid on each wallet.
+            self.account
+                .gov
+                .refund_fee_legs(&self.account.money.charge, refund);
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
@@ -956,7 +993,7 @@ impl PlaneMoney {
             state: Mutex::new(FeeState {
                 children: 0,
                 parent_refund: None,
-                child_incurred: false,
+                children_refund: busbar_kernel_ledger::cost::FeeUnits::EVERY,
                 release_owed: false,
             }),
             completion: Arc::default(),
@@ -967,7 +1004,7 @@ impl PlaneMoney {
         let open = Open::new(
             money,
             grant,
-            FeeParticipation::new(account, true, false),
+            FeeParticipation::new(account, true, busbar_kernel_ledger::cost::FeeUnits::NONE),
             captured_facts(self.post.as_ref(), key),
         );
         let replaced = {
@@ -1057,7 +1094,7 @@ impl PlaneMoney {
         Ok(ReservationMoney {
             money: open.money.clone(),
             grant: grant.clone(),
-            fee: FeeParticipation::new(account, false, true),
+            fee: FeeParticipation::new(account, false, busbar_kernel_ledger::cost::FeeUnits::EVERY),
             book: self.book.clone(),
         })
     }
@@ -1121,7 +1158,7 @@ impl PlaneMoney {
         money.fee = fee;
         let ReservationMoney { grant, mut fee, .. } = reservation;
 
-        fee.refundable = false;
+        fee.refund = busbar_kernel_ledger::cost::FeeUnits::NONE;
         let open = Open::new(
             Arc::new(money),
             Some(grant),
@@ -1258,7 +1295,7 @@ impl PlaneMoney {
                 Some(parent.grant.clone()),
                 // No child effects are admitted until activation succeeds. A failed
                 // insertion must not mark an otherwise refundable parent fee incurred.
-                FeeParticipation::new(account, false, true),
+                FeeParticipation::new(account, false, busbar_kernel_ledger::cost::FeeUnits::EVERY),
                 checkpoint_audit,
             ))
         };
@@ -1274,7 +1311,7 @@ impl PlaneMoney {
                         .get_mut(&child)
                         .expect("new locked child")
                         .fee
-                        .refundable = false;
+                        .refund = busbar_kernel_ledger::cost::FeeUnits::NONE;
                     Ok(receipt)
                 }
                 Err(error) => {
@@ -1406,7 +1443,10 @@ impl PlaneMoney {
                 || delivered,
             );
         }
-        open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
+        open.fee.refund = open
+            .money
+            .fee
+            .refunds(caller_status, &open.last, &open.money.classes);
         // Its participation ends here, as before: a refund it completes is in the unit's tail.
         drop(open);
         drop(tail);

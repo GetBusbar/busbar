@@ -2097,8 +2097,14 @@ impl GovState {
         None
     }
 
-    /// The refund mutations of `charge`'s cells, each with its money tail.
+    /// The refund mutations of `charge`'s cells, each with its money tail: every fee it charged.
     pub fn refund_charge(&self, charge: &FeeCharge) {
+        self.refund_fee_legs(charge, charge.fee_units());
+    }
+
+    /// [`Self::refund_charge`] of the fees among `units` alone (reviewer 1 r1: the refund is per
+    /// leg, one per fee unit the unit did not report).
+    pub fn refund_fee_legs(&self, charge: &FeeCharge, units: FeeUnits) {
         // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
         // off until SW).
         let _tail = super::batch::seam::grouped();
@@ -2108,8 +2114,8 @@ impl GovState {
                 release_without_cell(bucket_id);
                 continue;
             };
-            // Each fee the admission charged comes back: one per fee unit its route charged.
-            for lane in charge.fee_legs() {
+            // Each fee given back: one per fee unit among `units` its route charged.
+            for lane in charge.fee_legs(units) {
                 // M10 seam: the refund as applied (a clamp adds nothing).
                 let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
                 cell.mutate(|cell| {

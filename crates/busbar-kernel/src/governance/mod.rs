@@ -820,12 +820,16 @@ impl FeeCharge {
         self.units
     }
 
-    /// Each fee the admission charged, as the refund and the tail name it: `Some((fee lane,
-    /// unit))` for each fee unit the route charged on a plane's fee lane, `None` for the flat fee
-    /// base (whose one fee unit is the request).
-    pub(crate) fn fee_legs(&self) -> impl Iterator<Item = Option<(&str, &'static str)>> + '_ {
+    /// Each fee the admission charged among `units`, as the refund and the tail name it:
+    /// `Some((fee lane, unit))` for each fee unit the route charged on a plane's fee lane, `None`
+    /// for the flat fee base (whose one fee unit is the request).
+    pub(crate) fn fee_legs(
+        &self,
+        units: busbar_kernel_ledger::cost::FeeUnits,
+    ) -> impl Iterator<Item = Option<(&str, &'static str)>> + '_ {
         let lane = self.lane.as_deref();
         self.units
+            .and(units)
             .units()
             .filter(move |unit| lane.is_some() || *unit == busbar_kernel_ledger::cost::PER_REQUEST)
             .map(move |unit| lane.map(|lane| (lane, unit)))
