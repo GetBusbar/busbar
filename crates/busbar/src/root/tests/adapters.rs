@@ -886,3 +886,48 @@ fn member_groups_share_one_list_and_lane_lookup_visits_only_serving_seats() {
     assert_eq!(index.lane("alpha").unwrap().ok, 1);
     assert!(index.lane("other").is_none());
 }
+
+/// N1 (MEMBER-SIGNALS): a route's head time is kept on the retained route, so the next generation
+/// of the same route reads what the last one recorded (one copy, as its breaker is), `/stats`
+/// reads it by lane, and a route an apply removes takes it with it.
+#[test]
+fn a_routes_head_time_follows_it_across_generations_and_goes_with_it() {
+    let seat = Arc::new(RetainedBreaker::new());
+    let pos = DestinationId::new(0);
+    let bind = |name: &str| {
+        seat.generation(
+            [(pos, retained_registration(name))],
+            BreakerPolicy::new(),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap()
+    };
+    let old = bind("alpha");
+    assert_eq!(old.head_time_ms(pos), None, "no sample before an answer");
+    old.record_head_time(pos, 40_000);
+    assert_eq!(old.head_time_ms(pos), Some(40.0));
+    let new = bind("alpha");
+    assert_eq!(
+        new.head_time_ms(pos),
+        Some(40.0),
+        "the next generation of the route reads the same average"
+    );
+    new.record_head_time(pos, 90_000);
+    assert_eq!(old.head_time_ms(pos), new.head_time_ms(pos), "one copy");
+    seat.name_lanes(&new, [(pos, "alpha")]);
+    use busbar_kernel::breaker_readout::BreakerReadout;
+    let index = SeatBreakers::new([Arc::clone(&seat)]);
+    assert_eq!(
+        index.lane("alpha").unwrap().latency_ms,
+        new.head_time_ms(pos)
+    );
+    drop((old, new));
+    seat.name_lanes(&bind("beta"), [(pos, "beta")]);
+    let back = bind("alpha");
+    assert_eq!(
+        back.head_time_ms(pos),
+        None,
+        "a removed route's head time went with it"
+    );
+}

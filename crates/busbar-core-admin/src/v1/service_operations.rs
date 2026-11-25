@@ -291,7 +291,8 @@ impl AdminService {
     /// `name`'s members as the breaker serving records into holds each one's cell of `name`
     /// (`served`, read at `now`; D228 LANE-HEALTH-FROM-SERVING); a lane no seat walks keeps the
     /// lane store's reading. Traffic counts and trips are the served breaker's and free slots the
-    /// served path's (`app.breaker_readout`) where a seat walks the lane; latency is the lane store's.
+    /// served path's (`app.breaker_readout`) where a seat walks the lane, and so is latency (its head
+    /// times) once one of its routes has answered.
     fn routing_detail(
         &self,
         name: &str,
@@ -358,8 +359,11 @@ impl AdminService {
                     cooldown_remaining_seconds,
                     available_concurrency,
                     inflight,
-                    // No served hook records latency yet: the lane store's reading stands.
-                    latency_ms: self.app.store.lane_latency_ms(idx),
+                    // The served path's head times where a seat walks the lane and one has
+                    // answered; the lane store's reading otherwise.
+                    latency_ms: reading
+                        .and_then(|reading| reading.latency_ms)
+                        .or_else(|| self.app.store.lane_latency_ms(idx)),
                     ok,
                     err,
                     dead,
