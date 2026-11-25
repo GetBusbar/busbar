@@ -2831,8 +2831,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let origin = Origin::Piece(from);
         let calls = self.calls;
         // What the piece says of the walk is known before the plane answers it: an issue in the
-        // answer to the far end's END is judged on that END.
-        self.once.walk_piece(from, exchange, flags, bytes);
+        // answer to the far end's END is judged on that END. A media leg held on exchange 0 (the
+        // datagram leg the attempt dialled, §12.13) is no far-end reply: its stream heads and
+        // ends never say what the walk answered.
+        let leg_zero = exchange == 0
+            && self
+                .held
+                .get(&0)
+                .is_some_and(|held| super::port_channels::Held::rendezvous(&**held));
+        if !leg_zero {
+            self.once.walk_piece(from, exchange, flags, bytes);
+        }
         // Answer first: whether the session holds an accepted rendezvous exchange now, as the plane answers.
         self.once.bridge_held = self.holds_accepted();
         let once = &mut self.once;
