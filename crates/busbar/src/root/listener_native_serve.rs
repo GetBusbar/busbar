@@ -515,10 +515,26 @@ fn stop_connection(
 ) {
     waiting.clear();
     for slot in &ingress.slots {
-        ingress.connection.cancel(&slot.owner);
+        // MEDIA-OWNED (r1, REALTIME-CALLS-CORE): a call whose life is its media session's is not its
+        // connection's: a stop for another request (its deadline, its failure) or for the connection
+        // leaves it running. A revocation or a drain ends it explicitly ([`end_media_owned`]).
+        if !slot.owner.media_owned() {
+            ingress.connection.cancel(&slot.owner);
+        }
     }
     if let Some(close) = close.take() {
         let _ = close.send(reason);
+    }
+}
+
+/// MEDIA-OWNED (REALTIME-CALLS-CORE): core ends the connection's media-owned calls (a revocation, a
+/// drain): each is cancelled, which its held session waits on (`PortCarrier::pump_held`), so its
+/// media sessions close at once and its answer completes. Called once per connection.
+fn end_media_owned(ingress: &super::NativeIngress) {
+    for slot in &ingress.slots {
+        if slot.owner.media_owned() {
+            ingress.connection.cancel(&slot.owner);
+        }
     }
 }
 
@@ -600,6 +616,10 @@ fn supervise(
         // messages for the drain (P_ENDING, END_DRAINING) were handed out, or let go when that session was
         // already over. The connection is closed CR_DRAIN then, so the restart's close follows them.
         let mut drain_told: Option<oneshot::Receiver<()>> = None;
+        // MEDIA-OWNED (REALTIME-CALLS-CORE): the connection's media-owned calls were ended (a
+        // revocation or a drain, [`end_media_owned`]): they are ended once. While some are held and
+        // not ended, the revocation and the drain are still waited on after the connection stopped.
+        let mut media_ended = false;
         // The request being prepared (one at a time) and the answer in flight, driven here in place;
         // an answer that starts while another is still in flight runs as its own task (`responses`).
         let mut preparing = std::pin::pin!(vacant(prepare_one));
@@ -700,26 +720,25 @@ fn supervise(
                         drain_told = Some(told);
                         input_open = false;
                     }
-                } else {
-                    // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's is a
-                    // held session too, and is closed at once: its request is cancelled, which its held
-                    // session waits on (`PortCarrier::pump_held`), so its media sessions close now and
-                    // its answer completes. A cancel is idempotent.
-                    for slot in &ingress.slots {
-                        if slot.owner.media_owned() {
-                            ingress.connection.cancel(&slot.owner);
-                        }
-                    }
-                    if waiting.is_empty()
-                        && preparing.is_none()
-                        && answering.is_none()
-                        && responses.is_empty()
-                    {
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
-                    }
+                } else if waiting.is_empty()
+                    && preparing.is_none()
+                    && answering.is_none()
+                    && responses.is_empty()
+                {
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
                 }
             }
+            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's is a held
+            // session too, and the drain closes it at once, whether or not its connection still
+            // stands (`end_media_owned`, once).
+            let media_held =
+                !media_ended && ingress.slots.iter().any(|slot| slot.owner.media_owned());
+            if draining && media_held {
+                end_media_owned(&ingress);
+                media_ended = true;
+            }
+            let media_held = media_held && !media_ended;
             if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
                 break;
             }
@@ -748,7 +767,8 @@ fn supervise(
                 // now, as revoked (CR_REVOKED, transport-ws 1008). Its requests are cancelled as for
                 // any end core decides, so each open unit settles once, as a cut answer billed what
                 // its plane stated.
-                (subject, why) = revoked.as_mut(), if close.is_some() => {
+                // MEDIA-OWNED: also while a media-owned call outlives its stopped connection.
+                (subject, why) = revoked.as_mut(), if close.is_some() || media_held => {
                     tracing::warn!(
                         listener = %native.slot,
                         admin = native.admin.is_some(),
@@ -757,6 +777,10 @@ fn supervise(
                         "a native connection ended: a credential or grant its live request was \
                          admitted on no longer stands (CR_REVOKED)"
                     );
+                    // MEDIA-OWNED: the connection's media-owned calls end with it (stop_connection leaves
+                    // them running).
+                    end_media_owned(&ingress);
+                    media_ended = true;
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
                     // The cut fired once and stays fired: a wait made anew reads it at once, should
@@ -798,7 +822,7 @@ fn supervise(
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
                 },
-                changed = stopped.changed(), if close.is_some() && !draining => {
+                changed = stopped.changed(), if (close.is_some() || media_held) && !draining => {
                     if changed.is_err() || *stopped.borrow() {
                         // Closed at the loop's head: a held session at once, requests once answered.
                         draining = true;
