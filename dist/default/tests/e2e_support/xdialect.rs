@@ -77,6 +77,10 @@
 //! Once per such row (its first run) the same read is also made under a second key, which created
 //! nothing: it is refused 404 `NOT_FOUND` "interaction is not attributable to this caller", judged
 //! as a refused row is (owner isolation).
+//! A refused row whose refusal is that 404 is no existence oracle: after its read, the same caller
+//! and key read an id no case ever created (the route's `/{id}` written `xd-never-created`), judged
+//! against the row's own refusal, so the status, code and message a non-owner reads for a record
+//! that exists are byte for byte those for one that never did (DESIGN-RULING xdialect rows 553-561).
 //!
 //! ## A case's upstream spelling (`upstream.<dialect>`)
 //!
@@ -4259,6 +4263,73 @@ const NOT_ATTRIBUTABLE: (u16, &str, &str) = (
     "interaction is not attributable to this caller",
 );
 
+/// A record id no case creates: the id a not-attributable row's parity read names.
+const NEVER_CREATED: &str = "xd-never-created";
+
+/// Whether a row's refusal is [`NOT_ATTRIBUTABLE`].
+fn not_attributable(refusal: &Refusal) -> bool {
+    (
+        refusal.status,
+        refusal.kind.as_str(),
+        refusal.words.as_str(),
+    ) == NOT_ATTRIBUTABLE
+}
+
+/// The caller spelling with its `mode` path naming [`NEVER_CREATED`] in place of the row's record
+/// id: the route up to its trailing `/{id}`, the path's query kept, every other member as spelled.
+fn never_created(caller: &Value, mode: &str) -> Result<Value, String> {
+    let side = &caller[mode];
+    let (Some(route), Some(path), Some(spelling), Some(sides)) = (
+        side["route"].as_str(),
+        side["path"].as_str(),
+        side.as_object(),
+        caller.as_object(),
+    ) else {
+        return Err(format!(
+            "a not-attributable row's {mode} spelling names its route and path"
+        ));
+    };
+    let Some(collection) = route.strip_suffix("/{id}") else {
+        return Err(format!(
+            "the not-attributable route {route} names no record (a trailing `/{{id}}`)"
+        ));
+    };
+    let (record, query) = path
+        .split_once('?')
+        .map_or((path, None), |(record, query)| (record, Some(query)));
+    let named = record
+        .strip_prefix(collection)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'));
+    if !named {
+        return Err(format!("the path {path} is no record of the route {route}"));
+    }
+    let mut ghost = format!("{collection}/{NEVER_CREATED}");
+    if let Some(query) = query {
+        ghost.push('?');
+        ghost.push_str(query);
+    }
+    let mut written = Map::new();
+    for (key, member) in spelling.iter() {
+        let member = if key == "path" {
+            Value::from(ghost.as_str())
+        } else {
+            member.clone()
+        };
+        written.insert(key, member);
+    }
+    let mut out = Map::new();
+    for (key, member) in sides.iter() {
+        let member = if key == mode {
+            Value::from(written.clone())
+        } else {
+            member.clone()
+        };
+        out.insert(key, member);
+    }
+    Ok(Value::from(out))
+}
+
 /// The case whose whole exchange creates the record an `owns_record: true` spelling reads: of this
 /// cell's dialect pair, the one case (declaring no `before`) whose caller POSTs to the collection the
 /// row's route names the record in, the route up to its `/{id}` (`/v1beta/interactions/{id}` reads
@@ -5433,7 +5504,46 @@ impl<'t> Matrix<'t> {
         if owns_record && runs_of(cell).first() == Some(&run) {
             faults.extend(self.stranger_read(cell, &case, &caller, upstream, caller_transport));
         }
+        // No existence oracle: a not-attributable refusal is the answer, byte for byte, for an id
+        // that never existed, read under this row's key.
+        let parity = match &cell.expect {
+            Expect::Refused(refusal) => {
+                run == Run::Refused && !cell.unheld && not_attributable(refusal)
+            }
+            Expect::Served => false,
+        };
+        if parity {
+            context.run = Run::Refused;
+            faults.extend(self.never_created_read(cell, &case, &caller, upstream, &mut context));
+        }
         faults
+    }
+
+    /// A not-attributable row's read of [`NEVER_CREATED`] under the row's own key, judged against
+    /// the row's own refusal as a refused row is (checks 2, 3 and 6): the same status, code and
+    /// message, so the row's 404 says nothing of whether its record exists.
+    fn never_created_read(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        context: &mut RunKey<'_>,
+    ) -> Vec<Fault> {
+        let ghost = match never_created(caller, cell.mode.word()) {
+            Ok(ghost) => ghost,
+            Err(why) => return vec![Fault::case(1, why)],
+        };
+        self.exchange(cell, case, &ghost, upstream, context)
+            .into_iter()
+            .map(|mut fault| {
+                fault.why = format!(
+                    "an id that never existed ({NEVER_CREATED}), read under the row's key: {}",
+                    fault.why
+                );
+                fault
+            })
+            .collect()
     }
 
     /// An `owns_record` row's read under a second key, not its creator's: refused
