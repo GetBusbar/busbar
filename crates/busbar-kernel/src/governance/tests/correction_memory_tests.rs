@@ -41,6 +41,13 @@ fn per_day(amount: u64) -> Vec<LimitCfg> {
 
 /// A key in a group pooled under a parent group: three buckets on the chain, each daily.
 fn cost() -> Arc<CostBasis> {
+    cost_with(Vec::new())
+}
+
+/// [`cost`] with `extra` limits on the key's group.
+fn cost_with(extra: Vec<LimitCfg>) -> Arc<CostBasis> {
+    let mut group_limits = per_day(1_000_000);
+    group_limits.extend(extra);
     let groups = BTreeMap::from([
         (
             POOL.to_string(),
@@ -56,7 +63,7 @@ fn cost() -> Arc<CostBasis> {
             GroupCfg {
                 parent: Some(POOL.into()),
                 enabled: true,
-                limits: per_day(1_000_000),
+                limits: group_limits,
                 ..Default::default()
             },
         ),
@@ -84,6 +91,10 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(cost()).await
+}
+
+async fn rig_with(cost: Arc<CostBasis>) -> Rig {
     let store = crate::real_store::core().await;
     let g = Arc::new(
         GovState::new_with_core(Arc::clone(&store), None, None)
@@ -92,7 +103,7 @@ async fn rig() -> Rig {
     );
     Rig {
         g,
-        cost: cost(),
+        cost,
         key: key(KEY),
         store,
     }
@@ -159,5 +170,115 @@ async fn a_correction_sees_the_counts_still_in_memory() {
         outcome,
         Ok(()),
         "a correction of counts still in memory is applied, never refused"
+    );
+}
+
+// ---- SW-CORR round 2 (money doctor): the correction reaches this node's cell; the wait. ----
+
+/// The group's daily cap of widgets.
+const CAP: u64 = 100;
+
+/// The rig with a daily cap of [`CAP`] widgets on the key's group.
+async fn capped_rig() -> Rig {
+    rig_with(cost_with(vec![LimitCfg {
+        metric: LimitMetric::Unit("widgets"),
+        amount: CAP,
+        ..per_day(CAP).remove(0)
+    }]))
+    .await
+}
+
+/// The era of a unit served now (`entry_era` of its correction).
+fn era_now() -> u64 {
+    crate::rate_apply::effective_from_at(crate::store::now_ms())
+}
+
+/// Account `widgets` whole widgets served now on [`LANE`] to this node's cells (memory only).
+fn accrue(r: &Rig, widgets: u64, now: u64, era: u64) {
+    r.g.record_counts_served_in_era(
+        &r.cost,
+        &r.key,
+        "",
+        LANE,
+        None,
+        &BTreeMap::from([("widgets".to_string(), Count::from(widgets))]),
+        now,
+        RawRateEra::legacy(era),
+    )
+    .expect("accrued, in memory only");
+}
+
+/// The day's metering of `widgets` whole widgets, in the Store.
+async fn meter(r: &Rig, widgets: i128, now: u64, era: u64) {
+    r.store
+        .ledger()
+        .add_metering(&MeteringDelta {
+            pricing: None,
+            scale: 0,
+            key_id: KEY.into(),
+            bucket: metering_bucket(now),
+            lane: LANE.into(),
+            provider: String::new(),
+            requests: 1,
+            billable_requests: 1,
+            key_group_at_use: String::new(),
+            pricing_version: String::new(),
+            priced_from_ms: era,
+            usage_units: BTreeMap::from([("widgets".to_string(), widgets)]),
+        })
+        .await
+        .expect("the day's metering");
+}
+
+/// A correction of `widgets` whole widgets (signed) on [`LANE`] of the unit served at `now`.
+fn widgets_by(widgets: i64) -> BTreeMap<String, Count> {
+    BTreeMap::from([(
+        "widgets".to_string(),
+        Count::from_micros(i128::from(widgets) * 1_000_000),
+    )])
+}
+
+fn adjustment(delta: &BTreeMap<String, Count>, now: u64, era: u64) -> Adjustment<'_, Count> {
+    Adjustment {
+        key_id: KEY,
+        set: "",
+        lane: LANE,
+        entry_era: era,
+        entry_id: None,
+        rate_card_epoch_ms: now * 1_000,
+        delta,
+        now,
+    }
+}
+
+/// SW-CORR round 2 (1): a downward correction of counts still in memory reaches THIS node's
+/// in-memory cell at once, so admission is judged on the corrected count: 100 of a cap of 100
+/// refuses; -60 frees exactly 60 (the next admits, and after 60 more the cap refuses again).
+#[tokio::test]
+async fn a_correction_of_counts_in_memory_frees_this_nodes_cell_at_once() {
+    let r = capped_rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    let now = crate::store::now();
+    let era = era_now();
+    r.g.try_admit(&r.cost, &r.key, "", now)
+        .expect("admitted under the cap");
+    accrue(&r, CAP, now, era);
+    assert!(
+        r.g.try_admit(&r.cost, &r.key, "", now).is_err(),
+        "100 of a cap of 100: refused"
+    );
+    meter(&r, 100, now, era).await;
+    let delta = widgets_by(-60);
+    let outcome =
+        r.g.adjust_usage_exact_async(&r.cost, &adjustment(&delta, now, era))
+            .await
+            .expect("the correction reads");
+    assert_eq!(outcome, Ok(()), "the correction is applied");
+    r.g.try_admit(&r.cost, &r.key, "", now)
+        .expect("the correction freed 60 widgets on this node's cell");
+    accrue(&r, 60, now, era);
+    assert!(
+        r.g.try_admit(&r.cost, &r.key, "", now).is_err(),
+        "40 + 60 is the cap again: exactly 60 were freed"
     );
 }
