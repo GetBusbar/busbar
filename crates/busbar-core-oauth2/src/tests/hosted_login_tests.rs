@@ -2248,7 +2248,8 @@ fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
     for (what, raw, state, kind, reason) in cases {
         let rows = std::sync::Mutex::new(Vec::new());
         let bound = |_: &str| kind.map(|kind| (kind, Arc::<str>::from(PUBLIC_URL)));
-        let checked = credential_precheck(&seal(), raw, state, bound, &|row| {
+        let admit = |_: &str| Ok::<(), u64>(());
+        let checked = credential_precheck(&seal(), raw, state, admit, bound, &|row| {
             rows.lock().unwrap().push(row.clone());
         });
         let expected: Vec<LoginAudit> = reason
@@ -2260,7 +2261,7 @@ fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
             .collect();
         assert_eq!(rows.into_inner().unwrap(), expected, "{what}");
         match (what, checked) {
-            ("a submission that passes", Ok((cookie, public_url))) => {
+            ("a submission that passes", Ok((cookie, public_url, ()))) => {
                 assert_eq!(cookie.method, "idp");
                 assert_eq!(
                     &*public_url, PUBLIC_URL,
@@ -2436,7 +2437,12 @@ impl FormDoor for FakeFormDoor {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async { StateClaim::Fresh })
     }
-    fn attempt(&self, _: CredentialAttempt) -> DoorFuture<'_, CredentialVerdict> {
+    fn attempt(
+        &self,
+        _: CredentialAttempt,
+        _: SourceAdmission,
+        _: u64,
+    ) -> DoorFuture<'_, CredentialVerdict> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async { CredentialVerdict::Declined })
@@ -2585,7 +2591,7 @@ async fn a_credential_begin_flood_past_the_node_ceiling_makes_no_begin_step() {
     let door = FakeFormDoor::over(guard);
     let mut throttled = 0;
     for _ in 0..FLOOD {
-        let begun = credential_begun(&door, "idp", credential_begin()).await;
+        let begun = credential_begun(&door, "idp", credential_begin(), NOW).await;
         let response = begin_outcome(
             &seal(),
             "idp",
@@ -2650,7 +2656,7 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
     let mut prompts = 0;
     for _ in 0..ceiling + 5 {
         if matches!(
-            credential_begun(&door, "idp", credential_begin()).await,
+            credential_begun(&door, "idp", credential_begin(), NOW).await,
             Begun::Prompt(_)
         ) {
             prompts += 1;
@@ -2675,7 +2681,7 @@ async fn the_credential_ceilings_are_counted_apart_from_the_redirect_ones() {
     let door = FakeFormDoor::over(LoginGuard::with_sink(drop_gate_rows));
     door.guard.configure(policy);
     for _ in 0..ceiling + 5 {
-        let _ = credential_begun(&door, "idp", credential_begin()).await;
+        let _ = credential_begun(&door, "idp", credential_begin(), NOW).await;
         let _ =
             credential_signed_in(&door, &seal(), &cookie, credential_form(), form_source()).await;
     }
