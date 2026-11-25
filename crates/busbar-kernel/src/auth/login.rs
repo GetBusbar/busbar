@@ -111,7 +111,7 @@ pub(crate) struct LoginMethod {
     /// The origins the provider's own settings declare for its authorization endpoint
     /// (`authorize_base`, `authorization_endpoint` or `authorize_url`; `https`, `http` only on a
     /// loopback host: 127.0.0.0/8, `::1`, `localhost`), read once at build. No other setting
-    /// qualifies, an OIDC `issuer` included. This is a SOURCE of the pin, not the pin: the bind's
+    /// qualifies, a discovery `issuer` included. This is a SOURCE of the pin, not the pin: the bind's
     /// one origin function decides the pin from it ([`NativeDoor::redirect_origins`]), and a
     /// redirect login whose pin is empty is left unserved; an authorization URL off the pin is
     /// refused at BEGIN.
@@ -353,9 +353,9 @@ pub fn unserved_at_validate(
     crate::off_path::auth::login::unserved_at_validate(auth, described)
 }
 
-/// Whether hosted credential (form) sign-in, LDAP's, is offered. `true`: a `browser_login` on a
+/// Whether hosted credential (form) sign-in (a directory bind) is offered. `true`: a `browser_login` on a
 /// provider whose native auth image declares a credential login binds like a redirect login, with
-/// the LDAP plugin version pinned in `scripts/ci-product-pins.json` (TLS-only bind, no user
+/// the directory-bind plugin version pinned in `scripts/ci-product-pins.json` (TLS-only bind, no user
 /// enumeration, stable subject). `false` would make the bind refuse `browser_login` for every
 /// credential login image (BUSBAR-3178).
 pub const CREDENTIAL_LOGIN_OFFERED: bool = true;

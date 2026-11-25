@@ -20,6 +20,16 @@ fn header(field: &str, scheme: Option<&str>) -> DeclaredCarrier {
     }
 }
 
+/// The credential fields withheld from callers in a build that admits no auth image: the retired operator header
+/// the default distribution states, as the root reads it once (`min3_provider_plan::descriptors`).
+fn build_stated() -> WithheldFromCallers {
+    WithheldFromCallers::stated(
+        std::iter::empty::<&[DeclaredCarrier]>(),
+        Some(crate::plane_driver::port::distribution_credentials::retired_header()),
+    )
+    .expect("the default distribution states its retired operator header")
+}
+
 /// What a provider protocol like an OpenAI-style one declares: `authorization` as `Bearer`, then
 /// `x-api-key` whole (preference order).
 fn bearer_then_api_key() -> Vec<DeclaredCarrier> {
@@ -565,8 +575,8 @@ fn a_cookie_consuming_chain_refuses_a_cookie_caller_carrier() {
 /// describe is read, never left to a choice at assembly. Provider key fields stay declarable.
 #[test]
 fn a_plane_declaring_a_withheld_field_as_caller_carrier_is_refused_at_load() {
-    // The 1.5 admin carrier is withheld by the distribution's statement (G04), made by the root at assembly in
-    // every build before any configuration is read: stated here as the root states it.
+    // The retired operator header is withheld by the build's statement (`operator-auth retired_header`, read once by
+    // the root) and by the distribution's statement (G04), made by the root at assembly: stated here as the root states them.
     crate::plane_driver::port::distribution_credentials::stated();
     let declaring = |field: &str| {
         describe_refusal(
@@ -575,6 +585,7 @@ fn a_plane_declaring_a_withheld_field_as_caller_carrier_is_refused_at_load() {
                 protocol: "wire".into(),
                 carrier: header(field, None),
             }],
+            &build_stated(),
         )
     };
     for field in ["cookie", "proxy-authorization", "x-admin-token", "Cookie"] {
@@ -717,6 +728,7 @@ fn tc2_a_framing_hop_by_hop_proxy_or_forwarding_field_is_never_a_caller_carrier(
                 protocol: "wire".into(),
                 carrier: header(field, None),
             }],
+            &build_stated(),
         )
     };
     for field in [
@@ -807,4 +819,84 @@ fn tc5_the_held_caller_key_is_read_in_place_never_copied_and_wiped_once() {
         1,
         "the one held line (and nothing else of the head) is wiped once, when the unit drops it"
     );
+}
+
+/// XADMIN-TOKEN (2A-sec ruling 25 Nov 07:05): core names no plugin's credential field. The fields withheld from
+/// callers for carrying a credential to Busbar are the ones an auth image states (its D_CARRIER) or the build states
+/// (the retired operator header), decided at config apply: neither the closed framing list nor the BUSBAR-3186 text
+/// spells the admin-tokens plugin's header.
+#[test]
+fn core_names_no_auth_plugins_credential_field() {
+    let plugin_field = ["x-admin", "token"].join("-");
+    for (file, source) in [
+        (
+            "auth_bindings/caller_source.rs",
+            include_str!("caller_source.rs"),
+        ),
+        ("diagnostics/mod.rs", include_str!("../diagnostics/mod.rs")),
+    ] {
+        assert!(
+            !source.to_ascii_lowercase().contains(&plugin_field),
+            "{file} names `{plugin_field}`, a field the admin-tokens plugin and the build state"
+        );
+    }
+}
+
+/// XADMIN-TOKEN (2A-sec ruling 25 Nov 07:05): a credential field an auth image states (its D_CARRIER) is withheld
+/// from callers like the build's retired operator header: a plane declaring it as a caller carrier is refused at load
+/// (3186), whichever auth image states it, while a field no image and no build states stays declarable. Core's own
+/// `authorization` stays judged per seat (B5), never refused for every plane because an image reads it.
+#[test]
+fn a_field_an_auth_image_states_is_withheld_from_callers() {
+    let corp = [
+        header("x-corp-key", None),
+        header("authorization", Some("Bearer")),
+    ];
+    let signer = [header("x-hub-signature-256", None)];
+    let stated = WithheldFromCallers::stated(
+        [&corp[..], &signer[..]],
+        Some(crate::plane_driver::port::distribution_credentials::retired_header()),
+    )
+    .expect("stated");
+    let declaring = |field: &str| {
+        describe_refusal(
+            "models",
+            &[busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: "wire".into(),
+                carrier: header(field, None),
+            }],
+            &stated,
+        )
+    };
+    for field in [
+        "x-corp-key",
+        "X-Corp-Key",
+        "x-hub-signature-256",
+        crate::plane_driver::port::distribution_credentials::retired_header(),
+    ] {
+        assert!(
+            declaring(field).is_some_and(|t| t.contains("BUSBAR-3186") && t.contains("models")),
+            "{field} is a credential field an auth image or the build states"
+        );
+        assert!(withheld_from_callers(field, &stated), "{field}");
+    }
+    for field in ["x-api-key", "authorization", "x-goog-api-key"] {
+        assert_eq!(declaring(field), None, "{field} stays declarable");
+    }
+    assert!(
+        !withheld_from_callers("x-corp-key", &build_stated()),
+        "an image's field is withheld only where an admitted image states it"
+    );
+}
+
+/// XADMIN-TOKEN: fail closed. A build that states no retired operator header does not start: the fields withheld
+/// from callers are never decided without the build's statement, and a stated field that is not a lowercase header
+/// field name is refused too.
+#[test]
+fn a_build_stating_no_retired_header_does_not_start() {
+    let corp = [header("x-corp-key", None)];
+    assert!(WithheldFromCallers::stated([&corp[..]], None).is_err());
+    assert!(WithheldFromCallers::stated(std::iter::empty::<&[DeclaredCarrier]>(), None).is_err());
+    assert!(WithheldFromCallers::stated([&corp[..]], Some("X-Retired")).is_err());
+    assert!(WithheldFromCallers::stated([&corp[..]], Some("bad field")).is_err());
 }
