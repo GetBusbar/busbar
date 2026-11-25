@@ -1041,12 +1041,17 @@ async fn mark_sealing(
     let (Some(marker), Some(kid)) = (marker, kid) else {
         return;
     };
-    if let Err(error) = marker.keep(kid, completed).await {
-        diag_warn!(
+    match marker.keep(kid, completed).await {
+        // The line the rotation procedure waits for before it removes the previous key
+        // (docs/configuration.md, Designer 2A-sec-A 16:17 B2): logged once, by the node whose pass
+        // completed the re-seal.
+        Ok(true) => tracing::info!("{}", governance::at_rest::marker::ROTATION_COMPLETE),
+        Ok(false) => {}
+        Err(error) => diag_warn!(
             crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
             error = %error,
             "the at-rest key marker was not written; it is written at the next boot or reload"
-        );
+        ),
     }
 }
 
