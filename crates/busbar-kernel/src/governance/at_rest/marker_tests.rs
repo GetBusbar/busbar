@@ -5,7 +5,7 @@
 //! `auth.signing_key` without a rotation while state rests on it is refused, from the marker row.
 
 use super::*;
-use crate::governance::at_rest::kid_of;
+use crate::governance::at_rest::{kid_of, AtRestKeys};
 use crate::governance::signing::{TokenSigner, DEFAULT_KID};
 use crate::governance::SigningKeys;
 use crate::persistence::host_records::tests::{attach, Backend};
@@ -38,7 +38,7 @@ async fn removing_or_replacing_the_signing_key_with_sealed_state_is_refused() {
         .await
         .expect("a first key over an unmarked store");
     marker
-        .keep(&config_kids(Some(&old))[0], true)
+        .keep(&config_kids(Some(&old))[0], None, true)
         .await
         .unwrap();
     for (what, candidate) in [("removed", None), ("replaced", Some(keys(NEW, None)))] {
@@ -66,17 +66,18 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
     let marker = marker().await;
     let old = keys(OLD, None);
     marker
-        .keep(&config_kids(Some(&old))[0], true)
+        .keep(&config_kids(Some(&old))[0], None, true)
         .await
         .unwrap();
     let rotating = keys(NEW, Some(OLD));
+    let kids = config_kids(Some(&rotating));
     marker
         .admit(Some(&rotating), PRINCIPAL)
         .await
         .expect("a rotation names the old key as previous");
     // A pass that did not complete keeps the old id named: dropping OLD is still refused.
     marker
-        .keep(&config_kids(Some(&rotating))[0], false)
+        .keep(&kids[0], Some(kids[1].as_str()), false)
         .await
         .unwrap();
     assert!(marker
@@ -84,7 +85,7 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
         .await
         .is_err());
     marker
-        .keep(&config_kids(Some(&rotating))[0], true)
+        .keep(&kids[0], Some(kids[1].as_str()), true)
         .await
         .unwrap();
     assert_eq!(marker.marked().await.unwrap(), [kid_of(&NEW)]);
@@ -135,7 +136,7 @@ fn capture(resource: &str, principal: &str) {
 async fn the_refusal_is_audited_naming_who_tried() {
     let marker = marker().await;
     marker
-        .keep(&config_kids(Some(&keys(OLD, None)))[0], true)
+        .keep(&config_kids(Some(&keys(OLD, None)))[0], None, true)
         .await
         .unwrap();
     marker
@@ -157,19 +158,111 @@ async fn a_completed_rotation_is_reported_once() {
     let marker = marker().await;
     let (old, new) = (kid_of(&OLD), kid_of(&NEW));
     assert!(
-        !marker.keep(&old, true).await.unwrap(),
+        !marker.keep(&old, None, true).await.unwrap(),
         "a first key drops nothing"
     );
     assert!(
-        !marker.keep(&new, false).await.unwrap(),
+        !marker.keep(&new, Some(old.as_str()), false).await.unwrap(),
         "a pass still pending drops nothing"
     );
     assert!(
-        marker.keep(&new, true).await.unwrap(),
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
         "the completed pass drops the previous key and says so"
     );
     assert!(
-        !marker.keep(&new, true).await.unwrap(),
+        !marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
         "said once: a later pass drops nothing"
     );
+}
+
+/// Designer 2A-sec 21:45 F2: a pass still pending re-adds its previous key to the marker. Another
+/// node's completed pass left the marker naming `NEW` alone; a late node then sealed a row under
+/// `OLD`, and this node's pass finds it and cannot finish. `keep(NEW, OLD, pending)` names `OLD`
+/// again, so removing `OLD` is refused until a pass completes: else that row is lost.
+#[tokio::test]
+async fn a_pending_pass_names_its_previous_key_again() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    marker.keep(&old, None, true).await.unwrap();
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "another node's completed pass drops OLD"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new.clone()]);
+    assert!(
+        !marker.keep(&new, Some(old.as_str()), false).await.unwrap(),
+        "a pending pass drops nothing"
+    );
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [new.clone(), old.clone()],
+        "the pending pass names its previous key again"
+    );
+    marker
+        .admit(Some(&keys(NEW, None)), PRINCIPAL)
+        .await
+        .expect_err("removing OLD while a row may rest on it is refused");
+    marker
+        .admit(Some(&keys(NEW, Some(OLD))), PRINCIPAL)
+        .await
+        .expect("the rotation itself is still admitted");
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the next completed pass drops OLD again and says so"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
+}
+
+/// Designer 2A-sec-A 16:17 P4: an admin build reads the marker only when the candidate changes the
+/// keys (a group, hook or mint apply that keeps them does not fail while the store is down); every
+/// change (removed, replaced, rotated, previous dropped, a first key) is still judged.
+#[test]
+fn only_a_candidate_that_changes_the_keys_reads_the_marker() {
+    let held = AtRestKeys::new(&OLD, None);
+    let rotating = AtRestKeys::new(&NEW, Some(&OLD[..]));
+    assert!(!changes_key(None, None), "no key held and none brought");
+    assert!(
+        !changes_key(Some(&held), Some(&keys(OLD, None))),
+        "the same key"
+    );
+    assert!(
+        !changes_key(Some(&rotating), Some(&keys(NEW, Some(OLD)))),
+        "the same rotation"
+    );
+    assert!(changes_key(Some(&held), None), "removed");
+    assert!(changes_key(Some(&held), Some(&keys(NEW, None))), "replaced");
+    assert!(
+        changes_key(Some(&held), Some(&keys(NEW, Some(OLD)))),
+        "rotated"
+    );
+    assert!(
+        changes_key(Some(&rotating), Some(&keys(NEW, None))),
+        "the previous key dropped"
+    );
+    assert!(changes_key(None, Some(&keys(NEW, None))), "a first key");
+}
+
+/// Designer 2A-sec 21:45 F2, the same loss from the other side (reachable once P4 admits a reload
+/// that keeps the keys): a completed pass re-sealed only what its own keys open, so it drops only
+/// those ids. A node still on `OLD` alone whose pass completes must not drop `NEW`, which another
+/// node's rows rest on and this node cannot open.
+#[tokio::test]
+async fn a_completed_pass_drops_only_keys_it_opens() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    marker.keep(&new, Some(old.as_str()), true).await.unwrap();
+    assert!(
+        !marker.keep(&old, None, true).await.unwrap(),
+        "a node on OLD alone drops nothing it cannot open"
+    );
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [new.clone(), old.clone()],
+        "NEW stays named beside OLD"
+    );
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "a completed pass under NEW with OLD as previous drops OLD"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
 }
