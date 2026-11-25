@@ -304,3 +304,50 @@ fn a_media_sessions_open_and_close_are_on_the_audit_chain() {
     drop(caller);
     audited(&node, "media_session_closed", ENDED_WITHIN);
 }
+
+/// From its answer on, a call's life is its media session's, not its request's: a caller that
+/// closes its connection once it has the answer (`Connection: close`, as a torn-down `fetch` or a
+/// proxy may) has not left the call. Held past the listener's drain grace after that close (5 s)
+/// and ended by its caller's media past the request's own deadline (30 s from its arrival), the
+/// session's plane is still driven to the end: no answer of it is refused as one of a request no
+/// longer live.
+#[test]
+fn a_call_outlives_its_callers_connection_and_its_requests_deadline() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-closed-line"), &provider, "").boot();
+    let (_, ticket) = mint_ticket_as(&node, "e2e-media-closed-line");
+    let mut caller = Caller::new(CHANNEL);
+    let authorization = e2e_support::bearer(&ticket);
+    let offer = caller.offer();
+
+    // `send` asks `Connection: close` and reads the answer to the connection's end.
+    let placed = e2e_support::send(
+        node.data,
+        "POST",
+        CALLS,
+        &[
+            ("Content-Type", "application/sdp"),
+            ("Authorization", authorization.as_str()),
+        ],
+        offer.as_bytes(),
+    );
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, &provider, 1);
+
+    // Past the drain grace from the connection's end: the call is still the media session's.
+    std::thread::sleep(Duration::from_secs(8));
+    // Its caller's media goes away: core ends the session (its silence bound), past the request's
+    // deadline, and the plane's answers to that end are driven.
+    drop(caller);
+    audited(&node, "media_session_closed", ENDED_WITHIN);
+    let log = node.log();
+    assert!(
+        !log.contains("the admitted request is no longer live"),
+        "the call was cut with its request (its connection's end or its deadline); log:\n{log}"
+    );
+}
