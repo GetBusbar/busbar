@@ -44,6 +44,17 @@ const SCHEMA: &str =
 
 /// An axis whose one admitted native image, `secret-vault`, answers to `vault`, with `vault` open as instance 21.
 fn axis(runtime: &tokio::runtime::Runtime) -> (NativeSecrets, Arc<Port>) {
+    let port = Arc::new(Port {
+        seen: Mutex::new(Vec::new()),
+    });
+    (
+        axis_over(runtime, Arc::clone(&port) as Arc<dyn SecretPort>),
+        port,
+    )
+}
+
+/// The same axis over any port.
+fn axis_over(runtime: &tokio::runtime::Runtime, port: Arc<dyn SecretPort>) -> NativeSecrets {
     let axis = NativeSecrets {
         admitted: arc_swap::ArcSwapOption::const_empty(),
         opened: arc_swap::ArcSwapOption::const_empty(),
@@ -61,28 +72,19 @@ fn axis(runtime: &tokio::runtime::Runtime) -> (NativeSecrets, Arc<Port>) {
         ["secret-vault"].into_iter(),
         std::iter::empty(),
     );
-    let port = Arc::new(Port {
-        seen: Mutex::new(Vec::new()),
-    });
     let binder: Arc<dyn ConfigBinder> =
         Arc::new(Binder::new(Arc::new(Default::default()), Vec::new()));
     let prefix = BootSecrets::empty(
         binder,
         Arc::new(busbar_plugin_loader::instance::SlotTable::new()),
     )
-    .with_opened(
-        "vault",
-        SecretSource {
-            instance: 21,
-            port: Arc::clone(&port) as Arc<dyn SecretPort>,
-        },
-    )
+    .with_opened("vault", SecretSource { instance: 21, port })
     .expect("the vault instance opens into the prefix");
     axis.opened.store(Some(Arc::new(Opened {
         prefix,
         runtime: runtime.handle().clone(),
     })));
-    (axis, port)
+    axis
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -197,4 +199,45 @@ fn resolves_offline_is_the_declared_fact_of_a_compiled_in_image() {
     let dropped = build(&[], &["secret-vault"]);
     assert!(!dropped.resolves_offline("vault"));
     assert!(!stated.resolves_offline("unknown"));
+}
+
+/// A port whose refusal text echoes the value (SA-14).
+struct Echoing;
+
+impl SecretPort for Echoing {
+    fn resolve<'a>(
+        &'a self,
+        _cx: CallCx,
+        _reference: &'a [u8],
+    ) -> core::pin::Pin<
+        Box<dyn core::future::Future<Output = Result<SecretAnswer, PortError>> + Send + 'a>,
+    > {
+        Box::pin(core::future::ready(Err(PortError::Refused {
+            code: busbar_plugin_abi::fail::refused::R_DENIED,
+            text: Box::from("backend rejected hunter2-the-secret-value"),
+            error: None,
+        })))
+    }
+}
+
+#[test]
+fn a_refusal_text_that_echoes_the_value_never_reaches_the_native_axis_error() {
+    let runtime = runtime();
+    let axis = axis_over(&runtime, Arc::new(Echoing));
+    let refused = axis
+        .shared("vault")
+        .expect("the native image answers")
+        .resolve(br#"{"path":"kv/db"}"#)
+        .err()
+        .expect("the source refuses");
+    assert!(
+        !refused.text.contains("hunter2-the-secret-value"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(
+        refused.error_kind,
+        busbar_contract::secret::codes::ERROR_KIND_DENIED
+    );
+    assert!(refused.text.contains("cannot resolve"), "{}", refused.text);
 }

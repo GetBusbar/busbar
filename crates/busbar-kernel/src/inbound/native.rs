@@ -505,6 +505,7 @@ impl PhysicalConnection {
             cancelled: CancellationToken::new(),
             ending: tokio::sync::watch::Sender::new(None),
             revocation: Mutex::new(None),
+            answer_ended: std::sync::atomic::AtomicBool::new(false),
             _request: request.clone(),
         });
         {
@@ -556,6 +557,20 @@ impl PhysicalConnection {
         }
         owner.retire()
     }
+
+    /// THE CALLER'S CONNECTION ENDED (UNIT-COMPLETED-SEAL): each of its streams is cut as
+    /// [`Self::cancel`] cuts it, except one whose answer has ended ([`StreamOwner::answer_ended`]):
+    /// its caller has the whole answer, so a close at its last byte is not a client gone, and its
+    /// unit finishes (its plane's end, its settlement) and seals what it served. `true`: the
+    /// stream was left running; the caller bounds it (its own owner's retirement, its deadline and
+    /// a cut of its own still cancel it through [`Self::cancel`]).
+    pub fn connection_ended(&self, owner: &StreamOwner) -> bool {
+        if Arc::ptr_eq(&self.flows, &owner.flows) && owner.state.answered() {
+            return true;
+        }
+        self.cancel(owner);
+        false
+    }
 }
 impl Drop for PhysicalConnection {
     fn drop(&mut self) {
@@ -597,10 +612,17 @@ struct StreamState {
     /// The watch on the revocation of the subject this request was admitted on, held while the
     /// request is live: a cancelled or retired request no longer cuts its connection.
     revocation: Mutex<Option<RevocationWatch>>,
+    /// The answer's last piece (its END) is being handed to the transport
+    /// ([`StreamOwner::answer_ended`]): its connection's end no longer cuts this request
+    /// ([`PhysicalConnection::connection_ended`]).
+    answer_ended: std::sync::atomic::AtomicBool,
     // The response/feed owner may outlive both the Router call and all input backing.
     _request: RequestLease,
 }
 impl StreamState {
+    fn answered(&self) -> bool {
+        self.answer_ended.load(std::sync::atomic::Ordering::Acquire)
+    }
     fn cancel(&self) {
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Cancelled;
         self.cancelled.cancel();
@@ -645,6 +667,18 @@ impl StreamOwner {
     }
     pub fn stream(&self) -> u64 {
         self.stream
+    }
+
+    /// THE ANSWER ENDED (UNIT-COMPLETED-SEAL): the delivery hands the answer's last piece, its END,
+    /// to the transport after this, so no caller can read that piece before it is marked. A caller
+    /// that then closes its connection is not a client gone: its connection's end leaves the
+    /// request running ([`PhysicalConnection::connection_ended`]) and its unit seals what it served.
+    /// A delivery that still fails after this is the settlement's to read: its failed verdict cuts
+    /// the unit's session itself.
+    pub fn answer_ended(&self) {
+        self.state
+            .answer_ended
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 impl Drop for StreamOwner {

@@ -962,17 +962,6 @@ impl busbar_kernel::persistence::recovery_api::Store for AnApplyingStore {
     ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
         Box::pin(async move { Ok(()) })
     }
-
-    fn store_restore<'a>(
-        &'a self,
-        _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-        backup_ref: &'a str,
-    ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-        Box::pin(async move {
-            let _ = backup_ref;
-            Ok(())
-        })
-    }
 }
 
 async fn the_operators_rows_for(router: &AdminSurface, resource: &str) -> Vec<(String, String)> {
@@ -1112,14 +1101,7 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
 
     let mounted = mounted.served(_handle, auth);
 
-    let applied = [
-        ("/api/v1/admin/chain-break", "{}", "chain_break"),
-        (
-            "/api/v1/admin/store-restore",
-            r#"{"backup_ref":"nightly"}"#,
-            "store_restore",
-        ),
-    ];
+    let applied = [("/api/v1/admin/chain-break", "{}", "chain_break")];
     for (path, body, verb) in applied {
         let (status, _, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
         assert_eq!(status, 204, "{verb} applied");
@@ -1289,15 +1271,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     let mut mounted = AdminSurface::recording(mounted).served(_handle, auth);
     mounted._book = Some(retained_book);
 
-    for (path, body, verb, answered) in [
-        ("/api/v1/admin/chain-break", "{}", "chain_break", 204),
-        (
-            "/api/v1/admin/store-restore",
-            r#"{"backup_ref":"nightly"}"#,
-            "store_restore",
-            503,
-        ),
-    ] {
+    for (path, body, verb, answered) in [("/api/v1/admin/chain-break", "{}", "chain_break", 204)] {
         let (status, answer, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
         assert_eq!(
             status,
@@ -1309,7 +1283,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     }
 }
 
-const THE_REMOVED_VERBS: [(&str, &str); 9] = [
+const THE_REMOVED_VERBS: [(&str, &str); 10] = [
     ("POST", "/api/v1/admin/operator-key"),
     ("POST", "/api/v1/admin/escrow"),
     ("POST", "/api/v1/admin/dual-control"),
@@ -1319,6 +1293,9 @@ const THE_REMOVED_VERBS: [(&str, &str); 9] = [
     ("POST", "/api/v1/admin/dispute-max-age"),
     ("POST", "/api/v1/admin/disputes/resolve"),
     ("POST", "/api/v1/admin/slices/resolve"),
+    // NO-STORE-BACKUP-RESTORE (owner, 24 Nov): the engine restores no store; the operator restores
+    // it with the database's own tools and the engine only detects it (#331).
+    ("POST", "/api/v1/admin/store-restore"),
 ];
 
 #[tokio::test]

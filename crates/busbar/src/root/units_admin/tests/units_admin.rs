@@ -437,7 +437,7 @@ async fn the_formerly_irreducible_verbs_are_authorized_by_the_grant_alone() {
         request.edit_for_test(|draft| draft.method = "POST".to_string());
         request.edit_for_test(|draft| draft.path = path.to_string());
 
-        request.edit_for_test(|draft| draft.body = b"{\"backup_ref\":\"backup-1\"}".to_vec());
+        request.edit_for_test(|draft| draft.body = b"{}".to_vec());
         let mut walk = AdminWalk::new(request);
         decode(&mut walk).expect("the plane's table declares this operation");
         walk.granted = Some(granted);
@@ -446,7 +446,6 @@ async fn the_formerly_irreducible_verbs_are_authorized_by_the_grant_alone() {
 
     for path in [
         "/api/v1/admin/chain-break",
-        "/api/v1/admin/store-restore",
         "/api/v1/admin/commit-upgrade",
         "/api/v1/admin/adjust",
         "/api/v1/admin/ledger/amend-rate-history",
@@ -1516,19 +1515,6 @@ async fn each_recovery_verb_reaches_the_store_and_a_refusing_store_is_the_answer
                 Err(busbar_kernel::persistence::recovery_api::StoreError::Failed)
             })
         }
-        fn store_restore<'a>(
-            &'a self,
-            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-            backup_ref: &'a str,
-        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-            Box::pin(async move {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push(format!("store_restore:{backup_ref}"));
-                Err(busbar_kernel::persistence::recovery_api::StoreError::Failed)
-            })
-        }
     }
 
     struct NeverDispatched;
@@ -1541,14 +1527,7 @@ async fn each_recovery_verb_reaches_the_store_and_a_refusing_store_is_the_answer
 
     let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
-    for (path, body, reached) in [
-        ("/api/v1/admin/chain-break", "{}", "chain_break"),
-        (
-            "/api/v1/admin/store-restore",
-            "{\"backup_ref\":\"nightly-2026-09-05\"}",
-            "store_restore:nightly-2026-09-05",
-        ),
-    ] {
+    for (path, body, reached) in [("/api/v1/admin/chain-break", "{}", "chain_break")] {
         let store = Arc::new(RecordingStore::default());
         let binding = AdminBinding::new(Arc::new(NeverDispatched), operator_door());
         let mut request = a_request();
@@ -1583,8 +1562,8 @@ async fn each_recovery_verb_reaches_the_store_and_a_refusing_store_is_the_answer
     }
 }
 
-/// Aikido 1074606954 (#108): chain-break and store-restore are durable writes like the other
-/// mutating verbs, so they pass the current-authority effect admission first (docs/admin-api.md).
+/// Aikido 1074606954 (#108): chain-break is a durable write like the other
+/// mutating verbs, so it passes the current-authority effect admission first (docs/admin-api.md).
 /// An admin whose authority was revoked after the request was admitted reaches no store method.
 #[tokio::test]
 async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_effect() {
@@ -1598,19 +1577,6 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
         ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
             Box::pin(async move {
                 self.0.lock().unwrap().push("chain_break".to_string());
-                Ok(())
-            })
-        }
-        fn store_restore<'a>(
-            &'a self,
-            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-            backup_ref: &'a str,
-        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-            Box::pin(async move {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push(format!("store_restore:{backup_ref}"));
                 Ok(())
             })
         }
@@ -1642,13 +1608,7 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
 
     let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
-    for (path, body) in [
-        ("/api/v1/admin/chain-break", "{}"),
-        (
-            "/api/v1/admin/store-restore",
-            "{\"backup_ref\":\"nightly-2026-09-05\"}",
-        ),
-    ] {
+    for (path, body) in [("/api/v1/admin/chain-break", "{}")] {
         let store = Arc::new(RecordingStore::default());
         let mut binding = AdminBinding::new(Arc::new(NeverDispatched), operator_door());
         let admission: EffectAdmission = Arc::new(revoked);
@@ -1696,167 +1656,14 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
     }
 }
 
-/// SW-3 (designer CHANGE 2): a store-restore body that names no `backup_ref` is refused 400 like
-/// every other refused admin write: admitted first, so it spends one unit of the CRUD budget, then
-/// validated, and sealed as one `store_restore` row with outcome `rejected`. Refused before the
-/// budget it was an unmetered audited write: a loop of empty bodies filled the audit log for free.
-#[tokio::test]
-async fn a_malformed_store_restore_spends_budget_and_writes_one_row() {
-    const WHO: &str = "operator-sw3-malformed-restore";
-
-    #[derive(Debug, Default)]
-    struct RecordingStore(Mutex<Vec<String>>);
-
-    impl busbar_kernel::persistence::recovery_api::Store for RecordingStore {
-        fn chain_break<'a>(
-            &'a self,
-            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-            Box::pin(async move {
-                self.0.lock().unwrap().push("chain_break".to_string());
-                Ok(())
-            })
-        }
-        fn store_restore<'a>(
-            &'a self,
-            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
-            backup_ref: &'a str,
-        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
-            Box::pin(async move {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push(format!("store_restore:{backup_ref}"));
-                Ok(())
-            })
-        }
-    }
-
-    struct NeverDispatched;
-    #[async_trait::async_trait]
-    impl AdminDispatch for NeverDispatched {
-        async fn execute(&self, verb: KernelVerb, _request: &AdminRequest) -> AdminAnswer {
-            panic!("a recovery verb reached the governance seam: {verb:?}");
-        }
-    }
-
-    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
-    let admin = crate::root::kernel::new_kernel().admin_verb_token();
-    let store = Arc::new(RecordingStore::default());
-    let binding = AdminBinding::new(Arc::new(NeverDispatched), operator_door());
-    let mut request = a_request();
-    request.edit_for_test(|draft| draft.method = "POST".to_string());
-    request.edit_for_test(|draft| draft.path = "/api/v1/admin/store-restore".to_string());
-    request.edit_for_test(|draft| draft.body = b"{}".to_vec());
-    let at = request.at();
-    let mut walk = AdminWalk::new(request);
-    decode(&mut walk).expect("store-restore is a row the plane's table declares");
-    walk.granted = Some(VerbScope::Full);
-    walk.principal = Some(PrincipalId::new(WHO));
-    let resolved = walk.verb.expect("store-restore resolves");
-
-    let spent_before =
-        binding
-            .mutations
-            .used(WHO, busbar_kernel::ratelimit::MutationClass::Crud, at);
-    let rows_before = the_one_rings_rows_by(WHO).len();
-
-    let outcome = route(
-        &binding,
-        Some(Arc::clone(&store)
-            as Arc<
-                dyn busbar_kernel::persistence::recovery_api::Store + Send + Sync,
-            >),
-        &admin,
-        &mut walk,
-    )
-    .await;
-
-    assert_eq!(
-        outcome,
-        Err(ReasonCode::DecodeFailed),
-        "a body naming no backup_ref is refused 400"
-    );
-    assert!(
-        store.0.lock().unwrap().is_empty(),
-        "a malformed restore reaches no store method"
-    );
-    assert_eq!(
-        binding
-            .mutations
-            .used(WHO, busbar_kernel::ratelimit::MutationClass::Crud, at),
-        spent_before + 1,
-        "the refused restore was admitted first: it spends one CRUD unit like every refused write"
-    );
-
-    let _ = audit(
-        &walk,
-        &Outcome::Failed(
-            busbar_contract::caps::StepName::Route,
-            ReasonCode::DecodeFailed,
-        ),
-    );
-    busbar_kernel::audit::auditlog::flush_pending()
-        .await
-        .expect("native audit publication");
-    let rows = the_one_rings_rows_by(WHO);
-    assert_eq!(rows.len(), rows_before + 1, "one refusal, one row");
-    assert_eq!(rows[0].action, "store_restore");
-    assert_eq!(rows[0].action, resolved.verb);
-    assert_eq!(rows[0].outcome, busbar_kernel::audit_ring::OUTCOME_REJECTED);
-}
-
 #[test]
-fn a_restore_that_names_no_backup_is_refused_rather_than_defaulted() {
-    assert_eq!(
-        backup_ref_of("{\"backup_ref\":\"nightly-2026-09-05\"}".as_bytes()),
-        Some("nightly-2026-09-05".to_string())
-    );
-    assert_eq!(
-        backup_ref_of("{ \"backup_ref\" : \"with \\\"quotes\\\" and \\\\slash\" }".as_bytes()),
-        Some("with \"quotes\" and \\slash".to_string())
-    );
-
-    assert_eq!(
-        backup_ref_of("{\"backup_ref\":\"\\u00e9t\\u00e9\"}".as_bytes()),
-        Some("\u{e9}t\u{e9}".to_string())
-    );
-
-    assert_eq!(
-        backup_ref_of("{\"backup_ref\":\"\u{e9}t\u{e9}\"}".as_bytes()),
-        Some("\u{e9}t\u{e9}".to_string())
-    );
-    for malformed in [
-        "{}",
-        "{\"backup\":\"x\"}",
-        "{\"backup_ref\":\"\"}",
-        "{\"backup_ref\":null}",
-        "{\"backup_ref\":42}",
-        "{\"backup_ref\":\"unterminated",
-        "{\"backup_ref\":\"\\q\"}",
-        "",
-    ] {
-        assert_eq!(
-            backup_ref_of(malformed.as_bytes()),
-            None,
-            "a body naming no usable reference must not resolve to one"
-        );
-    }
-
-    assert_eq!(backup_ref_of(&[0xff, 0xfe]), None);
-}
-
-#[test]
-fn exactly_two_verbs_land_on_the_store() {
+fn exactly_one_verb_lands_on_the_store() {
     let landing: Vec<KernelVerb> = NEW_VERBS
         .iter()
         .copied()
         .filter(|verb| recovery_verb(*verb).is_some())
         .collect();
-    assert_eq!(
-        landing,
-        vec![KernelVerb::ChainBreak, KernelVerb::StoreRestore]
-    );
+    assert_eq!(landing, vec![KernelVerb::ChainBreak]);
     for verb in LEGACY_VERBS
         .iter()
         .map(|row| row.verb)
