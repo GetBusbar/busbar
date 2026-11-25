@@ -312,6 +312,14 @@ impl Progress {
         let records = kernel.as_ref().map_or(0, |k| k.pending().queued());
         // The kernel's door-era open units are deleted (cut); the native seams are the only producer.
         let open_units = self.node.native_open_unit_count();
+        // FX-B5: the money still unsaved (the outbox and the writer), never a hard-coded zero: unit
+        // checkpoints, corrections and budget flights have no custody after the switch and are not
+        // printed.
+        let money_tails = if self.node.tails.holds() {
+            "held"
+        } else {
+            "none"
+        };
         let journal = sources
             .and_then(|s| s.journal.as_ref())
             .map_or(0, |j| j.pending_records());
@@ -329,16 +337,13 @@ impl Progress {
             .map(|armed| Instant::now().saturating_duration_since(armed))
             .unwrap_or_default();
         format!(
-            "shutdown drain: phase={} remaining={{checkpoints={}, terminal_checkpoints={}, \
-             corrections={}, budget_flights={}, metering={}, records={records}, \
+            "shutdown drain: phase={} remaining={{money_tails={money_tails}, \
+             terminal_checkpoints={}, metering={}, records={records}, \
              audit_unstamped=n/a, audit_queue={}, journal_records={journal}}} \
              live_admissions={} open_units={open_units} open_joins={} held_units=n/a \
              predecessor_fence={fence} elapsed={:.1}s",
             phase.name(),
-            remaining.checkpoints,
             remaining.terminal_checkpoints,
-            remaining.corrections,
-            remaining.budget_flights,
             remaining.metering,
             if busbar_kernel::audit::auditlog::has_unsettled_audit() {
                 "pending"
@@ -1035,30 +1040,16 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
 
     // [5] Close staging, flush the journal, drain the admin audit queue, then the checks.
     drain.enter(Phase::Journal);
-    match drain
-        .bounded(
-            Phase::Journal,
-            DrainHandle::adopt(core_flusher),
-            Cut::Deadline,
-        )
-        .await
-    {
-        Joined::Done(Ok(())) => {}
-        Joined::Done(Err(error)) => {
-            failures.push(format!("periodic core audit flusher failed: {error}"))
-        }
-        Joined::Detached(_) => {
-            failures.push("periodic core audit flusher still owns staging at the deadline".into());
-            return incomplete(drain, gov, &late, "core_flusher", &failures);
-        }
-    }
     let runtime = book.as_ref().map(|book| book.runtime_journal.clone());
     {
         // THE SWITCH (B6; designer 1 point 3): ONE awaited final batch, WHETHER OR NOT a journal
         // runtime exists: every money tail still held is committed by the money writer (and the
         // cores' last lines by the audit flush when audit is on) in one pass, retried within the
         // deadline; only an applied batch closes staging and drains the journal's own last
-        // originals. The periodic flushers above have returned and never flush after the seal.
+        // originals. THE HAND-OVER (FX-B5): the money flusher kept committing through [1]..[4];
+        // the final batch seals, then its first pass joins the core flusher (which ends only once
+        // the money flusher stopped at its first boundary after the seal) before it commits, so
+        // no periodic flusher ever commits beside or after the final pass.
         let node = Arc::clone(drain.node());
         let journal = runtime.clone();
         let until = drain.until(Cut::Deadline).unwrap_or_else(Instant::now);
@@ -1067,36 +1058,31 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             .bounded(
                 Phase::Journal,
                 DrainHandle::spawn(async move {
-                    let passes = Arc::clone(&node);
-                    node.final_flush
-                        .run(
-                            || (),
-                            move || {
-                                let node = Arc::clone(&passes);
-                                async move { node.final_pass().await }
-                            },
-                            move || async move {
-                                let Some(journal) = journal else {
-                                    return Ok(());
-                                };
-                                journal.stop_staging().map_err(|error| {
-                                    format!("journal staging did not close: {error:?}")
-                                })?;
-                                journal.flush().await.map_err(|error| {
-                                    format!("journal originals remain unresolved: {error:?}")
-                                })
-                            },
-                            until,
-                            retry,
-                        )
-                        .await
+                    node.final_batch(
+                        core_flusher,
+                        move || async move {
+                            let Some(journal) = journal else {
+                                return Ok(());
+                            };
+                            journal.stop_staging().map_err(|error| {
+                                format!("journal staging did not close: {error:?}")
+                            })?;
+                            journal.flush().await.map_err(|error| {
+                                format!("journal originals remain unresolved: {error:?}")
+                            })
+                        },
+                        until,
+                        retry,
+                    )
+                    .await
                 }),
                 Cut::Deadline,
             )
             .await
         {
-            Joined::Done(Ok(ended)) => {
+            Joined::Done(Ok((ended, flusher_failed))) => {
                 use busbar_kernel::governance::batch::final_flush::Ended;
+                failures.extend(flusher_failed);
                 match ended {
                     Ended::Retired { .. } => {}
                     Ended::NotRetired { reason, .. } => failures.push(reason),
