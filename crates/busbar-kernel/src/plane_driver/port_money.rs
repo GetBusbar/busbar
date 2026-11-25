@@ -421,7 +421,7 @@ impl PortMoney {
     }
 
     /// The `usage_class_undeclared` row of a session that refused a class the plane did not declare
-    /// (none when the session noted none). It touches no unit seam, so a selected unit writes it too.
+    /// (none when the session noted none). It touches no unit seam.
     pub fn undeclared(&self, ctx: &UnitCtx, usage: &SessionUsage, principal: Option<&str>) {
         let Some(class) = usage.undeclared() else {
             return;

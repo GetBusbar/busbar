@@ -78,10 +78,6 @@ pub trait Books: Sync {
     /// it). Called before the session's `Failed` end. Default: kept nowhere.
     fn refused(&self, _why: UsageInvalid, _usage: &SessionUsage) {}
 
-    /// Only the `usage_class_undeclared` audit of [`Self::refused`], for a unit whose usage is not
-    /// kept by the ordinary money (a selected unit): no unread row, no unit seam. Default: kept nowhere.
-    fn undeclared(&self, _usage: &SessionUsage) {}
-
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
 
@@ -134,10 +130,6 @@ impl Books for UnitBooks<'_> {
 
     fn refused(&self, why: UsageInvalid, usage: &SessionUsage) {
         self.money.refused(self.ctx, why, usage, self.principal);
-    }
-
-    fn undeclared(&self, usage: &SessionUsage) {
-        self.money.undeclared(self.ctx, usage, self.principal);
     }
 
     fn dialled(&self) {
