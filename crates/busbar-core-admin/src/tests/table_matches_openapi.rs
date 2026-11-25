@@ -208,3 +208,58 @@ fn scope_split_is_34_read_only_32_full() {
         "32 full operations, per the architecture document"
     );
 }
+
+/// The administrative document this build serves (`GET /api/v1/admin/openapi.json`).
+const SERVED: &str = include_str!("../../../../dist/default/openapi.json");
+
+/// A-32 money risk 3 (receipt-absent re-post). Before the money switch an operator could resolve
+/// a retained ledger operation `NotLanded` because its receipt was absent and so post its charge
+/// again (`POST /ledger/recovery/resolve`, beside `/ledger/recovery/list`). Both verbs went with
+/// the recovery path (SWITCH D1; DEL6R D4 4636698e9d): 1.6.0 writes money as one batch per node
+/// per flush interval, so no ledger operation is ever left "landed or not" (docs/admin-api.md
+/// "Ledger views"). PIN: no verb of the table and no operation of the served document is a ledger
+/// recovery list, a resolve or a landed verdict, so no route can re-post a charge on an absent
+/// receipt.
+#[test]
+fn no_verb_or_served_operation_resolves_a_ledger_operation_as_not_landed() {
+    const BANNED: [&str; 3] = ["recovery", "resolve", "landed"];
+    let banned = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        BANNED.iter().find(|word| text.contains(**word)).copied()
+    };
+    for row in crate::verb::TABLE {
+        for text in [row.path, row.name] {
+            assert_eq!(
+                banned(text),
+                None,
+                "the verb {} {} ({}) names a ledger recovery or resolve route",
+                row.method,
+                row.path,
+                row.name
+            );
+        }
+    }
+    let doc = json::parse_value(SERVED.as_bytes()).expect("the served document parses");
+    let paths = doc["paths"]
+        .as_object()
+        .expect("the served document has paths");
+    assert!(
+        !paths.is_empty(),
+        "the served document names its operations"
+    );
+    for (path, methods) in paths {
+        assert_eq!(
+            banned(path),
+            None,
+            "the served document names a ledger recovery or resolve path: {path}"
+        );
+        for (method, op) in methods.as_object().expect("each path is a method map") {
+            let id = op["operationId"].as_str().unwrap_or_default();
+            assert_eq!(
+                banned(id),
+                None,
+                "the served operation {method} {path} is a recovery or resolve verb: {id}"
+            );
+        }
+    }
+}
