@@ -515,6 +515,15 @@ impl Drop for FeeParticipation {
                 }
             })
         };
+        // M10 net at end: the admission's last participant ended here, inside its end: its charge
+        // rides that ONE tail now, netted with the refund below, even when a holder (a native
+        // slot's request, a node entry) keeps the grant past this end (`end_charge_in_tail`:
+        // once; the grant's drop then reports nothing). Reported before the refund, so outside a
+        // unit end the charge's tail never follows its refund's.
+        let grant = result.and_then(|_| self.account.grant.upgrade());
+        if let Some(grant) = &grant {
+            grant.end_charge_in_tail();
+        }
         if result == Some(FeeResult::Refunded) {
             // Fee reports decide whether this admission earned its charge. Only the charge
             // receipt identifies which counts this owner actually paid on each wallet.
@@ -527,7 +536,7 @@ impl Drop for FeeParticipation {
         if let Some(result) = result {
             // Every participant has settled: the admission's slots are free in this same step,
             // before its record can be read, never before (SESSION-SLOT-ORDER).
-            if let Some(grant) = self.account.grant.upgrade() {
+            if let Some(grant) = grant {
                 // HARD BUDGETS OF A UNIT (design d): the last participant to post normally gave
                 // the admission's hold on capped windows back in the step that published its
                 // counts ([`Open::settling_grant`]). A hold still held here (the last to end posted

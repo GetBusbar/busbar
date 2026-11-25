@@ -138,6 +138,9 @@ impl Drop for PendingAdmission {
     fn drop(&mut self) {
         if let Some((_, grant)) = &self.admission {
             let observer = self.observer.as_deref();
+            // M10 net at end: the rolled-back admission's charge is reported first (once; the
+            // grant's drop then reports nothing), so its tail never follows its give-backs'.
+            grant.end_charge_in_tail();
             self.gov.refund_charge_observed(grant.charge(), observer);
             self.gov.release_request_observed(grant.charge(), observer);
         }
