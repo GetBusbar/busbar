@@ -1532,6 +1532,80 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
     );
 }
 
+/// One whole served answer whose last piece states `tail` before its END: the task after the walk.
+fn served_with_tail(plane: &Plane, tail: Vec<It>) -> Task<'_, Plane> {
+    queue(plane, vec![head("one")]);
+    pieces(
+        plane,
+        vec![vec![It::Respond(200)], vec![It::Body(b"answer")], tail],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![(200, vec![Ok(Chunk::Body(b"x".to_vec()))])]);
+    let effects = Streaming(tap);
+    let mut task = begin(plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &effects,
+    )
+    .expect("a whole answer is served");
+    assert!(matches!(out, Attempted::Served { attempts: 1, .. }));
+    task
+}
+
+/// LEDGER-PLANE-DECIDES (owner 25 Nov 10:37): the plane decides what is ledgered; core never invents
+/// a count. A served answer whose plane states no count, only USAGE_UNREAD, keeps no usage and its end
+/// bills none (`Bill::Estimate`, which posts nothing: port_money's end with no usage only finishes):
+/// no one-call-one-unit floor stands in, so ledger x rate is 0. A count the plane does state, even a
+/// lone 1, is kept exactly as stated and is what the end bills.
+#[test]
+fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
+    use crate::plane_driver::usage::{bill, Bill, Ending, Reported};
+
+    let silent = Plane {
+        classes: &["calls"],
+        ..forwarding()
+    };
+    let task = served_with_tail(
+        &silent,
+        vec![It::Unread(busbar_plugin_abi::plane::UR_UNREADABLE), It::End],
+    );
+    assert!(
+        task.usage().last().is_empty(),
+        "a plane that states no count leaves core no count: {:?}",
+        task.usage().last()
+    );
+    assert_eq!(
+        bill(Ending::End, task.usage()),
+        Bill::Estimate,
+        "an end with no stated count bills nothing: core never substitutes one"
+    );
+
+    let stated = Plane {
+        classes: &["calls"],
+        ..forwarding()
+    };
+    let task = served_with_tail(&stated, vec![It::Usage("calls", 1), It::End]);
+    assert_eq!(
+        task.usage().last(),
+        &[Reported {
+            class: "calls".into(),
+            source: busbar_plugin_abi::plane::SRC_REPORTED,
+            amount: 1,
+            scale: 0,
+        }][..],
+        "the plane's own count passes through unchanged"
+    );
+    assert!(
+        matches!(bill(Ending::End, task.usage()), Bill::Usage(_)),
+        "the stated count is what the end bills"
+    );
+}
+
 #[test]
 fn the_far_end_s_trailing_fields_are_fed_as_pair_records() {
     let plane = forwarding();
