@@ -225,7 +225,11 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
         "the applied App charges the plane its own applied fee"
     );
     for cost in [&running_cost, &next_cost] {
-        assert_eq!(cost.request_fee_on(KEPT), 2, "no other plane's fee moves");
+        assert_eq!(
+            cost.request_fee_on(KEPT),
+            2 + 11,
+            "no other plane's fee moves: its admission fee is its per_request + per_session"
+        );
         assert_eq!(
             cost.request_fee_on(crate::tests::LLM),
             FLAT,
