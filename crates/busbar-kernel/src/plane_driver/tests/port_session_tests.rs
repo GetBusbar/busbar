@@ -19,9 +19,6 @@ use super::{render, run_local, Calls, Effects, Origin, SessionError, Task, ToCli
 use crate::plane_driver::port_auth::refuse;
 use crate::plane_driver::usage::UsageInvalid;
 
-#[path = "selected_policy_runtime_tests.rs"]
-mod current_policy;
-
 #[path = "port_translation_tests.rs"]
 mod translation;
 
@@ -382,94 +379,6 @@ fn complete_preparation_requires_every_declared_class_before_any_effect() {
             assert!(!task.open());
         }
     }
-}
-
-#[test]
-fn owned_selected_preparation_retains_complete_actual_estimates() {
-    use busbar_plugin_abi::fallback_usage::EstimateValue;
-    let script = Script {
-        facts: busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
-        classes: vec![busbar_ports::plane::UsageClass {
-            class: "tokens".into(),
-            unit: busbar_plugin_abi::plane::UNIT_COUNT,
-            expected_units: None,
-        }],
-        upstream_items: Mutex::new(VecDeque::from([vec![
-            It::SelectedResource,
-            It::Prepared(&[("tokens", EstimateValue::Unknown)]),
-            It::UpMethod,
-            It::UpEnd,
-        ]])),
-        ..Script::default()
-    };
-    let candidate = crate::plane_driver::port_upstream::Candidate {
-        member_set: "actual-pool".into(),
-        qualified_member: "seat\u{1f}actual-model".into(),
-        identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
-            wire_format: "actual-dialect".into(),
-            wire_name: "actual-wire-model".into(),
-        },
-        resource: Some("configured".into()),
-        upstream: "actual-model".into(),
-        provider: "{}".into(),
-        base_path: "".into(),
-        flags: 0,
-        params: vec![],
-    };
-    let effects = Emitted::default();
-    let (mut task, _) = Task::begin(&script, &req(), b"", &effects).unwrap();
-    let prepared = task
-        .prepare_selected(&candidate, 1, "request-dialect", "request-model", &effects)
-        .unwrap()
-        .unwrap();
-    assert_eq!(prepared.target(), &candidate);
-    assert_eq!(prepared.attempt(), 1);
-    assert_eq!(prepared.route(), req().route);
-    assert_eq!(prepared.exchange().method.as_deref(), Some("POST"));
-    assert!(prepared.exchange().end);
-    assert!(effects.0.lock().unwrap().is_empty());
-}
-
-#[test]
-fn selected_sender_has_no_borrowed_legacy_fallback() {
-    use crate::plane_driver::port_egress::OwnedPreparation;
-    use crate::plane_driver::port_upstream::{
-        Candidate, SendFailed, TargetIdentity, UpOpen, UpSend, Whole,
-    };
-    struct Legacy;
-    impl UpSend for Legacy {
-        type Rest<'a> = Whole;
-
-        async fn open<'a>(
-            &'a mut self,
-            _: &'a Candidate,
-            _: super::UpExchange,
-        ) -> Result<UpOpen<Whole>, SendFailed> {
-            panic!("an owned selected preparation must never fall back to legacy send")
-        }
-    }
-    let script = Script {
-        upstream_items: Mutex::new(VecDeque::from([vec![It::UpMethod, It::UpEnd]])),
-        ..Script::default()
-    };
-    let effects = Emitted::default();
-    let (mut task, _) = Task::begin(&script, &req(), b"", &effects).unwrap();
-    let candidate = Candidate {
-        member_set: "pool".into(),
-        qualified_member: "seat\u{1f}member".into(),
-        identity: TargetIdentity::Registration,
-        resource: None,
-        upstream: "member".into(),
-        provider: "{}".into(),
-        base_path: "".into(),
-        flags: 0,
-        params: vec![],
-    };
-    let prepared = task
-        .prepare_selected(&candidate, 1, "dialect", "model", &effects)
-        .unwrap()
-        .unwrap();
-    assert!(super::finish(Legacy.open_selected(OwnedPreparation::new(prepared, None))).is_err());
 }
 
 #[test]
@@ -2245,32 +2154,4 @@ fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_o
         assert!(!once.data_issue(&answer, caller, &rows), "{what}");
         assert_eq!(rows.taken(), [refused_row], "{what}: audited");
     }
-}
-
-#[test]
-fn rounding_audits_only_classes_stated_in_this_answer() {
-    let mut first = super::Answer::default();
-    first.usage.push(super::UsageItem {
-        class: "first".into(),
-        amount: 35,
-        scale: 7,
-        source: busbar_plugin_abi::plane::SRC_REPORTED,
-    });
-    first.audit_session_rounding(1);
-    assert_eq!(first.audits.len(), 1);
-    let mut second = super::Answer::default();
-    second.audit_session_rounding(1);
-    assert!(second.audits.is_empty());
-    second.usage.push(super::UsageItem {
-        class: "second".into(),
-        amount: 25,
-        scale: 7,
-        source: busbar_plugin_abi::plane::SRC_REPORTED,
-    });
-    second.audit_session_rounding(1);
-    assert_eq!(second.audits.len(), 1);
-    assert_eq!(
-        second.audits[0].resource,
-        crate::cold::plane_driver::rounded_class_resource(1, "second")
-    );
 }

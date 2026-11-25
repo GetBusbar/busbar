@@ -66,7 +66,6 @@ fn unit(n: u64, unit: u64, targets: &[(&str, u64)], units: &[(&str, Count)]) -> 
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 
@@ -102,7 +101,6 @@ fn cost(groups: &[&str]) -> crate::cost::CostBasis {
                 crate::config::GroupCfg {
                     enabled: true,
                     limits: vec![LimitCfg {
-                        selected: None,
                         of: None,
                         metric: LimitMetric::Budget,
                         amount: u64::MAX / 4,
@@ -445,7 +443,6 @@ fn chain_cost() -> crate::cost::CostBasis {
         parent: parent.map(String::from),
         enabled: true,
         limits: vec![LimitCfg {
-            selected: None,
             of: None,
             metric: LimitMetric::Budget,
             amount: u64::MAX / 4,

@@ -1096,7 +1096,3 @@ mod credential_tests;
 mod registration_support;
 #[cfg(test)]
 pub(crate) use registration_support::CommandAdmissionFixture;
-
-#[cfg(test)]
-#[path = "tests/request_current_tests.rs"]
-mod current_tests;

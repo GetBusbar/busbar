@@ -20,15 +20,20 @@ use crate::governance::{AdmitGrant, GovState};
 use crate::teller::{Ended, UnitCtx};
 
 mod native_admission;
-pub(super) mod native_attempt;
 pub use native_admission::{AdmissionRollback, NativeAdmissionError};
-mod native_fee;
 mod native_ordinary;
-mod native_terminal;
 pub use native_ordinary::NativeOrdinaryTerminalSlot;
-pub use native_terminal::SelectedTerminalReceipt;
-mod selected_view;
-pub use selected_view::UsageView;
+
+/// The original money owner's report of a transferred native ordinary terminal
+/// ([`NativeOrdinaryTerminalSlot::ordinary_usage`]): the serving lane, the recipe attribution and
+/// the exact usage fold captured from the verified Open.
+pub enum UsageView {
+    Legacy {
+        lane: String,
+        attribution: String,
+        usage: Arc<UsageFold>,
+    },
+}
 mod observations;
 pub(crate) use observations::budget_id as observation_budget_id;
 pub use observations::{ObservationPolicy, ObservationRuntimeError};
@@ -490,7 +495,7 @@ struct FeeAccount {
     // FEE-DEBT r1: the original native observer. Not a participant; never refunds or charges.
     observer: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
     state: Mutex<FeeState>,
-    /// Where the final fee result is published (read by selected checkpoints without participating).
+    /// Where the final fee result is published (read by the native ordinary terminal without participating).
     completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
     /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
     /// owner and every child or reservation sharing it) has settled: the same step that settles
@@ -571,10 +576,7 @@ impl Drop for FeeParticipation {
                 // counts ([`Open::settling_grant`]). A hold still held here (the last to end posted
                 // nothing: a reservation, a refused post, or a child that posted while the owner
                 // still ran) is given back now, under the budget shard guards: every participant
-                // posted its counts before it ended. A selected unit's hold is no longer here once
-                // its terminal transfer was owned: its pending checkpoint entry took it, and the
-                // apply that posts its counts (possibly after this) gives it back. A selected Open
-                // that ends with no transfer posts nothing more here, so its hold goes now.
+                // posted its counts before it ended.
                 let m = &self.account.money;
                 self.account
                     .gov
@@ -588,7 +590,6 @@ impl Drop for FeeParticipation {
 
 pub(super) struct Open {
     ordinary_terminal: Option<Arc<NativeOrdinaryTerminalSlot>>,
-    native: Option<native_attempt::NativeMoney>,
     spend_ceiling_micros: Option<u64>,
     observation: Option<Arc<crate::persistence::observations::BoundScope>>,
     observation_started: bool,
@@ -667,7 +668,6 @@ impl Open {
         checkpoint_audit: Option<AuditFacts>,
     ) -> Self {
         Self {
-            native: None,
             ordinary_terminal: None,
             spend_ceiling_micros: None,
             observation: None,
@@ -1273,7 +1273,7 @@ impl PlaneMoney {
             let mut all = self.shard(key);
             if all
                 .get(&key)
-                .is_some_and(|open| open.native.is_some() || open.ordinary_terminal.is_some())
+                .is_some_and(|open| open.ordinary_terminal.is_some())
             {
                 return;
             }
@@ -1304,9 +1304,6 @@ impl PlaneMoney {
                 || !request.matches_governance(&self.gov)
             {
                 return Err(NativeAdmissionError::NotLive);
-            }
-            if open.native.is_some() {
-                return Err(NativeAdmissionError::SelectedTerminalRequired);
             }
             // A funded native ordinary Open transfers only through its original slot; the
             // boolean removal is not a terminal receipt.
@@ -1368,13 +1365,7 @@ impl PlaneMoney {
     #[must_use]
     pub fn usage_fold(&self, key: UnitKey) -> Option<Arc<UsageFold>> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get_mut(&key).and_then(|open| {
-            if let Some(native) = &open.native {
-                UsageFold::selected(native.checkpoint(), &open.money.classes).map(Arc::new)
-            } else {
-                Some(open.usage_fold())
-            }
-        })
+        self.shard(key).get_mut(&key).map(|open| open.usage_fold())
     }
 
     /// The unit's serving lane with its usage fold, under one shard lock: the late accrual's
@@ -1382,13 +1373,9 @@ impl PlaneMoney {
     #[must_use]
     pub fn usage(&self, key: UnitKey) -> Option<(String, Arc<UsageFold>)> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get_mut(&key).and_then(|open| {
-            if open.native.is_some() {
-                None
-            } else {
-                Some((String::from(open.money.lane.as_str()), open.usage_fold()))
-            }
-        })
+        self.shard(key)
+            .get_mut(&key)
+            .map(|open| (String::from(open.money.lane.as_str()), open.usage_fold()))
     }
 
     /// [`PlaneMoney::usage`] with the unit's sealed attribution (ADMIN-API-1.6 §3.2): its key's
@@ -1397,10 +1384,7 @@ impl PlaneMoney {
     #[must_use]
     pub fn attributed_usage(&self, key: UnitKey) -> Option<(String, String, Arc<UsageFold>)> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get_mut(&key).and_then(|open| {
-            if open.native.is_some() {
-                return None;
-            }
+        self.shard(key).get_mut(&key).map(|open| {
             let m = &open.money;
             let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
             let attribution = busbar_kernel_audit::attribution(
@@ -1408,11 +1392,11 @@ impl PlaneMoney {
                 member_set,
                 open.provider.as_deref().unwrap_or_default(),
             );
-            Some((
+            (
                 String::from(m.lane.as_str()),
                 attribution,
                 open.usage_fold(),
-            ))
+            )
         })
     }
 
@@ -1421,18 +1405,9 @@ impl PlaneMoney {
     #[must_use]
     pub fn serving<R>(&self, key: UnitKey, read: impl FnOnce(&str) -> R) -> Option<R> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::MoneyShardLock);
-        self.shard(key).get(&key).and_then(|open| {
-            if let Some(native) = &open.native {
-                let parts = native.checkpoint().partitions.as_ref()?;
-                let target = parts.final_target?;
-                return parts
-                    .attempts
-                    .iter()
-                    .find(|attempt| attempt.preparation == target)
-                    .map(|attempt| read(&attempt.usage.lane));
-            }
-            Some(read(open.money.lane.as_str()))
-        })
+        self.shard(key)
+            .get(&key)
+            .map(|open| read(open.money.lane.as_str()))
     }
 
     #[must_use]
@@ -1451,9 +1426,6 @@ impl PlaneMoney {
         counts: &[(u32, busbar_contract::Count)],
         metered: bool,
     ) -> Option<crate::governance::unit_checkpoint::UnitCheckpoint> {
-        if open.native.is_some() {
-            return None;
-        }
         use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
         let m = &open.money;
         let mut units = BTreeMap::<String, busbar_contract::Count>::new();
@@ -1502,7 +1474,6 @@ impl PlaneMoney {
             terminal: None,
             measurement: None,
             unread: None,
-            partitions: None,
             audit: captured_facts(self.post.as_ref(), key)
                 .or_else(|| open.checkpoint_audit.clone()),
         })
@@ -1877,9 +1848,6 @@ impl MoneySeam for PlaneMoney {
         let Some(open) = all.get_mut(&ctx.key) else {
             return Checkpoint::Continue;
         };
-        if open.native.is_some() {
-            return Checkpoint::Unpriced;
-        }
         if !adds_up(&open.money.classes, units)
             || units.iter().any(|u| {
                 units_bill(u.source) && u.amount != 0 && open.observation_classes.contains(&u.class)
@@ -1959,7 +1927,7 @@ impl MoneySeam for PlaneMoney {
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
             };
-            if open.native.is_some() || open.ledgered || open.session {
+            if open.ledgered || open.session {
                 return;
             }
             open.ledgered = true;
@@ -1991,7 +1959,6 @@ impl MoneySeam for PlaneMoney {
         let removed = {
             let mut all = self.shard(ctx.key);
             match all.get_mut(&ctx.key) {
-                Some(open) if open.native.is_some() => None,
                 Some(open) if !open.ledgered && open.finished => {
                     all.remove(&ctx.key).map(|open| (open, true))
                 }
@@ -2039,16 +2006,13 @@ impl MoneySeam for PlaneMoney {
 
     fn finished(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_some() {
-                return;
-            }
             open.finished = true;
         }
     }
 
     fn session_opened(&self, ctx: &UnitCtx) -> Result<(), ReasonCode> {
         match self.shard(ctx.key).get_mut(&ctx.key) {
-            Some(open) if !open.ledgered && open.native.is_none() => {
+            Some(open) if !open.ledgered => {
                 open.session = true;
                 Ok(())
             }
@@ -2058,7 +2022,7 @@ impl MoneySeam for PlaneMoney {
 
     fn session_live(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if !open.ledgered && open.native.is_none() {
+            if !open.ledgered {
                 open.live = true;
             }
         }
@@ -2072,7 +2036,7 @@ impl MoneySeam for PlaneMoney {
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
             };
-            if open.native.is_some() || open.ledgered || !open.session {
+            if open.ledgered || !open.session {
                 return;
             }
             open.ledgered = true;
@@ -2101,9 +2065,6 @@ impl MoneySeam for PlaneMoney {
 
     fn served(&self, ctx: &UnitCtx, member: &str, provider: &str) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_some() {
-                return;
-            }
             if !open.laned {
                 Arc::make_mut(&mut open.money).lane.write().push_str(member);
             }
@@ -2118,9 +2079,6 @@ impl MoneySeam for PlaneMoney {
             return;
         }
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_some() {
-                return;
-            }
             let money = Arc::make_mut(&mut open.money);
             // `<plane><SEP><lane>`, keeping the plane prefix already there, in the lane's own buffer.
             let plane = busbar_kernel_ledger::cost::split_plane_lane(money.lane.as_str())
@@ -2141,15 +2099,13 @@ impl MoneySeam for PlaneMoney {
 
     fn dialled(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
-            if open.native.is_none() {
-                open.dialled = true;
-            }
+            open.dialled = true;
         }
     }
 
     fn unread(&self, ctx: &UnitCtx, reason: ReasonCode) -> bool {
         match self.shard(ctx.key).get_mut(&ctx.key) {
-            Some(open) if open.native.is_none() && !open.ledgered => {
+            Some(open) if !open.ledgered => {
                 let first = open.unread.is_none();
                 open.unread.get_or_insert(reason);
                 first
