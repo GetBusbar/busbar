@@ -80,11 +80,11 @@ pub fn judge(marked: &[String], held: &[String]) -> Result<(), String> {
 
 /// The refusal (BUSBAR-8040 `signing-key-in-use`) and its remedy.
 pub const REFUSAL: &str = "BUSBAR-8040 signing-key-in-use: this configuration removes \
-     auth.signing_key, or replaces it without naming the old key as previous, while state in the \
-     store is sealed under the at-rest key derived from the key in use; it is refused and the \
-     running keys are unchanged. Rotate instead: set the new key as auth.signing_key with the old \
-     key first in auth.signing_keys_verify_only, apply it so the sealed state is re-sealed under \
-     the new key, then remove the old key";
+     auth.signing_key, or replaces it without naming the old key as previous, while the store \
+     records that the key in use was installed for sealing (state may rest under the at-rest key \
+     derived from it); it is refused and the running keys are unchanged. Rotate instead: set the \
+     new key as auth.signing_key with the old key first in auth.signing_keys_verify_only, apply it \
+     so the sealed state is re-sealed under the new key, then remove the old key";
 
 /// The log line of a completed rotation ([`AtRestMarker::keep`] answered `true`): what the
 /// documented rotation waits for before it removes the previous key. Fixed text, no key, no id.
