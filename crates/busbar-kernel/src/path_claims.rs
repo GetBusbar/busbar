@@ -62,7 +62,9 @@ pub(crate) enum Claimant {
 ///   their methods ([`mount_conflict`]: two spellings of one shape, a parameter beside a catch-all
 ///   or two catch-alls at one level), so a mount never panics;
 /// * a plugin's free path is reached by a plane's pattern: the literal would take every request on
-///   that path from the plane, whatever the methods.
+///   that path from the plane, whatever the methods;
+/// * a plane's pattern lies inside a hook or export instance's namespace ([`intrudes`]): one
+///   instance would take a path in the prefix another owns alone, whatever the methods.
 ///
 /// Two plane instances' routes are not judged against each other here: the data listener's guest
 /// list orders them (CG-62, shared listings included).
@@ -101,7 +103,34 @@ fn overlaps(
     if (one_owner || mixed) && a.pattern != b.pattern && mount_conflict(a.pattern, b.pattern) {
         return true;
     }
-    mixed && (reaches(a, kb, b) || reaches(b, ka, a))
+    mixed && (reaches(a, kb, b) || reaches(b, ka, a) || intrudes(a, ka, b) || intrudes(b, kb, a))
+}
+
+/// Whether `plane` (a claim of `kind`) sits inside the namespace of `plugin`'s instance: the prefix
+/// `/hooks/<instance>` or `/exports/<instance>` it owns alone (`plugin_routes::confine`), named by
+/// the plane pattern's leading literal segments, letter case folded. The router prefers a literal,
+/// so such a plane route would take requests on a path that instance owns, whatever the methods.
+/// A parameter in the plane pattern there takes nothing from the instance's own routes (their
+/// literal wins), so it is not counted as inside.
+fn intrudes(plane: &PathClaim<'_>, kind: Claimant, plugin: &PathClaim<'_>) -> bool {
+    kind == Claimant::Plane
+        && namespace(plugin.pattern).is_some_and(|root| {
+            let folded = plane.pattern.to_ascii_lowercase();
+            folded == root || folded.starts_with(&format!("{root}/"))
+        })
+}
+
+/// The namespace a plugin pattern lies in (`/hooks/<instance>` or `/exports/<instance>`, lower-cased);
+/// `None` for a free path or one of core's admin paths (placement puts no plugin route under
+/// `/hooks` or `/exports` outside its own instance's prefix).
+fn namespace(pattern: &str) -> Option<String> {
+    let mut segments = pattern.split('/').skip(1);
+    match (segments.next(), segments.next()) {
+        (Some(ns @ ("hooks" | "exports")), Some(instance)) if !instance.is_empty() => {
+            Some(format!("/{ns}/{instance}").to_ascii_lowercase())
+        }
+        _ => None,
+    }
 }
 
 /// Whether `pattern` (a plane's) reaches `literal`, a plugin's free path, letter case folded.
