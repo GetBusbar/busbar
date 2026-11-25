@@ -700,9 +700,38 @@ enum Prepare {
     Invalid(String),
 }
 
+// TEST SEAM (tests only): fail the next `n` prepares of this thread as the validator does when
+// its scratch allocation cannot be reserved (`InvalidCandidate::Allocation`): no item's fault.
+#[cfg(test)]
+thread_local! {
+    static INVALID_NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn invalid_next(n: usize) {
+    INVALID_NEXT.with(|left| left.set(n));
+}
+
+/// Whether the test seam fails this prepare (never outside tests).
+#[cfg(test)]
+fn injected_invalid() -> bool {
+    INVALID_NEXT.with(|left| left.replace(left.get().saturating_sub(1)) > 0)
+}
+
+#[cfg(not(test))]
+fn injected_invalid() -> bool {
+    false
+}
+
 impl Chunk {
     fn prepare(&self, store: &CoreStore) -> Result<PreparedCandidate, Prepare> {
         let id = store.next_id().map_err(Prepare::Access)?;
+        if injected_invalid() {
+            return Err(Prepare::Invalid(format!(
+                "{:?}",
+                busbar_contract::persistence::InvalidCandidate::Allocation
+            )));
+        }
         let predicates = self
             .predicates
             .iter()

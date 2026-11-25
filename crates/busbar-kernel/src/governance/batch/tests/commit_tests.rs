@@ -71,6 +71,9 @@ struct Faults {
     /// A script of the next commits: `true` answers `Failure::Overloaded` (the host is busy, NOT a
     /// size answer) before the Store sees it, `false` forwards it; empty: every commit forwards.
     overload: Mutex<Vec<bool>>,
+    /// Answer this many more commits with a condition conflict WITHOUT applying them (the store
+    /// says a predicate failed; every row reads as it was).
+    conflict_without_apply: AtomicUsize,
 }
 
 impl Faults {
@@ -90,6 +93,7 @@ impl Faults {
             attempt_timeout: Mutex::new(None),
             conflict_after_apply: AtomicBool::new(false),
             overload: Mutex::new(Vec::new()),
+            conflict_without_apply: AtomicUsize::new(0),
         })
     }
     fn commits(&self) -> usize {
@@ -143,6 +147,16 @@ impl PersistenceBackend for Faults {
             if overloaded {
                 self.refused.lock().unwrap().push(prepared);
                 return Err(Failure::Overloaded);
+            }
+            if self
+                .conflict_without_apply
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            {
+                self.refused.lock().unwrap().push(prepared);
+                return Ok(Decision::ConditionConflict);
             }
             let exhausted = {
                 let mut allow = self.allow.lock().unwrap();
@@ -1764,4 +1778,150 @@ async fn a_conflict_where_the_watermark_reads_this_batchs_own_target_counts_as_a
     let later = vec![unit(19)];
     assert_eq!(money.tick(ids(&later)).await.end, TickEnd::Applied);
     assert_eq!(stored(&store).await, expected(held.iter().chain(&later)));
+}
+
+/// A run receipt rider with `micros` of run money, written `Absent` at `key`.
+fn run_rider(id: u64, key: &[u8], micros: i128) -> (Rider, Address) {
+    let receipt = Address {
+        namespace: RECEIPT,
+        key: key.to_vec(),
+    };
+    let rider = Rider {
+        id: RiderId(id),
+        kind: RiderKind::Receipt,
+        predicates: vec![(receipt.clone(), Expect::Absent)],
+        puts: vec![(receipt.clone(), Secret::new(b"run-done".to_vec()))],
+        money: Some(only("run-widgets", micros)),
+    };
+    (rider, receipt)
+}
+
+/// Every rider end the outcomes report, in order.
+fn rider_ends(outcomes: &[TickOutcome]) -> Vec<RiderEnd> {
+    outcomes
+        .iter()
+        .flat_map(|outcome| outcome.riders.iter().cloned())
+        .collect()
+}
+
+/// Designer 1A-switch REVIEW 15:41 CHANGE 3: a candidate the validator refuses for a cause that is
+/// NO item's fault (its scratch allocation could not be reserved) never refuses a rider alone: the
+/// batch is built and sent again on a later tick, and the run rider's money is billed once. Alone,
+/// and again beside a tail.
+#[tokio::test]
+async fn a_rider_is_never_refused_alone_for_a_cause_that_is_not_its_own() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 301).await;
+    let (rider, receipt) = run_rider(11, b"run-not-its-fault", 40);
+    money.ride(rider);
+    invalid_next(1);
+    let outcomes = settle(&mut money, Vec::new()).await;
+    assert_eq!(
+        rider_ends(&outcomes),
+        vec![RiderEnd::Committed(RiderId(11))]
+    );
+    assert_eq!(money.stats().refused_riders, 0);
+    assert_eq!(
+        read_rows(&store, vec![receipt]).await.unwrap(),
+        vec![Some(b"run-done".to_vec())]
+    );
+    // Beside a tail, failing twice.
+    let (rider, _) = run_rider(12, b"run-not-its-fault-2", 50);
+    money.ride(rider);
+    invalid_next(2);
+    let held = vec![unit(5)];
+    let tagged = ids(&held);
+    let more = settle(&mut money, tagged.clone()).await;
+    assert_eq!(rider_ends(&more), vec![RiderEnd::Committed(RiderId(12))]);
+    assert_eq!(committed(&more), vec![tagged[0].0]);
+    assert_eq!(money.stats().refused_riders, 0);
+    assert_eq!(
+        stored(&store).await,
+        expected([only("run-widgets", 40), only("run-widgets", 50), unit(5)].iter()),
+        "every bill once"
+    );
+}
+
+/// CHANGE 3: the rider that is invalid ALONE (a repeated predicate of its own) is the one refused
+/// alone; the innocent rider beside it and the tail commit. (Pin.)
+#[tokio::test]
+async fn the_rider_invalid_alone_is_the_one_refused_and_the_innocent_one_commits() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 311).await;
+    let (innocent, receipt) = run_rider(21, b"run-innocent", 40);
+    let (mut culprit, _) = run_rider(22, b"run-culprit", 60);
+    let again = culprit.predicates[0].clone();
+    culprit.predicates.push(again);
+    money.ride(innocent);
+    money.ride(culprit);
+    let held = vec![unit(6)];
+    let tagged = ids(&held);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    let ends = rider_ends(&outcomes);
+    assert!(ends.contains(&RiderEnd::Committed(RiderId(21))), "{ends:?}");
+    assert_eq!(
+        ends.iter()
+            .filter(|end| matches!(end, RiderEnd::Refused { .. }))
+            .collect::<Vec<_>>(),
+        vec![&RiderEnd::Refused {
+            id: RiderId(22),
+            refusal: Refusal::Invalid(format!(
+                "{:?}",
+                busbar_contract::persistence::InvalidCandidate::DuplicatePredicate
+            )),
+        }],
+        "{ends:?}"
+    );
+    assert_eq!(committed(&outcomes), vec![tagged[0].0]);
+    assert_eq!(money.stats().refused_riders, 1);
+    assert_eq!(
+        read_rows(&store, vec![receipt]).await.unwrap(),
+        vec![Some(b"run-done".to_vec())]
+    );
+    assert_eq!(
+        stored(&store).await,
+        expected([only("run-widgets", 40), unit(6)].iter())
+    );
+}
+
+/// Designer 1A-switch NOTE (terminal decided conflict): a condition conflict with `W` reading
+/// unchanged and nothing else to explain it (no rider) is not proof the store will never take the
+/// batch. Nothing applied (W reads previous), so the batch is built again and sent ONCE more on the
+/// next tick: it applies exactly once and the writer lives.
+#[tokio::test]
+async fn a_decided_conflict_nothing_explains_is_sent_once_more_and_applies_once() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 321).await;
+    faults.conflict_without_apply.store(1, Ordering::SeqCst);
+    let held = vec![unit(21)];
+    let tagged = ids(&held);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    assert_eq!(committed(&outcomes), vec![tagged[0].0]);
+    assert_eq!(money.watermark().seq, 1);
+    assert_eq!(watermark_of(&store, 321).await, Some(money.watermark()));
+    assert_eq!(stored(&store).await, expected(held.iter()), "applied once");
+}
+
+/// The same conflict TWICE for one batch, W unchanged and nothing to explain it: the store's reads
+/// do not see what its commit evaluated (a store consistency fault). Terminal and paged, naming that
+/// fault; nothing was applied.
+#[tokio::test]
+async fn a_decided_conflict_nothing_explains_twice_is_terminal_and_names_the_store_fault() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 331).await;
+    faults.conflict_without_apply.store(2, Ordering::SeqCst);
+    let held = vec![unit(22)];
+    let first = money.tick(ids(&held)).await;
+    assert!(!first.terminal(), "{first:?}");
+    let second = money.tick(Vec::new()).await;
+    match &second.end {
+        TickEnd::Refused(reason) => assert!(reason.contains("consistency"), "{reason}"),
+        other => panic!("terminal after the second unexplained conflict: {other:?}"),
+    }
+    assert_eq!(watermark_of(&store, 331).await.map(|w| w.seq), Some(0));
+    assert!(stored(&store).await.is_empty(), "nothing applied");
 }
