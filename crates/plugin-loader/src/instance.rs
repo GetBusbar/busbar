@@ -1882,11 +1882,11 @@ impl Described {
             && self.paths(D_PROVIDER_SCHEMA).next().is_some()
     }
 
-    /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
-    /// D_PUBLIC_URL_PATH, the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH and (1.6 growth)
-    /// the route auth facts at the D_ROUTE_AUTH_PATH the image declared (only a plane declares them).
-    /// The same writes for the open and for a comparison against what the instance settled. A
-    /// position the operator's config already holds is accepted only when it holds the identical value.
+    /// The values core hands an instance in its bag (§12.7 core values): every `CORE_WRITTEN` position the
+    /// image declares (an export's pull scopes at D_SCOPES_PATH; a plane's `public_url` at D_PUBLIC_URL_PATH and,
+    /// 1.6 growth, its route auth facts at D_ROUTE_AUTH_PATH) and a plane's caller-mode upstream names at each
+    /// D_CALLER_UPSTREAMS_PATH. The same writes for the open and for a comparison against what the instance
+    /// settled. A position the operator's config already holds is accepted only when it holds the identical value.
     pub fn write_core_values(
         &self,
         v: &mut json::Value,
@@ -1896,35 +1896,25 @@ impl Described {
         route_auth: Option<&json::Value>,
         name: &str,
     ) -> Result<(), OpenError> {
-        if self.kind == KindCode::Export {
-            // The pull scopes core's metric producers declare, at each D_SCOPES_PATH (export only).
-            for p in self.paths(busbar_plugin_abi::export::tag::D_SCOPES_PATH) {
-                chains::set_at(v, p, producer_scopes(), name, None)?;
+        for (p, _, value, core) in self.core_written(public_url, route_auth) {
+            let Some(core) = core else {
+                continue;
+            };
+            // F4: the operator's own differing public_url there is a second answer to one fact.
+            if value == CoreValue::PublicUrl
+                && json::pointer(v, p).is_some_and(|held| !held.is_null() && *held != core)
+            {
+                return Err(chains::public_url_differs(name, p));
             }
-            return Ok(());
+            chains::set_at(v, p, core, name, None)?;
         }
         if self.kind != KindCode::Plane {
             return Ok(());
-        }
-        if let Some(url) = public_url {
-            let url = json::Value::from(url);
-            for p in self.paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH) {
-                // F4: the operator's own differing value there is a second answer to one fact.
-                if json::pointer(v, p).is_some_and(|held| !held.is_null() && *held != url) {
-                    return Err(chains::public_url_differs(name, p));
-                }
-                chains::set_at(v, p, url.clone(), name, None)?;
-            }
         }
         for p in self.paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH) {
             let facts = self.upstream_binding_facts(caller_upstreams, token_exchange_upstreams);
             // Accept the older array only when it still matches the resolved callers.
             chains::set_at(v, p, facts, name, Some("caller_upstreams"))?;
-        }
-        if let Some(facts) = route_auth {
-            for p in self.paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH) {
-                chains::set_at(v, p, facts.clone(), name, None)?;
-            }
         }
         Ok(())
     }
@@ -1957,8 +1947,11 @@ impl Described {
     /// held there (core's value, else the operator's own); another value refuses CONFIG naming the pointer, never
     /// the value. Then the position is put back to what the operator's bag held there (the key removed where he
     /// wrote none), as `restore_upstream_facts` does for D_CALLER_UPSTREAMS_PATH, so the write-back never carries
-    /// a copy of core's value. A position whose parent the answer does not hold is left as answered. Whether
-    /// `settled` changed.
+    /// a copy of core's value. A position whose parent the answer does not hold is left as answered: core's value
+    /// cannot be in it (nothing of core's is written back), and the operator's own value there, if any, is gone by
+    /// the instance's own conversion of its bag, which its schema and check judge like any other key it dropped.
+    /// (`restore_upstream_facts` refuses that case instead; this restore needs no refusal to keep core's value
+    /// out.) Whether `settled` changed.
     pub(crate) fn restore_core_values(
         &self,
         settled: &mut json::Value,
@@ -1967,9 +1960,6 @@ impl Described {
         route_auth: Option<&json::Value>,
         name: &str,
     ) -> Result<bool, OpenError> {
-        if self.kind != KindCode::Plane {
-            return Ok(false);
-        }
         let mut restored = false;
         for (pointer, what, _, core) in self.core_written(public_url, route_auth) {
             let original = operator.and_then(|bag| json::pointer(bag, pointer));
@@ -1979,9 +1969,11 @@ impl Described {
             };
             let answer = parent.get(&key);
             if !answer.is_none_or(|answer| answer.is_null() || Some(answer) == held) {
-                return Err(chains::plan_error(format!(
-                    "{name}: open CONFIG changed core's {what} at {pointer}"
-                )));
+                // N1: with no core value there, the value the open held is the operator's own.
+                return Err(chains::plan_error(match core {
+                    Some(_) => format!("{name}: open CONFIG changed core's {what} at {pointer}"),
+                    None => format!("{name}: open CONFIG changed the value at {pointer}"),
+                }));
             }
             if answer == original {
                 continue;
