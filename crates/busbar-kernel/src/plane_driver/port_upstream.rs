@@ -1305,13 +1305,14 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
                 // before its far end answered (its preparation dropped, its request ended) is not
                 // held until that far end next speaks: the far end is let go (the open is dropped)
-                // and the session ends at the cut, settled by its owner.
-                let opened = tokio::select! {
+                // and the session ends at the cut, settled by its owner. The open's result is
+                // matched where it is produced, so no binding of it (its reply borrows `send`)
+                // outlives this statement into the follow exchanges below.
+                let Ok(reply) = (tokio::select! {
                     biased;
                     () = cut_fired(cut.as_ref()) => return Err(SessionError::Cut),
                     opened = crate::router::timed_upstream(send.open(&member, exchange)) => opened,
-                };
-                let Ok(reply) = opened else {
+                }) else {
                     tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
                     if let Some(url) = members.connect_required() {
                         if let Some(client) =
