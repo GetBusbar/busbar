@@ -154,6 +154,9 @@ pub struct Section<T> {
 }
 
 /// THE SECTION-MAP SPLIT: read one plane's top-level section into its two reserved knobs and its
+/// registrations, inside serde: every refusal is a `D::Error`. A plugin reading its settings through
+/// the JSON facade reads with [`read_section`] instead, because the facade answers a serde refusal in
+/// its fixed words only and so would mask each of these sentences (RULING E8).
 pub fn split_section<'de, D, T>(
     deserializer: D,
     section: &'static str,
@@ -164,12 +167,102 @@ where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
-    use serde::de::Error as _;
-
     // Each member is read as serde_yaml read a `Value`: repeated keys refused, tags kept.
-    let mut raw =
-        indexmap::IndexMap::<String, crate::yaml::UntypedValue>::deserialize(deserializer)?;
+    let raw = indexmap::IndexMap::<String, crate::yaml::UntypedValue>::deserialize(deserializer)?;
+    split(raw, section, noun, validate)
+        .map_err(|refusal| serde::de::Error::custom(refusal.quoted(section)))
+}
 
+/// THE SECTION READ through the JSON facade (RULING E8 option 2): the shape first, then every rule of
+/// [`split_section`] and the plane's own `validate` OUTSIDE serde, so each refusal reaches the
+/// operator in its own words instead of the facade's fixed "JSON value does not match the expected
+/// type". No refusal quotes a value: a wrong shape names the key it was found under, never what was
+/// written there.
+///
+/// # Errors
+/// The facade's fixed text for a document that is not one JSON object; otherwise the first rule's
+/// own sentence.
+pub fn read_section<T>(
+    text: &[u8],
+    section: &'static str,
+    noun: &'static str,
+    validate: impl Fn(&str, &T) -> Result<(), String>,
+) -> Result<Section<T>, String>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let raw =
+        crate::json::parse_foreign::<indexmap::IndexMap<String, crate::yaml::UntypedValue>>(text)
+            .map_err(|e| e.to_string())?;
+    split(raw, section, noun, validate).map_err(|refusal| refusal.unquoted(section, noun))
+}
+
+/// Why a section split refused, before it is worded for its reader.
+enum Refusal {
+    /// A sentence that quotes no value: a reserved name, the usage policy, the plane's own rule.
+    Said(String),
+    /// The reserved `hooks:` is not a list of names.
+    Hooks(String),
+    /// The reserved `upstream_credentials:` names no mode (`word`: the scalar written, if one was).
+    Creds { word: Option<String>, error: String },
+    /// A registration whose value its type does not read.
+    Entry(String, String),
+}
+
+impl Refusal {
+    /// The serde reading's words, the reason quoted as the reader wrote it (1.5.5's sentences).
+    fn quoted(self, section: &str) -> String {
+        match self {
+            Self::Said(said) => said,
+            Self::Hooks(e) => format!(
+                "the reserved `{section}.hooks:` all-{section} attach must be a list of hook \
+                 names: {e}"
+            ),
+            Self::Creds { word, error } => {
+                // A scalar that names no mode keeps 1.5.5's sentence byte for byte; the
+                // enum's own list is not the operator-facing wording of this default.
+                let why = word.map_or_else(
+                    || error,
+                    |word| format!("unknown variant `{word}`, expected `own` or `passthrough`"),
+                );
+                format!(
+                    "the reserved `{section}.upstream_credentials:` all-{section} default must be \
+                     `own` or `passthrough`: {why}"
+                )
+            }
+            Self::Entry(_, e) => e,
+        }
+    }
+
+    /// The facade reading's words: the key is named, no written value is quoted.
+    fn unquoted(self, section: &str, noun: &str) -> String {
+        match self {
+            Self::Said(said) => said,
+            Self::Hooks(_) => format!(
+                "the reserved `{section}.hooks:` all-{section} attach must be a list of hook names"
+            ),
+            Self::Creds { .. } => format!(
+                "the reserved `{section}.upstream_credentials:` all-{section} default must be \
+                 `own` or `passthrough`"
+            ),
+            Self::Entry(name, _) => {
+                format!("the {noun} `{name}` in `{section}:` does not match the expected type")
+            }
+        }
+    }
+}
+
+/// The one split both readings share: the reserved words off the top, then each registration read
+/// and judged in order.
+fn split<T>(
+    mut raw: indexmap::IndexMap<String, crate::yaml::UntypedValue>,
+    section: &'static str,
+    noun: &'static str,
+    validate: impl Fn(&str, &T) -> Result<(), String>,
+) -> Result<Section<T>, Refusal>
+where
+    T: serde::de::DeserializeOwned,
+{
     for reserved in RESERVED_SECTION_KEYS {
         if *reserved == USAGE_OBSERVATIONS_KEY {
             continue;
@@ -178,40 +271,29 @@ where
             .get(*reserved)
             .is_some_and(|v| matches!(&v.0, crate::yaml::Value::Map(_)))
         {
-            return Err(D::Error::custom(reserved_name_refusal(
+            return Err(Refusal::Said(reserved_name_refusal(
                 section, noun, reserved,
             )));
         }
     }
 
-    let hooks: Vec<String> = match raw.shift_remove("hooks") {
+    let hooks: Vec<String> = match raw.shift_remove(REGISTRATION_HOOKS_KEY) {
         None => Vec::new(),
         Some(crate::yaml::UntypedValue(v)) => {
-            crate::yaml::from_value::<Vec<String>>(v).map_err(|e| {
-                D::Error::custom(format!(
-                    "the reserved `{section}.hooks:` all-{section} attach must be a list of hook \
-                 names: {e}"
-                ))
-            })?
+            crate::yaml::from_value::<Vec<String>>(v).map_err(|e| Refusal::Hooks(e.to_string()))?
         }
     };
 
-    let upstream_credentials = match raw.shift_remove("upstream_credentials") {
+    let upstream_credentials = match raw.shift_remove(UPSTREAM_CREDENTIALS_KEY) {
         None => None,
         Some(crate::yaml::UntypedValue(v)) => {
             let word = crate::yaml::ValueExt::as_str(&v).map(str::to_owned);
             Some(
                 crate::yaml::from_value::<crate::config::UpstreamCreds>(v).map_err(|e| {
-                    // A scalar that names no mode keeps 1.5.5's sentence byte for byte; the
-                    // enum's own list is not the operator-facing wording of this default.
-                    let why = word.map_or_else(
-                        || e.to_string(),
-                        |word| format!("unknown variant `{word}`, expected `own` or `passthrough`"),
-                    );
-                    D::Error::custom(format!(
-                    "the reserved `{section}.upstream_credentials:` all-{section} default must be \
-                     `own` or `passthrough`: {why}"
-                ))
+                    Refusal::Creds {
+                        word,
+                        error: e.to_string(),
+                    }
                 })?,
             )
         }
@@ -220,17 +302,18 @@ where
     let mut entries = indexmap::IndexMap::new();
     if let Some(value) = raw.shift_remove(USAGE_OBSERVATIONS_KEY) {
         usage_observation_policies(value.0).map_err(|_| {
-            D::Error::custom(format!("invalid `{section}.{USAGE_OBSERVATIONS_KEY}`: expected a mapping of named usage observation policies"))
+            Refusal::Said(format!("invalid `{section}.{USAGE_OBSERVATIONS_KEY}`: expected a mapping of named usage observation policies"))
         })?;
     }
     for (name, crate::yaml::UntypedValue(value)) in raw {
         if RESERVED_SECTION_KEYS.contains(&name.as_str()) {
-            return Err(D::Error::custom(reserved_name_refusal(
-                section, noun, &name,
-            )));
+            return Err(Refusal::Said(reserved_name_refusal(section, noun, &name)));
         }
-        let def: T = crate::yaml::from_value(value).map_err(D::Error::custom)?;
-        validate(&name, &def).map_err(D::Error::custom)?;
+        let def: T = match crate::yaml::from_value(value) {
+            Ok(def) => def,
+            Err(e) => return Err(Refusal::Entry(name, e.to_string())),
+        };
+        validate(&name, &def).map_err(Refusal::Said)?;
         entries.insert(name, def);
     }
 
