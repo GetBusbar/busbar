@@ -308,13 +308,6 @@ const WITNESS: &str = "FAPI2 served case completed";
 /// presents it to the admin listener.
 const OPERATOR: &str = "fapi2-operator";
 
-/// A loopback address with a port no listener holds now: the deployment binds it, because it
-/// publishes it (`public_url`, the approval pages' origin on `admin_listen`).
-fn loopback_address() -> String {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback probe");
-    probe.local_addr().expect("the probe's address").to_string()
-}
-
 async fn serve(fapi2: bool) -> Subject {
     // The boot's own account of itself (the issuer says why it serves nothing), in the child's
     // output a failing case shows.
@@ -360,7 +353,7 @@ async fn serve(fapi2: bool) -> Subject {
         front.local_addr().expect("the front's address")
     );
     let jwks_url = format!("{origin}/jwks");
-    let (listen, admin_listen) = (loopback_address(), loopback_address());
+    let (listen, admin_listen) = super::loopback_addresses();
     let (key, other) = (Key::new("fapi-client-key"), Key::new("fapi-client-2-key"));
     let rsa = RsaKey::new("fapi-client-ps256-key");
     let declared = |client_id: &str, jwk: StaticClientJwk| StaticClientCfg {

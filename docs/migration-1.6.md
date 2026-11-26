@@ -781,11 +781,11 @@ comparing a Cloud Billing export line for a Live session that used tools with th
 `usageMetadata`. If your invoice bills them, price `tool_use_prompt_tokens` at your text input
 rate.
 
-A deployment that ran a 1.6.0 pre-release build saw these counts land in other classes. Tool-use
-tokens went to `text_tokens_in` (or to the modality the tool-use breakdown named). An unitemized
-remainder went to input, or to output when only the prompt was reported. Where a count and its
-breakdown disagreed, the larger was billed. Pre-release data is not a supported upgrade source
-(see above). Booked usage is not repriced.
+A deployment that ran one of the 1.6.0 pre-release builds saw these counts land in other classes.
+Tool-use tokens went to `text_tokens_in` (or to the modality the tool-use breakdown named). An
+unitemized remainder went to input, or to output when only the prompt was reported. Where a count
+and its breakdown disagreed, the larger was billed. Data written by those pre-release builds is not
+a supported upgrade source (see above). Booked usage is not repriced.
 
 ### Store data upgrade
 

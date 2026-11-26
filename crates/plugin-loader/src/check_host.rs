@@ -30,7 +30,7 @@ extern "C" fn level(_: Ctx<'_>) -> u32 {
 /// Growing the entry's own answer block is not a host service: it is the host's buffer, bounded by the image's
 /// max_out, and no I/O (`host_vt::vt::grow`, as every other entry grows). A CHECK whose ENDPOINT or settled records
 /// pass the first 4 KiB block grows like any answer; past max_out the plugin gets `Full` and answers its size-limit
-/// refusal. PLUG-A2A-OPEN-4K: denying it made every such CHECK, and so every open of that bag, a FAULT.
+/// refusal. PLUG-OPEN-4K: denying it made every such CHECK, and so every open of that bag, a FAULT.
 extern "C" fn grow(_: Ctx<'_>, raw: &mut RawOut, need: usize) -> bool {
     busbar_plugin_abi::host_side::host_vt::vt::grow(raw, need)
 }
@@ -89,7 +89,7 @@ mod tests {
         );
     }
 
-    /// PLUG-A2A-OPEN-4K: growing the answer block is not an attempt (a CHECK answer may pass 4 KiB). Outside an
+    /// PLUG-OPEN-4K: growing the answer block is not an attempt (a CHECK answer may pass 4 KiB). Outside an
     /// entry there is no ACTIVE block, so this grow is refused, and still not counted.
     #[test]
     fn a_grow_is_not_an_attempt() {

@@ -36,14 +36,7 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
     // signing key it generates under that key (it never keeps a private key in the clear).
     let signing_key = directory.join("signing-key");
     std::fs::write(&signing_key, hex::encode([0x46u8; 32])).expect("write the signing input");
-    let loopback = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind a loopback probe")
-            .local_addr()
-            .expect("the probe's address")
-            .to_string()
-    };
-    let (listen, admin_listen) = (loopback(), loopback());
+    let (listen, admin_listen) = super::loopback_addresses();
     let origin = format!("http://{listen}");
     let oauth = OauthAsCfg {
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
