@@ -206,6 +206,7 @@ pub fn legacy_word_of<'w>(class: &str, words: &[&'w str]) -> Option<&'w str> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod installation_tests {
     use super::*;
 

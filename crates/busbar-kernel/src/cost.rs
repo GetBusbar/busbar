@@ -725,5 +725,6 @@ impl CostBasis {
 pub struct ChainPlan(std::sync::Arc<[usize]>);
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/cost_tests.rs"]
 mod tests;

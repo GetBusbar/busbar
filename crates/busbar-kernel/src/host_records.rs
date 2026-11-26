@@ -536,9 +536,11 @@ impl WriteBehind {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_records_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_conditional_records_tests.rs"]
 mod conditional_tests;

@@ -763,14 +763,17 @@ pub fn merge_into(cfg: &mut RootCfg, doc: OverlayDoc) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/config_consolidation_tests.rs"]
 mod config_consolidation_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/overlay_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/overlay_read_only_tests.rs"]
 mod overlay_read_only_tests;
 

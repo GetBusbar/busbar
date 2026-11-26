@@ -530,5 +530,6 @@ pub fn assemble_routes(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plugin_tests.rs"]
 mod tests;

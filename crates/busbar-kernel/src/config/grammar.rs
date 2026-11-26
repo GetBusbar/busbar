@@ -942,5 +942,6 @@ pub fn prepare_read_for(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/grammar_tests.rs"]
 mod tests;

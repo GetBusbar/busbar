@@ -27,5 +27,6 @@ pub(crate) fn native_error(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/neutral_envelope_tests.rs"]
 mod neutral_envelope_tests;

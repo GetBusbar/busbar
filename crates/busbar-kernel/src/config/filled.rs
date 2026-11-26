@@ -293,5 +293,6 @@ fn project(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/filled_tests.rs"]
 mod tests;

@@ -49,5 +49,6 @@ pub async fn gather(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/input_body_tests.rs"]
 mod tests;

@@ -93,11 +93,14 @@ impl OverlayStore {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/overlay_bytes_tests.rs"]
 mod overlay_bytes_tests;
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/overlay_native_fault_tests.rs"]
 pub(in crate::config) mod tests;
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/version_gate_tests.rs"]
 mod version_gate_tests;

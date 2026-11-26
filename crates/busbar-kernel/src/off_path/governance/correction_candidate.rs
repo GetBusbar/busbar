@@ -748,5 +748,6 @@ fn check_metered(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../../governance/tests/correction_candidate_tests.rs"]
 mod tests;

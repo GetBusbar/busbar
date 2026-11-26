@@ -361,6 +361,7 @@ pub mod protocols;
 pub mod replay;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/terminal_tests.rs"]
 mod terminal_tests;
 

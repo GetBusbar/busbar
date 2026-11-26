@@ -575,7 +575,9 @@ fn put(schema: &str, key: &[u8], value: &Secret<Vec<u8>>) -> scoped::Mutation {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 pub(crate) mod fixture;

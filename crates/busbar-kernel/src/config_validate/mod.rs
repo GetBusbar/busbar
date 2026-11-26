@@ -2453,73 +2453,91 @@ fn validate_provider_protocol_with(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/store_required_tests.rs"]
 mod store_required_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/literal_store.rs"]
 mod literal_store;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/core_reads_no_plane_block.rs"]
 mod core_reads_no_plane_block;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/secret_module_config_by_schema.rs"]
 mod secret_module_config_by_schema;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/secret_shorthand_declared_tests.rs"]
 mod secret_shorthand_declared_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/boot_advice_tests.rs"]
 mod boot_advice_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/own_process.rs"]
 mod own_process;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/operator_third_party_tests.rs"]
 mod operator_third_party_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/instance_id_tests.rs"]
 mod instance_id_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/member_tls_anchor_shadow_tests.rs"]
 mod member_tls_anchor_shadow_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plaintext_listener_scope.rs"]
 mod plaintext_listener_scope;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/output_gate_tests.rs"]
 mod output_gate_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/media_route_hooks_tests.rs"]
 mod media_route_hooks_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/rate_card_sums.rs"]
 mod rate_card_sums;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/price_optional.rs"]
 mod price_optional_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/scoped_units.rs"]
 mod scoped_units_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plugin_breaker.rs"]
 mod plugin_breaker_tests;

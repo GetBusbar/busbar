@@ -1162,9 +1162,11 @@ fn row_of(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/book_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/serve_gate_tests.rs"]
 mod serve_gate_tests;

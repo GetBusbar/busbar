@@ -128,5 +128,6 @@ impl<T> CoreOutbox<T> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "outbox_tests.rs"]
 mod tests;

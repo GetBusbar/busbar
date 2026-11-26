@@ -215,6 +215,7 @@ impl DatagramBridge {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use super::*;
 

@@ -174,5 +174,6 @@ pub struct PlaneReqCtx {
 pub struct ListenerScheme(pub u8);
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plane_routes_pairing.rs"]
 mod pairing_tests;

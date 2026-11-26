@@ -276,6 +276,7 @@ pub fn plane_audiences(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use super::*;
 
