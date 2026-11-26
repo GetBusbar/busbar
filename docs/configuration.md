@@ -1195,13 +1195,14 @@ internal`; no figure moves, only the status and code the caller sees change.
 > (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `request`, `input_tokens`,
 > `output_tokens`; `streams` (voice) = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`,
-`unitemized_tokens` (the part of a stated Gemini Live total the itemized counts do not reach;
-price-required like every other streams class, so a `streams.rate_card` lane that does not
-price it is refused) and `tool_use_prompt_tokens` (Gemini Live's tool-use prompt count;
-price-optional: always recorded, and a lane that leaves it out prices it at nothing). Neither
-of the last two counts toward the `tokens` sum (see
-[the 1.6 migration guide](migration-1.6.md#streams-plane-gemini-live-counts-outside-the-token-classes)).
-(`cached_tokens` is reported by both duplex dialects but is
+> `session_ms` (the session's duration in whole milliseconds from the far end's acceptance),
+> `unitemized_tokens` (the part of a stated Gemini Live total the itemized counts do not reach;
+> price-required like every other streams class, so a `streams.rate_card` lane that does not
+> price it is refused) and `tool_use_prompt_tokens` (Gemini Live's tool-use prompt count;
+> price-optional: always recorded, and a lane that leaves it out prices it at nothing). Neither
+> of the last two counts toward the `tokens` sum (see
+> [the 1.6 migration guide](migration-1.6.md#streams-plane-gemini-live-counts-outside-the-token-classes)).
+> (`cached_tokens` is reported by both duplex dialects but is
 > a SUBSET of the input token classes above, not a class beside them — pricing it too would
 > double-bill the same cached input, so it is not a declared billable class; it is carried,
 > unbilled, as attribution only.) A plane with no `rate_card` of its own is unaffected (absent =
