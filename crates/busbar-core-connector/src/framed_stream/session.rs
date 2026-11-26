@@ -830,7 +830,7 @@ impl Input {
                 } if self.follows => {
                     // HTTP/2 numbers a peer's streams odd; an even one is no HTTP/2 request, and
                     // this wire never shows it multiplexes (an HTTP/1.1 framer's second request).
-                    if *stream % 2 == 0 {
+                    if stream.is_multiple_of(2) {
                         self.numbered_even = true;
                     }
                     // A second request open while another is still being answered, every request of
