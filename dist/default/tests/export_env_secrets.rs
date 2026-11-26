@@ -5,9 +5,9 @@
 //! driven through the shipped binary. Taken from P095-43's `export_images.rs` (dbac18e14e, red in
 //! job 71382) as its own target so the regression it proves lands without that file's other rows,
 //! which wait on their own fix cards. The export images are dropped in from the variables a runner
-//! names them by (`scripts/test-libs.sh`: `export-otlp`, `export-webhook`). An unset variable is a
+//! names them by (`busbar-ci-checks test-libs`: `export-otlp`, `export-webhook`). An unset variable is a
 //! failure naming it: never a skip. The same holds for a 1.5.5 HOOK whose settings read the
-//! environment (UPG-HOOK-WRITEBACK; the `webrequest` image, `scripts/test-libs.sh` row `webrequest`).
+//! environment (UPG-HOOK-WRITEBACK; the `webrequest` image, `busbar-ci-checks test-libs` row `webrequest`).
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The variables a runner names the dropped-in export images by (`scripts/test-libs.sh` rows).
+/// The variables a runner names the dropped-in export images by (`busbar-ci-checks test-libs` rows).
 const OTLP_IMAGE: &str = "BUSBAR_TEST_EXPORT_OTLP_CDYLIB";
 const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 
@@ -32,7 +32,7 @@ const HEARD: Duration = Duration::from_secs(30);
 fn image(variable: &str) -> PathBuf {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{variable} is unset: it names the export image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         path.is_absolute() && path.is_file(),

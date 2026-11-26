@@ -5,7 +5,7 @@
 //! custody and mint tests need *some* admitted identity provider that answers a verified subject, its groups, an
 //! expiry and an audience; they prove core's behaviour (role bindings, admin scope, custody, ceilings), never a
 //! vendor's. This image is that stand-in, and nothing more: it has no cryptography and no network, and it names no
-//! product. It is never a row of dist/default and never in a release build (`scripts/test-libs.sh` builds it,
+//! product. It is never a row of dist/default and never in a release build (`busbar-ci-checks test-libs` builds it,
 //! `BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB`).
 //!
 //! The credential is the `authorization` Bearer, in one of two forms (the engine-side builder is

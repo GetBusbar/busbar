@@ -5,7 +5,7 @@
 //! E:41, E:42, E:43). The former built-in exporters are separately installed plugins in 1.6.0 (owner: "No,
 //! separate plugins"); the default distribution links none of them. Each test here boots the real
 //! binary with the OTLP exporter's native MIN-3 image dropped in, signed and staged from the
-//! variable a runner names it by (`scripts/test-libs.sh`: `export-otlp`). An unset variable is a
+//! variable a runner names it by (`busbar-ci-checks test-libs`: `export-otlp`). An unset variable is a
 //! failure naming it: never a skip.
 //!
 //! The 1.5.5 tests these replace ran each sink "through either door" (a linked row and a dropped-in
@@ -13,7 +13,7 @@
 //! (drop-in = compiled-in, ARCH D.3), so each claim is made once, on the native image.
 //!
 //! The request-log-webhook export image (G:186) is dropped in the same way, from the variable
-//! `scripts/test-libs.sh` names it by (`export-webhook`), for its `--validate` refusals.
+//! `busbar-ci-checks test-libs` names it by (`export-webhook`), for its `--validate` refusals.
 //!
 //! The prometheus export image (G:176) is dropped in the same way (`export-prometheus`), for the
 //! reload that removes the scrape sink.
@@ -34,14 +34,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The variable a runner names the dropped-in OTLP export image by (`scripts/test-libs.sh` row).
+/// The variable a runner names the dropped-in OTLP export image by (`busbar-ci-checks test-libs` row).
 const OTLP_IMAGE: &str = "BUSBAR_TEST_EXPORT_OTLP_CDYLIB";
 /// The variable a runner names the dropped-in webhook export image by.
 const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 /// How long the collector is waited on: delivery is off the request path, batched.
 const HEARD: Duration = Duration::from_secs(30);
 
-/// The variable a runner names the dropped-in prometheus image by (`scripts/test-libs.sh` row).
+/// The variable a runner names the dropped-in prometheus image by (`busbar-ci-checks test-libs` row).
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
 /// The image `variable` names. Unset is this test's failure, never a skip: the default
@@ -49,7 +49,7 @@ const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 fn image(variable: &str) -> PathBuf {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{variable} is unset: it names the export image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         path.is_absolute() && path.is_file(),

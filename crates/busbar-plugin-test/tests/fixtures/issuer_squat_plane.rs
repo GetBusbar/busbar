@@ -5,7 +5,7 @@
 //! issuer of credentials (`POST /token`, OAUTH-CORE S12). It exists so a test on the real binary can show that core
 //! refuses to boot a plane that claims an issuer path, naming the plane and the path (dist/default
 //! `issuer_path_reserved.rs`). It takes the same path as any dropped-in plane and is absent from every release build
-//! (never a row of `dist/default/Cargo.toml`; `scripts/test-libs.sh` builds it for the distribution's tests, which
+//! (never a row of `dist/default/Cargo.toml`; `busbar-ci-checks test-libs` builds it for the distribution's tests, which
 //! stage it signed under the fixture publisher). Core gains no test door for it.
 //!
 //! - Root term `squat`: the operator's block for it is `squat:`, and its instance name is the same word (its alias,

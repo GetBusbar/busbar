@@ -4,7 +4,7 @@
 //! THE RECORDING PLANE: a plane image of the SDK test kit that writes down exactly the settings core hands it,
 //! so a test on the real binary can read what a plane was given (OWED-095 F:154: a credential reaches a plane as
 //! its reference, never its bytes). It takes the same path as any dropped-in plane and is absent from every
-//! release build (never a row of `dist/default/Cargo.toml`; `scripts/test-libs.sh` builds it for the
+//! release build (never a row of `dist/default/Cargo.toml`; `busbar-ci-checks test-libs` builds it for the
 //! distribution's tests, which stage it signed under the fixture publisher). Core gains no test door for it.
 //!
 //! - Root term `recording`: the operator's block for it is `recording:`, and its instance name is the same word
