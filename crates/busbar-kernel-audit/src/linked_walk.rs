@@ -577,7 +577,7 @@ pub fn verify<R: LinkedRange, H: TrustedHead>(
     }
     if let Some(anchor) = range.anchor()? {
         anchor.stamp()?;
-        if !values.iter().any(|value| value == &anchor) {
+        if !values.contains(&anchor) {
             return Err("the source anchor is not an exact supplied page stamp");
         }
     }
@@ -668,7 +668,7 @@ pub fn verify<R: LinkedRange, H: TrustedHead>(
         {
             return Err("the requested range does not end at the independently trusted head");
         }
-        if !complete || !accepted.iter().any(|page| page == &terminal) {
+        if !complete || !accepted.contains(&terminal) {
             return Err("trusted head has incomplete coverage or is not a checked covering stamp");
         }
         true
