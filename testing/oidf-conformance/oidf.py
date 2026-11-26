@@ -532,7 +532,7 @@ def oidc_pin(checkout):
     """busbar's OIDC module as the tests drop it in: the one busbar-auth-oidc row of the product vector
     (scripts/ci-product-pins.json), read exactly as scripts/test-libs.sh reads it. OIDC is a dropped-in
     product (dist/default does not carry it), so the vector is its one pin home. Returns {url, rev,
-    package, image, lock_sha256, sdk}; the row's own sdk wins over the vector's cohort."""
+    package, image, lock_sha256, sdk, name, alias, kind}; the row's own sdk wins over the vector's cohort."""
     path = inside(checkout, "scripts", "ci-product-pins.json")
     try:
         with open(path) as f:
@@ -546,12 +546,15 @@ def oidc_pin(checkout):
     url = row.get("url")
     if url not in (f"{FORGE}/{OIDC_REPO}", f"{FORGE}/{OIDC_REPO}.git"):
         raise Refused(f"the {OIDC_REPO} row pins {url!r}, not the forge source {FORGE}/{OIDC_REPO}")
+    # The pack identity, as test-libs.sh packs a row: the native stamp names the logic crate (the
+    # row's repo, the CARGO_PKG_NAME plugin! stamps); the alias is a former_names word, not the name.
     pin = {"url": url, "rev": row.get("commit"), "package": row.get("package"), "image": row.get("image"),
-           "lock_sha256": row.get("lock_sha256"), "sdk": row.get("sdk", vector.get("sdk"))}
+           "lock_sha256": row.get("lock_sha256"), "sdk": row.get("sdk", vector.get("sdk")),
+           "name": OIDC_REPO, "alias": row.get("alias"), "kind": row.get("kind")}
     for key, shape in (("rev", HEX40), ("lock_sha256", HEX64), ("sdk", HEX40)):
         if not isinstance(pin[key], str) or not shape.fullmatch(pin[key]):
             raise Refused(f"the {OIDC_REPO} row's {key} {pin[key]!r} is not a full hex digest")
-    for key in ("package", "image"):
+    for key in ("package", "image", "alias", "kind"):
         if not isinstance(pin[key], str) or not pin[key]:
             raise Refused(f"the {OIDC_REPO} row names no {key}")
     return pin
@@ -678,6 +681,15 @@ def build_oidc_module(checkout, argv, target, log, env, announce=None):
     return subject_build.oidc_library(target)
 
 
+def oidc_pack_argv(checkout, pack, lib, version, publisher, out):
+    """busbar-plugin-pack over the built module under its product-vector identity (oidc_pin): the
+    packer refuses a --name/--kind other than the native stamp's, so the name is the stamped logic
+    crate and `oidc` is only the alias the config's `module:` names."""
+    pin = oidc_pin(checkout)
+    return [pack, "pack", "--lib", lib, "--name", pin["name"], "--alias", pin["alias"], "--kind", pin["kind"],
+            "--version", version, "--publisher", publisher, "--out", out, "--allow-unsigned"]
+
+
 def build_subject(checkout, target, work, log):
     env = cargo_env(target)
     # TLS/H2 check this same locked distribution in dist-default. Reuse its
@@ -692,9 +704,8 @@ def build_subject(checkout, target, work, log):
     lib = build_oidc_module(checkout, argv, target, log, env)
     plugins = os.path.join(work, "plugins")
     os.makedirs(plugins, exist_ok=True)
-    rc = run([pack, "pack", "--lib", lib, "--name", "oidc", "--alias", "oidc", "--kind", "auth",
-              "--version", version, "--publisher", "busbar-oidf-conformance",
-              "--out", os.path.join(plugins, "oidc.tar.gz"), "--allow-unsigned"], log)
+    rc = run(oidc_pack_argv(checkout, pack, lib, version, "busbar-oidf-conformance",
+                            os.path.join(plugins, "oidc.tar.gz")), log)
     if rc != 0:
         raise Refused(f"the OIDC module could not be packed (exit {rc}): {tail(log, 6)}")
     return busbar, plugins

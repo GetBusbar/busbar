@@ -727,9 +727,9 @@ REFERENCE_OPS = [
 def pack_oidc(bins, work, log):
     plugins = os.path.join(work, "plugins")
     os.makedirs(plugins, exist_ok=True)
-    rc = run([bins["pack"], "pack", "--lib", bins["oidc"], "--name", "oidc", "--alias", "oidc", "--kind", "auth",
-              "--version", bins["oidc_version"], "--publisher", "busbar-evidence-rbac",
-              "--out", os.path.join(plugins, "oidc.tar.gz"), "--allow-unsigned"], log)
+    # The native stamp's identity (busbar-auth-oidc, alias oidc), as oidf-oauth2 packs it.
+    rc = run(oidf.oidc_pack_argv(REPO, bins["pack"], bins["oidc"], bins["oidc_version"], "busbar-evidence-rbac",
+                                 os.path.join(plugins, "oidc.tar.gz")), log)
     if rc != 0:
         raise Refused(f"the OIDC module could not be packed (exit {rc}): {tail(log, 6)}")
     return plugins
