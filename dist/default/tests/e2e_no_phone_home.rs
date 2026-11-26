@@ -1184,6 +1184,8 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
                 .or_else(|| why.downcast_ref::<&str>().map(|s| (*s).to_string()))
                 .unwrap_or_default();
             let _ = std::fs::write(std::env::var(REPORT).unwrap_or_default(), text);
+            #[allow(clippy::disallowed_methods)]
+            // test child process: exits without the root takeover path
             std::process::exit(3);
         }
         return;

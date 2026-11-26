@@ -239,6 +239,7 @@ fn the_tokio_worker_variable_sizes_the_dispatcher_only_when_the_key_is_unset() {
 #[test]
 fn the_busbar_worker_variable_wins_over_the_key_and_a_bad_one_is_not_read() {
     let launch = launch_workers().to_string();
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let cases: [(&[(&str, &str)], usize, &str); 3] = [
         (
             &[("BUSBAR_WORKER_THREADS", launch.as_str())],
@@ -323,6 +324,7 @@ fn every_retired_launch_variable_refuses_boot_and_never_echoes_values() {
 /// nothing. The cap is 128 for every source, as 1.5.5 held it.
 #[test]
 fn a_count_above_128_boots_at_128_from_every_source_and_is_said_once() {
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let cases: [(&str, &[(&str, &str)], Option<usize>); 3] = [
         ("cap-launch", &[("BUSBAR_WORKER_THREADS", "200")], None),
         ("cap-key", &[], Some(200)),

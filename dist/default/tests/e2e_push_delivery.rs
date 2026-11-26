@@ -272,6 +272,7 @@ impl Agent {
 struct Webhook {
     port: u16,
     ca_pem: String,
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     posts: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 }
 

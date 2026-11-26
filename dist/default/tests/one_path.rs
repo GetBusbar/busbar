@@ -34,8 +34,7 @@
 
 mod common;
 mod e2e_support;
-#[path = "e2e_support/signed_card.rs"]
-mod signed_card;
+use e2e_support::xdialect::signed_card;
 
 use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
@@ -323,6 +322,20 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         format!("trust:\n{trust}")
     };
 
+    let bindings = if shape.binding.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  role_bindings:\n    anonymous:\n      \"*\": {}\n",
+            shape.binding
+        )
+    };
+    // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
+    // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
+    let decisions = format!("decisions:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  catalog:\n{decision_catalog}  models:\n{decision_models}  rate_card:\n{decision_rates}");
+    // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
+    let streams = format!("streams:\n  models:\n    voice-model:\n      provider: rt\n{stream_models}  session:\n    model: voice-model\n  context_window_tokens: 16384\n");
+
     let path = dir.join("config.yaml");
     std::fs::write(
         &path,
@@ -348,16 +361,6 @@ pools:
 {models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{decisions}{tools}{agents}{trust}"#,
             chain = shape.chain,
-            bindings = if shape.binding.is_empty() {
-                String::new()
-            } else {
-                format!("  role_bindings:\n    anonymous:\n      \"*\": {}\n", shape.binding)
-            },
-            // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
-            // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
-            decisions = format!("decisions:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  catalog:\n{decision_catalog}  models:\n{decision_models}  rate_card:\n{decision_rates}"),
-            // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
-            streams = format!("streams:\n  models:\n    voice-model:\n      provider: rt\n{stream_models}  session:\n    model: voice-model\n  context_window_tokens: 16384\n"),
         ),
     )
     .expect("write config.yaml");
@@ -1325,6 +1328,7 @@ fn empty_chain_same_refusal_every_plane() {
     let none: &[Destination] = &[];
     // No anonymous binding: the empty chain is the only thing refused, and the variants differ
     // only in which planes have registrations written.
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let shapes: [(&str, &[Destination], &[Destination], &[Destination]); 3] = [
         ("base", none, none, none),
         ("tools", none, &written, none),

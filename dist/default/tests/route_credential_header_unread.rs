@@ -11,8 +11,8 @@
 
 #![cfg(unix)]
 
-#[path = "common/boot.rs"]
-mod boot;
+mod common;
+use common::boot;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -289,14 +289,6 @@ fn with_an_operator_but_no_twilio_instance_the_twilio_route_is_unmounted() {
 /// Bedrock routes are credential-holder routes on the data chain (1.6.0), and an operator who wants
 /// SigV4 on them binds the `sigv4` instance to them (`pools.routes.<id>.auth_instances`) or names it
 /// in `auth.chain`. Either way the signature is verified, and nothing unsigned reaches the upstream.
-#[cfg(all(
-    linked_section_pools,
-    linked_section_tools,
-    linked_section_agents,
-    linked_section_decisions,
-    linked_section_streams
-))]
-mod common;
 #[cfg(all(
     linked_section_pools,
     linked_section_tools,

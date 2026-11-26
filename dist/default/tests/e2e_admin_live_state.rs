@@ -19,7 +19,7 @@
 mod common;
 mod e2e_support;
 
-use busbar_contract::json::{json, JsonValueTrait as _};
+use busbar_contract::json::json;
 use e2e_support::{bearer, send, Deployment, Key, Node, Reply};
 
 /// One admin request carrying this bearer.

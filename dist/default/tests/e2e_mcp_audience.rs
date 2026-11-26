@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use busbar_contract::yaml::prelude::{MappingExt as _, Value as Yaml, ValueExt as _};
+use busbar_contract::yaml::prelude::{Value as Yaml, ValueExt as _};
 use common::chat_spend::Gateway;
 use e2e_support::{chat_answer, post_json, send, Reply, Scripted};
 

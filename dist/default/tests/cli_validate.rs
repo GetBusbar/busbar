@@ -1608,8 +1608,6 @@ fn providers_flag_overrides_providers_file_and_default() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(linked_section_pools)]
-#[test]
 /// docs/migration-1.6.md:192-199 and docs/configuration.md:89-91: a 1.5.5 launcher still starts;
 /// `BUSBAR_PROVIDERS` is said once (BUSBAR-3029, never echoing its value) and "read as the catalog
 /// path, as 1.5.5 did, unless `--providers` names one".

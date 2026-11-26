@@ -412,6 +412,7 @@ impl Door {
 }
 
 /// One live answer on either door.
+#[allow(clippy::large_enum_variant)] // two-variant test fixture held briefly; boxing would only add noise
 enum Live {
     Session(Session),
     Stream(std::net::TcpStream),
