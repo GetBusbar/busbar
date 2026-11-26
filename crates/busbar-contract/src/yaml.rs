@@ -391,7 +391,7 @@ fn refuse_control_characters(text: &str) -> Result<(), Error> {
     while let Some(c) = chars.next() {
         if !libyaml_printable(c) {
             return Err(Error {
-                message: "control characters are not allowed".to_owned(),
+                message: "control characters are not allowed".into(),
                 writer_source: None,
                 path: None,
                 location: located(line, column),
@@ -426,11 +426,11 @@ fn located(line: u64, column: u64) -> Option<Location> {
 /// A YAML read or write failure: the message, and where in the text it happened when known.
 #[derive(Debug)]
 pub struct Error {
-    message: String,
+    message: Box<str>,
     writer_source: Option<std::io::Error>,
     /// The document path to the failing node (`a.b[0].c`), as serde_yaml printed it; `None` at
     /// the root.
-    path: Option<String>,
+    path: Option<Box<str>>,
     location: Option<Location>,
     /// Whether `Display` appends the position (false when the message already carries one).
     placed_suffix: bool,
@@ -440,7 +440,7 @@ pub struct Error {
     /// The key-naming part of a serde type, value, length, unknown-field or missing-field refusal,
     /// built from the refusal's structured arguments (what was expected, the field's name), never by
     /// reading its message text (which quotes the written value).
-    naming: Option<String>,
+    naming: Option<Box<str>>,
 }
 
 impl Error {
@@ -484,7 +484,7 @@ impl Error {
     fn unplaced(message: impl fmt::Display) -> Self {
         Self {
             writer_source: None,
-            message: message.to_string(),
+            message: message.to_string().into_boxed_str(),
             path: None,
             location: None,
             placed_suffix: false,
@@ -526,33 +526,33 @@ impl serde::de::Error for Error {
     // name without a written value, so a reader of the refusal never has to take it from the text.
     fn invalid_type(unexp: serde::de::Unexpected<'_>, exp: &dyn serde::de::Expected) -> Self {
         let mut error = Self::unplaced(format_args!("invalid type: {unexp}, expected {exp}"));
-        error.naming = Some(format!("invalid type, expected {exp}"));
+        error.naming = Some(format!("invalid type, expected {exp}").into());
         error
     }
 
     fn invalid_value(unexp: serde::de::Unexpected<'_>, exp: &dyn serde::de::Expected) -> Self {
         let mut error = Self::unplaced(format_args!("invalid value: {unexp}, expected {exp}"));
-        error.naming = Some(format!("invalid value, expected {exp}"));
+        error.naming = Some(format!("invalid value, expected {exp}").into());
         error
     }
 
     fn invalid_length(len: usize, exp: &dyn serde::de::Expected) -> Self {
         let mut error = Self::unplaced(format_args!("invalid length {len}, expected {exp}"));
-        error.naming = Some(format!("invalid length {len}, expected {exp}"));
+        error.naming = Some(format!("invalid length {len}, expected {exp}").into());
         error
     }
 
     fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
         let text = unknown_field_text(field, expected);
         let mut error = Self::unplaced(&text);
-        error.naming = Some(text);
+        error.naming = Some(text.into());
         error
     }
 
     fn missing_field(field: &'static str) -> Self {
         let text = format!("missing field `{field}`");
         let mut error = Self::unplaced(&text);
-        error.naming = Some(text);
+        error.naming = Some(text.into());
         error
     }
 }
@@ -573,7 +573,8 @@ impl From<serde_saphyr::Error> for Error {
         if let Some(at) = location {
             let suffix = format!(" at line {}, column {}", at.line(), at.column());
             if let Some(bare) = message.strip_suffix(&suffix) {
-                message = bare.to_owned();
+                let bare_len = bare.len();
+                message.truncate(bare_len);
                 // serde_yaml placed a struct's missing field at its mapping's start and printed no
                 // position when that start was the document's first character (line 1, column 1);
                 // every other placed error kept its position.
@@ -591,13 +592,13 @@ impl From<serde_saphyr::Error> for Error {
             placed_suffix = location.is_some();
         }
         Self {
-            message,
+            message: message.into_boxed_str(),
             writer_source: None,
             path: None,
             location,
             placed_suffix,
             category: category_of(&error),
-            naming: naming_of(&error),
+            naming: naming_of(&error).map(String::into_boxed_str),
         }
     }
 }
@@ -662,7 +663,7 @@ impl Error {
                 }
                 text.push_str(segment);
             }
-            self.path = Some(text);
+            self.path = Some(text.into_boxed_str());
         }
         self
     }

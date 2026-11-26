@@ -280,7 +280,7 @@ fn initialization_requires_exactly_the_registrars_initial_epoch() {
 
     for epoch in [epoch_row(TARGET, 1), epoch_row(REGISTRAR, 2)] {
         let mut wrong = valid();
-        wrong.predicates[2].address = epoch.clone();
+        wrong.predicates[2].address.clone_from(&epoch);
         wrong.mutations[2] = Mutation::Put {
             address: epoch,
             value: Secret::new(EPOCH_VALUE.to_vec()),

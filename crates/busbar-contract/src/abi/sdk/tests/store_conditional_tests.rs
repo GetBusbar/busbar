@@ -287,7 +287,7 @@ fn result_requires_ready_lease_presence_and_complete_correlation() {
         let mut changed = request.clone();
         changed.op_id = OpId::from_parts(4, 8);
         assert!(read_result(Outcome::Ready, true, &ext, &changed).is_err());
-        changed = request.clone();
+        changed.clone_from(&request);
         changed.predicates[0].expected = Expected::Bytes(vec![1]);
         assert!(read_result(Outcome::Ready, true, &ext, &changed).is_err());
         for end in 0..value.len() {
