@@ -88,9 +88,11 @@ def oidc_source(target, rev):
     return os.path.join(target, "oidc-module-src", rev[:12])
 
 
-def oidc_argv(source, target, patches):
-    return ["cargo", "build", "--manifest-path", os.path.join(source, "Cargo.toml"), "-p", OIDC_PACKAGE,
-            *patches, "--target-dir", os.path.join(target, "oidf-oidc-plugin")]
+def oidc_argv(source, target, patches, package=OIDC_PACKAGE):
+    """scripts/test-libs.sh's build of the OIDC row: the dropped-in image (its busbar_plugin export),
+    debug profile, not --locked (the patches re-resolve the busbar rows of the plugin's lock)."""
+    return ["cargo", "build", "--manifest-path", os.path.join(source, "Cargo.toml"), "-p", package,
+            "--lib", "--features", "dropped-in", *patches, "--target-dir", os.path.join(target, "oidf-oidc-plugin")]
 
 
 def oidc_library(target):
