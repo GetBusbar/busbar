@@ -261,10 +261,11 @@ if bin="$(python3 -I "$repo/testing/conformance/subject_build.py" busbar)" && [ 
   cat >"$W/subject/config.yaml" <<CONF
 {"listen": "127.0.0.1:$data", "admin_listen": "127.0.0.1:$admin", "store": {"module": "memory"},
  "providers": {}, "models": {}, "providers_file": "$W/subject/providers.yaml",
- "auth": {"chain": [], "admin_auth": []},
+ "identity-providers": {"admin-tokens": {"module": "admin-tokens", "token": {"env": "BUSBAR_ADMIN_TOKEN"}}},
+ "auth": {"chain": [], "admin_auth": ["admin-tokens"]},
  "tls": {"cert": {"file": "$W/pki/leaf.pem"}, "key": {"file": "$W/pki/leaf.key"}}}
 CONF
-  (cd "$W/subject" && BUSBAR_CONFIG="$W/subject/config.yaml" exec "$bin") >"$W/subject-busbar.log" 2>&1 &
+  (cd "$W/subject" && BUSBAR_ADMIN_TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d " \n")" BUSBAR_CONFIG="$W/subject/config.yaml" exec "$bin") >"$W/subject-busbar.log" 2>&1 &
   bpid=$!; pids+=("$bpid")
   if wait_port "$data"; then
     h2spec_run subject "$data"
