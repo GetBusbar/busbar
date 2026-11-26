@@ -314,7 +314,7 @@ fn stage(tag: &str) -> Staged {
     std::fs::write(&signing_key, hex::encode([0x47u8; 32])).expect("write the signing input");
     let client_secret = directory.join("oidc-client-secret");
     std::fs::write(&client_secret, CLIENT_SECRET).expect("write the client secret input");
-    let (listen, admin_listen) = (super::loopback_address(), super::loopback_address());
+    let (listen, admin_listen) = super::loopback_addresses();
     let base = format!("http://{listen}");
     Staged {
         store_module,

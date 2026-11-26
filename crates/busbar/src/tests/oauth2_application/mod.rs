@@ -236,9 +236,16 @@ struct NativeIssuer {
     _served: crate::distribution::rig::native_admin::ServedAdmin,
 }
 
-fn loopback_address() -> String {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback probe");
-    probe.local_addr().expect("the probe's address").to_string()
+/// The `listen` and `admin_listen` loopback addresses, two ports no listener holds now and distinct
+/// by construction: both probes are held until both ports are read. Two probes taken one after the
+/// other could be handed the same port, since the first is free again once dropped, and the boot
+/// then refuses "native listener binds share the same socket address" (loop 41162).
+fn loopback_addresses() -> (String, String) {
+    let probe = || std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback probe");
+    let (first, second) = (probe(), probe());
+    let address =
+        |p: &std::net::TcpListener| p.local_addr().expect("the probe's address").to_string();
+    (address(&first), address(&second))
 }
 
 async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
@@ -270,7 +277,7 @@ async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
         "https://{}",
         front.local_addr().expect("the front's address")
     );
-    let (listen, admin_listen) = (loopback_address(), loopback_address());
+    let (listen, admin_listen) = loopback_addresses();
     let mut document = json!({
         "listen": listen,
         "admin_listen": admin_listen,
