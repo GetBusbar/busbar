@@ -60,7 +60,9 @@ def row(**over):
 
 
 PIN = {"url": URL, "rev": REV, "package": "busbar-auth-oidc-plugin",
-       "image": "libbusbar_auth_oidc_plugin.so", "lock_sha256": LOCK_SHA, "sdk": SDK}
+       "image": "libbusbar_auth_oidc_plugin.so", "lock_sha256": LOCK_SHA, "sdk": SDK,
+       # The pack identity: the stamp names the logic crate (the row's repo), as test-libs.sh packs.
+       "name": "busbar-auth-oidc", "alias": "oidc", "kind": "auth"}
 
 
 def tree(root=None, products=None, crates=("busbar-contract", "busbar-plugin-abi")):
@@ -176,7 +178,7 @@ class VectorPin(unittest.TestCase):
 
     def test_a_malformed_row_is_refused(self):
         for bad in ({"commit": "82b88d5"}, {"lock_sha256": "x" * 64}, {"sdk": "short"},
-                    {"package": None}, {"image": None}):
+                    {"package": None}, {"image": None}, {"alias": None}, {"kind": None}):
             with self.subTest(bad=bad), self.assertRaises(oidf.Refused):
                 oidf.oidc_pin(str(tree(products=[row(**bad)])))
 
@@ -385,6 +387,13 @@ class Subject(unittest.TestCase):
             self.assertEqual(calls[2][4:9], ["-p", "busbar-auth-oidc-plugin", "--lib", "--features", "dropped-in"])
             self.assertEqual(cwds[2], str(source))
             self.assertEqual(calls[3][0], str(target / "debug/busbar-plugin-pack"))
+            # The packer refuses a --name/--kind other than the native stamp's ("pack identity
+            # assertion disagrees with the native image stamp", nightly 41553): the stamp names the
+            # logic crate busbar-auth-oidc; oidc is the alias, a former_names word.
+            self.assertEqual(calls[3][1:], ["pack", "--lib", oidf.subject_build.oidc_library(str(target)),
+                                            "--name", "busbar-auth-oidc", "--alias", "oidc", "--kind", "auth",
+                                            "--version", "1.6.0", "--publisher", "busbar-oidf-conformance",
+                                            "--out", str(work / "plugins" / "oidc.tar.gz"), "--allow-unsigned"])
             self.assertEqual(len(calls), 4)
 
     def test_existing_binary_cannot_bypass_failed_locked_rebuild(self):
