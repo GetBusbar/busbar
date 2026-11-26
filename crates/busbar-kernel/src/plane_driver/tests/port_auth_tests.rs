@@ -1028,7 +1028,7 @@ mod carriers {
     fn presented() -> Vec<(String, Vec<u8>)> {
         let mut fields = vec![("Accept".to_owned(), b"application/json".to_vec())];
         for (n, name) in withheld_by_core().enumerate() {
-            let name = if n % 2 == 0 {
+            let name = if n.is_multiple_of(2) {
                 name.to_ascii_uppercase()
             } else {
                 name.to_owned()

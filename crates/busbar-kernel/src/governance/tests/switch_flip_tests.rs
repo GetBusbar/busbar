@@ -608,7 +608,7 @@ async fn differential_the_cold_bill_equals_the_old_bill_for_every_cell_over_one_
             }
             _ => BTreeMap::from([("gadgets".into(), Count::from_micros(1))]),
         };
-        let lane = if i % 2 == 0 { "m" } else { "n" };
+        let lane = if i.is_multiple_of(2) { "m" } else { "n" };
         gov.record_counts_served_on(
             &cost,
             &key,
