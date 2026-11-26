@@ -571,11 +571,11 @@ pub(crate) fn declared_wire_formats(plane: &str) -> &'static [&'static str] {
     crate::plane_driver::registry::plane_decl_for(plane).map_or(&[], |d| (d.wire_format_names)(d))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/telemetry_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/telemetry_exited_banks_tests.rs"]
 mod exited_banks_tests;
 
@@ -1028,6 +1028,6 @@ pub(crate) fn this_threads_bank() -> std::sync::Weak<dyn std::any::Any + Send + 
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/telemetry_bank_internals_tests.rs"]
 pub mod bank_internals;

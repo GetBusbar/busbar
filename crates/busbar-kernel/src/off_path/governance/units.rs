@@ -205,7 +205,7 @@ pub fn legacy_word_of<'w>(class: &str, words: &[&'w str]) -> Option<&'w str> {
         .find(|word| legacy_class(word) == Some(class))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod installation_tests {
     use super::*;
 

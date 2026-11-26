@@ -431,6 +431,6 @@ impl GrantRecords {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "grant/tests.rs"]
 mod tests;

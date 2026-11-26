@@ -1433,7 +1433,7 @@ impl Tx<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "identity_tests.rs"]
 mod tests;
 

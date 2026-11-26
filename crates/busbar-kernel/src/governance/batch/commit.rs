@@ -2341,10 +2341,10 @@ fn meter_row_names(delta: &MeterDelta) -> impl Iterator<Item = Option<String>> +
         .chain(delta.usage_units.keys().map(|unit| Some(unit.clone())))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/commit_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/commit_latch_reload_tests.rs"]
 mod latch_reload_tests;

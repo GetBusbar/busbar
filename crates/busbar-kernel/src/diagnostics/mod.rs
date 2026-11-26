@@ -39,7 +39,7 @@ mod coded_member_sets;
 mod emit;
 pub use emit::emit;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/catalog_tests.rs"]
 mod catalog_tests;
 

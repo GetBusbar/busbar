@@ -178,7 +178,7 @@ pub const MAX_CHAIN_ENTRY: usize = 64 * 1024;
 
 mod chain;
 mod late;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod late_tests;
 mod retain;
 pub(crate) mod store;
@@ -288,5 +288,5 @@ impl<R: PluginRecords> PluginRecords for std::sync::Arc<R> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests;

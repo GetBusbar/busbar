@@ -38,19 +38,19 @@ pub(crate) fn core_caller<'a>(who: &Caller<'a>, name: &'a str) -> Caller<'a> {
     Caller { name, ..*who }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/restricted_key_other_kind.rs"]
 mod restricted_key_other_kind;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/one_judgement_everywhere.rs"]
 mod one_judgement_everywhere;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/member_set_grant_generated.rs"]
 mod member_set_grant_generated;
 

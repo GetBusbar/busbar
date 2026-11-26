@@ -70,7 +70,7 @@ pub fn origin_changed_row(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
 

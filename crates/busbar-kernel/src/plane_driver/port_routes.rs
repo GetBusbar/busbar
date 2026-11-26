@@ -627,6 +627,6 @@ pub async fn admin_hydrate(port: &dyn PlanePort, stored: &[u8]) -> Result<Vec<u8
     port.admin(admin_cx(), ADMIN_HYDRATE, stored).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_routes_tests.rs"]
 mod tests;

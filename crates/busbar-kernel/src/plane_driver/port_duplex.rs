@@ -921,6 +921,6 @@ fn first_exchange(answer: &mut Answer) -> Option<&mut super::port_session::UpExc
     answer.exchanges.last_mut()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_duplex_tests.rs"]
 mod tests;

@@ -5,13 +5,13 @@
 //! The frozen types and the trait are below; [`Binder`] (binder.rs) is core's one implementation of the trait.
 
 mod binder;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod network_tests;
 mod pem;
 mod pointer;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod wipe_tests;
 
 pub(crate) use binder::check_projection;

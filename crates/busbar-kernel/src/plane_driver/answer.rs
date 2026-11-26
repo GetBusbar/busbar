@@ -25,6 +25,6 @@ impl PlaneAnswer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/answer_tests.rs"]
 mod tests;

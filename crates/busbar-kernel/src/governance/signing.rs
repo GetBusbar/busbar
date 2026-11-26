@@ -563,6 +563,6 @@ fn subkey_seed(secret: &[u8; 32], domain: &str) -> busbar_contract::secure::Secu
     busbar_contract::secure::SecureArray::from(digest.finalize())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/signing_tests.rs"]
 mod tests;

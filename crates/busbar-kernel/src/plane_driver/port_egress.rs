@@ -2093,10 +2093,10 @@ impl EgressProbes {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_egress_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_attempt_timing_tests.rs"]
 mod attempt_timing_tests;

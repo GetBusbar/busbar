@@ -433,6 +433,6 @@ pub fn message_spelling(url: &str) -> Option<String> {
     table().spelled_for(url, table().message_carrier()?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/schemes_tests.rs"]
 mod tests;

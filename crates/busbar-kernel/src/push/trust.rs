@@ -58,6 +58,6 @@ pub fn pinned(
     Ok((kept, anchor))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "trust_tests.rs"]
 mod tests;

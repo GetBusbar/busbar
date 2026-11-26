@@ -597,10 +597,10 @@ pub(crate) enum SecretBearing {
     DoorDeclared(&'static str),
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/secret_ref_coverage.rs"]
 mod secret_ref_coverage;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/central2_secret_module_tests.rs"]
 mod central2_secret_module_tests;

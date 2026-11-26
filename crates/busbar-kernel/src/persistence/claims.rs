@@ -783,6 +783,6 @@ fn outcome(submission: Submission, expires_at: u64) -> Result<Option<Outcome>, E
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "claims_tests.rs"]
 mod tests;

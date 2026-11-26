@@ -3835,12 +3835,12 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_intents_tests.rs"]
 mod tests;
 
 /// RUN-ONCE (IX-B): the USAGE rows of an answer that states RUN_USAGE are the run's, never the stating unit's.
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod run_usage_tests {
     use busbar_plugin_abi::plane::SRC_REPORTED;
 

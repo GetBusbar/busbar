@@ -81,9 +81,9 @@ pub struct NeutralBody {
     pub content: Vec<u8>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/journal_lock_tests.rs"]
 mod journal_lock_tests;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/journal_tests.rs"]
 mod journal_tests;
