@@ -103,7 +103,7 @@ check_build_environment() {
   while IFS= read -r profile_env; do
     case "$profile_env" in
       CARGO_PROFILE_RELEASE_LTO)
-        case "${!profile_env}" in fat|true) continue ;; esac ;;
+        case "${!profile_env}" in thin) continue ;; esac ;; # the release profile's lto (RAM-IS-A-BUG)
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS)
         [ "${!profile_env}" != 1 ] || continue ;;
       CARGO_PROFILE_RELEASE_OPT_LEVEL)
