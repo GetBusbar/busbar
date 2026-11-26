@@ -514,7 +514,7 @@ fn a_drain_closes_a_closed_line_call() {
 #[test]
 fn an_outliving_call_is_one_unit_billed_past_its_deadline_and_cut_when_its_budget_dries() {
     let provider = Provider::start();
-    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session_ms: 1 }\n  fees: { per_request: 0, per_session: 0 }\n";
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, unitemized_tokens: 0, session_ms: 1 }\n  fees: { per_request: 0, per_session: 0 }\n";
     let node = calls_deployment(Deployment::new("media-outlives-billed"), &provider, rates)
         .section("groups:\n  timed:\n    limits:\n      - { budget: 4, per: total }\n")
         .boot();
