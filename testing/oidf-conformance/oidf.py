@@ -50,8 +50,9 @@ subject config here and changes no product default.
 
 THE PROTECTED RESOURCE the suite calls with the issued token is busbar's own `GET /stats`
 (`RouteAuth::Key`): the kernel's DPoP door verifies the proof through the AS plane, and the data
-chain verifies the token with busbar's real OIDC module (GetBusbar/busbar-auth-oidc at the rev
-busbar ships, dist/default/Cargo.lock, its busbar-contract patched to THIS checkout, packed unsigned) trusting the AS's
+chain verifies the token with busbar's real OIDC module (GetBusbar/busbar-auth-oidc at its
+product vector pin, scripts/ci-product-pins.json, built --features dropped-in as scripts/test-libs.sh
+builds it, every busbar crate patched to THIS checkout, packed unsigned) trusting the AS's
 JWKS, which a loopback stub serves on its own port (a node's own ports are off-limits to its
 connector).
 
@@ -510,57 +511,84 @@ def cargo_env(target):
     return env
 
 
+OIDC_REPO = "busbar-auth-oidc"
+FORGE = "https://git.getbusbar.dev/GetBusbar"
+# The two source URLs a plugin lock names busbar by (scripts/test-libs.sh test_lib_contract_patches).
+BUSBAR_URLS = ("https://github.com/GetBusbar/busbar", "https://git.getbusbar.dev/GetBusbar/busbar.git")
+HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
+
+
 def oidc_pin(checkout):
-    """{url, rev, version} of busbar's OIDC module AS SHIPPED: the `busbar-auth-oidc-plugin` row of the
-    distribution workspace's lock (dist/default/Cargo.lock; the root workspace is core and names no
-    plugin). When release/plugin-pins.tsv (`<repo>\\t<tag>\\t<commit>`) names busbar-auth-oidc, its
-    commit must be the lock's rev: the rig never judges a module other than the one released."""
-    lock_path = os.path.join(checkout, "dist", "default", "Cargo.lock")
+    """busbar's OIDC module as the tests drop it in: the one busbar-auth-oidc row of the product vector
+    (scripts/ci-product-pins.json), read exactly as scripts/test-libs.sh reads it. OIDC is a dropped-in
+    product (dist/default does not carry it), so the vector is its one pin home. Returns {url, rev,
+    package, image, lock_sha256, sdk}; the row's own sdk wins over the vector's cohort."""
+    path = os.path.join(checkout, "scripts", "ci-product-pins.json")
     try:
-        with open(lock_path) as f:
-            lock = f.read()
-    except OSError as e:
-        raise Refused(f"dist/default/Cargo.lock could not be read: {e}")
-    # Each `[[package]]` table's flat `key = "value"` lines (the runner's python predates tomllib).
-    packages = [dict(re.findall(r'^(\w+) = "([^"]*)"$', block, re.M)) for block in lock.split("[[package]]")[1:]]
-    pkg = next((p for p in packages if p.get("name") == "busbar-auth-oidc-plugin"), None)
-    if not pkg:
-        raise Refused("dist/default/Cargo.lock pins no busbar-auth-oidc-plugin")
-    m = re.fullmatch(r"git\+(https://[^?#]+)\?rev=([0-9a-f]{40})#([0-9a-f]{40})", pkg.get("source", ""))
-    if not m or m.group(2) != m.group(3):
-        raise Refused(f"dist/default/Cargo.lock pins busbar-auth-oidc-plugin from {pkg.get('source')!r}, "
-                      "not a git rev")
-    url, rev = m.group(1), m.group(3)
-    if source_repo(url) != "busbar-auth-oidc":
-        raise Refused(f"dist/default/Cargo.lock pins the OIDC module from unsupported source {url!r}")
-    pins_path = os.path.join(checkout, "release", "plugin-pins.tsv")
-    if os.path.isfile(pins_path):
-        with open(pins_path) as f:
-            for line in f:
-                cols = line.rstrip("\n").split("\t")
-                if line.startswith("#") or len(cols) < 3:
-                    continue
-                if cols[0].rsplit("/", 1)[-1] == "busbar-auth-oidc" and cols[2] != rev:
-                    raise Refused(f"release/plugin-pins.tsv ships busbar-auth-oidc {cols[1]} at {cols[2]}, "
-                                  f"but dist/default/Cargo.lock pins {rev}")
-    return {"url": url, "rev": rev, "version": pkg["version"]}
+        with open(path) as f:
+            vector = json.load(f)
+        rows = [row for row in vector["products"] if row.get("repo") == OIDC_REPO]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise Refused(f"scripts/ci-product-pins.json could not be read: {e}")
+    if len(rows) != 1:
+        raise Refused(f"scripts/ci-product-pins.json has {len(rows)} {OIDC_REPO} rows, not exactly one")
+    row = rows[0]
+    url = row.get("url")
+    if url not in (f"{FORGE}/{OIDC_REPO}", f"{FORGE}/{OIDC_REPO}.git"):
+        raise Refused(f"the {OIDC_REPO} row pins {url!r}, not the forge source {FORGE}/{OIDC_REPO}")
+    pin = {"url": url, "rev": row.get("commit"), "package": row.get("package"), "image": row.get("image"),
+           "lock_sha256": row.get("lock_sha256"), "sdk": row.get("sdk", vector.get("sdk"))}
+    for key, shape in (("rev", HEX40), ("lock_sha256", HEX64), ("sdk", HEX40)):
+        if not isinstance(pin[key], str) or not shape.fullmatch(pin[key]):
+            raise Refused(f"the {OIDC_REPO} row's {key} {pin[key]!r} is not a full hex digest")
+    for key in ("package", "image"):
+        if not isinstance(pin[key], str) or not pin[key]:
+            raise Refused(f"the {OIDC_REPO} row names no {key}")
+    return pin
 
 
 def source_repo(url):
-    """Canonical Forgejo and supported historical GitHub Cargo identities name the same repo."""
-    match = re.fullmatch(r"https://(?:www\.)?github\.com/GetBusbar/([A-Za-z0-9_-]+?)(?:\.git)?", url)
+    """The repo a forge (or historical GitHub) GetBusbar URL names, for a staged bundle's identity."""
+    match = re.fullmatch(r"https://(?:(?:www\.)?github\.com|git\.getbusbar\.dev)/GetBusbar/([A-Za-z0-9_-]+?)(?:\.git)?",
+                         url)
     return match.group(1) if match else None
 
 
-def contract_patches(manifest, contract):
-    """Cargo overrides for the core sources this exact plugin manifest actually names."""
-    urls = re.findall(r'''\bgit\s*=\s*["']([^"']+)["']''', manifest)
-    urls += re.findall(r'''\[patch\.["']([^"']+)["']\]''', manifest)
-    sources = sorted({url for url in urls if source_repo(url) == "busbar"})
-    if not sources:
-        raise Refused("the OIDC module manifest names no supported busbar-contract source")
-    return [arg for url in sources
-            for arg in ("--config", f'patch.{json.dumps(url)}.busbar-contract.path={json.dumps(contract)}')]
+def lock_packages(lock):
+    """Each `[[package]]` table's flat `key = "value"` lines (the runner's python predates tomllib)."""
+    return [dict(re.findall(r'^(\w+) = "([^"]*)"$', block, re.M)) for block in lock.split("[[package]]")[1:]]
+
+
+def contract_patches(checkout, lock):
+    """scripts/test-libs.sh test_lib_contract_patches: one `--config` argument per busbar crate the
+    plugin lock reaches (a package whose source is GetBusbar/busbar by git) and URL a plugin names
+    busbar by, patching it to this tree's crate of that name (crates/*, or carried under third_party/*).
+    A crate this tree does not carry is refused, never left unpatched."""
+    members = {}
+    for parent in ("crates", "third_party"):
+        root = os.path.join(checkout, parent)
+        for entry in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+            try:
+                with open(os.path.join(root, entry, "Cargo.toml")) as f:
+                    manifest = f.read()
+            except OSError:
+                continue
+            package = re.search(r'^\[package\]\s*$(.*?)(?=^\[|\Z)', manifest, re.M | re.S)
+            name = package and re.search(r'^name\s*=\s*"([^"]+)"', package.group(1), re.M)
+            if name:
+                members.setdefault(name.group(1), []).append(os.path.join(root, entry))
+    source = re.compile(r"git\+https://(github\.com|git\.getbusbar\.dev)/GetBusbar/busbar(\.git)?[?#]")
+    crates = sorted({p["name"] for p in lock_packages(lock) if "name" in p and source.match(p.get("source", ""))})
+    if not crates:
+        raise Refused("the OIDC module's lock reaches no busbar crate")
+    patches = []
+    for crate in crates:
+        dirs = members.get(crate, [])
+        if len(dirs) != 1:
+            raise Refused(f"the OIDC module's lock names busbar crate {crate}, which this tree does not "
+                          "carry exactly once")
+        patches += [f'--config=patch."{url}".{crate}.path="{dirs[0]}"' for url in BUSBAR_URLS]
+    return patches
 
 
 def subject_builds(checkout, target):
@@ -582,11 +610,12 @@ def timed_build(argv, log, announce=None, **kwargs):
 
 
 def stage_oidc_module(checkout, target, log, env):
-    """busbar's OIDC module, from its own repo at the rev busbar SHIPS (oidc_pin), its busbar-contract
-    patched to THIS checkout (what the distribution workspace does for its dev edge), so the module
-    and the subject speak one plugin ABI. A fresh copy of the pinned source at the one shared build
-    location (the measured bundle's file times are preserved, so a module an earlier suite built
-    stays fresh). Returns its build argv and version."""
+    """busbar's OIDC module at its product vector pin (oidc_pin), staged and admitted exactly as
+    scripts/test-libs.sh stages its `oidc` row: a fresh copy at the one shared build location (the
+    measured bundle, or fetched --depth 1 from the forge at the pinned commit), its Cargo.lock the
+    pinned lock (sha256) and its .busbar-ref the cohort or `candidate`. Returns the build argv (the
+    dropped-in image, every busbar crate patched to THIS checkout so module and subject speak one
+    plugin ABI) and the module's version."""
     pin = oidc_pin(checkout)
     src = subject_build.oidc_source(target, pin["rev"])
     shutil.rmtree(src, ignore_errors=True)
@@ -602,15 +631,38 @@ def stage_oidc_module(checkout, target, log, env):
         _, head, _ = capture(["git", "-C", src, "rev-parse", "HEAD"])
         if head.strip() != pin["rev"]:
             raise Refused(f"the OIDC module source is at {head.strip()}, pinned {pin['rev']}", instrument=True)
-    contract = os.path.join(checkout, "crates", "busbar-contract")
-    with open(os.path.join(src, "Cargo.toml")) as manifest:
-        patches = contract_patches(manifest.read(), contract)
-    return subject_build.oidc_argv(src, target, patches), pin["version"]
+    try:
+        with open(os.path.join(src, "Cargo.lock"), "rb") as f:
+            lock = f.read()
+        with open(os.path.join(src, ".busbar-ref")) as f:
+            ref = (f.read().split() or [""])[0]
+    except OSError as e:
+        raise Refused(f"the OIDC module source is incomplete: {e}", instrument=True)
+    if hashlib.sha256(lock).hexdigest() != pin["lock_sha256"]:
+        raise Refused(f"the OIDC module's Cargo.lock differs from its pin {pin['lock_sha256']}", instrument=True)
+    if ref not in (pin["sdk"], "candidate"):
+        raise Refused(f"the OIDC module source SDK {ref!r} differs from the declared product cohort {pin['sdk']}",
+                      instrument=True)
+    lock = lock.decode("utf-8", "replace")
+    package = next((p for p in lock_packages(lock) if p.get("name") == pin["package"]), None)
+    if not package or not package.get("version"):
+        raise Refused(f"the OIDC module's Cargo.lock names no {pin['package']} version", instrument=True)
+    patches = contract_patches(checkout, lock)
+    return subject_build.oidc_argv(src, target, patches, pin["package"]), package["version"]
 
 
-def build_oidc_module(argv, target, log, env, announce=None):
-    """Build the staged module (stage_oidc_module's argv); its cdylib."""
-    rc = timed_build(argv, log, announce, cwd=os.path.dirname(argv[argv.index("--manifest-path") + 1]), env=env)
+def build_oidc_module(checkout, argv, target, log, env, announce=None):
+    """Build the staged module (stage_oidc_module's argv) from this checkout's root, as test-libs.sh
+    does (its .cargo/config.toml [env] applies). The patches re-resolve the busbar rows of the plugin's
+    lock (not --locked); the pinned lock is put back whatever the outcome. Its cdylib."""
+    lock_path = os.path.join(os.path.dirname(argv[argv.index("--manifest-path") + 1]), "Cargo.lock")
+    with open(lock_path, "rb") as f:
+        pinned = f.read()
+    try:
+        rc = timed_build(argv, log, announce, cwd=checkout, env=env)
+    finally:
+        with open(lock_path, "wb") as f:
+            f.write(pinned)
     if rc != 0:
         raise Refused(f"the OIDC module did not build (exit {rc}): {tail(log, 6)}")
     return subject_build.oidc_library(target)
@@ -627,7 +679,7 @@ def build_subject(checkout, target, work, log):
     busbar = subject_build.busbar_path(target)
     pack = subject_build.pack_path(target)
     argv, version = stage_oidc_module(checkout, target, log, env)
-    lib = build_oidc_module(argv, target, log, env)
+    lib = build_oidc_module(checkout, argv, target, log, env)
     plugins = os.path.join(work, "plugins")
     os.makedirs(plugins, exist_ok=True)
     rc = run([pack, "pack", "--lib", lib, "--name", "oidc", "--alias", "oidc", "--kind", "auth",
