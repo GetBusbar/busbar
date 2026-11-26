@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// BUILD-SCRIPT CODE, NOT A TEST: this file is `include!`d by crates/busbar/build.rs and runs at
+// build time. It sits in src/tests/ only so the core-lines ratchet (which does not count tests/
+// directories or build.rs) leaves it out; main.rs mounts it under #[cfg(test)] solely to unit-test
+// the decision. Product code does not belong in src/tests/ (the tools/ci-checks tests-mount guard,
+// landing separately, refuses any src/tests/ mount outside cfg(test)).
+
 // TIER-HARNESS (2A-sec, PM-INBOX 20992/21083/21219): a tier or release build never carries the
 // test harness. `test-harness` compiles in HARNESS-SIGN's first-party key hook (root/boot.rs: the
 // conformance gate's harness binary trusts a throwaway key from BUSBAR_TEST_HARNESS_FIRST_PARTY_KEY),
