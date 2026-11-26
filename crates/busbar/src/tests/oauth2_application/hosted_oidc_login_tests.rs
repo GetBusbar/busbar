@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Hosted browser login through the pinned OIDC product image (`busbar-auth-oidc`, the MIN-3 image
-//! `scripts/test-libs.sh` drops in as `BUSBAR_TEST_AUTH_OIDC_CDYLIB`), booted as the binary boots it
+//! `busbar-ci-checks test-libs` drops in as `BUSBAR_TEST_AUTH_OIDC_CDYLIB`), booted as the binary boots it
 //! (`native_admin`: `min3_boot` opens every identity provider and binds its hosted-login door
 //! before the generation serves).
 //!

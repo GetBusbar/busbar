@@ -1177,7 +1177,7 @@ mod e2e_plane_facts_wire {
         busbar_plugin_loader::test_host::needs_dropped_in_plugins(FILE_IMAGE);
         assert!(
             std::env::var_os(FILE_IMAGE).is_some(),
-            "{FILE_IMAGE} names the dropped-in file exporter (scripts/test-libs.sh row export-file); \
+            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file); \
              the default distribution does not link it"
         );
         let out = std::env::temp_dir().join(format!(

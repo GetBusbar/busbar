@@ -5,7 +5,7 @@
 //! on the real binary can replace a live hook's module with another dropped-in hook (P095-25: the admin
 //! `PUT /hooks/{name}` module swap). Two archives of one image are one plugin claimed twice (the loader
 //! refuses the second), so the swap needs an image of its own. It takes the same path as any dropped-in hook
-//! and is absent from every release build (never a row of `dist/default/Cargo.toml`; `scripts/test-libs.sh`
+//! and is absent from every release build (never a row of `dist/default/Cargo.toml`; `busbar-ci-checks test-libs`
 //! builds it for the distribution's tests, which stage it signed under the fixture publisher).
 //!
 //! - Module word `replacement-hook` (its alias, the image's one former name).

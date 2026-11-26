@@ -50,7 +50,7 @@ pub const UNVERIFIED_BODY: &[u8] =
 /// The statuses admission answers. A request that was admitted is answered none of them.
 pub const ADMISSION_STATUSES: [u16; 5] = [401, 403, 404, 405, 413];
 
-/// The variables a runner names the dropped-in images by (`scripts/test-libs.sh` rows). A
+/// The variables a runner names the dropped-in images by (`busbar-ci-checks test-libs` rows). A
 /// distribution that links the image needs none; one that does not is given the image here.
 pub const WS_TRANSPORT_IMAGE: &str = "BUSBAR_TEST_TRANSPORT_WS_CDYLIB";
 pub const WEBHOOK_SIGNATURE_IMAGE: &str = "BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB";

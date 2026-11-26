@@ -37,7 +37,7 @@ pub fn application_store_library() -> PathBuf {
     path
 }
 
-/// A separately built MIN-3 image a child-boot fixture stages: its `kind`, the scripts/test-libs.sh
+/// A separately built MIN-3 image a child-boot fixture stages: its `kind`, the busbar-ci-checks test-libs
 /// variable that names its file, and the archive stem it is staged under in the plugins directory.
 #[derive(Clone, Copy)]
 pub struct TestImage {
@@ -129,7 +129,7 @@ fn stage_signed(
             busbar_plugin_loader::test_host::needs_dropped_in_plugins(image.variable);
             let path = PathBuf::from(std::env::var_os(image.variable).unwrap_or_else(|| {
                 panic!(
-                    "{} is unset: it names the {} image the fixture stages (. scripts/test-libs.sh && test_libs); this test never skips",
+                    "{} is unset: it names the {} image the fixture stages (busbar-ci-checks test-libs); this test never skips",
                     image.variable, image.kind
                 )
             }));
@@ -478,13 +478,13 @@ pub fn release_policy(release: &SigningKey) -> TrustPolicy {
     }
 }
 
-/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
+/// Stage the separately built image `variable` names (`busbar-ci-checks test-libs`) under `directory` as
 /// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
 /// is a failure naming the variable, never a skip.
 pub(crate) fn stage_dropped_in(directory: &Path, kind: &str, variable: &str) -> String {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{variable} is unset: it names the image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         path.is_absolute() && path.is_file(),
@@ -558,7 +558,7 @@ include!(concat!(env!("OUT_DIR"), "/common_test_sources.rs"));
 
 /// `token_verifier` is the cdylib lookup alone: the token-verifying `kind: auth` image is the OIDC product's
 /// separately built MIN-3 cdylib, named by `BUSBAR_TEST_AUTH_OIDC_CDYLIB` (the `oidc` row of
-/// `scripts/test-libs.sh`). busbar-auth-oidc publishes no root test sources since its MIN-3 port (c882ae1), so
+/// `busbar-ci-checks test-libs`). busbar-auth-oidc publishes no root test sources since its MIN-3 port (c882ae1), so
 /// the root crate and the default distribution look it up the same way. Unset is `None`: the test fails, never skips.
 #[cfg(test)]
 pub(crate) mod token_verifier {
@@ -652,7 +652,7 @@ pub fn operator_sha256_of(path: impl AsRef<std::path::Path>) -> String {
     sha256(&std::fs::read(path).expect("the fixture's operator token file reads"))
 }
 
-/// The neutral reference `kind: auth` fixture image (`ref_auth_image`, the `ref_auth` row of `scripts/test-libs.sh`),
+/// The neutral reference `kind: auth` fixture image (`ref_auth_image`, the `ref_auth` row of `busbar-ci-checks test-libs`),
 /// named by `BUSBAR_TEST_REF_AUTH_CDYLIB`. Core tests that need "some real plugin module" use this, never a vendor product.
 #[cfg(test)]
 pub fn ref_auth_cdylib_path() -> Option<PathBuf> {
@@ -660,7 +660,7 @@ pub fn ref_auth_cdylib_path() -> Option<PathBuf> {
     std::env::var_os("BUSBAR_TEST_REF_AUTH_CDYLIB").map(PathBuf::from)
 }
 
-/// The neutral durable fixture Store (`fixture_store_image`, the `fixture-stores` row of `scripts/test-libs.sh`),
+/// The neutral durable fixture Store (`fixture_store_image`, the `fixture-stores` row of `busbar-ci-checks test-libs`),
 /// named by `BUSBAR_TEST_FIXTURE_STORE_CDYLIB`: a file-backed `kind: store` image that keeps what core commits across a
 /// reopen and a process restart. Core tests that prove core's durability, admin or boot behaviour over *some* real
 /// Store use this, never a vendor product. Unset is a failure naming the variable, never a skip.
@@ -678,7 +678,7 @@ pub fn fixture_store_second_library() -> PathBuf {
 fn fixture_store_image(variable: &str) -> PathBuf {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the fixture Store image (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{variable} is unset: it names the fixture Store image (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         path.is_absolute() && path.is_file(),

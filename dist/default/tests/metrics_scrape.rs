@@ -20,7 +20,7 @@ use e2e_support::{bearer, chat_answer, llm, send, Reply, Scripted, ADMIN_TOKEN, 
 use std::time::Instant;
 
 /// The variable a runner names the dropped-in prometheus export image by (the
-/// `export-prometheus` row of `scripts/test-libs.sh`). Unset, the distribution is taken to link
+/// `export-prometheus` row of `busbar-ci-checks test-libs`). Unset, the distribution is taken to link
 /// the image; a node that neither links it nor is given it refuses to boot, and the test fails.
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 

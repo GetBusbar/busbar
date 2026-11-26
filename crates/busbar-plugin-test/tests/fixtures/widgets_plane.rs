@@ -4,7 +4,7 @@
 //! THE WIDGETS PLANE (GENERIC-UNITS f): a plane image of the SDK test kit that ledgers two made-up units, so a
 //! test proves a unit core has never heard of is priced, limited and budgeted under its own name. It takes the same
 //! path as any dropped-in plane and is absent from every release build (never a row of `dist/default/Cargo.toml`;
-//! `scripts/test-libs.sh` builds it, `test_widgets_plane`, and a distribution test stages it signed under the
+//! `busbar-ci-checks test-libs` builds it, `test_widgets_plane`, and a distribution test stages it signed under the
 //! fixture publisher). In-process, a test includes this file with `#[path]` and admits [`PLUGIN`] through the
 //! facade's `Harness`. Core gains no test door for it.
 //!

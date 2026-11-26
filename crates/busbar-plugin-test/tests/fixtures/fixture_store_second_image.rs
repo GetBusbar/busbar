@@ -3,7 +3,7 @@
 
 //! The fixture store body (`fixture_store.rs`) under a second, distinct identity: a test that needs a store plugin
 //! other than the configured one (an upload, a rollback target beside the anchor) stages this image
-//! (`BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB`, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+//! (`BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB`, built by `busbar-ci-checks test-libs`). Never a row of dist/default; never in a
 //! release build.
 
 #![forbid(unsafe_code)]

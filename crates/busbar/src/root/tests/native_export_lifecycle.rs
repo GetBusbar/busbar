@@ -46,7 +46,7 @@ fn stage_image(directory: &Path, kind: &str, path: &Path, publisher: &str) -> St
 }
 
 impl NativeExport {
-    /// `variable` names the test-library variable (scripts/test-libs.sh) that holds the image of the exporter
+    /// `variable` names the test-library variable (busbar-ci-checks test-libs) that holds the image of the exporter
     /// under test. Unset is a failure naming the variable: never a skip, never a profile-directory fallback.
     ///
     /// The deployment boots through the production composition, as the shared native admin fixture
@@ -70,7 +70,7 @@ impl NativeExport {
             crate::root::test_plugins::FIXTURE_PUBLISHER,
         );
         let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-            panic!("{variable} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+            panic!("{variable} is unset: it names the Export image under test (busbar-ci-checks test-libs); this test never skips")
         }));
         assert!(
             path.is_absolute() && path.is_file(),

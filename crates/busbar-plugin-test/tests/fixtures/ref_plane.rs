@@ -5,7 +5,7 @@
 //! export and secret. It exists so a transport's conformance can drive a datagram accept through core with no
 //! product plane, no product route and no providers catalog: a fixture plane takes the same path as any dropped-in
 //! plane and is absent from every release build (never a row of `dist/default/Cargo.toml`; built and signed with
-//! the test key by `scripts/test-libs.sh`). Core gains no test door for it.
+//! the test key by `busbar-ci-checks test-libs`). Core gains no test door for it.
 //!
 //! - Root term `echo`: the operator's block for it is `echo:`.
 //! - One route, [`ROUTE`] `POST` [`PATH`]: caller class HOLDER (a verified credential holder), money UNIT (the

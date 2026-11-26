@@ -37,7 +37,7 @@ pub(crate) fn end_early(line: &str, exit: Option<fn(i32) -> !>) -> ! {
     }
 }
 
-/// The first step of a test that needs the dropped-in plugin library `needs` names (a `scripts/test-libs.sh`
+/// The first step of a test that needs the dropped-in plugin library `needs` names (a `busbar-ci-checks test-libs`
 /// variable or a built example). Where the platform loads dropped-in plugins
 /// ([`crate::admit::LOADS_DROPPED_IN_PLUGINS`]) it does nothing, so an unset variable still fails the test naming
 /// it. Elsewhere the test ends here and passes: it prints one line naming the capability and `needs`, and its

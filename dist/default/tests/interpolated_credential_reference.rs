@@ -73,7 +73,7 @@ const RESOLVED: &str = "declared-ref-RESOLVED-7f3b0c91e2d84a56b0c3";
 const HOST_VAR: &str = "BUSBAR_SEC_INTERP_REF_HOST";
 const HOST: &str = "upstream.invalid";
 
-/// The variable a runner names the recording plane image by (`scripts/test-libs.sh`
+/// The variable a runner names the recording plane image by (`busbar-ci-checks test-libs`
 /// `test_recording_plane`).
 const RECORDING_PLANE_IMAGE: &str = "BUSBAR_TEST_PLANE_RECORDING_CDYLIB";
 
@@ -263,7 +263,7 @@ pools:
         busbar_plugin_loader::test_host::needs_dropped_in_plugins(RECORDING_PLANE_IMAGE);
         let library = PathBuf::from(std::env::var_os(RECORDING_PLANE_IMAGE).unwrap_or_else(|| {
             panic!(
-                "{RECORDING_PLANE_IMAGE} names the recording plane image (scripts/test-libs.sh \
+                "{RECORDING_PLANE_IMAGE} names the recording plane image (busbar-ci-checks test-libs \
                  test_recording_plane); it is unset, so what core hands a plane cannot be read"
             )
         }));

@@ -3,7 +3,7 @@
 
 //! The fixture store (`fixture_store.rs`) as a dropped-in cdylib: the neutral durable `kind: store` image the engine's
 //! durability, admin and boot tests configure as their Store (`BUSBAR_TEST_FIXTURE_STORE_CDYLIB`, built by
-//! `scripts/test-libs.sh`). Never a row of dist/default; never in a release build.
+//! `busbar-ci-checks test-libs`). Never a row of dist/default; never in a release build.
 
 #![forbid(unsafe_code)]
 

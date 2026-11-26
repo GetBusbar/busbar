@@ -28,7 +28,7 @@ use busbar_contract::json::json;
 use crate::common;
 use crate::e2e_support::{bearer, send, Deployment, Key, Node, Reply};
 
-/// The variable `scripts/test-libs.sh` names the witness plane image by (its `witness-plane` row).
+/// The variable `busbar-ci-checks test-libs` names the witness plane image by (its `witness-plane` row).
 pub const WITNESS_IMAGE: &str = "BUSBAR_TEST_WITNESS_PLANE_CDYLIB";
 
 /// The plane's one route and the headers it reads (the witness plane's own vocabulary).
@@ -225,7 +225,7 @@ pub fn fleet(trucks: &[(&str, String, &str)], convoys: &str) -> String {
 pub fn witness(tag: &str) -> Deployment {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(WITNESS_IMAGE);
     std::env::var_os(WITNESS_IMAGE)
-        .unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {WITNESS_IMAGE}"));
+        .unwrap_or_else(|| panic!("busbar-ci-checks test-libs must provide {WITNESS_IMAGE}"));
     // DIAG-38790: the request path at debug, so a haul the node refuses or leaves unanswered says why in
     // the node log the harness prints (run 38790: every haul refused, render fallback, no answer head).
     Deployment::new(tag)

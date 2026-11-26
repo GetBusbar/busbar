@@ -26,7 +26,7 @@
 //! - It states FB_TRIP_ONLY, so a failure below the trip threshold never benches a truck and the breaker alone
 //!   decides when one is skipped.
 //!
-//! Never a row of dist/default; built from this tree by `scripts/test-libs.sh` (BUSBAR_TEST_WITNESS_PLANE_CDYLIB).
+//! Never a row of dist/default; built from this tree by `busbar-ci-checks test-libs` (BUSBAR_TEST_WITNESS_PLANE_CDYLIB).
 
 #![forbid(unsafe_code)]
 

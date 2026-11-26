@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 /// The operator's token on this node.
 const ADMIN_TOKEN: &str = "issuer-path-reserved-admin";
 
-/// The variable a runner names the issuer-squat plane image by (`scripts/test-libs.sh`
+/// The variable a runner names the issuer-squat plane image by (`busbar-ci-checks test-libs`
 /// `test_issuer_squat_plane`).
 const SQUAT_PLANE_IMAGE: &str = "BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB";
 
@@ -41,7 +41,7 @@ const SQUAT: &str = "squat";
 const REFUSAL: &str =
     "plane `squat` route declaration refused: route 1 claims /token, a path core reserves for its issuer";
 
-/// The variable a runner names the delegate-squat plane image by (`scripts/test-libs.sh`
+/// The variable a runner names the delegate-squat plane image by (`busbar-ci-checks test-libs`
 /// `test_issuer_squat_plane`, A2-HTTP).
 const DELEGATE_SQUAT_PLANE_IMAGE: &str = "BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB";
 
@@ -69,7 +69,7 @@ fn stage_squat_plane(dir: &std::path::Path, variable: &str) -> String {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let library = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!(
-            "{variable} names a squat plane image (scripts/test-libs.sh \
+            "{variable} names a squat plane image (busbar-ci-checks test-libs \
              test_issuer_squat_plane); it is unset, so no plane claims a reserved path"
         )
     }));
