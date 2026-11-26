@@ -251,6 +251,8 @@ class ExternalRBAC:
         self.stream = None
         self.receipts = []
         self.startup_failure = None
+        self.probe_failures = 0
+        self.last_probe_error_class = None
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -291,6 +293,12 @@ class ExternalRBAC:
                 "completed_legs": [r["label"] for r in self.receipts],
                 "scope": "declared operation, API action and timing only; no parameters or error text",
             }
+            if diagnostic["startup_probe"]:
+                # The JVM has not bound its API port yet: __enter__ keeps waiting, and only a
+                # startup that never answers is a finding (one ZAP_STARTUP_FAILURE, with these).
+                self.probe_failures += 1
+                self.last_probe_error_class = diagnostic["error_class"]
+                raise Refused("ZAP API not answering yet") from None
             encoded = json.dumps(diagnostic, ensure_ascii=True)
             (self.output / "api-failure.json").write_text(encoded + "\n")
             print("ZAP_API_FAILURE " + encoded, file=sys.stderr, flush=True)
@@ -376,6 +384,8 @@ class ExternalRBAC:
                         self.startup_failure = {
                             "reason": "startup-deadline-exceeded",
                             "exit_code": self.proc.poll(),
+                            "probe_failures": self.probe_failures,
+                            "last_probe_error_class": self.last_probe_error_class,
                         }
                         raise Refused("pinned ZAP startup deadline exceeded") from None
                     time.sleep(0.2)

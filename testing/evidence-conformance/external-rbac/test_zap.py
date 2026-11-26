@@ -226,13 +226,14 @@ class Matrix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             runner = zap.ExternalRBAC(work, Path(work) / "reports")
             runner.key, runner.base = "private-key", "http://127.0.0.1:1234"
+            captured = io.StringIO()
             with mock.patch.object(zap.urllib.request, "urlopen", side_effect=zap.urllib.error.URLError("private-text")), \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(zap.Refused):
+                    contextlib.redirect_stderr(captured), self.assertRaises(zap.Refused):
                 runner.api("core", "view", "version")
-            record = json.loads((runner.output / "api-failure.json").read_text())
-            self.assertTrue(record["startup_probe"])
-            self.assertIsNone(record["operation"])
-            self.assertNotIn("private-", json.dumps(record))
+            # Retryable: counted for the one startup diagnostic, never published as an API failure.
+            self.assertFalse((runner.output / "api-failure.json").exists())
+            self.assertEqual(captured.getvalue(), "")
+            self.assertEqual((runner.probe_failures, runner.last_probe_error_class), (1, "URLError"))
 
     def test_api_timeout_distinguishes_call_limit_from_runner_deadline(self):
         for before, after, timeout, exhausted in (
