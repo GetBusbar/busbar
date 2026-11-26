@@ -383,7 +383,7 @@ mod linked_secret_hardening_tests;
 #[path = "tests/loader_declared_settings.rs"]
 mod loader_declared_settings;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 pub(crate) fn install_normal_root_metadata() {
     super::tests::install_normal_root_metadata();
 }

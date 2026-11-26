@@ -41,7 +41,7 @@ use test_sync::{fence, AtomicU64, Mutex, MutexGuard, Ordering};
 
 /// Test builds: loom's primitives under the loom feature (the model `admission_gate_loom`),
 /// std's otherwise.
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
 mod test_sync {
     #[cfg(feature = "loom")]
     pub(super) use loom::sync::{
