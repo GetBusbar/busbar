@@ -20,7 +20,15 @@ pub(crate) const RELEASE_BUILD_ENV: &str = "BUSBAR_RELEASE_BUILD";
 
 /// Why this build must not be produced, or `None` when it may: `test_harness` is whether cargo
 /// enabled the package's `test-harness` feature (CARGO_FEATURE_TEST_HARNESS), `release_build` the
-/// value of RELEASE_BUILD_ENV in the build's environment.
-pub(crate) fn harness_refusal(_test_harness: bool, _release_build: Option<&str>) -> Option<String> {
-    None
+/// value of RELEASE_BUILD_ENV in the build's environment (an empty value is unset).
+pub(crate) fn harness_refusal(test_harness: bool, release_build: Option<&str>) -> Option<String> {
+    let tier = release_build.filter(|v| !v.is_empty())?;
+    test_harness.then(|| {
+        format!(
+            "TIER-HARNESS: this is a tier build ({RELEASE_BUILD_ENV}={tier}) and the `test-harness` \
+             feature is on. The harness compiles in a first-party key hook \
+             (BUSBAR_TEST_HARNESS_FIRST_PARTY_KEY) that no released artifact may carry: build the \
+             release without `test-harness`, or the harness without {RELEASE_BUILD_ENV}."
+        )
+    })
 }
