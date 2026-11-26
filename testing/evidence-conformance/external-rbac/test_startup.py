@@ -126,5 +126,67 @@ class StartupFailure(unittest.TestCase):
             self.assertFalse(runner.work.exists())
 
 
+# A stand-in ZAP that binds its API port only after a delay, as the real JVM does: until then every
+# startup probe is refused at the transport.
+SLOW_ZAP = (
+    "import http.server, json\n"
+    "port=int(sys.argv[sys.argv.index('-port')+1])\n"
+    "time.sleep(0.8)\n"
+    "class H(http.server.BaseHTTPRequestHandler):\n"
+    "    def do_POST(self):\n"
+    "        self.rfile.read(int(self.headers.get('content-length') or 0))\n"
+    "        ok = self.path == '/JSON/core/view/version/'\n"
+    "        body = json.dumps({'version': '2.17.0'} if ok else {'code': 'fixture_stop'}).encode()\n"
+    "        self.send_response(200)\n"
+    "        self.send_header('content-type', 'application/json')\n"
+    "        self.send_header('content-length', str(len(body)))\n"
+    "        self.end_headers()\n"
+    "        self.wfile.write(body)\n"
+    "    def log_message(self, *_):\n"
+    "        pass\n"
+    "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
+)
+
+
+class StartupProbe(unittest.TestCase):
+    """Nightly 41553: ten ZAP_API_FAILURE lines (startup_probe true) and an api-failure.json were
+    published while the probe was only waiting for ZAP to bind, and the row read as a ZAP failure."""
+
+    runner = StartupFailure.runner
+
+    def test_waiting_for_zap_to_bind_is_not_an_api_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner, bootstrap = self.runner(root, SLOW_ZAP)
+            captured = io.StringIO()
+            with mock.patch.object(zap, "bootstrap", bootstrap), \
+                    contextlib.redirect_stderr(captured):
+                # Startup got past the version probe: the next call is the fixture's stop.
+                with self.assertRaisesRegex(zap.Refused, "installedAddons: fixture_stop"):
+                    runner.__enter__()
+            self.assertNotIn("ZAP_API_FAILURE", captured.getvalue())
+            self.assertFalse((runner.output / "api-failure.json").exists())
+            self.assertFalse((runner.output / "startup-failure.json").exists())
+            self.assertIsNotNone(runner.proc.returncode)
+
+    def test_a_zap_that_never_binds_is_one_startup_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner, bootstrap = self.runner(root, "time.sleep(30)\n")
+            runner.deadline = time.monotonic() + 1.5
+            captured = io.StringIO()
+            with mock.patch.object(zap, "bootstrap", bootstrap), \
+                    contextlib.redirect_stderr(captured):
+                with self.assertRaisesRegex(zap.Refused, "startup deadline exceeded"):
+                    runner.__enter__()
+            diagnostic = json.loads((runner.output / "startup-failure.json").read_text())
+            self.assertEqual(diagnostic["reason"], "startup-deadline-exceeded")
+            self.assertGreater(diagnostic["probe_failures"], 0)
+            self.assertEqual(diagnostic["last_probe_error_class"], "URLError")
+            self.assertNotIn("ZAP_API_FAILURE", captured.getvalue())
+            self.assertEqual(captured.getvalue().count("ZAP_STARTUP_FAILURE "), 1)
+            self.assertFalse((runner.output / "api-failure.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
