@@ -30,9 +30,9 @@ const JOURNAL: NamespaceId = NamespaceId(*b"busbar.journal4\0");
 const HEAD_MAGIC: &[u8; 8] = b"BBJHEAD1";
 const OWNER_MAGIC: &[u8; 8] = b"BBJOWN01";
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
 pub(crate) mod historical;
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
 mod transfer;
 #[cfg(test)]
 pub(crate) use transfer::Handover;
