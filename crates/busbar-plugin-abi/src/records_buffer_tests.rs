@@ -290,11 +290,9 @@ fn put_records_full_checks_room_for_all_and_leaves_fixed_byte_identical() {
     let two = two_records();
     assert!(fixed.put_records(&two).is_err());
     assert_eq!(fixed.len(), before_len);
-    drop(fixed);
     let mut expected = vec![0u8; 2 * one];
     let mut again = Fixed::new(&mut expected);
     again.put_text(tag::TEXT, "prior").unwrap();
-    drop(again);
     assert_eq!(bytes, expected, "the whole backing is byte-identical");
 }
 
@@ -409,10 +407,8 @@ fn a_writer_without_its_own_put_records_refuses_and_writes_nothing() {
     let before = writer.0.as_bytes().to_vec();
     assert!(writer.put_records(&two_records()).is_err());
     assert_eq!(writer.0.as_bytes(), before.as_slice());
-    drop(writer);
     let mut expected = vec![0u8; 8 * one];
     let mut again = Fixed::new(&mut expected);
     again.put_text(tag::TEXT, "prior").unwrap();
-    drop(again);
     assert_eq!(bytes, expected, "the whole backing is byte-identical");
 }

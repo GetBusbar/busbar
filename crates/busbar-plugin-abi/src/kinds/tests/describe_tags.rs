@@ -146,7 +146,7 @@ fn no_two_plane_tags_share_a_number() {
 #[test]
 fn the_secret_describe_table_is_every_describe_tag_and_unique() {
     use crate::secret::tag as s;
-    let mut table = vec![
+    let mut table = [
         ("D_SUGAR", s::D_SUGAR),
         ("D_REF_SCHEMA", s::D_REF_SCHEMA),
         ("D_RESOLVES_OFFLINE", s::D_RESOLVES_OFFLINE),

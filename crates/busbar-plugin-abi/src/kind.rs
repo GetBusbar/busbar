@@ -316,8 +316,14 @@ macro_rules! kind {
             const _: () = {
                 let mut i = 0;
                 while i < tag::ADDED.len() {
+                    // Two asserts, not one `&&`: at REVISION 1 the joint range 2..=1 is empty, which clippy reports
+                    // per instantiation as impossible_comparisons. Same check, same message.
                     assert!(
-                        tag::ADDED[i].since >= 2 && tag::ADDED[i].since <= REVISION,
+                        tag::ADDED[i].since >= 2,
+                        "an ADDED tag's since is not in 2..=REVISION (revision 1 is the base)"
+                    );
+                    assert!(
+                        tag::ADDED[i].since <= REVISION,
                         "an ADDED tag's since is not in 2..=REVISION (revision 1 is the base)"
                     );
                     i += 1;
@@ -325,7 +331,11 @@ macro_rules! kind {
                 let mut i = 0;
                 while i < ADDED_CONST_SINCE.len() {
                     assert!(
-                        ADDED_CONST_SINCE[i] >= 2 && ADDED_CONST_SINCE[i] <= REVISION,
+                        ADDED_CONST_SINCE[i] >= 2,
+                        "an ADDED constant's since is not in 2..=REVISION (revision 1 is the base)"
+                    );
+                    assert!(
+                        ADDED_CONST_SINCE[i] <= REVISION,
                         "an ADDED constant's since is not in 2..=REVISION (revision 1 is the base)"
                     );
                     i += 1;

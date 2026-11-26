@@ -121,14 +121,14 @@ const INDEX_BITS_MAX: u32 = 20;
 
 /// The window hash: one multiply-mix per 4 bytes, in order, so a text's 4-, 8-, …, 32-byte hashes come from one
 /// pass. The top bits of the last multiply depend on every word.
-fn mix(hash: u64, word: &[u8]) -> u64 {
-    let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+fn mix(hash: u64, word: &[u8; MIN_NEEDLE]) -> u64 {
+    let word = u32::from_le_bytes(*word);
     (hash.rotate_left(32) ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 /// The hash of `bytes` (a multiple of 4 long, ≤ `WINDOW_MAX`).
 fn window_hash(bytes: &[u8]) -> u64 {
-    bytes.chunks_exact(MIN_NEEDLE).fold(0, mix)
+    bytes.as_chunks::<MIN_NEEDLE>().0.iter().fold(0, mix)
 }
 
 impl Index {
@@ -208,7 +208,7 @@ impl Index {
             let mut hash = 0;
             for (slot, word) in hashes[..reach]
                 .iter_mut()
-                .zip(rest.chunks_exact(MIN_NEEDLE))
+                .zip(rest.as_chunks::<MIN_NEEDLE>().0.iter())
             {
                 hash = mix(hash, word);
                 *slot = hash;
