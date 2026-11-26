@@ -816,39 +816,11 @@ fn the_release_feature_set_excludes_test_harness() {
 
     let root = dir.join("../..");
     // RELBIN: one release recipe. The shipped bytes are built by the shared release tooling (busbar-release
-    // build: dist/default, PGO and BOLT); the engine's own second recipe, scripts/release-build.sh, is gone and
-    // must not come back. scripts/pgo-build.sh builds the benchmark image only, from the same distribution.
+    // build: dist/default); the engine's own second recipe, scripts/release-build.sh, is gone and must not come back.
     assert!(
         !root.join("scripts/release-build.sh").exists(),
         "scripts/release-build.sh is a second release recipe beside busbar-release build"
     );
-    for script in ["scripts/pgo-build.sh"] {
-        let text = std::fs::read_to_string(root.join(script)).expect("read the release script");
-        let builds: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.starts_with('#') && l.contains("cargo build --release"))
-            .collect();
-        assert!(!builds.is_empty(), "{script} names its release build");
-        for b in builds {
-            if b.contains("--bin busbar-audit-verify") {
-                assert!(
-                    b.contains("--package busbar-kernel-audit")
-                        && b.contains("--target-dir target/audit-verifier"),
-                    "{script} builds the standalone verifier independently: {b}"
-                );
-            } else {
-                assert!(
-                    b.contains("--manifest-path dist/default/Cargo.toml --bin busbar"),
-                    "{script} builds the default distribution: {b}"
-                );
-            }
-            assert!(
-                !b.contains("--features") && !b.contains("--all-features"),
-                "{script}'s release build must take busbar's default features: {b}"
-            );
-        }
-    }
 }
 
 pub(super) fn constructor_child(validate: bool) -> ! {

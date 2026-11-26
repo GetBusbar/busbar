@@ -3,7 +3,7 @@
 
 //! GENERIC UNITS, THE PROOF (GENERIC-UNITS 0 and f): core prices, limits, budgets and meters a unit it has never
 //! heard of, under the unit's own name. The node is the shipped binary with the SDK test kit's widgets plane dropped
-//! in (`crates/busbar-plugin-test/tests/fixtures/widgets_plane.rs`, built by `scripts/test-libs.sh`
+//! in (`crates/busbar-plugin-test/tests/fixtures/widgets_plane.rs`, built by `busbar-ci-checks test-libs`
 //! `test_widgets_plane`): it ledgers two made-up count classes, `widgets` (estimated per request from the caller's
 //! `x-widgets` header, reported at the end of a 2xx answer) and `gadgets` (never reported), and states the sum
 //! `widget_points` = widgets + gadgets. Every name below is the fixture's; core is given each of them only by the
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, send, Deployment, Key, Node, Reply, WAIT};
 
-/// The variable `scripts/test-libs.sh` names the widgets plane image by.
+/// The variable `busbar-ci-checks test-libs` names the widgets plane image by.
 const IMAGE: &str = "BUSBAR_TEST_PLANE_WIDGETS_CDYLIB";
 /// The plane's root term: the operator's block, the walk kind and the grant (`allowed_widgetry`).
 const ROOT_TERM: &str = "widgetry";
@@ -241,7 +241,8 @@ fn widgetry(far: &FarEnd, units: Option<&str>) -> String {
 /// [`CAPPED`] holding `limit` when one is given.
 fn deployment(tag: &str, far: &FarEnd, units: Option<&str>, limit: Option<&str>) -> Deployment {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(IMAGE);
-    std::env::var_os(IMAGE).unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {IMAGE}"));
+    std::env::var_os(IMAGE)
+        .unwrap_or_else(|| panic!("busbar-ci-checks test-libs must provide {IMAGE}"));
     let deployment = Deployment::new(tag)
         .staged_image("plane", IMAGE)
         .section(&widgetry(far, units));

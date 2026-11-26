@@ -7,7 +7,7 @@
 //! bootstrap and rollback rules, plugin publication), never a vendor's. This body is that stand-in and nothing more:
 //! it names no product and speaks no backend protocol. It sits behind two images with distinct identities
 //! (`fixture_store_image`, `fixture_store_second_image`), so a test that needs two different store plugins has
-//! them. Never a row of dist/default and never in a release build (`scripts/test-libs.sh` builds both,
+//! them. Never a row of dist/default and never in a release build (`busbar-ci-checks test-libs` builds both,
 //! `BUSBAR_TEST_FIXTURE_STORE_CDYLIB` and `BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB`).
 //!
 //! Settings (an object): `path` (required, text): the one file the dataset lives in; `lock_wait_ms` (optional

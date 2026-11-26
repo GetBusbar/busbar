@@ -3,7 +3,7 @@
 
 //! E:49 (METRICS-HIST): a `/metrics` scrape after a served request renders the latency/size
 //! distributions (histogram or summary families), not only counters and gauges. The prometheus
-//! export image is dropped in from the variable a runner names it by (`scripts/test-libs.sh`).
+//! export image is dropped in from the variable a runner names it by (`busbar-ci-checks test-libs`).
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -25,7 +25,7 @@ const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 fn image(variable: &str) -> PathBuf {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{variable} is unset: it names the export image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         path.is_absolute() && path.is_file(),

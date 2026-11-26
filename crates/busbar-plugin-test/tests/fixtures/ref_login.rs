@@ -5,7 +5,7 @@
 //! login kind, for the engine's hosted-login end-to-end tests (`crates/busbar/src/tests/oauth2_application/
 //! hosted_login_e2e_tests.rs`). Each is its own dropped-in cdylib (`ref_login_redirect_image.rs`,
 //! `BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB`; `ref_login_credential_image.rs`,
-//! `BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB`; both built by `scripts/test-libs.sh`). Never a row of dist/default;
+//! `BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB`; both built by `busbar-ci-checks test-libs`). Never a row of dist/default;
 //! never in a release build. They prove core's login custody, never a vendor's protocol.
 //!
 //! - [`RefLoginRedirect`] (M_LOGIN + FB_LOGIN_REDIRECT). BEGIN answers REDIRECT

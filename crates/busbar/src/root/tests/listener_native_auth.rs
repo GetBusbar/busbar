@@ -4706,7 +4706,7 @@ async fn an_install_refused_at_enter_gives_its_place_back_and_leaves_no_entry() 
 // THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
 //
 // Two separately built MIN-3 auth products are dropped in exactly as production admits them (the
-// image through the loader's `admit`, from the libraries `scripts/test-libs.sh` builds at the
+// image through the loader's `admit`, from the libraries `busbar-ci-checks test-libs` builds at the
 // product pins: the `sigv4` row, `BUSBAR_TEST_AUTH_SIGV4_CDYLIB`, and the `oauth` row,
 // `BUSBAR_TEST_AUTH_OAUTH_CDYLIB`) and opened through the real registry. Core's judgement is what
 // is under test: the kernel's own chain, the Store's own credential custody and the deployment's
@@ -4735,7 +4735,7 @@ mod native_images {
 
     use super::*;
 
-    /// The variables `scripts/test-libs.sh` exports for the two dropped-in images.
+    /// The variables `busbar-ci-checks test-libs` exports for the two dropped-in images.
     const SIGV4_IMAGE: &str = "BUSBAR_TEST_AUTH_SIGV4_CDYLIB";
     const OAUTH_IMAGE: &str = "BUSBAR_TEST_AUTH_OAUTH_CDYLIB";
     /// The identities the images' stamps state: the plugin scope the test trust admits them under.
@@ -4838,7 +4838,7 @@ mod native_images {
     fn admitted(variable: &str, identity: &str, former_names: &[&str]) -> Registry {
         crate::root::exit::needs_dropped_in_plugins(variable);
         let path = std::env::var_os(variable).unwrap_or_else(|| {
-            panic!("{variable} names no library: provision it with scripts/test-libs.sh")
+            panic!("{variable} names no library: provision it with busbar-ci-checks test-libs")
         });
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("read the image {}: {e}", path.to_string_lossy()));

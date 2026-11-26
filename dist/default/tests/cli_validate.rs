@@ -18,52 +18,6 @@
 
 mod common;
 
-#[cfg(all(unix, linked_section_pools))]
-#[test]
-fn the_production_pgo_trainer_configuration_validates() {
-    let dir = fixture_dir("pgo-trainer");
-    let generator =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pgo-config.sh");
-    let generated = std::process::Command::new("bash")
-        .args([
-            "-eu",
-            "-c",
-            ". \"$1\"; write_run_configs 18080 18000",
-            "pgo-config",
-        ])
-        .arg(generator)
-        .env("WORK", &dir)
-        // The trainer writes its operator credential as this bearer's SHA-256.
-        .env("PGO_ADMIN_TOKEN", "pgo-test-admin")
-        .output()
-        .expect("generate the production trainer configuration");
-    assert!(
-        generated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&generated.stderr)
-    );
-    let validated = std::process::Command::new(common::boot::exe())
-        .arg("--validate")
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("PGO_MOCK_KEY", "pgo-test-upstream")
-        .env("PGO_BEDROCK_KEY", "AKIAPGOTRAINERTEST:pgo-test-secret")
-        .env("PGO_ADMIN_TOKEN", "pgo-test-admin")
-        .env(
-            "PGO_SIGNING_KEY",
-            "0000000000000000000000000000000000000000000000000000000000000001",
-        )
-        .output()
-        .expect("validate the trainer with the assembled product");
-    assert!(
-        validated.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&validated.stdout),
-        String::from_utf8_lossy(&validated.stderr)
-    );
-    std::fs::remove_dir_all(dir).expect("remove the trainer fixture");
-}
-
 /// The public benchmark's busbar deployment, byte for byte as the benchmarking repository ships it
 /// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
@@ -472,7 +426,7 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
 fn real_image(variable: &str) -> PathBuf {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{variable} is unset: it names the image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         path.is_absolute() && path.is_file(),
@@ -852,77 +806,6 @@ fn validate_summary_names_an_unsigned_tarball_as_the_signing_gate_reads_it() {
         "the skip line names the trust reason the gate matches: {line}"
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn the_signing_gate_reference_reaches_the_dropped_in_tarball_past_a_linked_alias() {
-    const NAME: &str = "busbar-store-memory";
-    const ALIAS: &str = "memory";
-    let gate = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/signing-gate.sh"),
-    )
-    .expect("read scripts/signing-gate.sh");
-    let arm = gate
-        .lines()
-        .find(|l| l.trim_start().starts_with("store)") && l.contains("REF="))
-        .expect("the gate has a store arm writing REF");
-    assert!(
-        arm.contains("$MANIFEST_NAME")
-            && !arm.contains("$PLUGIN_ALIAS")
-            && !arm.contains("$PLUGIN_CRATE"),
-        "the store arm names the tarball by its manifest name: {arm}"
-    );
-
-    for (tag, name, alias, linked) in [
-        ("signing-gate-ref", NAME, ALIAS, true),
-        (
-            "signing-gate-ref-unlinked",
-            "signing-gate-unlinked-memory",
-            "signing-gate-unlinked-memory",
-            false,
-        ),
-    ] {
-        let dir = fixture_dir(tag);
-        let mut m = plugins::manifest("store", name, "busbar");
-        m.alias = alias.into();
-        std::fs::write(dir.join("plugins/p.tar.gz"), plugins::seal(m, b"lib")).unwrap();
-        write_configs(
-            &dir,
-            &format!(
-                "{}store:\n  module: {name}\n",
-                plugins_block(&dir, true, false)
-            ),
-        );
-        let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-        let out = format!("{stdout}{stderr}");
-        if linked {
-            assert_eq!(code, 0, "the linked row answers `{name}`: {out}");
-            // The tarball names publisher `busbar` and carries no seal: the first-party verifier
-            // refuses it for the missing release seal (sign.rs first_party_signer_evidence).
-            assert!(
-                stdout.contains("0 validated, 1 skipped")
-                    && stdout.lines().any(|l| {
-                        l.trim_start()
-                            .starts_with(&format!("skipped: {name} (p.tar.gz) "))
-                            && l.contains("Busbar artifacts require a release seal")
-                    }),
-                "the loader's verdict names the unsigned tarball under test: {out}"
-            );
-        } else {
-            assert_eq!(
-                code, 1,
-                "no row answers `{name}`: an unsigned tarball refuses: {out}"
-            );
-            assert!(
-                out.contains("was not loaded")
-                    && (out.contains("manifest carries no signature")
-                        || out.contains("allow_untrusted")),
-                "the refusal is the trust verdict on the tarball: {out}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(linked_section_pools)]

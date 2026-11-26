@@ -6,7 +6,7 @@
 //!
 //! The OIDC product's MIN-3 image (`busbar-auth-oidc`, a separate plugin the default distribution does not link) is
 //! dropped in exactly as production admits it (the signed image through the loader's `admit`, from the library
-//! `scripts/test-libs.sh` builds at the product pin and names in `BUSBAR_TEST_AUTH_OIDC_CDYLIB`) and opened through
+//! `busbar-ci-checks test-libs` builds at the product pin and names in `BUSBAR_TEST_AUTH_OIDC_CDYLIB`) and opened through
 //! the real registry and the real Need handlers (`HostNeeds` over the production network owner, `ServingConnector`).
 //! The image declares `/issuer`, `/jwks_url` and `/token_endpoint` as `fetch` endpoint positions, and every URL the
 //! operator wrote there that it dials (the discovery document at the issuer, the key set, the token endpoint) is a
@@ -53,7 +53,7 @@ use busbar_plugin_loader::instance::{
 use busbar_ports::binder::RefSource;
 use busbar_ports::CallCx;
 
-/// The variable `scripts/test-libs.sh` exports for the OIDC product's dropped-in image (its `oidc` row).
+/// The variable `busbar-ci-checks test-libs` exports for the OIDC product's dropped-in image (its `oidc` row).
 const OIDC_IMAGE: &str = "BUSBAR_TEST_AUTH_OIDC_CDYLIB";
 
 /// The identity the OIDC image's stamp states: the plugin scope the test trust admits it under.
@@ -409,12 +409,12 @@ impl busbar_kernel::directory::PluginDirectory for NoDirectory {
 
 type OidcNeeds = HostNeeds<NoCustody, NoRecords, NoDirectory>;
 
-/// The OIDC image's bytes, as `scripts/test-libs.sh` built them at the product pin. A missing library is the job's
+/// The OIDC image's bytes, as `busbar-ci-checks test-libs` built them at the product pin. A missing library is the job's
 /// set-up failure, never a skipped test.
 fn oidc_image() -> Vec<u8> {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(OIDC_IMAGE);
     let path = std::env::var_os(OIDC_IMAGE).unwrap_or_else(|| {
-        panic!("{OIDC_IMAGE} names no library: provision it with scripts/test-libs.sh (row `oidc`)")
+        panic!("{OIDC_IMAGE} names no library: provision it with busbar-ci-checks test-libs (row `oidc`)")
     });
     std::fs::read(&path)
         .unwrap_or_else(|e| panic!("read the OIDC image {}: {e}", path.to_string_lossy()))
