@@ -48,7 +48,7 @@ use std::env;
 
 include!("src/build_stamp.rs");
 include!("src/linked_gen.rs");
-include!("src/release_guard.rs");
+include!("src/tests/release_guard.rs");
 
 #[path = "src/link_policy.rs"]
 mod link_policy;
@@ -82,7 +82,7 @@ fn main() {
     );
     println!(
         "cargo:rerun-if-changed={}",
-        core.join("src/release_guard.rs").display()
+        core.join("src/tests/release_guard.rs").display()
     );
 
     println!("cargo:rustc-env=BUSBAR_CORE_DIR={}", core.display());

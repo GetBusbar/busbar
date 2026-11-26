@@ -398,7 +398,7 @@ fn a_tier_build_refuses_the_test_harness() {
 
     let script = include_str!("../../build.rs");
     for wired in [
-        "include!(\"src/release_guard.rs\")",
+        "include!(\"src/tests/release_guard.rs\")",
         "harness_refusal(",
         "env::var_os(\"CARGO_FEATURE_TEST_HARNESS\")",
         "env::var(RELEASE_BUILD_ENV)",
