@@ -813,25 +813,28 @@ minted secret carries over.
   opt in now gets its usage chunk on the fallback hop too. **Migration:** if you priced or
   capacity-planned on 1.5.5's numbers for traffic that routinely fails over, expect those keys'
   recorded spend to rise to what they actually used; no config change is needed.
-- 1.6.0 Improvements: a Gemini turn that used a server-side tool bills the tool-use tokens Google
-  charges for. Vertex reports `usageMetadata.toolUsePromptTokenCount` beside `promptTokenCount`,
-  not inside it — on a real `gemini-2.5-flash` capture the field is `32` while the entire
-  `promptTokenCount` is `18`, and Google's own `totalTokenCount` reconciles only when the term is
-  added. 1.5.5 read it as a slice of the prompt and left it out of the bill, so every grounded /
-  server-tool Gemini turn was under-counted by exactly that term (32 of 222 tokens — 14% — on that
-  capture), and the shortfall scaled with tool use. 1.6.0 counts it in the input tier, where Google
-  charges it, on the buffered path and on the recovery path a response too large to reassemble
-  takes. A Gemini client reading a cross-protocol response still sees the term beside the prompt
-  count exactly as Vertex spells it, and the `totalTokenCount` busbar synthesizes now reproduces
-  Google's. Nothing else about a Gemini response changed, and a turn with no server-side tool use
-  bills exactly as it did. See [Spec fidelity](#spec-fidelity) and
+- 1.6.0 Improvements: a Gemini turn that used a server-side tool meters the tool-use prompt tokens
+  as their own price-optional unit, `tool_use_prompt_tokens`. Vertex reports
+  `usageMetadata.toolUsePromptTokenCount` beside `promptTokenCount`, not inside it — on a real
+  `gemini-2.5-flash` capture the field is `32` while the entire `promptTokenCount` is `18`, and
+  Google's own `totalTokenCount` reconciles only when the term is added. 1.5.5 never read it.
+  1.6.0 records it on the buffered path and on the recovery path a response too large to
+  reassemble takes, and counts input exactly as 1.5.5 did (`promptTokenCount` less
+  `cachedContentTokenCount`). The unit is always recorded and can be limited and budgeted by count;
+  a rate card that leaves it unpriced bills it at nothing, so a Gemini lane bills what 1.5.5 billed
+  until you price it. Whether Google bills these tokens is unproven (see
+  [the 1.6 migration guide](docs/migration-1.6.md#usage-and-rate-cards)). A Gemini client reading
+  a cross-protocol response still sees the term beside the prompt count exactly as Vertex spells
+  it, and the `totalTokenCount` busbar synthesizes now reproduces Google's. Nothing else about a
+  Gemini response changed, and a turn with no server-side tool use bills exactly as it did. See
+  [Spec fidelity](#spec-fidelity) and
   [the recorded discrepancy](qa/evidence/gemini-usage-metadata-spec-discrepancy.md). **Migration:**
-  if your traffic uses Gemini server-side tools (grounding, code execution, function calling),
-  expect those keys' recorded spend to rise to what Google actually invoices; no config change is
-  needed.
+  if your invoice bills Gemini tool-use prompt tokens, price
+  `pools.rate_card.<lane>.units.tool_use_prompt_tokens`; otherwise no config change is needed.
 - 1.6.0 Improvements: a Gemini turn ledgers every usage count Google itemizes, each in its own
-  meter class, and nothing else. `promptTokenCount` and `toolUsePromptTokenCount` are input, `cachedContentTokenCount` is cache
-  read (out of the prompt), `candidatesTokenCount` and `thoughtsTokenCount` are output — every
+  meter class, and nothing else. `promptTokenCount` (less the cache) is input,
+  `toolUsePromptTokenCount` is the price-optional `tool_use_prompt_tokens`,
+  `cachedContentTokenCount` is cache read (out of the prompt), `candidatesTokenCount` and `thoughtsTokenCount` are output — every
   integer count the pinned Gemini wire lock declares under `usageMetadata`, on the buffered, streamed
   and truncated-recovery paths. `totalTokenCount` is Google's sum, never a unit: when it exceeds the
   itemized counts, busbar logs a WARN naming the gap and ledgers it under the open class
@@ -1470,13 +1473,14 @@ each dialect translates, field by field, is listed in the
   (`generateContent` with inline audio) served same-dialect, from a Gemini caller to a Gemini
   upstream, was not billed at all: no usage, no ledger line, no cap or budget charge. It is now
   billed. On every route, a transcription now ledgers `usageMetadata` the way a Gemini chat turn
-  does: `promptTokenCount` less `cachedContentTokenCount`, plus `toolUsePromptTokenCount`, is input;
-  `cachedContentTokenCount` is cache read, priced at the cache-read rate; `candidatesTokenCount` plus
+  does: `promptTokenCount` less `cachedContentTokenCount` is input; `toolUsePromptTokenCount` is
+  the price-optional `tool_use_prompt_tokens`; `cachedContentTokenCount` is cache read, priced at the cache-read rate; `candidatesTokenCount` plus
   `thoughtsTokenCount` is output, since Google prices output including thinking. Previously only
   the prompt and candidates counts were billed and the rest were recorded as unbilled residuals.
   Thinking now counts against token caps and budgets. In the response, a Gemini caller's
   `candidatesTokenCount` now includes thinking tokens, `promptTokenCount` still includes cached
-  tokens and also includes any tool-use prompt tokens, and `cachedContentTokenCount` is echoed. An
+  tokens but never tool-use prompt tokens (their own class; a transcription carries no tools), and
+  `cachedContentTokenCount` is echoed. An
   OpenAI-shaped caller on a Gemini upstream sees `output_tokens` and `total_tokens` rise by the
   thinking tokens, and `input_tokens` keep cached tokens inside them and add tool-use prompt
   tokens, so `input_tokens + output_tokens == total_tokens`. A count Google sends unreadable is

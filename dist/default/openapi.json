@@ -3861,6 +3861,40 @@
           {
             "additionalProperties": false,
             "properties": {
+              "per": {
+                "enum": [
+                  "minute",
+                  "hour",
+                  "day",
+                  "month",
+                  "total"
+                ]
+              },
+              "pool": {
+                "type": "string"
+              },
+              "tool_use_prompt_tokens": {
+                "format": "uint64",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer",
+                "x-busbar-exact-number": {
+                  "bits": 64,
+                  "representation": "json-integer-token",
+                  "signed": false
+                },
+                "x-busbar-integer-token": "unsigned"
+              }
+            },
+            "required": [
+              "tool_use_prompt_tokens",
+              "per"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "interactions_flex_input_tokens": {
                 "format": "uint64",
                 "maximum": 18446744073709551615,
@@ -4673,6 +4707,7 @@
                   "code_interpreter_completed_calls",
                   "hosted_shell_completed_calls",
                   "characters",
+                  "tool_use_prompt_tokens",
                   "interactions_flex_input_tokens",
                   "interactions_flex_output_tokens",
                   "interactions_flex_cache_read_tokens",
@@ -53526,6 +53561,40 @@
             {
               "additionalProperties": false,
               "properties": {
+                "per": {
+                  "enum": [
+                    "minute",
+                    "hour",
+                    "day",
+                    "month",
+                    "total"
+                  ]
+                },
+                "pool": {
+                  "type": "string"
+                },
+                "tool_use_prompt_tokens": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer",
+                  "x-busbar-exact-number": {
+                    "bits": 64,
+                    "representation": "json-integer-token",
+                    "signed": false
+                  },
+                  "x-busbar-integer-token": "unsigned"
+                }
+              },
+              "required": [
+                "tool_use_prompt_tokens",
+                "per"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "interactions_flex_input_tokens": {
                   "format": "uint64",
                   "maximum": 18446744073709551615,
@@ -54337,6 +54406,7 @@
                     "code_interpreter_completed_calls",
                     "hosted_shell_completed_calls",
                     "characters",
+                    "tool_use_prompt_tokens",
                     "interactions_flex_input_tokens",
                     "interactions_flex_output_tokens",
                     "interactions_flex_cache_read_tokens",
