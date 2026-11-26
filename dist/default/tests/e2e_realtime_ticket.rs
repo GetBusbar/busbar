@@ -324,7 +324,7 @@ fn call_record(node: &Node, key: &Key) -> Option<Value> {
 #[test]
 fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
     let provider = provider();
-    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session_ms: 0 }\n  fees: { per_request: 0, per_session: 1 }\n";
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, unitemized_tokens: 0, session_ms: 0 }\n  fees: { per_request: 0, per_session: 1 }\n";
     let node = calls_deployment(Deployment::new("ticket-budget-cut"), &provider, rates)
         .section("groups:\n  capped:\n    limits:\n      - { budget: 1, per: total }\n")
         .boot();
