@@ -1389,7 +1389,7 @@ impl Registry {
                     s.name
                 ))
             })?;
-        // PLUG-A2A-OPEN-4K: a CHECK that asked a host service is still FAULT (audited, the open refused), but its
+        // PLUG-OPEN-4K: a CHECK that asked a host service is still FAULT (audited, the open refused), but its
         // error says so: `Fault(Panic)` with no panic message sent the reader looking for a panic that never ran.
         let denied = AtomicBool::new(false);
         let denied_at = &denied;
