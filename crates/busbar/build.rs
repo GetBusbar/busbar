@@ -48,6 +48,7 @@ use std::env;
 
 include!("src/build_stamp.rs");
 include!("src/linked_gen.rs");
+include!("src/release_guard.rs");
 
 #[path = "src/link_policy.rs"]
 mod link_policy;
@@ -56,6 +57,14 @@ mod link_policy;
 mod test_source_gen;
 
 fn main() {
+    // TIER-HARNESS: a tier build (busbar-release sets RELEASE_BUILD_ENV) never compiles the harness in.
+    println!("cargo:rerun-if-env-changed={RELEASE_BUILD_ENV}");
+    if let Some(refusal) = harness_refusal(
+        env::var_os("CARGO_FEATURE_TEST_HARNESS").is_some(),
+        env::var(RELEASE_BUILD_ENV).ok().as_deref(),
+    ) {
+        panic!("{refusal}");
+    }
     println!("cargo:rerun-if-env-changed=BUSBAR_PGO");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
 
@@ -70,6 +79,10 @@ fn main() {
     println!(
         "cargo:rerun-if-changed={}",
         core.join("src/build_stamp.rs").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        core.join("src/release_guard.rs").display()
     );
 
     println!("cargo:rustc-env=BUSBAR_CORE_DIR={}", core.display());
