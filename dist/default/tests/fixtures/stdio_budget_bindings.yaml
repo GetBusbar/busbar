@@ -1,0 +1,7 @@
+  role_bindings:
+    idp:
+      tester: { group: tiny, allowed_tools: [ws, ws_greet] }
+groups:
+  tiny:
+    limits:
+      - { requests: 2, per: hour }
