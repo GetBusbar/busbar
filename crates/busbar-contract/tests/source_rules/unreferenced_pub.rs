@@ -63,11 +63,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("section.rs", "split_section", "plugin interface"),
     (
         "section.rs",
-        "read_section",
-        "plugin interface: RULING E8 option 2, the section read a plugin calls through the JSON facade",
-    ),
-    (
-        "section.rs",
         "MEMBER_PROGRAM",
         "named by a doc link in conn.rs, which another task holds",
     ),
