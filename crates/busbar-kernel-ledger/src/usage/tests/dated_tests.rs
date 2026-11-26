@@ -599,7 +599,7 @@ fn fee_eras_equal_the_list_they_replaced_over_a_random_run() {
     for step in 0..4_000 {
         let roll = next();
         let era = (roll >> 8) % 6; // 0 is the implicit remainder
-        if roll % 3 == 0 {
+        if roll.is_multiple_of(3) {
             eras.refund(era);
             if let Some((_, n)) = model.iter_mut().find(|(e, n)| *e == era && *n > 0) {
                 *n -= 1;
