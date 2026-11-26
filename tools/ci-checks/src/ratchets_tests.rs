@@ -993,7 +993,7 @@ struct FakeFleet {
 }
 
 fn named(list: &[&str], repo: &str) -> bool {
-    list.iter().any(|name| *name == repo)
+    list.contains(&repo)
 }
 
 fn repo_of(dir: &Path) -> String {
