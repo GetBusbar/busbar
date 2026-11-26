@@ -197,7 +197,9 @@ impl NativeListener {
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
         // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
         // storage account, the rustls session and its buffers) is made until its first byte
-        // arrives, inside the same handshake bound a silent peer was always held to.
+        // arrives, inside the same handshake bound a silent peer was always held to. The byte is
+        // peeked, not the socket's readiness awaited: readiness may be reported before any byte
+        // (tokio starts an accepted socket as readable), and a peek waits past it to the byte.
         let handshake_due = accepted_at
             .checked_add(self.limits.handshake_timeout)
             .ok_or(InputError::Capacity)?;
@@ -206,7 +208,7 @@ impl NativeListener {
             return Err(InputError::Io(std::io::ErrorKind::TimedOut.into()));
         }
         let mut secured = tokio::time::timeout_at(handshake_due, async {
-            stream.readable().await?;
+            stream.peek(&mut [0_u8; 1]).await?;
             security.wrap(self.raw(stream)).await
         })
         .await
@@ -251,6 +253,9 @@ impl NativeListener {
             ));
         }
         let mut due = std::pin::pin!(tokio::time::sleep_until(due));
+        // The byte is peeked (left for the session to read), not readiness awaited: readiness can
+        // be reported before the peer sent anything, and a peek waits past it to the byte.
+        let mut probe = [0_u8; 1];
         loop {
             if *stopped.borrow() {
                 return Ok(false);
@@ -262,7 +267,9 @@ impl NativeListener {
                         busbar_contract::response_delivery::ResponseStop::Deadline,
                     ));
                 },
-                ready = stream.readable() => return ready.map(|()| true).map_err(InputError::Io),
+                peeked = stream.peek(&mut probe) => {
+                    return peeked.map(|_| true).map_err(InputError::Io);
+                },
                 changed = stopped.changed() => {
                     if changed.is_err() {
                         return Ok(false);
