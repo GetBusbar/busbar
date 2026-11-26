@@ -118,7 +118,7 @@ fn valid_path(path: &str) -> bool {
             if comma {
                 return false;
             }
-            if command != 0 && arity != 0 && (count == 0 || count % arity != 0) {
+            if command != 0 && arity != 0 && (count == 0 || !count.is_multiple_of(arity)) {
                 return false;
             }
             let next = bytes[at].to_ascii_uppercase();
@@ -195,7 +195,7 @@ fn valid_path(path: &str) -> bool {
         }
         count += 1;
     }
-    !comma && command != 0 && (arity == 0 || (count > 0 && count % arity == 0))
+    !comma && command != 0 && (arity == 0 || (count > 0 && count.is_multiple_of(arity)))
 }
 
 #[cfg(test)]
