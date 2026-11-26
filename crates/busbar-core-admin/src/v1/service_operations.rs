@@ -1477,7 +1477,7 @@ impl AdminService {
         let bucket = match window {
             None => current,
             Some(w) => {
-                if w % busbar_kernel::governance::METERING_BUCKET_SECS != 0 {
+                if !w.is_multiple_of(busbar_kernel::governance::METERING_BUCKET_SECS) {
                     return Err(AdminError::Validation(format!(
                         "window must be a UTC-day bucket start (a multiple of {}); got {w}",
                         busbar_kernel::governance::METERING_BUCKET_SECS
@@ -1771,7 +1771,7 @@ pub(super) fn project_usage_rows_with_observations(
                 .into_iter()
                 .map(|(class, n)| (class, n.to_decimal_string()))
                 .collect(),
-            spend_micros: if record.spent_nanos % 1_000 == 0 {
+            spend_micros: if record.spent_nanos.is_multiple_of(1_000) {
                 (record.spent_nanos / 1_000).to_string()
             } else {
                 format!(
