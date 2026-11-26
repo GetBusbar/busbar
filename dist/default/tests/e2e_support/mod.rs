@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code, unused_imports)]
+
 //! Support for the end-to-end listener tests (`tests/e2e_*.rs`): the real binary booted on a
 //! written deployment, scripted far ends on loopback sockets, and what a caller and an operator
 //! can read back. Nothing here reaches into the engine: every fact a test asserts crossed a socket.
@@ -74,6 +77,7 @@ pub fn chat_answer(prompt_tokens: u64, completion_tokens: u64) -> Value {
 pub struct Scripted {
     pub port: u16,
     answer: Arc<Mutex<(u16, String)>>,
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     received: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 }
 

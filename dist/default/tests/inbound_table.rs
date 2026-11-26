@@ -977,6 +977,7 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     // The one unverified answer: every 401 with no declared challenge has these exact bytes, one
     // set for a caller that presented no credential and one for a caller whose presented
     // credential was rejected (RFC 6750 §3.1: only the challenge's `error` tells them apart).
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let mut unverified: [Option<(Vec<u8>, Option<String>, Option<String>)>; 2] = [None, None];
     // The unverified 401s of routes whose plane renders them (ENVELOPE_PLANES): row, caller,
     // (body, challenge, content type).

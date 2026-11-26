@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! THE CROSS-DIALECT TRANSLATION MATRIX (DESIGN-REFINE §24.3, card XD-1): one generic runner every
 //! plane's table is run by, on the real binary. OUR OWN TEST, never called conformance: no outside
 //! suite judges a translated pair.
@@ -1611,8 +1614,10 @@ async fn serve_ws(
     received: Arc<Mutex<Vec<Received>>>,
 ) {
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let head: Arc<Mutex<Option<(String, Vec<(String, String)>)>>> = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&head);
+    #[allow(clippy::result_large_err)] // the handshake callback's Err type is fixed by tungstenite
     let callback = move |request: &Request, response: Response| {
         let headers = request
             .headers()
@@ -2044,7 +2049,9 @@ fn base64_embeddings_read(message: &Value) -> Option<Value> {
                 return None;
             }
             let vector: Vec<Value> = bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|f| Value::new_f64(f64::from(f32::from_le_bytes([f[0], f[1], f[2], f[3]]))))
                 .collect::<Option<_>>()?;
             read.insert("embedding", Value::from(vector));
@@ -4539,13 +4546,12 @@ pub fn schedule_with(cells: &[Cell], benches: impl Fn(&Cell) -> bool) -> Vec<Pas
     let mut rounds: BTreeMap<&str, usize> = BTreeMap::new();
     for (at, cell) in cells.iter().enumerate() {
         let mut runs = runs_of(cell);
-        let isolated = if runs.last() == Some(&Run::Failing) {
-            runs.pop()
-        } else if runs == [Run::Whole] && benches(cell) {
-            runs.pop()
-        } else {
-            None
-        };
+        let isolated =
+            if runs.last() == Some(&Run::Failing) || (runs == [Run::Whole] && benches(cell)) {
+                runs.pop()
+            } else {
+                None
+            };
         if let Some(run) = isolated {
             let round = rounds.entry(cell.upstream.as_str()).or_insert(0);
             *round += 1;

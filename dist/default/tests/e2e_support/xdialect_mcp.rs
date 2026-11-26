@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! THE MCP CROSS-REVISION TABLE ON THE REAL BINARY (card XD-6-RUN; DESIGN-REFINE §24, the plane's
 //! XD-6 table). OUR OWN TEST, never called conformance: no outside suite judges a translated pair.
 //!
@@ -187,6 +190,7 @@ fn table_dir() -> PathBuf {
 /// compiled from them on first use.
 struct Schemas {
     docs: BTreeMap<String, (String, Vec<u8>, Value)>,
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     compiled: Mutex<BTreeMap<(String, String), Result<Arc<spec::SchemaShape>, String>>>,
 }
 
@@ -1622,8 +1626,8 @@ impl Matrix {
         let members: Vec<Member> = FIXTURES
             .iter()
             .map(|(form_name, server, form, speaks)| match form {
-                Form::Stdio => Member::stdio(form_name, server, *speaks, &dir),
-                _ => Member::https(form_name, server, *form, *speaks, &identity),
+                Form::Stdio => Member::stdio(form_name, server, speaks, &dir),
+                _ => Member::https(form_name, server, *form, speaks, &identity),
             })
             .collect();
         let mut section = String::from(

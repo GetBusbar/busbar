@@ -60,8 +60,7 @@
 
 mod common;
 mod e2e_support;
-#[path = "e2e_support/signed_card.rs"]
-mod signed_card;
+use e2e_support::xdialect::signed_card;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;

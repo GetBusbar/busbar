@@ -298,6 +298,7 @@ fn query(url: &url::Url, name: &str) -> String {
         .into_owned()
 }
 
+#[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
 fn serve_one(
     mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     (seen, wire): (&Mutex<Vec<(String, Option<String>)>>, &Mutex<Vec<Vec<u8>>>),

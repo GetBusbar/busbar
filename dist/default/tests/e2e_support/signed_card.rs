@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! A pinned A2A agent for the end-to-end tests: an Ed25519 root the operator holds out of band, and
 //! an agent card signed by it (A2A v1.0 AgentCardSignature). An `unpinned` agent is never sighted
 //! and never approvable (`docs/a2a.md` "What Busbar verifies"), so a test that connects and
