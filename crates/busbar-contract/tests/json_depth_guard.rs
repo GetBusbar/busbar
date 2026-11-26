@@ -59,11 +59,11 @@ fn fixture_body(case: &json::Value) -> String {
         "objects" => format!("{}1{}", r#"{"k":"#.repeat(n), "}".repeat(n)),
         _ => {
             let open: String = (0..n)
-                .map(|i| if i % 2 == 0 { "[" } else { r#"{"k":"# })
+                .map(|i| if i.is_multiple_of(2) { "[" } else { r#"{"k":"# })
                 .collect();
             let close: String = (0..n)
                 .rev()
-                .map(|i| if i % 2 == 0 { "]" } else { "}" })
+                .map(|i| if i.is_multiple_of(2) { "]" } else { "}" })
                 .collect();
             format!("{open}1{close}")
         }
