@@ -586,13 +586,13 @@ impl TailBook {
                 .iter()
                 .map(|outbox| outbox.held.lock().unwrap_or_else(PoisonError::into_inner))
                 .collect();
-            for (_at, held) in held.iter_mut().enumerate() {
+            for held in held.iter_mut() {
                 // TEST ONLY (row c3): every outbox locked, this one not yet swapped.
                 #[cfg(test)]
                 {
                     CUT_HOOK.with(|hook| {
                         if let Some(hook) = hook.borrow_mut().as_mut() {
-                            hook(_at);
+                            hook(taken.len()); // this outbox's index: one push per earlier outbox
                         }
                     });
                 }
