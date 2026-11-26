@@ -482,6 +482,42 @@ async fn a_tls_connection_begins_its_handshake_at_its_first_byte_not_at_accept()
     );
 }
 
+/// A plain peer's first byte is awaited, not its socket's readiness: a socket the runtime reports
+/// readable before its peer has sent anything (tokio 1.54 starts every accepted socket as
+/// readable) is still waiting, holding nothing, and the peer's first byte ends the wait.
+#[tokio::test]
+async fn a_plain_connection_waits_for_its_peers_first_byte_not_for_readiness() {
+    use tokio::io::AsyncWriteExt as _;
+    busbar_core_admin::install();
+    let app = crate::root::min3_auth::tests::physical_app().await;
+    let port = Arc::new(ObservedBegin {
+        inner: crate::root::min3_boot::transports::tests::framer(&["http"]),
+        slots: ["admin_listen".into()],
+        seen: Default::default(),
+    });
+    let (native, budget) = admin_native(app, port);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let (_keep_open, mut running) = tokio::sync::watch::channel(false);
+    let mut waiting =
+        std::pin::pin!(native.first_byte(&stream, std::time::Instant::now(), &mut running));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), waiting.as_mut())
+            .await
+            .is_err(),
+        "a silent peer is still waiting for its first byte"
+    );
+    assert_eq!(budget.used(), (0, 0), "nothing is charged before it");
+    client.write_all(b"G").await.unwrap();
+    assert!(
+        matches!(waiting.await, Ok(true)),
+        "its first byte ends the wait"
+    );
+}
+
 fn payload(
     source: &busbar_contract::storage::StorageSource,
     bytes: &[u8],
