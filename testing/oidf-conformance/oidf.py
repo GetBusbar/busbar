@@ -211,6 +211,16 @@ class Refused(Exception):
         self.instrument = instrument
 
 
+def inside(root, *parts):
+    """`parts` joined under `root`, resolved (symlinks, `..`), and refused when the result leaves `root`.
+    Every file the rig reads or writes in a checkout or source tree goes through this."""
+    base = os.path.realpath(root)
+    path = os.path.realpath(os.path.join(base, *parts))
+    if os.path.commonpath([base, path]) != base:
+        raise Refused(f"{os.path.join(*parts)} resolves outside {root}", instrument=True)
+    return path
+
+
 def say(*parts):
     print("oidf:", *parts, file=sys.stderr, flush=True)
 
@@ -523,7 +533,7 @@ def oidc_pin(checkout):
     (scripts/ci-product-pins.json), read exactly as scripts/test-libs.sh reads it. OIDC is a dropped-in
     product (dist/default does not carry it), so the vector is its one pin home. Returns {url, rev,
     package, image, lock_sha256, sdk}; the row's own sdk wins over the vector's cohort."""
-    path = os.path.join(checkout, "scripts", "ci-product-pins.json")
+    path = inside(checkout, "scripts", "ci-product-pins.json")
     try:
         with open(path) as f:
             vector = json.load(f)
@@ -569,9 +579,9 @@ def contract_patches(checkout, lock):
         root = os.path.join(checkout, parent)
         for entry in sorted(os.listdir(root)) if os.path.isdir(root) else ():
             try:
-                with open(os.path.join(root, entry, "Cargo.toml")) as f:
+                with open(inside(root, entry, "Cargo.toml")) as f:
                     manifest = f.read()
-            except OSError:
+            except (OSError, Refused):
                 continue
             package = re.search(r'^\[package\]\s*$(.*?)(?=^\[|\Z)', manifest, re.M | re.S)
             name = package and re.search(r'^name\s*=\s*"([^"]+)"', package.group(1), re.M)
@@ -632,9 +642,9 @@ def stage_oidc_module(checkout, target, log, env):
         if head.strip() != pin["rev"]:
             raise Refused(f"the OIDC module source is at {head.strip()}, pinned {pin['rev']}", instrument=True)
     try:
-        with open(os.path.join(src, "Cargo.lock"), "rb") as f:
+        with open(inside(src, "Cargo.lock"), "rb") as f:
             lock = f.read()
-        with open(os.path.join(src, ".busbar-ref")) as f:
+        with open(inside(src, ".busbar-ref")) as f:
             ref = (f.read().split() or [""])[0]
     except OSError as e:
         raise Refused(f"the OIDC module source is incomplete: {e}", instrument=True)
@@ -655,7 +665,7 @@ def build_oidc_module(checkout, argv, target, log, env, announce=None):
     """Build the staged module (stage_oidc_module's argv) from this checkout's root, as test-libs.sh
     does (its .cargo/config.toml [env] applies). The patches re-resolve the busbar rows of the plugin's
     lock (not --locked); the pinned lock is put back whatever the outcome. Its cdylib."""
-    lock_path = os.path.join(os.path.dirname(argv[argv.index("--manifest-path") + 1]), "Cargo.lock")
+    lock_path = inside(os.path.dirname(argv[argv.index("--manifest-path") + 1]), "Cargo.lock")
     with open(lock_path, "rb") as f:
         pinned = f.read()
     try:
