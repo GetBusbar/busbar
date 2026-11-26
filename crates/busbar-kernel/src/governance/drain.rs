@@ -399,6 +399,7 @@ impl ExitAdmissions {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/drain_tests.rs"]
 mod tests;
 
@@ -450,5 +451,6 @@ impl ShutdownRequest {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/switch_flip_tests.rs"]
 mod switch_flip_tests;

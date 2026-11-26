@@ -546,5 +546,6 @@ pub(crate) fn check_candidate(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/security_policy_tests.rs"]
 mod async_scope_tests;

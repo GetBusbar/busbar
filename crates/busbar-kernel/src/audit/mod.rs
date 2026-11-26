@@ -299,13 +299,16 @@ fn walk<R: ChainedRecord>(records: &[R], anchor: Anchor) -> Result<(), ChainBrea
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/audit_entry_record.rs"]
 pub(crate) mod audit_entry_record;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/chain_tests.rs"]
 mod chain_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/boot_verify_golden.rs"]
 mod boot_verify_golden;

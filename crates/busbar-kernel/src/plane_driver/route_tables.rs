@@ -108,5 +108,6 @@ pub(crate) fn queued_depth_of(member_set: &str) -> u64 {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/route_tables_tests.rs"]
 mod route_tables_tests;

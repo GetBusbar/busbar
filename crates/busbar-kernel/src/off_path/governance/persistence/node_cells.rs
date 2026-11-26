@@ -909,5 +909,6 @@ pub fn family_index_put(family: NamespaceId, time: u64) -> RecordStoreResult<Mut
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "node_cells_tests.rs"]
 mod tests;

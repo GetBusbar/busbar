@@ -78,5 +78,6 @@ pub fn outcome_arg(reference: &str, outcome: u32) -> Reply {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "outcome_tests.rs"]
 mod tests;

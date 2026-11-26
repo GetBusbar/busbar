@@ -205,9 +205,11 @@ impl GovState {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/admitted_view_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/unit_session_remaining_tests.rs"]
 mod unit_session_remaining_tests;

@@ -302,5 +302,6 @@ fn verdict_of(verdict: u64) -> u32 {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plane_judge_tests.rs"]
 mod tests;

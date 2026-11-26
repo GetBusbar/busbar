@@ -583,13 +583,17 @@ impl StorePushQueue {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod fetch_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod worker_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod held_tests;

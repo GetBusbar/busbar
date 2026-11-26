@@ -111,5 +111,6 @@ pub async fn tick_alone(mut tick: Tick) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/core_watch_tests.rs"]
 mod tests;

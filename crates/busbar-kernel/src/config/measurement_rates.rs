@@ -79,5 +79,6 @@ pub fn compose(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/measurement_rates_tests.rs"]
 mod tests;

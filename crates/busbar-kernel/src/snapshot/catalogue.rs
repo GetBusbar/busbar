@@ -745,5 +745,6 @@ pub fn plane_carried_series(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/metric_catalogue_tests.rs"]
 mod tests;

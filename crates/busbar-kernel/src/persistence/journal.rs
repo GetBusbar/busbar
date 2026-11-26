@@ -835,10 +835,12 @@ impl Replay<'_, '_> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "journal_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/head_cell_tests.rs"]
 mod head_cell_tests;
 

@@ -667,5 +667,6 @@ pub(crate) fn issued_lines(head: &HeadCredentials) -> (Vec<&str>, usize) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/native_keys_tests.rs"]
 mod tests;

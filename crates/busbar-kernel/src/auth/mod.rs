@@ -2809,84 +2809,104 @@ pub mod route_chain;
 pub mod upstream_binding;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/signed_instance.rs"]
 pub(crate) mod signed_instance;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/open_provider_tests.rs"]
 mod open_provider_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plugin_chain_tests.rs"]
 mod plugin_chain_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/chain_walk_tests.rs"]
 mod chain_walk_tests;
 
 /// A4: a data chain's responders run apart from its verifiers and stamp the answer.
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/responder_chain_tests.rs"]
 mod responder_chain_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/no_axis_tests.rs"]
 mod no_axis_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/acceptance_1_5_5_tests.rs"]
 mod acceptance_1_5_5_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/native_admin_permit_tests.rs"]
 mod native_admin_permit_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/ticket_admission_policy.rs"]
 mod ticket_admission_policy;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/ticket_single_path.rs"]
 mod ticket_single_path;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/verified_caller_policy.rs"]
 mod verified_caller_policy;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/caller_custody_tests.rs"]
 mod caller_custody_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/one_authn_tests.rs"]
 mod one_authn_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/admin_grant_tests.rs"]
 mod admin_grant_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/sender_constraint_by_verdict.rs"]
 mod sender_constraint_by_verdict;
 
 pub mod admission_table;
 pub mod core_answer;
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 pub mod reference_plane;
 pub mod route_record;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/inbound_table.rs"]
 mod inbound_table;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/counted_unit_tests.rs"]
 mod counted_unit_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/public_metadata_tests.rs"]
 mod public_metadata_tests;

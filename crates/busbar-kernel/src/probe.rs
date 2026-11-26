@@ -218,5 +218,6 @@ where
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/probe_tests.rs"]
 mod probe_tests;

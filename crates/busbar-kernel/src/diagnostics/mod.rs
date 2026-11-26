@@ -40,6 +40,7 @@ mod emit;
 pub use emit::emit;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/catalog_tests.rs"]
 mod catalog_tests;
 

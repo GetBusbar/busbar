@@ -565,5 +565,6 @@ impl PortMoney {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_money_tests.rs"]
 mod tests;

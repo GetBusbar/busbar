@@ -606,9 +606,11 @@ pub fn catalog<K: Calls + ?Sized>(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_auth_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/refuse_request_tests.rs"]
 mod refuse_request_tests;

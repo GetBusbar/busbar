@@ -354,5 +354,6 @@ pub(crate) const OPAQUE_DESCRIPTION: &str =
      for this resource. A JWT access token is required here.";
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/audience_tests.rs"]
 mod audience_tests;

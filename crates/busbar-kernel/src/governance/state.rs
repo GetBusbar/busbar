@@ -2912,6 +2912,7 @@ fn install_cursor_keys(keys: Option<&SigningKeys>) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod historical_fee_tests {
     use super::*;
 
@@ -2963,5 +2964,6 @@ fn release_without_cell(bucket: &str) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/fleet_reclaim_cases.rs"]
 mod fleet_reclaim_cases;

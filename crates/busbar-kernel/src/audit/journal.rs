@@ -82,8 +82,10 @@ pub struct NeutralBody {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/journal_lock_tests.rs"]
 mod journal_lock_tests;
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/journal_tests.rs"]
 mod journal_tests;

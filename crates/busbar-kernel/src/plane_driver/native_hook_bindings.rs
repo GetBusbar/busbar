@@ -375,5 +375,6 @@ impl Bindings {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "native_hook_bindings/tests/construction.rs"]
 mod tests;

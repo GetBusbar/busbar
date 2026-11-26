@@ -38,5 +38,6 @@ pub(super) fn downgraded_in<S: AsRef<str>>(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/admin_sender_constraint.rs"]
 mod tests;

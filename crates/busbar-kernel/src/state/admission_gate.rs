@@ -208,6 +208,7 @@ impl AdmissionGate {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/admission_gate_tests.rs"]
 mod tests;
 

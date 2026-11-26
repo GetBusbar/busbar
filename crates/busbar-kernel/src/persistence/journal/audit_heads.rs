@@ -563,6 +563,7 @@ pub(super) async fn load(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use super::*;
 

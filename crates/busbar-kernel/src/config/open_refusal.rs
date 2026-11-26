@@ -38,6 +38,7 @@ pub fn first(refusal: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use super::*;
 

@@ -241,6 +241,7 @@ fn primary_scope() -> (&'static str, &'static str) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/groups_tests.rs"]
 mod tests;
 
@@ -880,13 +881,16 @@ impl Serialize for LimitCfg {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/groups.rs"]
 mod limit_grammar_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/group_limit_removed_keys.rs"]
 mod group_limit_removed_keys;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/group_limit_docs_truth.rs"]
 mod group_limit_docs_truth;

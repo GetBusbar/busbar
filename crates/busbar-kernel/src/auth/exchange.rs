@@ -526,5 +526,6 @@ fn refusal(e: &ExchangeError, presented: bool) -> Response {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/exchange_tests.rs"]
 mod tests;

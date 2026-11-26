@@ -572,10 +572,12 @@ pub(crate) fn declared_wire_formats(plane: &str) -> &'static [&'static str] {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/telemetry_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/telemetry_exited_banks_tests.rs"]
 mod exited_banks_tests;
 

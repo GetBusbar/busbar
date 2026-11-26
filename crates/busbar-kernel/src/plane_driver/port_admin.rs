@@ -119,5 +119,6 @@ pub use crate::off_path::plane_port_admin::answer;
 use crate::off_path::plane_port_admin::plane_headers;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_admin_tests.rs"]
 mod tests;

@@ -485,5 +485,6 @@ impl InFlight {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/inflight_tests.rs"]
 mod inflight_tests;

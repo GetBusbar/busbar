@@ -499,6 +499,7 @@ impl StorageAccount for ChannelStorage {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod retained_instance_tests {
     use super::ChannelBudget;
 

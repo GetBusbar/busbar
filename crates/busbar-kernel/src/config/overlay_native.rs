@@ -667,5 +667,6 @@ fn stage_chunks(held: &HeldOp, bytes: &[u8]) -> Vec<Request> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/overlay_native_tests.rs"]
 mod tests;

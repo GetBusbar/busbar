@@ -779,5 +779,6 @@ impl Sustained {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/login_limits_node_tests.rs"]
 mod tests;

@@ -557,9 +557,11 @@ pub fn default_policy_timeout_ms() -> u64 {
 pub const DEFAULT_OUTPUT_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/hooks.rs"]
 mod default_on_error_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/child_dispatch.rs"]
 mod child_dispatch;

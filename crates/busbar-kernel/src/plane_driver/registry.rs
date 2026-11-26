@@ -702,17 +702,21 @@ plane_behaviour! {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/registry_memo_tests.rs"]
 mod registry_memo_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/published_trust_key_tests.rs"]
 mod published_trust_key_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/described_plane_tests.rs"]
 mod described_plane_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/dialect_words_unique.rs"]
 mod dialect_words_unique;

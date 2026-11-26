@@ -281,5 +281,6 @@ fn duration_ms(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/section_tests.rs"]
 mod section_tests;

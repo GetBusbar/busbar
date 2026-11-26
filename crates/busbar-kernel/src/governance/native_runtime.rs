@@ -325,5 +325,6 @@ fn store_error(error: &dyn std::fmt::Display) -> RecordStoreError {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/admin_usage_cold_tests.rs"]
 mod admin_usage_cold_tests;

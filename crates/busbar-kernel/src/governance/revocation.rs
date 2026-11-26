@@ -609,5 +609,6 @@ impl crate::refresh::Refreshable for RevocationSync {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/revocation_tests.rs"]
 mod tests;

@@ -201,5 +201,6 @@ fn refuse(reason: &'static str) -> DataRefused {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/native_sender_tests.rs"]
 mod tests;
