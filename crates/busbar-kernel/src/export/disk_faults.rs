@@ -83,6 +83,7 @@ impl DiskFaults {
     /// Record what one `disk.append` reported. Every fault is counted; only a fault whose latch
     /// was clear is logged. A landed append clears the open and append latches; a rotation that
     /// was attempted clears the latch of each rotation step that did not fail.
+    #[cfg(test)]
     pub(crate) fn note(
         &self,
         instance: &str,

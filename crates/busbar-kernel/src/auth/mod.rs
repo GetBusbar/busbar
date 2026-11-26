@@ -280,6 +280,7 @@ impl std::fmt::Debug for PendingClaim {
 }
 
 impl PendingClaim {
+    #[cfg(test)]
     pub(crate) fn for_identity(
         provider: &busbar_contract::kept::Text,
         identity: &busbar_contract::auth_calls::VerifiedIdentity,
@@ -623,6 +624,7 @@ fn admin_verification_timed_out(_: tokio::time::error::Elapsed) -> Judgement {
     Judgement::without_verdict(Vec::new())
 }
 
+#[allow(dead_code)] // TODO(lint-debt): used only by tests; cfg(test) would orphan its callees
 pub(crate) fn keys_arm_verdict(
     gov: Option<&crate::governance::GovState>,
     candidate: Option<&str>,

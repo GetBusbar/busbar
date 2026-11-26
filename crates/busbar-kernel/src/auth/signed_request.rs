@@ -21,6 +21,7 @@ impl SignedRequestAuthority {
         self.0.authority.original_key()
     }
 
+    #[allow(dead_code)] // TODO(lint-debt): used only by tests; cfg(test) would orphan its callees
     pub(super) fn verified(authority: VerifiedKeyAuthority) -> Self {
         Self(Arc::new(Occurrence {
             authority: Arc::new(authority),
