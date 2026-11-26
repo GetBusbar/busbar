@@ -158,6 +158,7 @@ struct LegacyLexeme(Count);
 impl<'de> serde::Deserialize<'de> for LegacyLexeme {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         struct Legacy;
+        #[allow(clippy::serde_api_misuse)] // visit_string without visit_str: see visit_string
         impl<'de> serde::de::Visitor<'de> for Legacy {
             type Value = LegacyLexeme;
 
@@ -165,6 +166,8 @@ impl<'de> serde::Deserialize<'de> for LegacyLexeme {
                 f.write_str("a legacy number lexeme")
             }
 
+            // Owned-only on purpose: the old JSON reader's synthetic map value arrives
+            // through Serde's owned string deserializer; a borrowed str is not a legacy lexeme.
             fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Self::Value, E> {
                 CountVisitor::read(&text).map(LegacyLexeme)
             }
@@ -511,7 +514,7 @@ impl fmt::Display for Count {
         write!(f, "{whole}")?;
         if fraction != 0 {
             let mut width = COUNT_SCALE as usize;
-            while fraction % 10 == 0 {
+            while fraction.is_multiple_of(10) {
                 fraction /= 10;
                 width -= 1;
             }
