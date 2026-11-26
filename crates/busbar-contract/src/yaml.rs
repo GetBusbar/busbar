@@ -467,8 +467,8 @@ impl Error {
     }
 
     /// The key-naming part of a type, value, length, unknown-field or missing-field refusal (for
-    /// instance `invalid type, expected u64`, `unknown field `oauth`, expected ...`), built from the
-    /// refusal's structured arguments. Unlike `message`, it never holds a written value.
+    /// instance `invalid type, expected u64`, `unknown field `listen`, expected ...`), built from
+    /// the refusal's structured arguments. Unlike `message`, it never holds a written value.
     #[must_use]
     pub fn key_naming(&self) -> Option<&str> {
         self.naming.as_deref()
