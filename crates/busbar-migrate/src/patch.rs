@@ -24,8 +24,9 @@
 //!   sequence item's first key (`- name: x`) keeps its line; any other removed key beside a new
 //!   one at its position is a removal and an addition;
 //! - any edit inside a flow collection, including a flow item of a block sequence
-//!   (`- {name: x}`): that collection re-emitted in flow style, every unchanged scalar and key
-//!   copied from its source slice.
+//!   (`- {name: x}`) and a whole document written as one flow mapping (a JSON object): that
+//!   collection re-emitted in flow style, every unchanged scalar and key copied from its source
+//!   slice.
 //!
 //! Everything else is copied. An edit the writer cannot place refuses VERIFY naming the path.
 
@@ -40,10 +41,13 @@ use crate::{Refusal, STAMP_KEY};
 /// Stamp the document `config_version: <format>`. A document that carries the key (a stamped start)
 /// has its value replaced where it is written, by the patch writer, comments and all; else the key
 /// is inserted as the document's first key: after a leading block of blank lines, comments,
-/// directives and the `---` marker, before the first key. Nothing else changes.
+/// directives and the `---` marker, before the first key; a document written as one flow mapping
+/// (a JSON object) gains it as that mapping's first entry, through the patch writer. Nothing else
+/// changes.
 ///
 /// # Errors
-/// CONFIG when the document's root is not a block mapping the line can open (proof one fails);
+/// CONFIG when the document's root is neither a block mapping the line can open nor a flow mapping
+/// (proof one fails);
 /// VERIFY when a written stamp's text cannot be kept.
 pub fn stamp(text: &str, format: u64) -> Result<String, Refusal> {
     if let Ok(before @ Value::Map(_)) = yaml::from_str::<Value>(text) {
@@ -57,6 +61,22 @@ pub fn stamp(text: &str, format: u64) -> Result<String, Refusal> {
                 }
             }
             return rewrite(text, &before, &after, "config.yaml");
+        }
+        // A whole-document flow mapping (one JSON object): no line can open it, so the stamp opens
+        // the mapping itself, written by the patch writer (its proof one), then held to this proof one.
+        if text
+            .get(first_key_offset(text)..)
+            .is_some_and(|rest| rest.trim_start().starts_with('{'))
+        {
+            let mut after = before.clone();
+            if let (Value::Map(pairs), Ok(number)) =
+                (&mut after, yaml::from_str::<Value>(&format.to_string()))
+            {
+                pairs.insert(0, (Value::from(STAMP_KEY), number));
+            }
+            let written = rewrite(text, &before, &after, "config.yaml")?;
+            proof_one(Some(text), &written, format)?;
+            return Ok(written);
         }
     }
     let at = first_key_offset(text);
@@ -387,8 +407,17 @@ impl Writer<'_> {
         let Node::Map(entries) = &index.value else {
             return Err(writer_refusal(self.shown, "(the document)"));
         };
-        if self.is_flow(offset(&index).unwrap_or(0)) {
-            return Err(writer_refusal(self.shown, "(the document)"));
+        // A whole-document flow mapping (a config.yaml written as one JSON object, which is YAML)
+        // is a flow collection like any other (RULES A6, migrate never refuse): re-emitted whole in
+        // flow style, every unchanged key and scalar copied from its source slice.
+        let start = offset(&index).unwrap_or(0);
+        if self.is_flow(start) {
+            let end = flow_end(self.text, start)
+                .ok_or_else(|| writer_refusal(self.shown, "(the document)"))?;
+            let mut path = Vec::new();
+            let with = self.flow(&mut path, after, Some((before, &index)))?;
+            self.push(&path, start..end, with);
+            return self.apply();
         }
         let mut path = Vec::new();
         self.block_map(&mut path, entries, was, now, 0..self.text.len())?;

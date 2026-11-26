@@ -859,6 +859,49 @@ fn an_issuer_only_hosted_login_with_a_long_secret_path_is_written_keeping_its_te
     );
 }
 
+/// Conformance job 160581 (h2, evidence-audit-trail): a 1.5.5 config.yaml written as one JSON
+/// object (JSON is YAML; the core suites' rigs write theirs so) was refused at boot, BUSBAR-9007
+/// VERIFY "could not keep config.yaml's authored text at `(the document)`". RULES A6 (migrate,
+/// never refuse): the passes' tree is written by the patch writer in flow style and stamped, and
+/// the written document reads back as the stamp followed by the planned tree.
+#[test]
+fn a_1_5_5_config_written_as_one_json_object_is_upgraded_and_stamped() {
+    let providers_file = format!("/tmp/{}/subject/providers.yaml", "conformance.".repeat(8));
+    assert!(
+        providers_file.len() > 80,
+        "the path is past the emitter's fold"
+    );
+    let source = format!(
+        "{{\n  \"listen\": \"127.0.0.1:41001\",\n  \"admin_listen\": \"127.0.0.1:41002\",\n  \
+         \"store\": {{\n    \"module\": \"memory\"\n  }},\n  \"providers\": {{}},\n  \"models\": {{}},\n  \
+         \"auth\": {{\n    \"chain\": [],\n    \"admin_auth\": []\n  }},\n  \
+         \"providers_file\": \"{providers_file}\"\n}}\n"
+    );
+    let before: Value = yaml::from_str(&source).expect("fixture parses");
+    let (after, _) = passes(&source, &facts()).expect("the passes accept it");
+    let written =
+        crate::patch::rewrite(&source, &before, &after, "config.yaml").unwrap_or_else(|refusal| {
+            panic!("a JSON config.yaml is migrated, never refused: {refusal}")
+        });
+    assert!(
+        yaml::same_tree(&yaml::from_str::<Value>(&written).expect("parses"), &after),
+        "{written}"
+    );
+    let stamped = crate::patch::stamp(&written, 1).unwrap_or_else(|refusal| {
+        panic!("a JSON config.yaml is stamped, never refused: {refusal}")
+    });
+    let reread: Value = yaml::from_str(&stamped).expect("the stamped document parses");
+    let (first, rest) = reread
+        .as_mapping()
+        .and_then(|pairs| pairs.split_first())
+        .expect("a mapping with the stamp");
+    assert_eq!(first.0.as_str(), Some("config_version"), "{stamped}");
+    assert!(
+        yaml::same_tree(&Value::Map(rest.to_vec()), &after),
+        "{stamped}"
+    );
+}
+
 /// The same value already under `settings` is kept; a different one is refused, naming the key and
 /// never either value.
 #[test]
