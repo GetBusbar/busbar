@@ -17,7 +17,9 @@ use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_ports::binder::{BindError, ConfigBinder, DestDef, RefSource, TrustAnchor};
+use busbar_ports::binder::{
+    BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
+};
 
 use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
 
@@ -74,10 +76,24 @@ mod settles {
     busbar_plugin_abi::plugin!(Auth, Settles, name: "check-grow-auth");
 }
 
-/// Binds the bag as it is: no secret, trust, destination or reference position.
+/// Binds the bag as it is: no secret, trust, destination or reference position. The CHECK declares no network
+/// endpoint, so the frozen network candidate is the empty set (as the kernel binder freezes it); any endpoint is
+/// refused (fail closed). Without this the trait default refuses every freeze, and a CHECK that grew and passed
+/// still failed the open as "CHECK network authority is missing".
 struct Binder;
 
 impl ConfigBinder for Binder {
+    fn freeze_network(
+        &self,
+        _instance: u64,
+        endpoints: &[NetworkEndpoint],
+    ) -> Result<(), BindError> {
+        if endpoints.is_empty() {
+            Ok(())
+        } else {
+            Err(BindError::BadNetwork)
+        }
+    }
     fn bind(
         &self,
         _: u64,
