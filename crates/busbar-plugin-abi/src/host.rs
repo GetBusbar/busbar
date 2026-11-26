@@ -337,14 +337,14 @@ const _: fn() = || {
         fn some_item() {}
     }
     impl<T: ?Sized> AmbiguousIfClone<()> for T {}
-    impl<T: ?Sized + Clone> AmbiguousIfClone<u8> for T {}
+    impl<T: Clone> AmbiguousIfClone<u8> for T {}
     let _ = <Digest as AmbiguousIfClone<_>>::some_item;
 
     trait AmbiguousIfCopy<A> {
         fn some_item() {}
     }
     impl<T: ?Sized> AmbiguousIfCopy<()> for T {}
-    impl<T: ?Sized + Copy> AmbiguousIfCopy<u8> for T {}
+    impl<T: Copy> AmbiguousIfCopy<u8> for T {}
     let _ = <Digest as AmbiguousIfCopy<_>>::some_item;
 };
 
