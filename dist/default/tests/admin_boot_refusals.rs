@@ -469,6 +469,7 @@ fn admin_boot_refusals_an_empty_admin_chain_admits_no_one() {
     }
     .serving("empty-chain-control");
     let write = format!(r#"{{"name":"{PROBE_KEY}"}}"#);
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let probes: [(&str, &str, &str, Option<&str>, &[u8]); 4] = [
         ("a read with no credential", "GET", ADMIN_READ, None, b""),
         (

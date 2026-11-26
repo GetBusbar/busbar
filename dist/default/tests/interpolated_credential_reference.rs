@@ -51,7 +51,7 @@ mod common;
 
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
