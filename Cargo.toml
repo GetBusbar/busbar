@@ -254,7 +254,11 @@ tikv-jemalloc-ctl = { path = "third_party/tikv-jemalloc-ctl" }
 
 [profile.release]
 opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot
-lto = "fat"          # whole-program inlining across crates: faster hot path + smaller binary
+lto = "thin"         # cross-crate inlining by ThinLTO. RAM-IS-A-BUG + LEAN-FIT-OVER-FAT (25 Nov): fat LTO was one
+                     # rustc at 19.0 GiB, over the 11.5 GiB Mac VM job budget; thin with codegen-units 1 peaks at
+                     # 7.97 GiB (busbar-release diag 41167 job 161969, 12 CPUs, 928 s vs 1444 s). B-SYNC (41167 job
+                     # 161971, 3 alternating rounds): OK arm 88.1-88.7 ns vs fat 85.4-87.9 (+2.5%), every other
+                     # B-SYNC and Scrub row equal or 1-2% faster. codegen-units 16 with thin regressed the OK arm 20%.
 codegen-units = 1    # let LTO optimize across the whole crate graph (best codegen, smaller output)
 strip = true         # strip symbols from the shipped binary (much smaller; set RUST_BACKTRACE aside)
 # `panic` stays `unwind`: a request panic must unwind its task, not abort the gateway.

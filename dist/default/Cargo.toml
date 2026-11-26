@@ -1093,7 +1093,7 @@ overflow-checks = true
 # RAM-PEAK (25 Nov, busbar-release pipelines 40929/40931/40951): this package's `busbar --test` unit-test crate is
 # the whole root-tests-build memory peak (one rustc, 16 GiB, alone for the last ~200 s). 32 codegen units halve the
 # LLVM IR in flight: anon peak 16.0 -> 12.0 GiB, wall unchanged (558 s vs 556-646 s), completes under a 12 GiB
-# MemoryMax where the default OOMs; same 3230 tests. Release (codegen-units = 1, fat LTO) is unchanged.
+# MemoryMax where the default OOMs; same 3230 tests. Release (codegen-units = 1, thin LTO) is unchanged.
 codegen-units = 32
 
 [profile.release]
@@ -1102,7 +1102,11 @@ codegen-units = 32
 opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot
                      # path). Larger than opt-level "s", but the stripped binary is still small (~11 MB)
                      # and the extra size is negligible in production, where provider round-trips dwarf it.
-lto = "fat"          # whole-program inlining across crates: faster hot path + smaller binary
+lto = "thin"         # cross-crate inlining by ThinLTO. RAM-IS-A-BUG + LEAN-FIT-OVER-FAT (25 Nov): fat LTO was one
+                     # rustc at 19.0 GiB, over the 11.5 GiB Mac VM job budget; thin with codegen-units 1 peaks at
+                     # 7.97 GiB (busbar-release diag 41167 job 161969, 12 CPUs, 928 s vs 1444 s). B-SYNC (41167 job
+                     # 161971, 3 alternating rounds): OK arm 88.1-88.7 ns vs fat 85.4-87.9 (+2.5%), every other
+                     # B-SYNC and Scrub row equal or 1-2% faster. codegen-units 16 with thin regressed the OK arm 20%.
 codegen-units = 1    # let LTO optimize across the whole crate graph (best codegen, smaller output)
 strip = true         # strip symbols from the shipped binary (much smaller; set RUST_BACKTRACE aside)
 # panic is left at the default `unwind` ON PURPOSE: a panic in one request task must unwind that
