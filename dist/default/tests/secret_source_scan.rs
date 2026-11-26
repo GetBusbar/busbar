@@ -337,6 +337,11 @@ fn agents_lease_lapse() {
         &render(&refused_reply),
         &needles(&[&path, name]),
     );
+    // The refusal is observable the moment the value is dropped; the node writes its BUSBAR-8027 line
+    // just after, so wait for it within the same deadline (the guard still requires the line).
+    while !node.log().contains("8027") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(250));
+    }
     assert!(
         node.log().contains("8027"),
         "the operator is told the credential lapsed at its source (BUSBAR-8027); log:\n{}",
