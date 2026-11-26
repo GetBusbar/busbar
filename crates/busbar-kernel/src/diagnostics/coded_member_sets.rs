@@ -58,7 +58,7 @@ pub fn member_set_hooks_invalid(detail: impl ::core::fmt::Display) -> Coded {
     super::coded::config_member_set_hooks_invalid(detail)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::super::coded;
 

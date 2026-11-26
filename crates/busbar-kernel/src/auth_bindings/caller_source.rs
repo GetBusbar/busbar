@@ -1006,11 +1006,11 @@ pub fn audit_unit(unit: u64, set: &str, value: &[u8], principal: &str) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "caller_source_tests.rs"]
 mod caller_source_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "caller_source_audit_tests.rs"]
 mod caller_source_audit_tests;
 

@@ -303,6 +303,6 @@ fn dot_segment(segment: &str) -> bool {
     dots > 0
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/guest_tests.rs"]
 mod tests;

@@ -356,6 +356,6 @@ pub(crate) async fn issue_key(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/self_keys_tests.rs"]
 mod self_keys_tests;

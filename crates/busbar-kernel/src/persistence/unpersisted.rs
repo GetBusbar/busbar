@@ -349,6 +349,6 @@ impl State {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/unpersisted_tests.rs"]
 mod tests;

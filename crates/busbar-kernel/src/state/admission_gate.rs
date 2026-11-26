@@ -41,7 +41,7 @@ use test_sync::{fence, AtomicU64, Mutex, MutexGuard, Ordering};
 
 /// Test builds: loom's primitives under the loom feature (the model `admission_gate_loom`),
 /// std's otherwise.
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod test_sync {
     #[cfg(feature = "loom")]
     pub(super) use loom::sync::{
@@ -207,7 +207,7 @@ impl AdmissionGate {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "../tests/admission_gate_tests.rs"]
 mod tests;
 

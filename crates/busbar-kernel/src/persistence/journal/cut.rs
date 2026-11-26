@@ -530,7 +530,7 @@ fn outcome(submission: crate::persistence::facade::Submission) -> Outcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod boundary_tests {
     use super::*;
 

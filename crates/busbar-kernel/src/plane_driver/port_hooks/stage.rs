@@ -1130,7 +1130,7 @@ fn unavailable() -> SessionError {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::restrict_tags;
 

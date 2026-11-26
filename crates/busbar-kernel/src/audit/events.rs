@@ -419,10 +419,10 @@ pub fn note_diagnostic(code: u16, name: &str) {
     engine_event(diagnostic_raised(code, name, count));
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/events_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/transition_rows_tests.rs"]
 mod transition_rows_tests;

@@ -370,6 +370,6 @@ impl Report for HostReport {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/refresh_tests.rs"]
 mod tests;

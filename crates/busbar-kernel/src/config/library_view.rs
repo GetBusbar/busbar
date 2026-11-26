@@ -174,6 +174,6 @@ fn host_of(url: &str) -> Option<String> {
     Some(format!("{}://{host}", url.scheme()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/library_view_tests.rs"]
 mod tests;

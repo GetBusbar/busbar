@@ -184,6 +184,6 @@ pub fn route_auth_facts(
     json::to_value(&out).map_err(|error| format!("{plane}: route auth facts: {error}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/route_auth_facts.rs"]
 mod tests;

@@ -352,10 +352,10 @@ pub struct Rewrap {
     pub pending: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/at_rest_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "at_rest/caller_tests.rs"]
 mod caller_tests;

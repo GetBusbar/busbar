@@ -97,6 +97,6 @@ fn check_declared_paths(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/undeclared_secret_refs_tests.rs"]
 mod tests;

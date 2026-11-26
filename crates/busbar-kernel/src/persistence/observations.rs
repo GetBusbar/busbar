@@ -1029,6 +1029,6 @@ fn price(subject: &RatedSubject, counts: &BTreeMap<u32, Count>) -> Result<u128, 
     Ok(sum)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "observations_tests.rs"]
 mod tests;

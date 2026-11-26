@@ -3139,15 +3139,15 @@ async fn build_app_native(
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/root_rules_hearing_tests.rs"]
 mod root_rules_hearing_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/config_store_recovery_tests.rs"]
 mod config_store_recovery_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plugins_fetch_refusal_tests.rs"]
 mod plugins_fetch_refusal_tests;
 

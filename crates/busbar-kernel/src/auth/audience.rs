@@ -353,6 +353,6 @@ pub(crate) const OPAQUE_DESCRIPTION: &str =
     "This credential carries no readable audience, so it cannot be shown to have been issued \
      for this resource. A JWT access token is required here.";
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/audience_tests.rs"]
 mod audience_tests;

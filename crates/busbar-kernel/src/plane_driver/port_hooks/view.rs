@@ -94,7 +94,7 @@ pub(super) fn signals<'a>(facts: &'a [(u32, FactVal)], call: &Call, content: boo
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
     use crate::config::{PolicyOnError, PromptAccess, UserAccess};

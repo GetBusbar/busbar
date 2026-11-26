@@ -577,10 +577,10 @@ pub fn scope_insufficient_for(required_scope: &str, required_verb: Option<&str>)
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/correlation_tests.rs"]
 mod correlation_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/scope_tests.rs"]
 mod scope_tests;

@@ -363,6 +363,6 @@ fn refused(sink: RefusalSink, removed: bool, principal: &str) {
 /// The audit action of a refused signing-key change.
 pub const REFUSED_ACTION: &str = "config.signing_key_refused";
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "marker_tests.rs"]
 mod tests;

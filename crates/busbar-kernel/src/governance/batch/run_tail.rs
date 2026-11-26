@@ -1591,6 +1591,6 @@ fn refused_report(run: &RunId, detail: std::fmt::Arguments<'_>) {
     tracing::error!(run = %run, "{report}");
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/run_tail_tests.rs"]
 mod tests;

@@ -2956,42 +2956,42 @@ fn mask(caps: &Caps, extras: &[(&'static str, u128)], figures: &Figures) -> Figu
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_unit_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_named_units_cases.rs"]
 mod named_units_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_renewal_retry_cases.rs"]
 mod renewal_retry_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_cold_merge_cases.rs"]
 mod cold_merge_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_merge_bound_cases.rs"]
 mod merge_bound_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_cold_read_cases.rs"]
 mod cold_read_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_lease_open_cases.rs"]
 mod lease_open_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_fee_renewal_cases.rs"]
 mod fee_renewal_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_lease_share_cases.rs"]
 mod lease_share_cases;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/fleet_cap_blind_rebase_cases.rs"]
 mod blind_rebase_cases;

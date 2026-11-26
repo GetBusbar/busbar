@@ -122,6 +122,6 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_probes_tests.rs"]
 pub(crate) mod tests;

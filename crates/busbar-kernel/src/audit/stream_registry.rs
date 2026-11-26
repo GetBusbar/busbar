@@ -200,6 +200,6 @@ pub(crate) fn seed(kind_id: u32, scope: &str, bodies: &[Vec<u8>]) -> Result<bool
     Ok(h.journal.seed_position(scope, &records).is_some())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/stream_registry_tests.rs"]
 mod tests;

@@ -663,5 +663,5 @@ pub struct Selection<'a> {
     pub now_s: u64,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 pub(crate) mod tests;

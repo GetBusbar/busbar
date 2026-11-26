@@ -84,6 +84,6 @@ pub(crate) async fn started_over(
     core
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "writer_takeover_tests.rs"]
 mod writer_takeover_tests;

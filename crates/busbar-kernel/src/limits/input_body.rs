@@ -48,6 +48,6 @@ pub async fn gather(
     Ok(gathered.into_bytes())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/input_body_tests.rs"]
 mod tests;

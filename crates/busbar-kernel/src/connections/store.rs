@@ -712,7 +712,7 @@ pub async fn settle_outbound<R: PluginRecords>(
 /// Design-review condition (6): the caller-connection rows and the hosted login's sealed plugin
 /// STATE share one layout (`iv ‖ AES-256-CTR ‖ HMAC`) and may be keyed from the same 32 bytes; only
 /// their HKDF labels (`busbar.connections.v1`, `busbar login-plugin-state v1`) keep them apart.
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod login_seal_separation_tests {
     use base64::Engine as _;
 

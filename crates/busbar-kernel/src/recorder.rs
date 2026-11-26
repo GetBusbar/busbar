@@ -177,7 +177,7 @@ pub(crate) fn try_export_families<E>(
     Ok(out.into_values().collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
 

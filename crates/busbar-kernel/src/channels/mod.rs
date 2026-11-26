@@ -15,27 +15,27 @@ use tokio::sync::mpsc;
 pub mod ask_line;
 pub mod authority;
 pub mod budget;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod budget_tests;
 pub mod carrier;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod carrier_tests;
 pub mod frame;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod frame_tests;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod guarded_link_tests;
 pub mod line_carriers;
 pub mod link;
 pub mod protected;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod protected_tests;
 pub mod respawn;
 pub mod signals;
 pub mod stdio;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod stdio_tests;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests;
 
 /// One long-lived upstream connection shared by many plane sessions: a stdio child (CARRIER_STDIO) or a held

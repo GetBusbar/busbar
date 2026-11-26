@@ -268,7 +268,7 @@ pub(crate) fn capture_documents(app: &mut crate::state::App, cfg: &DeployCfg) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
 
@@ -434,7 +434,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod shutdown_tests {
     use super::*;
 
@@ -462,7 +462,7 @@ mod shutdown_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod worker_threads_restart_tests {
     use super::*;
 

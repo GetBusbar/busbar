@@ -250,6 +250,6 @@ impl Default for ExportBreaker {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/delivery_tests.rs"]
 mod tests;

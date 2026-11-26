@@ -367,5 +367,5 @@ impl crate::plane_driver::port_egress::PortEgress {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests;

@@ -115,7 +115,7 @@ impl serde::Serialize for PluginText {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait as _};

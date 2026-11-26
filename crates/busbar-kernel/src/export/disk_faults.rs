@@ -174,6 +174,6 @@ impl DiskFaults {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/disk_faults_tests.rs"]
 mod tests;

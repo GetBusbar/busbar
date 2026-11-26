@@ -329,7 +329,7 @@ impl CountTarget for super::selected::UnitTarget {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod historical_count_tests {
     use super::*;
     #[tokio::test]

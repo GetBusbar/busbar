@@ -525,6 +525,6 @@ fn refusal(e: &ExchangeError, presented: bool) -> Response {
     (status, axum::Json(ExchangeRefused { error: msg })).into_response()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/exchange_tests.rs"]
 mod tests;

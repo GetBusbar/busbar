@@ -1265,7 +1265,7 @@ fn seal_every_ms<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u6
     deserializer.deserialize_any(Ms)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod secret_instance_shape_tests {
     use super::SecretModuleCfg;
     #[test]
@@ -1281,7 +1281,7 @@ mod secret_instance_shape_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod class_rates_tests {
     use super::RateEntryCfg;
     use busbar_kernel_ledger::cost::UnitRate;
@@ -1338,6 +1338,6 @@ mod class_rates_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/audit_docs_truth.rs"]
 mod audit_docs_truth;

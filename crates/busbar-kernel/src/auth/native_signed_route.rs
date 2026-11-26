@@ -355,6 +355,6 @@ impl NativeSignedRoute {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/native_signed_route_tests.rs"]
 mod tests;

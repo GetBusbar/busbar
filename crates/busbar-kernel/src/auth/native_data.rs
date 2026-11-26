@@ -2713,10 +2713,10 @@ pub async fn judge_head(
     Ok(prepared)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/native_data_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/native_data_hooks_tests.rs"]
 mod hooks_tests;

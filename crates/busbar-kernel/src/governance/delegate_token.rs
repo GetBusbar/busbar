@@ -659,6 +659,6 @@ fn delegate_kid(key: &VerifyingKey) -> String {
     kid
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/delegate_token_tests.rs"]
 mod tests;

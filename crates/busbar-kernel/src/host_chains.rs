@@ -1071,6 +1071,6 @@ fn break_words(brk: &ChainBreak) -> Vec<u8> {
     brk.to_string().into_bytes()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/host_chains_unit_tests.rs"]
 mod tests;

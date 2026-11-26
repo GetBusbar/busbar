@@ -30,9 +30,9 @@ const JOURNAL: NamespaceId = NamespaceId(*b"busbar.journal4\0");
 const HEAD_MAGIC: &[u8; 8] = b"BBJHEAD1";
 const OWNER_MAGIC: &[u8; 8] = b"BBJOWN01";
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 pub(crate) mod historical;
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod transfer;
 #[cfg(test)]
 pub(crate) use transfer::Handover;
@@ -834,11 +834,11 @@ impl Replay<'_, '_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "journal_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/head_cell_tests.rs"]
 mod head_cell_tests;
 

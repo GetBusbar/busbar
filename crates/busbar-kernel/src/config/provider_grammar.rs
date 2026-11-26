@@ -209,15 +209,15 @@ fn one_of<'a>(names: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/provider_grammar_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/provider_grammar_legacy_refusals_tests.rs"]
 mod legacy_refusals;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod actual_plane_legacy_grammar {
     use super::*;
 
