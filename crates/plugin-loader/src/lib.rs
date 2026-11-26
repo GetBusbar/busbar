@@ -270,6 +270,11 @@ mod work_tally_tests;
 mod judge_credential_tests;
 
 #[cfg(test)]
+#[path = "tests/check_grow_tests.rs"]
+#[deny(unsafe_code)]
+mod check_grow_tests;
+
+#[cfg(test)]
 #[path = "tests/test_host_exit_tests.rs"]
 #[deny(unsafe_code)]
 mod test_host_exit_tests;
