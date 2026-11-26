@@ -263,10 +263,11 @@ async fn far_end_keep_alive_over(
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
                 match acceptor {
-                    Some(acceptor) => match acceptor.accept(conn).await {
-                        Ok(conn) => keep_alive_loop(conn, reply, seen).await,
-                        Err(_) => {}
-                    },
+                    Some(acceptor) => {
+                        if let Ok(conn) = acceptor.accept(conn).await {
+                            keep_alive_loop(conn, reply, seen).await
+                        }
+                    }
                     None => keep_alive_loop(conn, reply, seen).await,
                 }
             });

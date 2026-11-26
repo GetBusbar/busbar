@@ -43,6 +43,7 @@ static EXITING: AtomicBool = AtomicBool::new(false);
 /// boot at the same moment (each data worker that fails to bind); `std::process::exit` is not safe
 /// to run from two threads at once, so the first caller exits and the others wait for it to end
 /// the process.
+#[allow(clippy::disallowed_methods)] // this is the sanctioned exit wrapper
 pub fn exit(code: i32) -> ! {
     if EXITING.swap(true, Ordering::SeqCst) {
         loop {
@@ -85,6 +86,7 @@ fn hand_over_armed() {
 /// armed first start over ([`hand_over_before_exec`]) while the store was open, then closed every
 /// instance. Returns only the failure.
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods)] // this is the sanctioned exec wrapper
 pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     command.exec()

@@ -1333,6 +1333,7 @@ pub(crate) struct ReplayScope<'a> {
     pub actor: &'a str,
 }
 
+#[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
 pub(crate) async fn replayable<F, Fut>(
     cache: &ReplayCache,
     store: Option<&ReplayStore>,

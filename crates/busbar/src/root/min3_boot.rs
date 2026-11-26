@@ -375,6 +375,7 @@ impl Booted {
     /// Take every upstream lane the seats walk down at Unix second `now`, through the retained
     /// breakers `/readyz` and `/info` read.
     #[cfg(test)]
+    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
     pub(crate) fn hard_down_every_lane(&self, now: u64) {
         self.channel_accounts.hard_down_every_route(now);
     }
@@ -672,6 +673,7 @@ impl ChannelAccounts {
 
     /// Trip every retained route of every plane instance hard-down at Unix second `now`.
     #[cfg(test)]
+    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
     fn hard_down_every_route(&self, now: u64) {
         for breaker in self
             .breakers
@@ -2090,6 +2092,7 @@ impl Steps<'_> {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
     async fn open_plane(
         &self,
         spec: &InstanceSpec<'_>,

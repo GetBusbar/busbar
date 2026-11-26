@@ -400,7 +400,7 @@ impl FileImages {
         }
         let claims: Vec<KindClaim<'_>> = (kind_owners.iter())
             .map(|(image, kinds)| KindClaim {
-                image: *image,
+                image,
                 kinds: kinds.as_slice(),
             })
             .collect();

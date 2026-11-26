@@ -295,6 +295,7 @@ pub(crate) async fn serve_admitted(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
 async fn accepted(
     admitted: Admitted,
     _count: Option<ConnCountGuard>,
@@ -667,6 +668,7 @@ fn session_limit_reached(
 /// The connection's supervisor. What it holds is made here, before its task, and the task takes it
 /// as it is: an `async fn` keeps each argument twice for its whole life (the argument, and the local
 /// the body moves it into), so an idle connection would hold its opened connection twice.
+#[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
 fn supervise(
     opened: OpenedConnection,
     native: Arc<NativeListener>,

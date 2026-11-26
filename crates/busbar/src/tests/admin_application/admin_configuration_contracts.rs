@@ -889,7 +889,7 @@ async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_appl
         (KindCode::Transport, transport.as_str()),
     ];
     for ((kind, name), base) in instances.iter().zip([5, 6, 7]) {
-        let cells = running(*kind, *name);
+        let cells = running(*kind, name);
         assert!(
             cells.iter().all(|&secs| secs == base),
             "after boot, {kind:?} `{name}` runs its block ({base} s): {cells:?}"
@@ -916,7 +916,7 @@ async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_appl
     let body = applied.text().await.unwrap();
     assert_eq!(status, 200, "the changed blocks apply: {body}");
     for ((kind, name), base) in instances.iter().zip([8, 9, 10]) {
-        let cells = running(*kind, *name);
+        let cells = running(*kind, name);
         assert!(
             cells.iter().all(|&secs| secs == base),
             "after the apply, {kind:?} `{name}` runs its changed block ({base} s): {cells:?}"

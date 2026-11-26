@@ -228,8 +228,7 @@ fn a_refusal_text_that_echoes_the_value_never_reaches_the_native_axis_error() {
         .shared("vault")
         .expect("the native image answers")
         .resolve(br#"{"path":"kv/db"}"#)
-        .err()
-        .expect("the source refuses");
+        .expect_err("the source refuses");
     assert!(
         !refused.text.contains("hunter2-the-secret-value"),
         "{}",

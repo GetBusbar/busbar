@@ -812,7 +812,7 @@ fn assert_real_page(
         .page(1, feed.head())
         .expect("a page over the writer's chain");
     assert_eq!(
-        (target.from_seq(), target.to_seq()),
+        (target.first_seq(), target.to_seq()),
         (1, tip.seq),
         "the page covers the whole chain"
     );

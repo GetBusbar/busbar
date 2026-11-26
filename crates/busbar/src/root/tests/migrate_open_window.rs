@@ -347,6 +347,7 @@ fn cost() -> CostBasis {
 
 /// One admission as a request makes it: on a durable store the lease is topped up first
 /// (`RequestAllocation::prepare_fleet_caps`), then `try_admit` judges.
+#[allow(clippy::result_large_err)] // test helper returning the governance refusal as-is
 fn admit(
     rt: &tokio::runtime::Runtime,
     gov: &GovState,

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
+// shared by several test binaries; each uses a subset
+#![allow(dead_code, unused_imports)]
 
 use busbar_plugin_loader::{
     list_plugin_files, plugin_library_filename, scan_and_validate,
@@ -556,20 +558,6 @@ pub const BUILD_BUSBAR_EXAMPLES: &str = "cargo build -p busbar --examples";
 #[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/common_test_sources.rs"));
 
-/// `token_verifier` is the cdylib lookup alone: the token-verifying `kind: auth` image is the OIDC product's
-/// separately built MIN-3 cdylib, named by `BUSBAR_TEST_AUTH_OIDC_CDYLIB` (the `oidc` row of
-/// `busbar-ci-checks test-libs`). busbar-auth-oidc publishes no root test sources since its MIN-3 port (c882ae1), so
-/// the root crate and the default distribution look it up the same way. Unset is `None`: the test fails, never skips.
-#[cfg(test)]
-pub(crate) mod token_verifier {
-    pub fn token_verifier_cdylib_path() -> Option<std::path::PathBuf> {
-        busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_TEST_AUTH_OIDC_CDYLIB");
-        std::env::var_os("BUSBAR_TEST_AUTH_OIDC_CDYLIB").map(std::path::PathBuf::from)
-    }
-}
-#[cfg(test)]
-pub use token_verifier::*;
-
 fn libraries() -> Vec<PathBuf> {
     let Some(profile) = profile_dir() else {
         return Vec::new();
@@ -691,4 +679,19 @@ fn fixture_store_image(variable: &str) -> PathBuf {
 /// The fixture Store's settings over `directory`: its dataset is the one file `application.store` there.
 pub fn fixture_store_settings(directory: &Path) -> busbar_contract::json::Value {
     busbar_contract::json::json!({ "path": directory.join("application.store") })
+}
+
+#[cfg(test)]
+pub use token_verifier::*;
+
+/// `token_verifier` is the cdylib lookup alone: the token-verifying `kind: auth` image is the OIDC product's
+/// separately built MIN-3 cdylib, named by `BUSBAR_TEST_AUTH_OIDC_CDYLIB` (the `oidc` row of
+/// `busbar-ci-checks test-libs`). busbar-auth-oidc publishes no root test sources since its MIN-3 port (c882ae1), so
+/// the root crate and the default distribution look it up the same way. Unset is `None`: the test fails, never skips.
+#[cfg(test)]
+pub(crate) mod token_verifier {
+    pub fn token_verifier_cdylib_path() -> Option<std::path::PathBuf> {
+        busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_TEST_AUTH_OIDC_CDYLIB");
+        std::env::var_os("BUSBAR_TEST_AUTH_OIDC_CDYLIB").map(std::path::PathBuf::from)
+    }
 }

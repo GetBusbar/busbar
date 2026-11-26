@@ -386,7 +386,7 @@ pub(crate) fn fund_original_page(
         position.last = Some(item.seq);
         // Below the page's first line: an earlier page passed it (its delivery is complete before
         // this page is funded), so no page covers it any more. Decided, its entry unread.
-        if item.seq < target.from_seq() {
+        if item.seq < target.first_seq() {
             book.queue_mut().receipt_decided(at);
             at += 1;
             continue;
@@ -434,8 +434,7 @@ pub(crate) fn deliver_original_page(
     let Some(mut position) = cursor else {
         return PageDelivery::Refused;
     };
-    let mut at = book.queue().receipt_from(position.last);
-    for _ in 0..64 {
+    for at in (book.queue().receipt_from(position.last)..).take(64) {
         let Some(item) = book.queue().staged_at(at) else {
             return PageDelivery::Complete;
         };
@@ -465,7 +464,6 @@ pub(crate) fn deliver_original_page(
             }
         }
         book.queue_mut().receipt_decided(at);
-        at += 1;
     }
     PageDelivery::Pending(position)
 }
@@ -960,7 +958,7 @@ impl Node {
             let Some(book) = guard.as_mut() else {
                 return;
             };
-            let left = remaining.get_or_insert(book.queue().ended_len());
+            let left = remaining.get_or_insert_with(|| book.queue().ended_len());
             if *left == 0 {
                 return;
             }
@@ -1045,10 +1043,12 @@ impl Node {
                 if !awaiting {
                     promote(book);
                 }
-                let left = remaining.get_or_insert(if awaiting {
-                    book.queue().awaiting_len()
-                } else {
-                    usize::MAX
+                let left = remaining.get_or_insert_with(|| {
+                    if awaiting {
+                        book.queue().awaiting_len()
+                    } else {
+                        usize::MAX
+                    }
                 });
                 let mut popped = false;
                 for owner in &mut owners {

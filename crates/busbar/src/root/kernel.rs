@@ -1619,6 +1619,7 @@ pub enum AmendRefused<E> {
 }
 
 #[cfg(test)]
+#[allow(dead_code)] // TODO(lint-debt): test-only item with no remaining reader; delete with its writers.
 pub(crate) struct RestoredHistory {
     pub(crate) history: busbar_kernel_ledger::cost::History,
     write: Vec<PriceTableApplied>,

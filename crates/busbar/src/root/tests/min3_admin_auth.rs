@@ -678,8 +678,7 @@ fn an_unregistered_auth_module_is_refused_with_the_1_5_5_words_on_the_native_bin
         &busbar_kernel::config::PluginsCfg::default(),
         &busbar_kernel::config::ExportCfg::default(),
     )
-    .err()
-    .expect("an unregistered auth module is refused");
+    .expect_err("an unregistered auth module is refused");
     assert_eq!(refused, golden);
 }
 

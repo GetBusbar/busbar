@@ -218,14 +218,12 @@ async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
         1,
     )
     .await
-    .err()
-    .expect("a principal route refuses a nested child on its parent's key");
+    .expect_err("a principal route refuses a nested child on its parent's key");
     assert_eq!(refused.status, 401);
     assert_eq!(refused.code, R_AUTH_REQUIRED);
     for open in [AUTH_OPTIONAL, AUTH_PUBLIC] {
         let admitted = admit(9, open, &creds, IssuedFor::nothing(), &refusals, "", 1)
             .await
-            .ok()
             .expect("an open route serves the child");
         assert!(
             admitted.identity.is_none(),
@@ -771,7 +769,6 @@ mod nest_custody {
             let unit = key.map(|key| {
                 self.billing
                     .open(self.admit(key))
-                    .ok()
                     .expect("the keyed parent opens its unit")
             });
             self.registered(key, unit)
@@ -849,7 +846,6 @@ mod nest_custody {
                     &PortSeat::instance_lane("seat"),
                     Arc::from(Vec::<String>::new()),
                 )
-                .ok()
                 .expect("the child opens on its parent's admission");
             let id = unit.ctx.key.get();
             self.core.units().admitted_for(
@@ -1218,7 +1214,7 @@ mod nest_custody {
 
     impl PortUpstream for Pooled {
         fn reaches_member(&self, member: &str) -> bool {
-            self.members.iter().any(|m| *m == member)
+            self.members.contains(&member)
         }
         fn walk<'a>(
             &'a self,
@@ -1481,7 +1477,6 @@ mod nest_custody {
             1,
         )
         .await
-        .ok()
         .expect("a principal route serves the host-bound child");
         assert!(admitted.identity.is_some(), "served as its parent");
 
@@ -2007,7 +2002,6 @@ mod nest_custody {
                 &PortSeat::instance_lane("seat"),
                 Arc::from(Vec::<String>::new()),
             )
-            .ok()
             .expect("the child opens on its parent's admission");
         let id = child.ctx.key;
         rig.core.units().admitted_for(
@@ -2326,7 +2320,7 @@ mod child_grants {
 
     impl PortUpstream for Reaches {
         fn reaches_member(&self, member: &str) -> bool {
-            self.0.iter().any(|m| *m == member)
+            self.0.contains(&member)
         }
         fn walk<'a>(
             &'a self,

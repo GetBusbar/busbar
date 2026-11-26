@@ -224,6 +224,7 @@ pub(crate) async fn bootstrap_fresh_application_store(
 /// auth image (its admitted schema states `x-busbar-principal-format`, e.g. an auth plugin's
 /// live schema): the creation witness and the fresh-namespace continuity receipt, through
 /// `initialize_principal_format`. An unmarked deployment uses `bootstrap_fresh_application_store`.
+#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
 pub(crate) async fn bootstrap_fresh_marked(
     cfg: &busbar_kernel::config::RootCfg,
     plugins: &busbar_kernel::config::PluginsCfg,
@@ -237,6 +238,7 @@ pub(crate) async fn bootstrap_fresh_marked(
 
 /// `bootstrap_fresh_marked`, also returning serving over the same admitted Store and open owners,
 /// for a fixture that opens its configured (marked) auth instances as serving opens them.
+#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
 pub(crate) async fn bootstrap_fresh_marked_serving(
     cfg: &busbar_kernel::config::RootCfg,
     plugins: &busbar_kernel::config::PluginsCfg,

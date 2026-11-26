@@ -2265,6 +2265,7 @@ async fn named_map_section_routes_answer_wrong_method_unknown_name_and_bad_body(
     let root = format!("/{PROBE_SECTION}");
     let item = format!("{root}/served-surface-probe");
     let settings = format!("{item}/settings");
+    #[allow(clippy::type_complexity)] // a one-off table of heterogeneous probe rows
     let cases: [(&str, &String, Option<&str>, u16, &str, &str); 7] = [
         (
             "POST",

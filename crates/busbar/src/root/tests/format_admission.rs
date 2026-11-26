@@ -554,6 +554,7 @@ fn partition(owner: &[u8; 16], parts: &[&[u8]]) -> NamespaceId {
 /// beside it: its manifest (this store's own, at [`DEV_FORMAT`], no step under way) only in
 /// [`DEV_MANIFEST_NS`], its first start published, and a business row. Returns the dev process's
 /// store and every row planted (address and bytes), for the caller to prove each one untouched.
+#[allow(clippy::type_complexity)] // one-off fixture signature
 fn dev_format_two_store(
     rt: &tokio::runtime::Runtime,
     backend: &std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,

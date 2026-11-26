@@ -342,6 +342,7 @@ pub type DeploymentRead = dyn Fn(&busbar_ports::store::StoreHandle) -> BoxFut<'s
 /// slice `Registry::boot_plan` was given. The kind picks the registry's typed `open_<kind>`; this table is the
 /// fixture's kind dispatch.
 #[cfg(test)]
+#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
 pub struct RegistryBoot<'r, N: Needs> {
     pub registry: &'r Registry,
     pub needs: &'r std::sync::Arc<N>,
@@ -354,6 +355,7 @@ pub struct RegistryBoot<'r, N: Needs> {
 }
 
 #[cfg(test)]
+#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
 fn wrap_open<'a, T: 'a>(
     fut: BoxFut<'a, Result<T, OpenError>>,
     wrap: fn(T) -> OpenedPort,
@@ -363,6 +365,7 @@ fn wrap_open<'a, T: 'a>(
 
 #[cfg(test)]
 impl<N: Needs> RegistryBoot<'_, N> {
+    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
     fn spec(&self, index: u32) -> Option<&(KindCode, InstanceSpec<'_>)> {
         usize::try_from(index)
             .ok()
@@ -372,6 +375,7 @@ impl<N: Needs> RegistryBoot<'_, N> {
 
 /// The refusal of a plan step that names an instance the boot was not given.
 #[cfg(test)]
+#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
 fn unconfigured(index: u32) -> OpenError {
     OpenError::Unknown(format!(
         "the boot plan names instance {index}, which is not configured"

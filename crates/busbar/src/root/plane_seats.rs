@@ -1727,6 +1727,7 @@ fn breaker_routes(
 /// `facts`: the plane's describe fact bits (its breaker posture, [`breaker_policy`]).
 /// `samples_head_times`: whether the generation holds a hook declaring the p95 head time
 /// ([`SeatShared::samples_head_times`]).
+#[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
 fn egress_of(
     instance: &str,
     owner: InstanceId,

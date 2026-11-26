@@ -1084,6 +1084,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
 async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
+    #[allow(unused_imports)] // shared module; some includers do not use it
     use busbar_kernel_egress::ports::Breaker as _;
     let (catalog, fast, _) = catalog().await;
     let direct = catalog
@@ -1178,6 +1179,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
 async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
+    #[allow(unused_imports)] // shared module; some includers do not use it
     use busbar_kernel_egress::ports::Breaker as _;
     let (catalog, _, _) = catalog().await;
     let direct = catalog
@@ -1334,7 +1336,7 @@ async fn a_member_binds_every_need_its_style_names_one_per_transport() {
     let mut needs: std::collections::BTreeSet<NeedId> = registration
         .routes
         .values()
-        .flat_map(|route| std::iter::once(route.need).chain(route.rides.iter().map(|(n, _)| *n)))
+        .flat_map(|route| std::iter::once(route.need).chain(route.rides.keys().copied()))
         .collect();
     assert!(!catalog.sealed.routes.is_empty());
     for route in catalog.sealed.routes.values() {
@@ -2611,6 +2613,7 @@ mod breaker_across_applies {
     use super::*;
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
+    #[allow(unused_imports)] // shared module; some includers do not use it
     use busbar_kernel_egress::ports::{Breaker as _, DestinationId, Outcome};
 
     fn now() -> u64 {

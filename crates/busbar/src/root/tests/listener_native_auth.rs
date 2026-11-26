@@ -2035,7 +2035,7 @@ async fn the_stamp_replaces_cors_fields_merges_vary_and_skips_a_protocol_switch(
         for (name, value) in fields {
             response
                 .headers_mut()
-                .append(*name, HeaderValue::from_static(*value));
+                .append(*name, HeaderValue::from_static(value));
         }
         response
     };
@@ -3262,7 +3262,7 @@ async fn a_failed_session_attachment_records_its_fault_and_cleans_up_once() {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .map(|record| (record.outcome.unit_end, record.unit.status))
             .collect::<Vec<_>>()
     };
     assert!(records().is_empty(), "no record yet");
@@ -3646,7 +3646,7 @@ async fn settled_once_answered(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .map(|record| (record.outcome.unit_end, record.unit.status))
             .collect::<Vec<_>>()
     };
     let retired = tokio::time::timeout(Duration::from_secs(30), async {
@@ -3668,7 +3668,7 @@ async fn settled_once_answered(
     assert_eq!(
         sealed
             .iter()
-            .map(|(end, sealed_status)| (end.clone(), status.map(|_| *sealed_status)))
+            .map(|(end, sealed_status)| (*end, status.map(|_| *sealed_status)))
             .collect::<Vec<_>>(),
         vec![(cut, status)],
         "exactly one line, sealing the cut: its session never ran"
@@ -3824,7 +3824,7 @@ async fn an_end_that_cannot_be_written_after_the_mark_records_the_delivery_failu
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .map(|record| (record.outcome.unit_end, record.unit.status))
             .collect::<Vec<_>>()
     };
     let retired = tokio::time::timeout(Duration::from_secs(30), async {
@@ -4731,6 +4731,7 @@ mod native_images {
     use busbar_plugin_loader::instance::{
         Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
     };
+    #[allow(unused_imports)] // shared module; some includers do not use it
     use busbar_ports::auth::{AuthIn, AuthPort};
 
     use super::*;
@@ -5299,7 +5300,7 @@ mod admitted_units {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| record.outcome.unit_end.clone())
+            .map(|record| record.outcome.unit_end)
             .collect()
     }
 

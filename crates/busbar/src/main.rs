@@ -2091,6 +2091,7 @@ fn spawn_multithread_data(
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)] // wiring entry point; each argument is a distinct boot-owned handle
 fn serve_thread_per_core(
     n: usize,
     addr: String,
@@ -2222,6 +2223,7 @@ fn listener_tls(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // wiring entry point; each argument is a distinct boot-owned handle
 async fn serve_listener(
     listener: impl busbar_core_connector::listen::Admits,
     native: Arc<root::listener_native::NativeListener>,

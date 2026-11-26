@@ -1788,6 +1788,7 @@ impl AmendmentJournal {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
     pub(crate) async fn record(
         &self,
         record: &AmendmentRecord,

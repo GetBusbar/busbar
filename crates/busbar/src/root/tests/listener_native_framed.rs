@@ -133,7 +133,7 @@ fn body_of(inputs: &[Input], of: u64) -> Vec<u8> {
 
 #[cfg(unix)]
 fn ended(inputs: &[Input], of: u64) -> bool {
-    inputs.iter().any(|input| *input == Input::End(of))
+    inputs.contains(&Input::End(of))
         || inputs
             .iter()
             .any(|input| matches!(input, Input::Head { stream, end: true, .. } if *stream == of))

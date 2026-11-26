@@ -812,6 +812,7 @@ impl Drop for TerminalReservation<'_> {
         }
     }
 }
+#[allow(clippy::large_enum_variant)] // NativeUnit is the live variant; boxing every retained entry buys nothing
 enum RetainedState {
     Native(native::NativeUnit),
     /// Test fixture only: an original's notary-facing custody without its live request owners.
@@ -1757,6 +1758,7 @@ fn attempts_recorded_on_failover() {
 }
 
 impl Sealing {
+    #[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
     fn seal(
         self,
         book: &Arc<Mutex<crate::root::durability::Durability>>,
@@ -1787,6 +1789,7 @@ impl Sealing {
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
     fn seal_billing(
         self,
         book: &Arc<Mutex<crate::root::durability::Durability>>,

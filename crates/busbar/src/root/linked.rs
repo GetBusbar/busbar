@@ -60,6 +60,8 @@ pub struct BookCtx<'a> {
     pub book: &'a crate::root::durability::NodeBook,
     /// The app the book was opened for: what the mounted owner tests' steps read.
     #[cfg(test)]
+    #[allow(dead_code)]
+    // TODO(lint-debt): test-only item with no remaining reader; delete with its writers.
     pub app: &'a busbar_kernel::state::App,
 }
 

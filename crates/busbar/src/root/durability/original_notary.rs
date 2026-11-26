@@ -134,7 +134,7 @@ impl OriginalPageTarget {
         self.to
     }
     /// The page's first chain seq.
-    pub(crate) fn from_seq(&self) -> u64 {
+    pub(crate) fn first_seq(&self) -> u64 {
         self.from
     }
     /// The page's last chain seq.
