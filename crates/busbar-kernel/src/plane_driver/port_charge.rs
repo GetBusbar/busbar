@@ -53,6 +53,7 @@ pub fn charge(port: &dyn PlanePort, error: &SessionError) -> bool {
     true
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_charge_tests.rs"]
 mod tests;

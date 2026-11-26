@@ -636,6 +636,7 @@ impl<'de> Visitor<'de> for Probe<'_> {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/deal.rs"]
 mod tests;

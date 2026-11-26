@@ -260,6 +260,7 @@ impl Default for MutationLimiter {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/ratelimit_tests.rs"]
 mod tests;

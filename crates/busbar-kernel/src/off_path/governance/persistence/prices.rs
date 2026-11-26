@@ -929,6 +929,7 @@ fn outcome(submission: Submission) -> Result<Outcome> {
     })
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "prices_tests.rs"]
 pub(crate) mod tests;

@@ -89,6 +89,7 @@ pub(crate) async fn export_reads(
     amendments.record_reads(&pass(), facts).await
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/amend_tests.rs"]
 mod tests;

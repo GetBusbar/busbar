@@ -386,10 +386,12 @@ fn os_words(e: &std::io::Error) -> &'static str {
     held
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_disk_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_disk_lane_tests.rs"]
 mod lane_tests;

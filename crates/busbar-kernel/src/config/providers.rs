@@ -2145,10 +2145,12 @@ fn overlay_entry(
     merged
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/catalog_source_tests.rs"]
 mod catalog_source_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/provider_library_generic.rs"]
 mod provider_library_generic;

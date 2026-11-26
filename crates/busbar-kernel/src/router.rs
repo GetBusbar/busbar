@@ -1205,6 +1205,7 @@ pub(crate) fn apply_inbound_concurrency_limit(
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/router_door_tests.rs"]
 mod router_door_tests;

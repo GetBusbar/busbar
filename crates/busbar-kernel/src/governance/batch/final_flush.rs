@@ -237,6 +237,7 @@ impl FinalFlush {
 #[path = "commit.rs"]
 pub mod commit;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/final_flush_tests.rs"]
 mod tests;

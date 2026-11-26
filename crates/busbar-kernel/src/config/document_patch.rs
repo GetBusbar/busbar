@@ -929,7 +929,8 @@ fn wipe_yaml(value: &mut Yaml) {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     #[test]
     fn explicit_numeric_edits_preserve_wide_integer_precision_for_the_boot_reader() {

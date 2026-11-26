@@ -547,7 +547,8 @@ fn victim<V>(keys: &mut Keys<V>, now_s: u64) -> Option<usize> {
     None
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use futures::FutureExt;
 

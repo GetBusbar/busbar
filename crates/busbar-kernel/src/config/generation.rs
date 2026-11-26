@@ -184,7 +184,8 @@ pub(crate) async fn reserve(prior: Option<&App>) -> Result<Option<Arc<Reservatio
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use super::*;
     use crate::config::transaction::{config_transaction, Outcome, TxnError};

@@ -435,6 +435,7 @@ pub(crate) mod origin {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/card_tests.rs"]
 mod tests;

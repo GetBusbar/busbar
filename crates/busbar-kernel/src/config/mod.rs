@@ -2949,67 +2949,83 @@ fn provider_protocol_refusal(supported: &[&str], provider: &str, protocol: &str)
     ))
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/provider_protocol_tests.rs"]
 mod provider_protocol_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/advanced_destinations_tests.rs"]
 mod advanced_destinations_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/retired_advanced_tests.rs"]
 mod retired_advanced_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/moved_advanced_tests.rs"]
 mod moved_advanced_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/worker_threads_tests.rs"]
 mod worker_threads_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/usage_flush_tests.rs"]
 mod usage_flush_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/schema_snapshot_tests.rs"]
 mod schema_snapshot_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/upstream_protocol_tests.rs"]
 mod upstream_protocol_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/config_backcompat_corpus.rs"]
 mod config_backcompat_corpus;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/yaml_goldens.rs"]
 mod yaml_goldens;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/provider_refusal_pins.rs"]
 mod provider_refusal_pins;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/resolved_provider_tests.rs"]
 mod resolved_provider_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/shipped_structured_outputs_tests.rs"]
 mod shipped_structured_outputs_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/provider_debug_redaction_tests.rs"]
 mod provider_debug_redaction_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/one_root_term.rs"]
 mod one_root_term;
 
@@ -3042,11 +3058,13 @@ pub enum PolicyOnError {
 
 pub use providers::ProviderAuth;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/config_boundary_tests.rs"]
 mod config_boundary_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod provider_grammar;
 
 impl std::fmt::Debug for RootCfg {

@@ -324,6 +324,7 @@ fn store_error(error: &dyn std::fmt::Display) -> RecordStoreError {
     crate::cold::governance::runtime::native_runtime_store_error(error)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/admin_usage_cold_tests.rs"]
 mod admin_usage_cold_tests;

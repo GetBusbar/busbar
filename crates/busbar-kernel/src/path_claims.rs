@@ -324,6 +324,7 @@ fn refused(first: &PathClaim<'_>, second: &PathClaim<'_>) -> ConfigRefused {
 /// The owner word of core's own routes.
 const CORE: &str = "core";
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/path_claims_tests.rs"]
 mod tests;

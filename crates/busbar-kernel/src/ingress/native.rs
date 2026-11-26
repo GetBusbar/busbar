@@ -26,6 +26,7 @@ pub(crate) fn native_error(
     crate::ingress::ingress_error("", status, kind, message)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/neutral_envelope_tests.rs"]
 mod neutral_envelope_tests;

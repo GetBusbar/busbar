@@ -674,7 +674,8 @@ pub(crate) fn with_workspace_held<R>(operation: impl FnOnce() -> R) -> R {
     operation()
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/request_store_tests.rs"]
 pub(super) mod tests;
 

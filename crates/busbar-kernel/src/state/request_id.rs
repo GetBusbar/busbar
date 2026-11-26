@@ -18,6 +18,7 @@ pub(super) fn seed() -> u64 {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/request_id_tests.rs"]
 mod tests;

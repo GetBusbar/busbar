@@ -147,7 +147,8 @@ impl RouteRecord {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod of_route_tests {
     use super::{wire, Who};
     use busbar_plugin_abi::plane::{

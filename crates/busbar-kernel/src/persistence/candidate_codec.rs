@@ -482,6 +482,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "candidate_codec_tests.rs"]
 mod tests;

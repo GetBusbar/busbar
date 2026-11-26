@@ -931,10 +931,12 @@ pub mod seam {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/login_tests.rs"]
 mod login_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/login_fault_tests.rs"]
 mod login_fault_tests;

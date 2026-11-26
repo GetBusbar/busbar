@@ -259,6 +259,7 @@ pub fn refuse_bound_session(token: &str, no_authorization_server: bool) -> bool 
     true
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/dpop_tests.rs"]
 mod dpop_tests;

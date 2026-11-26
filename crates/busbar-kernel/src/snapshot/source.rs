@@ -749,7 +749,8 @@ impl Recorder for &'static Source {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod histogram_fallback_tests {
     use super::*;
 
@@ -786,10 +787,12 @@ mod histogram_fallback_tests {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/metrics_source_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/request_distribution_tests.rs"]
 mod request_distribution_tests;

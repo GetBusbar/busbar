@@ -244,7 +244,8 @@ fn emit_lane_gauges(
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/metrics_tests.rs"]
 mod tests;
 

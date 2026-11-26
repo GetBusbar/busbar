@@ -571,11 +571,13 @@ pub(crate) fn declared_wire_formats(plane: &str) -> &'static [&'static str] {
     crate::plane_driver::registry::plane_decl_for(plane).map_or(&[], |d| (d.wire_format_names)(d))
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/telemetry_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/telemetry_exited_banks_tests.rs"]
 mod exited_banks_tests;
 

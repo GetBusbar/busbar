@@ -1718,10 +1718,12 @@ fn measured(mut cell: BudgetCell, held: &BTreeMap<Segment, i128>) -> RecordStore
     Ok(cell)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/hydrate_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/hydrate_track_cases.rs"]
 mod track_cases;

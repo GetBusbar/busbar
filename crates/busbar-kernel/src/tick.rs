@@ -155,6 +155,7 @@ pub fn beat(now: std::time::SystemTime) -> Vec<ClockJob> {
     live.iter().filter_map(|w| w.beat(now)).collect()
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/clock_tests.rs"]
 mod clock_tests;

@@ -916,10 +916,12 @@ fn exit_evidence(
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/call_binding_tests.rs"]
 mod call_binding_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/teller_verified_destination_tests.rs"]
 mod teller_verified_destination_tests;

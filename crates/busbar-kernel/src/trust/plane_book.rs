@@ -665,6 +665,7 @@ fn verified(key: &str, payload: &[u8], signatures: &[u8], named: &mut String) ->
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plane_book_tests.rs"]
 mod plane_book_tests;

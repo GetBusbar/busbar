@@ -433,7 +433,8 @@ pub(crate) fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/ledger_adjust_epoch_tests.rs"]
 mod epoch_tests;
 
@@ -467,10 +468,12 @@ pub(crate) fn moved(count: Count, delta: Count) -> Option<Count> {
     count.checked_add(delta).ok().filter(|n| !n.is_negative())
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "ledger_adjust_view_tests.rs"]
 mod view_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/ledger_adjust_billable_request_count_tests.rs"]
 mod billable_request_count_tests;

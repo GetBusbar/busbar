@@ -394,6 +394,7 @@ fn terminal_facts(outcome: Outcome, first_payload_written: bool) -> AuditFacts {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "native_data_audit_tests.rs"]
 mod tests;

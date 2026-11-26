@@ -37,6 +37,7 @@ pub(super) fn downgraded_in<S: AsRef<str>>(
         .any(|name| super::sender::carrier_bound(headers, &name))
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/admin_sender_constraint.rs"]
 mod tests;

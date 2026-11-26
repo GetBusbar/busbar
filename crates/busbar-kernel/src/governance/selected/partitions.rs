@@ -34,6 +34,7 @@ impl<'de> Deserialize<'de> for RetiredSelectedPartitions {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/unit_checkpoint_record_tests.rs"]
 mod record_tests;

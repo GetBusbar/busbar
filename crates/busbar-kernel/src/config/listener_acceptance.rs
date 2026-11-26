@@ -322,6 +322,7 @@ pub fn announce(cfg: &super::RootCfg) {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/listener_acceptance_tests.rs"]
 mod tests;
