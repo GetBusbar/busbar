@@ -216,10 +216,7 @@ fn scope_kinds() -> Vec<&'static str> {
 /// admitted plane declares reads with core's own member-set noun and a placeholder section.
 fn scope_words(kind: &str) -> (&'static str, &'static str) {
     let decls = crate::plane_driver::registry::plane_decls();
-    match decls
-        .iter()
-        .find(|decl| decl.scope_kinds.iter().any(|k| *k == kind))
-    {
+    match decls.iter().find(|decl| decl.scope_kinds.contains(&kind)) {
         Some(decl) => (decl.words.set, decl.config_section),
         None => (
             busbar_contract::member_set::MemberSetWords::CORE.set,

@@ -1187,7 +1187,7 @@ async fn two_nodes_renewing_on_the_tick_never_admit_past_the_cap() {
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
             let n = if (lcg >> 33) & 1 == 0 { &a } else { &b };
-            if (lcg >> 40) % 3 == 0 {
+            if (lcg >> 40).is_multiple_of(3) {
                 tick(n, &cm, NOW).await;
             } else if work_held(n, &cm, &k, NOW) {
                 admitted += 1;
