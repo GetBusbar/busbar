@@ -142,7 +142,10 @@ impl Node {
 fn tick_deltas(node: u64, tick: u64) -> Vec<(UsageCell, i128)> {
     let mut deltas = vec![
         (requests("acme", WINDOW, false), 1),
-        (requests("acme", WINDOW, true), i128::from(tick % 3 != 0)),
+        (
+            requests("acme", WINDOW, true),
+            i128::from(!tick.is_multiple_of(3)),
+        ),
         // 1.5 widgets on node 1, 0.000001 + node widgets on node 2: exact micro-units.
         (
             widgets("acme", WINDOW, "widgets", ""),
@@ -153,10 +156,10 @@ fn tick_deltas(node: u64, tick: u64) -> Vec<(UsageCell, i128)> {
             },
         ),
     ];
-    if tick % 7 == 0 {
+    if tick.is_multiple_of(7) {
         deltas.push((widgets("acme", WINDOW, "gadgets", ""), 250_000));
     }
-    if tick % 10 == 0 {
+    if tick.is_multiple_of(10) {
         deltas.push((widgets("acme", WINDOW, "widgets", ERA), 3));
     }
     deltas

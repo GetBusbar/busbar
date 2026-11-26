@@ -330,9 +330,9 @@ pub fn instance_declares_kind(instance: &str, kind: &str) -> bool {
         .then(|| plane_decl_for(instance))
         .flatten()
     {
-        Some(decl) => decl.scope_kinds.iter().any(|held| *held == kind),
+        Some(decl) => decl.scope_kinds.contains(&kind),
         None => crate::plane_grants::grant::fallback_grant_kinds()
-            .is_some_and(|kinds| kinds.iter().any(|held| *held == kind)),
+            .is_some_and(|kinds| kinds.contains(&kind)),
     }
 }
 

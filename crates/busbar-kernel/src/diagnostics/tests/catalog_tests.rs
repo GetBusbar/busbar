@@ -51,7 +51,7 @@ fn code_thousands_digit_matches_class() {
             d.code / 1000,
         );
         assert!(
-            d.code % 1000 != 0,
+            !d.code.is_multiple_of(1000),
             "{} ({}): the x000 slot is reserved for the class itself, not a member",
             d.banner(),
             d.slug

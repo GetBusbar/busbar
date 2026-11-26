@@ -70,7 +70,7 @@ pub(super) fn named_group_exists(cfg: &RootCfg, kind: &str, name: &str) -> bool 
     cfg.grammar.provider_catalogs().is_some_and(|catalogs| {
         catalogs.iter().any(|(instance, plan)| {
             crate::plane_driver::registry::plane_decl_for(instance)
-                .is_some_and(|decl| decl.scope_kinds.iter().any(|k| *k == kind))
+                .is_some_and(|decl| decl.scope_kinds.contains(&kind))
                 && named_group(plan, name).is_some()
         })
     })

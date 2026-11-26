@@ -277,7 +277,7 @@ fn racing_first_sightings_lose_no_insert_and_double_none() {
     let epoch = crate::plane_grants::grant::described_epoch();
     let principals: Vec<(u64, String)> = (0..64u64)
         .map(|n| {
-            let hash = if n % 2 == 0 {
+            let hash = if n.is_multiple_of(2) {
                 0
             } else {
                 n * super::SHARDS as u64

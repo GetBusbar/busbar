@@ -881,7 +881,7 @@ async fn the_table_empties_after_the_windows_expire() {
     for n in 0..8u64 {
         let id = format!("{}-{n}", f.id);
         audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 120 * SEC);
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 121 * SEC);
         }
     }

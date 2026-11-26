@@ -248,7 +248,7 @@ impl PortMoney {
         let mut outside: Vec<Box<str>> = Vec::new();
         let mut counted = counts_of(
             values.filter(|r| {
-                let charged = names.iter().any(|name| *name == r.class);
+                let charged = names.contains(&r.class);
                 if !charged && !outside.contains(&r.class) {
                     outside.push(r.class.clone());
                 }

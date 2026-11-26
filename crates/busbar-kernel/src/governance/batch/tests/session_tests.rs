@@ -1228,7 +1228,7 @@ fn random_session(seed: u64) -> (Vec<(u64, u64)>, (u64, u64)) {
     let (mut widgets, mut gadgets) = (0u64, 0u64);
     for _ in 0..(next(&mut state) % 7) {
         widgets += next(&mut state) % 3_000_000;
-        if next(&mut state) % 3 != 0 {
+        if !next(&mut state).is_multiple_of(3) {
             gadgets += next(&mut state) % 1_500_000;
         }
         reports.push((widgets, gadgets));

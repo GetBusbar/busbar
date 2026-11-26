@@ -107,7 +107,7 @@ async fn a_store_with_a_small_read_bound_serves_a_100_bucket_read() {
     // One node usage row per bucket (and two on every tenth), so the guards carry node rows too.
     for (n, name) in names.iter().enumerate() {
         let cell = widget_cell(name);
-        for node in 1..=(1 + u64::from(n % 10 == 0)) {
+        for node in 1..=(1 + u64::from(n.is_multiple_of(10))) {
             let write = node_cell_puts(node, [(&cell, (n as i128 + 1) * MICROS)], &BTreeMap::new())
                 .expect("the batch's rows");
             let candidate = prepare(&store, Vec::new(), write.mutations).expect("a candidate");
@@ -138,7 +138,7 @@ async fn a_store_with_a_small_read_bound_serves_a_100_bucket_read() {
             alone.reading().expect("sums"),
             "{name} reads as it reads alone"
         );
-        let nodes = 1 + usize::from(n % 10 == 0);
+        let nodes = 1 + usize::from(n.is_multiple_of(10));
         assert_eq!(cell.usage.len(), nodes, "{name}: its node rows");
         assert_eq!(
             cell.expects.len(),

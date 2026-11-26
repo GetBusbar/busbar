@@ -417,7 +417,11 @@ async fn a_unit_budget_admits_nothing_after_the_ledger_reaches_it_under_concurre
             // Twenty posts of 5 reach exactly the budget of 100 (refused at >= cap); each step
             // also posts the same classes on another plane's lane, which never count.
             for step in 0..20u64 {
-                let class = if step % 2 == 0 { "widgets" } else { "gadgets" };
+                let class = if step.is_multiple_of(2) {
+                    "widgets"
+                } else {
+                    "gadgets"
+                };
                 g.record_usage(&cm, &k, "", &own, &counts(&[(class, 5)]), NOW);
                 g.record_usage(&cm, &k, "", &other, &counts(&[(class, 50)]), NOW);
                 std::thread::yield_now();
