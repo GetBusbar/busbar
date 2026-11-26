@@ -556,7 +556,7 @@ mod limiter_tests {
         let flood = REMEMBERED as u64 + 904;
         let mut written = 0;
         for n in 0..flood {
-            let action = if n % 2 == 0 {
+            let action = if n.is_multiple_of(2) {
                 Action::Tls
             } else {
                 Action::Dial

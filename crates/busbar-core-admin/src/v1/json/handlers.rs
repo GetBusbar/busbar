@@ -738,7 +738,7 @@ async fn get_usage_series(
         ok_or_respond!(boxed day("to")),
         window,
     ) {
-        (None, None, Some(w)) if w % step == 0 => (w, w),
+        (None, None, Some(w)) if w.is_multiple_of(step) => (w, w),
         (None, None, Some(w)) => {
             return bad(format!(
                 "window must be a UTC-day bucket start (a multiple of {step}); got {w}"

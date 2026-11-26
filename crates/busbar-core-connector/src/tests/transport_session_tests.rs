@@ -5130,7 +5130,14 @@ fn two_instances_alternating_write_one_residue_row_each_per_window() {
     // 1_000_001 % 64 == 1_000_065 % 64.
     let rows = (0..8u32)
         .filter(|&i| {
-            crate::cold::conns::residue_due(if i % 2 == 0 { 1_000_001 } else { 1_000_065 }, now)
+            crate::cold::conns::residue_due(
+                if i.is_multiple_of(2) {
+                    1_000_001
+                } else {
+                    1_000_065
+                },
+                now,
+            )
         })
         .count();
     assert_eq!(rows, 2, "one row per instance per window");

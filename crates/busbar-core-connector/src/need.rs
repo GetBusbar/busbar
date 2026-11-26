@@ -1292,7 +1292,7 @@ pub(crate) async fn child_answer(
         return Err(NeedErr::Denied);
     }
     let principal = parent.principal.clone().ok_or(NeedErr::Denied)?;
-    if parent.ancestry.iter().any(|hook| *hook == parent.hook) {
+    if parent.ancestry.contains(&parent.hook) {
         return Err(NeedErr::Denied);
     }
     if payload.len() > grant.max_input_bytes {
