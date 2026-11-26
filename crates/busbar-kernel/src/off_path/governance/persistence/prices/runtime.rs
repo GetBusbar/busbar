@@ -1213,6 +1213,29 @@ impl PriceTableStore {
         }
         first_error.map_or(Ok(()), Err)
     }
+    /// One pass of the background maintenance loop (`start_background`, every [`RESCAN_INTERVAL`]):
+    /// retry the pending entries and voids, then rescan the history (one generation probe of
+    /// PRICES when nothing is pending, a full scan otherwise). Each step is bounded by
+    /// [`RESCAN_INTERVAL`] and only logs its failure: the next pass retries.
+    ///
+    /// The pass is the node's own upkeep: no request waits for it, so its store work is never
+    /// counted as the request it happens to run beside on the shared runtime
+    /// (`work_count::upkeep`; WBAUDIT c2: its PRICES generation probe was counted in a run create).
+    pub async fn maintain(&self) {
+        busbar_contract::work_count::upkeep(async {
+            match tokio::time::timeout(RESCAN_INTERVAL, self.retry_pending()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!("{error}"),
+                Err(_) => tracing::warn!("price retry timed out; original native plans retained"),
+            }
+            match tokio::time::timeout(RESCAN_INTERVAL, self.rescan(None)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!("{error}"),
+                Err(_) => tracing::warn!("price history rescan timed out"),
+            }
+        })
+        .await;
+    }
     /// Stop maintenance without discarding any semantic candidate or recovered intent.
     /// The retained handle survives cancellation of this waiter.
     pub async fn stop_background(&self) -> Result<(), String> {
@@ -1247,18 +1270,7 @@ impl PriceTableStore {
                 let Some(book) = weak.upgrade() else {
                     return;
                 };
-                match tokio::time::timeout(RESCAN_INTERVAL, book.retry_pending()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!("{error}"),
-                    Err(_) => {
-                        tracing::warn!("price retry timed out; original native plans retained")
-                    }
-                }
-                match tokio::time::timeout(RESCAN_INTERVAL, book.rescan(None)).await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => tracing::warn!("{error}"),
-                    Err(_) => tracing::warn!("price history rescan timed out"),
-                }
+                book.maintain().await;
             }
         });
         *task = Some(handle);
