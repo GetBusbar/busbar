@@ -226,6 +226,8 @@ class Busbar:
         env = {k: v for k, v in os.environ.items()
                if k not in ("NOTIFY_SOCKET", "INVOCATION_ID", "BUSBAR_ADMIN_TOKEN", "LISTEN_FDS", "LISTEN_PID")}
         env["BUSBAR_CONFIG"] = conf
+        if "admin-tokens" in cfg.get("auth", {}).get("admin_auth", []):
+            env["BUSBAR_ADMIN_TOKEN"] = ADMIN_TOKEN
         argv = [binary]
         if principal_fixture:
             if cfg.get("store", {}).get("module") != "memory":
@@ -295,6 +297,18 @@ def request(port, method, path, *, headers=None, body=None, ctx=None, timeout=15
         c.close()
 
 
+# The per-run admin credential: 1.6.0 refuses `admin_auth: []` (BUSBAR-3115), so every node the rig boots
+# from base_config admits admin traffic only with this bearer token (same shape as the h2 row).
+ADMIN_TOKEN = secrets.token_hex(32)
+
+
+def admin_request(port, method, path, *, headers=None, **kw):
+    """request() with the per-run admin bearer token."""
+    h = {"authorization": f"Bearer {ADMIN_TOKEN}"}
+    h.update(headers or {})
+    return request(port, method, path, headers=h, **kw)
+
+
 def base_config(data, admin, **extra):
     cfg = {
         "listen": f"127.0.0.1:{data}",
@@ -302,7 +316,8 @@ def base_config(data, admin, **extra):
         "store": {"module": "memory"},
         "providers": {},
         "models": {},
-        "auth": {"chain": [], "admin_auth": []},
+        "identity-providers": {"admin-tokens": {"module": "admin-tokens", "token": {"env": "BUSBAR_ADMIN_TOKEN"}}},
+        "auth": {"chain": ["keys"], "admin_auth": ["admin-tokens"]},
     }
     cfg.update(extra)
     return cfg
@@ -415,18 +430,18 @@ def suite_audit(work, log):
     b = Busbar(bins["busbar"], work, "audit", base_config(data, admin))
     try:
         A = "/api/v1/admin"
-        b.wait(lambda: request(admin, "GET", A + "/audit/head"))
+        b.wait(lambda: admin_request(admin, "GET", A + "/audit/head"))
         # admin traffic of several kinds, each sealed as a unit: reads, a refused write, a 404
         for path in ("/hooks", "/keys", "/groups", "/audit/keys", "/config/settings", "/no-such-path"):
-            request(admin, "GET", A + path)
-        request(admin, "POST", A + "/keys", body={"name": "audit-probe"})
-        request(admin, "POST", A + "/config/validate", body={"config": {}, "providers": {}})
-        st, h = request(admin, "GET", A + "/audit/head")
+            admin_request(admin, "GET", A + path)
+        admin_request(admin, "POST", A + "/keys", body={"name": "audit-probe"})
+        admin_request(admin, "POST", A + "/config/validate", body={"config": {}, "providers": {}})
+        st, h = admin_request(admin, "GET", A + "/audit/head")
         if st != 200 or not isinstance(h, dict) or not h.get("head"):
             raise Refused(f"/audit/head answered {st}: {str(h)[:200]}")
         top = h["head"]["seq"]
-        st, r = request(admin, "GET", A + f"/audit/range?from=1&to={top}")
-        st2, k = request(admin, "GET", A + "/audit/keys")
+        st, r = admin_request(admin, "GET", A + f"/audit/range?from=1&to={top}")
+        st2, k = admin_request(admin, "GET", A + "/audit/keys")
         if st != 200 or st2 != 200:
             raise Refused(f"/audit/range answered {st}, /audit/keys {st2}")
         with open(os.path.join(work, "subject-range.json"), "w") as f:
@@ -438,7 +453,7 @@ def suite_audit(work, log):
         why += judge_mutations("subject", r, k, h, want_to=top)
         # a window: it starts where it was asked to, links within itself, and carries its anchor
         if top >= 4:
-            st, wnd = request(admin, "GET", A + f"/audit/range?from=2&to={top - 1}")
+            st, wnd = admin_request(admin, "GET", A + f"/audit/range?from=2&to={top - 1}")
             found = chain.verify(wnd, k, h, want_from=2, want_to=top - 1)
             if st != 200 or found:
                 why.append(f"subject: the window 2..{top - 1} ({st}) did not verify: {found[:2]}")
@@ -449,7 +464,7 @@ def suite_audit(work, log):
                     bytes.fromhex(anchor.get("signature", "") or "")):
                 why.append(f"subject: the window's anchor is not a signed head at or before its end: {anchor}")
         # a range past the head is shorter, not an error
-        st, past = request(admin, "GET", A + f"/audit/range?from=1&to={top + 1000}")
+        st, past = admin_request(admin, "GET", A + f"/audit/range?from=1&to={top + 1000}")
         if st != 200 or not isinstance(past, dict) or len(past.get("records", [])) < top:
             why.append(f"subject: a range past the head answered {st} with "
                        f"{len(past.get('records', [])) if isinstance(past, dict) else '?'} records")
