@@ -76,6 +76,7 @@ pub fn emit(diag: &Diagnostic, level: Level, message: &str, fields: &[(String, S
     });
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/emit_tests.rs"]
 mod tests;

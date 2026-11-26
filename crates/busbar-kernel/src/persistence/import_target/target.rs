@@ -46,6 +46,7 @@ pub fn writer_address(writer: [u8; 16]) -> Address {
     startup::writer_address(writer)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "target_tests.rs"]
 mod tests;

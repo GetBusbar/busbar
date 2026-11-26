@@ -147,6 +147,7 @@ pub fn rates_applied(rates: &RawRates<'_>) {
     holder().into_iter().for_each(|h| h.rates_applied(rates));
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/rate_apply.rs"]
 mod tests;

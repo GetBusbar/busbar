@@ -4,6 +4,7 @@
 /// The labels core writes on every plugin metric (IF §12.17), defined with the recorder.
 pub use busbar_ports::metric::{INSTANCE_LABEL, KIND_LABEL};
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/observe_tests.rs"]
 mod tests;

@@ -153,6 +153,7 @@ pub fn validate_provider_destinations(
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/destinations_tests.rs"]
 mod tests;

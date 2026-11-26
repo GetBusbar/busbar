@@ -67,5 +67,6 @@ pub fn held_now(inbound: &str, principal: &str) -> bool {
     held_by(index.for_inbound(inbound), principal).is_some()
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests;

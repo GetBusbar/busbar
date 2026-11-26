@@ -40,6 +40,7 @@ pub fn worker_stripe(stripes: usize) -> usize {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "worker_shard_tests.rs"]
 mod worker_shard_tests;

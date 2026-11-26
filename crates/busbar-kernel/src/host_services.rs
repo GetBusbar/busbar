@@ -26,7 +26,8 @@ mod invocation;
 pub(crate) use invocation::HookGrant;
 pub use invocation::{InvocationContext, NativeInvocationAdmission, ServingGeneration};
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/invocation_context_tests.rs"]
 mod invocation_context_tests;
 
@@ -3438,27 +3439,33 @@ const fn absent_span() -> Span {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_services_tests.rs"]
 pub(crate) mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/trust_verify_tests.rs"]
 mod trust_verify_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/trust_rule_tests.rs"]
 mod trust_rule_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/trust_admin_custody_tests.rs"]
 mod trust_admin_custody_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/trust_resolution_tests.rs"]
 mod trust_resolution_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_nest_tests.rs"]
 mod host_nest_tests;
 
@@ -3472,7 +3479,8 @@ pub(crate) fn sight_code(sight: Sight) -> u64 {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_chains_tests.rs"]
 mod chain_tests;
 

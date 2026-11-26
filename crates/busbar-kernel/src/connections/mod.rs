@@ -18,10 +18,12 @@ pub use store::present::{CallerPresented, SeatGrants};
 pub use store::{settle_outbound, ConnStatus, ConnectLogins, StoreConnections, LOGIN_TTL_S};
 
 pub mod grant;
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "grant/owner_tests.rs"]
 mod grant_owner_tests;

@@ -1114,6 +1114,7 @@ fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
             .all(|(a, b)| a.scope == b.scope && a.path == b.path)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/pump_tests.rs"]
 mod tests;

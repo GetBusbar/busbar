@@ -447,6 +447,7 @@ impl HealthState {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/in_memory_tests.rs"]
 mod fixture_lane_parts_tests;

@@ -39,15 +39,18 @@ pub use tail::{
     MAX_TAIL_CELLS, MAX_TAIL_METERS, MAX_TAIL_TEXT, TAIL_VERSION, TAIL_VERSION_UNREAD,
 };
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/equivalence_tests.rs"]
 mod equivalence_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/seam_tests.rs"]
 mod seam_tests;
 
 /// The money assertions ported from the custody suites D1-D5 delete (M10 DEL).
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/mod.rs"]
 mod ported;

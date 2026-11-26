@@ -697,26 +697,32 @@ pub fn deploy_from_yaml_value(
     deploy_from_deserializer(busbar_contract::yaml::deserializer(value), grammar)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/recognizer_tests.rs"]
 mod recognizer_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plane_remainder_tests.rs"]
 mod plane_remainder_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/document_metadata_tests.rs"]
 mod document_metadata_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/prepass_tests.rs"]
 mod source_declarations_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/reserved_key_tests.rs"]
 mod reserved_key_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/registration_hooks_read.rs"]
 mod registration_hooks_read;

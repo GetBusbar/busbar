@@ -360,7 +360,8 @@ pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str)
 pub mod protocols;
 pub mod replay;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/terminal_tests.rs"]
 mod terminal_tests;
 

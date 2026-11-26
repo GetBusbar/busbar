@@ -691,6 +691,7 @@ fn select<K: NodeCell>(
     })
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/compact_tests.rs"]
 mod tests;

@@ -2865,10 +2865,12 @@ async fn initialize_namespace(
     .await
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../../governance/tests/principal_transition_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/marked_native_auth.rs"]
 mod marked_native_auth;

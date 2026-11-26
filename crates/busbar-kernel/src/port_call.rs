@@ -152,7 +152,8 @@ impl PortGates {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests {
     use super::*;
     use busbar_plugin_abi::host_side::caller::CallStack;
