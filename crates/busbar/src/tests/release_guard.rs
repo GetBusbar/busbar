@@ -13,7 +13,8 @@
 // (the compile gate) turns both features on and must keep compiling.
 //
 // `include!`d by build.rs and mounted by main.rs under `#[cfg(test)]`, so the decision is
-// unit-tested without a release build.
+// unit-tested without a release build. Build-script code only (like test_source_gen.rs beside it):
+// no shipped binary compiles it, so it sits outside the core-lines product tree.
 
 /// The variable only a tier build sets (busbar-release `RELEASE_BUILD_ENV`).
 pub(crate) const RELEASE_BUILD_ENV: &str = "BUSBAR_RELEASE_BUILD";
