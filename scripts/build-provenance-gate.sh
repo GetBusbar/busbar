@@ -272,7 +272,7 @@ selftest() {
       echo "SELFTEST FAILED: accepted missing $fixture"; return 1
     fi
   done
-  # A fat root table cannot rescue a thin dist/default artifact: only final rustc argv counts.
+  # An earlier -C lto in the argv (a root table's) never decides: only the final rustc value counts.
   read_rustc_arguments --crate-name busbar --crate-type bin -C lto=fat -Ccodegen-units=1 -Clto=thin
   [ "$RUSTC_LTO" = thin ] && [ "$RUSTC_CODEGEN_UNITS" = 1 ] && [ "$RUSTC_CRATE" = busbar ] && [ "$RUSTC_BIN" = true ] \
     || { echo 'SELFTEST FAILED: final Cargo overrides not read'; return 1; }
@@ -334,12 +334,14 @@ SPY
     mkdir -p "$CARGO_HOME" "$st_work/config-case/.cargo"
     cd "$st_work/config-case"
     check_build_environment || { echo 'SELFTEST FAILED: clean build environment rejected'; exit 1; }
-    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
       CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false \
       check_build_environment || { echo 'SELFTEST FAILED: matching release overrides rejected'; exit 1; }
-    if CARGO_PROFILE_RELEASE_LTO=thin check_build_environment >/dev/null 2>&1; then
-      echo 'SELFTEST FAILED: Cargo LTO env override accepted'; exit 1
-    fi
+    for lto in fat true off false; do
+      if CARGO_PROFILE_RELEASE_LTO=$lto check_build_environment >/dev/null 2>&1; then
+        echo "SELFTEST FAILED: Cargo LTO env override $lto accepted"; exit 1
+      fi
+    done
     if CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 check_build_environment >/dev/null 2>&1; then
       echo 'SELFTEST FAILED: Cargo codegen env override accepted'; exit 1
     fi
