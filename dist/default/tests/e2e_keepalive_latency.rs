@@ -64,6 +64,10 @@ fn e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled() {
     );
 }
 
+// PERF-CAP: the median kept-alive round trip of requests 2..200 under 500 us. A wall-clock
+// cap, so non-gating (owner decision 3a): measured by the median, in perf-caps, against the
+// opt-level-3 `perf` build. The two stall checks beside it stay gating: opt-level does not make a
+// 40 ms delayed-ACK stall.
 #[test]
 fn e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast() {
     let node = Deployment::new("keepalive-speed").boot();

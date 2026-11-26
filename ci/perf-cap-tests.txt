@@ -12,6 +12,7 @@
 # (busbar-ci-checks `perf_cap_tests_tests`, which checks both).
 busbar-default::cap_perf_streams_2000	cap_perf_streams_2000	dist/default/tests/cap_perf_streams_2000.rs
 busbar-default::e2e_idle_connection_memory	e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held	dist/default/tests/e2e_idle_connection_memory.rs
+busbar-default::e2e_keepalive_latency	e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast	dist/default/tests/e2e_keepalive_latency.rs
 busbar-default::bin/busbar	native_retained_memory::a_served_priced_call_leaves_no_memory_behind	crates/busbar/src/tests/native_retained_memory.rs
 busbar-default::bin/busbar	native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly	crates/busbar/src/tests/native_listener_fixture.rs
 busbar-core-connector	conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing	crates/busbar-core-connector/src/tests/transport_session_tests.rs
