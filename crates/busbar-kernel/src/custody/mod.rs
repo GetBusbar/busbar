@@ -1133,9 +1133,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod cred_tests;
 
 /// The name an audit row gives a secret's source: the module the reference is configured under (operator

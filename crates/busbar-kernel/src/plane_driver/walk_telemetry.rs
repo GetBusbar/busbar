@@ -261,5 +261,6 @@ impl Drop for Parked<'_> {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/walk_telemetry_tests.rs"]
 pub(crate) mod tests;

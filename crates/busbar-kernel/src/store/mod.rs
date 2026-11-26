@@ -54,10 +54,12 @@ pub use in_memory::*;
 pub mod plane_view;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/breaker_race_tests.rs"]
 mod breaker_race_tests;
 

@@ -1329,5 +1329,6 @@ impl LoginGuard {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/login_limits_tests.rs"]
 mod tests;

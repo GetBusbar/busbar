@@ -37,9 +37,11 @@ pub(crate) fn default_policy_timeout_ms() -> u64 {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/limits_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/output_tests.rs"]
 mod output_tests;

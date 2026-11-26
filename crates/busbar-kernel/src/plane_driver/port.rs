@@ -2908,46 +2908,57 @@ fn summarize(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/open_plane_tests.rs"]
 mod open_plane_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_input_custody.rs"]
 mod input_custody_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_thread_tests.rs"]
 mod thread_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/session_ceiling_tests.rs"]
 mod session_ceiling_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/serve_deadline_tests.rs"]
 mod serve_deadline_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/unkeyed_unit_and_nest_cap.rs"]
 mod unkeyed_unit_and_nest_cap;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/strip_declared_carriers.rs"]
 mod strip_declared_carriers;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/begin_lent_carriers.rs"]
 mod begin_lent_carriers;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/core_names_no_vendor_carrier.rs"]
 mod core_names_no_vendor_carrier;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/distribution_credentials.rs"]
 pub(crate) mod distribution_credentials;
 
@@ -2955,6 +2966,7 @@ pub(crate) mod distribution_credentials;
 /// session the driver dispatches opens one, carrying its `request_id`, beneath the arrival's entry
 /// span where the route states one and as the root where it states none.
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod forward_span {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};

@@ -325,5 +325,6 @@ fn refused(first: &PathClaim<'_>, second: &PathClaim<'_>) -> ConfigRefused {
 const CORE: &str = "core";
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/path_claims_tests.rs"]
 mod tests;

@@ -364,5 +364,6 @@ impl MintPolicy {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/mint_policy_tests.rs"]
 mod mint_policy_tests;

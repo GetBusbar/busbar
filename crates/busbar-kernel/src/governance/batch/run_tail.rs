@@ -1592,5 +1592,6 @@ fn refused_report(run: &RunId, detail: std::fmt::Arguments<'_>) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/run_tail_tests.rs"]
 mod tests;

@@ -120,5 +120,6 @@ pub fn document(resource: &str, authorization_servers: &[&str]) -> Option<Vec<u8
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/resource_metadata_tests.rs"]
 mod tests;

@@ -881,5 +881,6 @@ pub fn select_resources(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/resource_admission_tests.rs"]
 mod tests;

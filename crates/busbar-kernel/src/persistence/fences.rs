@@ -205,5 +205,6 @@ pub fn scan_guard(namespace: NamespaceId, generation: u64) -> Predicate {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/fences_tests.rs"]
 mod tests;

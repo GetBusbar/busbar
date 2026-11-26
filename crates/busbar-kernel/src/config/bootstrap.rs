@@ -48,5 +48,6 @@ pub(crate) fn resolve_store_bootstrap_with_security(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/bootstrap_tests.rs"]
 mod tests;

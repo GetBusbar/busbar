@@ -2482,17 +2482,21 @@ fn bills(usage: impl IntoIterator<Item = (u32, Count)>) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/money_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/qualified_pool_tests.rs"]
 mod qualified_pool_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/checkpoint_change_tests.rs"]
 mod checkpoint_change_tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/unit_budget_cut_tests.rs"]
 mod unit_budget_cut_tests;

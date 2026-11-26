@@ -190,9 +190,11 @@ pub fn total_of<'a>(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "units_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "units_witness_tests.rs"]
 mod witness;

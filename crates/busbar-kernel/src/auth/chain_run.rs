@@ -472,5 +472,6 @@ impl Request {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/chain_policy_tests.rs"]
 mod policy_tests;

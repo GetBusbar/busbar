@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/reverify_tests.rs"]
 mod reverify_tests;
 

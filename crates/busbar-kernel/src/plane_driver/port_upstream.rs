@@ -1547,9 +1547,11 @@ pub fn probe_wait(policy: &dyn RetryPolicy, attempt: u32, error: &PortError) -> 
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_upstream_tests.rs"]
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_dial_tests.rs"]
 mod dial_tests;

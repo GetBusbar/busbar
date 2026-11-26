@@ -1116,5 +1116,6 @@ fn passed(case: &str) {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "store_kit_tests.rs"]
 mod tests;

@@ -236,5 +236,6 @@ impl SourceBucket {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/login_limits_source_tests.rs"]
 mod tests;

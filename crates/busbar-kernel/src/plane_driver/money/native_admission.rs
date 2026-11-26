@@ -125,6 +125,7 @@ impl Drop for PendingAdmission {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/admission_one_tail_tests.rs"]
 mod admission_one_tail_tests;
 
@@ -394,5 +395,6 @@ impl PlaneMoney {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "native_admission_tests.rs"]
 mod tests;

@@ -475,5 +475,6 @@ pub(crate) fn retry_unrecorded_without_drain() -> usize {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/undrained_tests.rs"]
 mod tests;

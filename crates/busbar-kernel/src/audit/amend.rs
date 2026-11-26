@@ -90,5 +90,6 @@ pub(crate) async fn export_reads(
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/amend_tests.rs"]
 mod tests;

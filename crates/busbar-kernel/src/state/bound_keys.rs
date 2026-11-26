@@ -264,5 +264,6 @@ impl BoundKeys {
 }
 
 #[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/bound_keys_table_tests.rs"]
 mod tests;
