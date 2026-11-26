@@ -1326,6 +1326,13 @@ fn a_full_histogram_buffer_parks_for_the_maintenance_thread_and_overflow_is_coun
 fn full_histogram_buffer_walk() {
     const REPLAYS: &str = "busbar_telemetry_overflow_replays_total";
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    // The maintenance thread drains (and so empties the park table) every second, and this walk
+    // takes about that long: a tick between two fills frees park room, so the buffer that must
+    // replay parks instead (dev loop 41210: replayed 0 where one buffer was due). Hold the drain
+    // serial lock for the whole walk so only this thread's snapshots flush; the maintenance
+    // thread's `drain_pending` waits on it. Recording takes no part of that lock, and the lock is
+    // re-entrant on this thread, so every park, replay and snapshot below runs as in production.
+    let _no_maintenance_tick = crate::telemetry::drain_serial::lock();
     let slot_for = |pool: &str| {
         let slot = histogram_slot(
             crate::snapshot::REQUEST_DURATION_SECONDS,
