@@ -29,7 +29,6 @@
     linked_section_streams
 ))]
 
-#[allow(dead_code)]
 #[path = "common/boot.rs"]
 mod boot;
 
