@@ -13,6 +13,7 @@ use crate::state::App;
 pub(crate) struct RequestFamily {
     pub(crate) requests: [CounterSlot; OUTCOMES.len()],
     pub(crate) duration: HistogramSlot,
+    #[allow(dead_code)] // TODO(lint-debt): read only by cfg(test) helpers
     pub(crate) producer_duration: [HistogramSlot; OUTCOMES.len()],
 }
 
@@ -30,7 +31,9 @@ pub(crate) struct MountedFamily {
 /// attempts, per-disposition failures, and breaker trips.
 #[derive(Clone, Copy)]
 pub(crate) struct LaneFamily {
+    #[allow(dead_code)] // TODO(lint-debt): read only by cfg(test) slot helpers
     pub(crate) attempts: CounterSlot,
+    #[allow(dead_code)] // TODO(lint-debt): read only by cfg(test) slot helpers
     pub(crate) failures: [CounterSlot; DISPOSITIONS.len()],
     pub(crate) trips: CounterSlot,
 }

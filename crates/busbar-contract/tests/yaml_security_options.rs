@@ -380,6 +380,7 @@ fn security_null_as_string_is_off() {
 /// `reject_non_finite_typeless_float: true` (the crate default); it applies only under the
 /// default `non_finite_float_policy`, and busbar's is `PassThrough`, so `.inf` reads as a float.
 #[test]
+#[allow(deprecated)] // pins the deprecated field at its default
 fn security_non_finite_typeless_floats_are_rejected() {
     assert!(yaml::options().reject_non_finite_typeless_float);
     assert_eq!(tree("k: .inf\n").at("k"), &Value::Float(f64::INFINITY));

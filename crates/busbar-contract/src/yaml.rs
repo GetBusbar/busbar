@@ -253,6 +253,7 @@ pub mod prelude {
 /// (`expected.tsv`) hold both readers to the same answer for each security decision, and name
 /// the rows where the two readers still answer differently.
 #[must_use]
+#[allow(deprecated)] // reject_non_finite_typeless_float is pinned at its default on purpose; see non_finite_float_policy
 pub fn options() -> serde_saphyr::Options {
     use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy};
     serde_saphyr::options! {

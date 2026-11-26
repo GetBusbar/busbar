@@ -47,10 +47,6 @@ impl SecretBytes {
         watch(&self.0);
     }
 
-    pub(crate) fn push(&mut self, byte: u8) {
-        self.extend_from_slice(&[byte]);
-    }
-
     /// The bytes, still in custody, without a copy.
     pub(crate) fn into_secure(self) -> SecureVec {
         SecureVec::from(self.into_vec())
