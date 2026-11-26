@@ -396,6 +396,7 @@ fn refuse_control_characters(text: &str) -> Result<(), Error> {
                 location: located(line, column),
                 placed_suffix: true,
                 category: "control-character",
+                naming: None,
             });
         }
         if c == '\r' || c == '\n' {
@@ -435,6 +436,10 @@ pub struct Error {
     /// What kind of refusal this is, in words that do not change with the parser's wording
     /// ([`Error::category`]).
     category: &'static str,
+    /// The key-naming part of a serde type, value, length, unknown-field or missing-field refusal,
+    /// built from the refusal's structured arguments (what was expected, the field's name), never by
+    /// reading its message text (which quotes the written value).
+    naming: Option<String>,
 }
 
 impl Error {
@@ -461,6 +466,14 @@ impl Error {
         self.path.as_deref()
     }
 
+    /// The key-naming part of a type, value, length, unknown-field or missing-field refusal (for
+    /// instance `invalid type, expected u64`, `unknown field `oauth`, expected ...`), built from the
+    /// refusal's structured arguments. Unlike `message`, it never holds a written value.
+    #[must_use]
+    pub fn key_naming(&self) -> Option<&str> {
+        self.naming.as_deref()
+    }
+
     /// The refusal's text without its path and position (`Display` adds both).
     #[must_use]
     pub fn message(&self) -> &str {
@@ -475,6 +488,7 @@ impl Error {
             location: None,
             placed_suffix: false,
             category: "message",
+            naming: None,
         }
     }
 }
@@ -505,6 +519,40 @@ impl std::error::Error for Error {
 impl serde::de::Error for Error {
     fn custom<T: fmt::Display>(msg: T) -> Self {
         Self::unplaced(msg)
+    }
+
+    // The structured refusals keep serde's own message text (the defaults' words), and also what they
+    // name without a written value, so a reader of the refusal never has to take it from the text.
+    fn invalid_type(unexp: serde::de::Unexpected<'_>, exp: &dyn serde::de::Expected) -> Self {
+        let mut error = Self::unplaced(format_args!("invalid type: {unexp}, expected {exp}"));
+        error.naming = Some(format!("invalid type, expected {exp}"));
+        error
+    }
+
+    fn invalid_value(unexp: serde::de::Unexpected<'_>, exp: &dyn serde::de::Expected) -> Self {
+        let mut error = Self::unplaced(format_args!("invalid value: {unexp}, expected {exp}"));
+        error.naming = Some(format!("invalid value, expected {exp}"));
+        error
+    }
+
+    fn invalid_length(len: usize, exp: &dyn serde::de::Expected) -> Self {
+        let mut error = Self::unplaced(format_args!("invalid length {len}, expected {exp}"));
+        error.naming = Some(format!("invalid length {len}, expected {exp}"));
+        error
+    }
+
+    fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+        let text = unknown_field_text(field, expected);
+        let mut error = Self::unplaced(&text);
+        error.naming = Some(text);
+        error
+    }
+
+    fn missing_field(field: &'static str) -> Self {
+        let text = format!("missing field `{field}`");
+        let mut error = Self::unplaced(&text);
+        error.naming = Some(text);
+        error
     }
 }
 
@@ -548,6 +596,7 @@ impl From<serde_saphyr::Error> for Error {
             location,
             placed_suffix,
             category: category_of(&error),
+            naming: naming_of(&error),
         }
     }
 }
@@ -665,6 +714,45 @@ fn category_of(error: &serde_saphyr::Error) -> &'static str {
         E::Message { msg, .. } if msg.starts_with(DUPLICATE_ENTRY) => "duplicate-key",
         E::Message { .. } | E::ExternalMessage { .. } => "message",
         _ => "syntax",
+    }
+}
+
+/// The key-naming part of a serde refusal (see [`Error::key_naming`]), from the structured variant,
+/// seen through the same wrappers as [`category_of`]. A written value is in none of these fields.
+fn naming_of(error: &serde_saphyr::Error) -> Option<String> {
+    use serde_saphyr::Error as E;
+    match error {
+        E::AliasError { error: inner, .. } | E::WithSnippet { error: inner, .. } => {
+            naming_of(inner)
+        }
+        E::SerdeInvalidType { expected, .. } => Some(format!("invalid type, expected {expected}")),
+        E::SerdeInvalidValue { expected, .. } => {
+            Some(format!("invalid value, expected {expected}"))
+        }
+        E::SerdeInvalidLength { len, expected, .. } => {
+            Some(format!("invalid length {len}, expected {expected}"))
+        }
+        E::SerdeUnknownField {
+            field, expected, ..
+        } => Some(unknown_field_text(field, expected)),
+        E::SerdeMissingField { field, .. } => Some(format!("missing field `{field}`")),
+        _ => None,
+    }
+}
+
+/// serde's own words for an unknown field: the field's name and the names that were expected.
+fn unknown_field_text(field: &str, expected: &[&str]) -> String {
+    match expected {
+        [] => format!("unknown field `{field}`, there are no fields"),
+        [one] => format!("unknown field `{field}`, expected `{one}`"),
+        [a, b] => format!("unknown field `{field}`, expected `{a}` or `{b}`"),
+        many => {
+            let names: Vec<String> = many.iter().map(|name| format!("`{name}`")).collect();
+            format!(
+                "unknown field `{field}`, expected one of {}",
+                names.join(", ")
+            )
+        }
     }
 }
 
