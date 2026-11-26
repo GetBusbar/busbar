@@ -205,8 +205,55 @@ enum Refusal {
     Hooks(String),
     /// The reserved `upstream_credentials:` names no mode (`word`: the scalar written, if one was).
     Creds { word: Option<String>, error: String },
-    /// A registration whose value its type does not read.
-    Entry(String, String),
+    /// A registration whose value its type does not read: its name and why.
+    Entry(String, EntryCause),
+}
+
+/// Why a registration was not read: serde's words for the quoted reading, and the key-naming part
+/// of them (never a written value) for the unquoted one.
+struct EntryCause {
+    message: String,
+    path: Option<String>,
+    category: &'static str,
+}
+
+impl EntryCause {
+    fn new(e: &crate::yaml::Error) -> Self {
+        Self {
+            message: e.message().to_owned(),
+            path: e.path().map(str::to_owned),
+            category: e.category(),
+        }
+    }
+
+    /// The part of the cause that names a key and quotes no value: the path to the refused
+    /// setting, and for an unknown or missing field its name; for a wrong type or value only what
+    /// was expected (serde quotes the written value before it).
+    fn naming_keys(&self) -> String {
+        let mut said = String::new();
+        if let Some(path) = &self.path {
+            said.push_str(&format!(" at `{path}`"));
+        }
+        let detail = match self.category {
+            "unknown-field" | "missing-field" => Some(self.message.clone()),
+            "invalid-type" | "invalid-value" => {
+                let kind = if self.category == "invalid-type" {
+                    "invalid type"
+                } else {
+                    "invalid value"
+                };
+                self.message
+                    .split_once(", expected ")
+                    .map(|(_, expected)| format!("{kind}, expected {expected}"))
+            }
+            _ => None,
+        };
+        if let Some(detail) = detail {
+            said.push_str(": ");
+            said.push_str(&detail);
+        }
+        said
+    }
 }
 
 impl Refusal {
@@ -230,7 +277,7 @@ impl Refusal {
                      `own` or `passthrough`: {why}"
                 )
             }
-            Self::Entry(_, e) => e,
+            Self::Entry(_, e) => e.message,
         }
     }
 
@@ -245,9 +292,10 @@ impl Refusal {
                 "the reserved `{section}.upstream_credentials:` all-{section} default must be \
                  `own` or `passthrough`"
             ),
-            Self::Entry(name, _) => {
-                format!("the {noun} `{name}` in `{section}:` does not match the expected type")
-            }
+            Self::Entry(name, cause) => format!(
+                "the {noun} `{name}` in `{section}:` does not match the expected type{}",
+                cause.naming_keys()
+            ),
         }
     }
 }
@@ -309,9 +357,9 @@ where
         if RESERVED_SECTION_KEYS.contains(&name.as_str()) {
             return Err(Refusal::Said(reserved_name_refusal(section, noun, &name)));
         }
-        let def: T = match crate::yaml::from_value(value) {
+        let def: T = match crate::yaml::with_value_deserializer(value, |d| T::deserialize(d)) {
             Ok(def) => def,
-            Err(e) => return Err(Refusal::Entry(name, e.to_string())),
+            Err(e) => return Err(Refusal::Entry(name, EntryCause::new(&e))),
         };
         validate(&name, &def).map_err(Refusal::Said)?;
         entries.insert(name, def);
@@ -449,10 +497,11 @@ mod tests {
         )
         .map(|_| ())
         .unwrap_err();
-        assert_eq!(
-            error,
-            "the member `one` in `witness:` does not match the expected type"
+        assert!(
+            error.starts_with("the member `one` in `witness:` does not match the expected type"),
+            "{error}"
         );
+        assert!(error.contains("`n`"), "{error}");
         assert!(!error.contains(CANARY), "{error}");
 
         // A section the rules accept reads as the serde split reads it.
