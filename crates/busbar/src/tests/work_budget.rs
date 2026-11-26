@@ -1107,3 +1107,48 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
     })
     .await;
 }
+
+/// WBAUDIT c2 (n47, lanes 41064 + 41038): [run_create] counted one request trip, a Read of
+/// `busbar.scan.v1` (the PRICES scan-generation guard, `Prices::unchanged_since`) on a store lane
+/// thread with no host frames. It is the price history's background maintenance pass
+/// (`PriceTableStore::maintain`, every `RESCAN_INTERVAL` on the shared runtime): whether its tick
+/// lands inside a request's counted window is timing alone (0 on 41023, 1 after the tokio 1.54
+/// bump). Here the pass runs INSIDE a counted window, every time, so the interleaving is forced:
+/// its store work is the node's upkeep and never the request's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn price_maintenance_beside_a_request_is_not_counted_as_its_work() {
+    use crate::native_listener_fixture::{with_native_fixture, Deployment};
+
+    let deployment = Deployment::bare(RateCard::unpriced());
+    with_native_fixture(deployment, |_fixture| async move {
+        let book = Arc::clone(
+            crate::root::kernel::ROOT_RATE_CARD
+                .rate_card_store()
+                .expect("the fixture's boot bound and loaded the rate-card Store"),
+        );
+        let _ = busbar_contract::work_count::watch_store_trips(true);
+        let upkept = busbar_contract::work_count::upkeep_work();
+        let before = Tally::now();
+        // As `start_background` runs it: its own task on the shared runtime, beside the request.
+        tokio::spawn(async move { book.maintain().await })
+            .await
+            .expect("the maintenance pass joins");
+        let window = Tally::now().since(before);
+        let upkept = busbar_contract::work_count::upkeep_work().wrapping_sub(upkept);
+        let trips = busbar_contract::work_count::watch_store_trips(false);
+        println!(
+            "WORK-COUNT section=price_upkeep store_round_trips={} upkeep_work={upkept}",
+            window.store_round_trips
+        );
+        assert_eq!(
+            window.store_round_trips, 0,
+            "the price maintenance pass beside a request was counted as its work: {trips:#?}"
+        );
+        assert!(
+            upkept > 0,
+            "the price maintenance pass did store work (its generation probe or rescan), counted \
+             as upkeep"
+        );
+    })
+    .await;
+}
