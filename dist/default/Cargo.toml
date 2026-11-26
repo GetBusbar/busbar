@@ -1073,27 +1073,45 @@ debug = "line-tables-only"
 # Test builds run the code this binary links as the shipped build compiles it: optimised, as the
 # root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
 # profiles for this workspace, so that one never reached here). Every package but this one is
-# outside this workspace, so the core crates beside it are optimised in tests too: the end-to-end
-# tests run the real binary, and their speed cases (e2e_keepalive_latency) time a build optimised
-# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on. `test`
-# only: `cargo build` (build-check's binary) keeps `dev` as it is.
+# outside this workspace, so the core crates beside it are optimised in tests too (the root itself
+# is opt-level 0 in `test`, below; its speed and memory caps build with `perf`). Debug assertions
+# and overflow checks stay on. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
 [profile.test.package."*"]
 opt-level = 3
 
 # This package is the composition root (crates/busbar/src, compiled here as `busbar-default`; there
-# is no package named `busbar` in this workspace). The end-to-end tests run its `busbar` binary, so
-# it is optimised in tests as the release is: an idle connection's state is the root's long-lived
-# connection futures, whose size at opt-level 0 is not the shipped size (e2e_idle_connection_memory
-# measures resident bytes per connection against v1.5.5's release figure; D348). Debug assertions
-# and overflow checks stay on.
+# is no package named `busbar` in this workspace). ENGINE-TEST-SPLIT 1.1: the gating test build
+# compiles it at opt-level 0. At opt-level 3 its one `busbar --test` unit-test crate (9.9 MB of
+# source, 3230 tests) was the dev loop's long pole: 553-626 s on a 16 vCPU bigmem runner, and it
+# did not finish in 50 min at the 10 CPU / 12 GiB the on-prem arm pool gives a job (diag 163600);
+# opt-level 0 builds it in 307 s at 10 CPUs, anon peak 8.14 GiB (diag 163602). Its dependencies stay
+# optimised (`package."*"` above). The only tests that needed an optimised root are wall-clock and
+# resident-size caps (e2e_idle_connection_memory, e2e_keepalive_latency's round_trip_is_fast):
+# they are in ci/perf-cap-tests.txt, never gating, and the non-gating perf-caps job builds them with
+# the `perf` profile below (opt-level 3, as before). Debug assertions and overflow checks stay on.
 [profile.test.package.busbar-default]
-opt-level = 3
+opt-level = 0
 debug-assertions = true
 overflow-checks = true
 # RAM-PEAK (25 Nov, busbar-release pipelines 40929/40931/40951): this package's `busbar --test` unit-test crate is
 # the whole root-tests-build memory peak (one rustc, 16 GiB, alone for the last ~200 s). 32 codegen units halve the
 # LLVM IR in flight: anon peak 16.0 -> 12.0 GiB, wall unchanged (558 s vs 556-646 s), completes under a 12 GiB
 # MemoryMax where the default OOMs; same 3230 tests. Release (codegen-units = 1, thin LTO) is unchanged.
+codegen-units = 32
+
+# The non-gating perf-caps build (nextest `--cargo-profile perf --profile perf`, the tests listed in
+# ci/perf-cap-tests.txt): `test` as it was before ENGINE-TEST-SPLIT 1.1, the root optimised too, so
+# the resident-size and wall-clock caps measure an optimised composition root.
+[profile.perf]
+inherits = "dev"
+
+[profile.perf.package."*"]
+opt-level = 3
+
+[profile.perf.package.busbar-default]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
 codegen-units = 32
 
 [profile.release]

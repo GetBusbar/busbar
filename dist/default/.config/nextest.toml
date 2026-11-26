@@ -11,6 +11,7 @@ default-filter = '''
 not (
 (binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
 | (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 | (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
 | (binary_id(=busbar-default::bin/busbar) & test(=native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly))
 )
@@ -20,6 +21,7 @@ not (
 default-filter = '''
 (binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
 | (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 | (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
 | (binary_id(=busbar-default::bin/busbar) & test(=native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly))
 '''
@@ -32,6 +34,7 @@ default-filter = '''
 filter = '''
 (binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
 | (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 | (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
 | (binary_id(=busbar-default::bin/busbar) & test(=native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly))
 '''
