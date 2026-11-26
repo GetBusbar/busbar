@@ -235,6 +235,7 @@ pub(super) struct NativeAuth {
 /// (`ServingFixture::auth`) through `serving`: the one open of the Store `app` holds (a second
 /// open of that Store never admits while its writer is live).
 /// Each named instance's key set is refreshed first, as core's scheduled refresh does.
+#[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
 pub(super) async fn with_native_data(
     app: busbar_kernel::state::App,
     cfg: &busbar_kernel::config::RootCfg,

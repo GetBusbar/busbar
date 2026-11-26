@@ -133,7 +133,7 @@ async fn apply_refuses_unrecoverable_store_overlay_before_replacing_security_sta
                     .await
                     .unwrap();
                 head["length"] = json::json!(bytes.len());
-                let digest: [u8; 32] = busbar_contract::crypto::sha256(&bytes).into();
+                let digest: [u8; 32] = busbar_contract::crypto::sha256(&bytes);
                 head["digest"] = json::json!(digest);
                 calls
                     .put(schema, b"head", Secret::new(json::to_vec(&head).unwrap()))

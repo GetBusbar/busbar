@@ -131,7 +131,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
 
     let reset = client
         .delete(format!("http://{addr}/api/v1/admin/overlay/groups"))
-        .header("authorization", format!("Bearer {}", &audit_token))
+        .header("authorization", format!("Bearer {}", audit_token))
         .send()
         .await
         .unwrap();

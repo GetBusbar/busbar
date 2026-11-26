@@ -193,7 +193,9 @@ fn position(value: &Value, name: &str) -> Result<u64, String> {
 }
 
 fn lower_hex(text: &str, name: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !text.len().is_multiple_of(2)
+        || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(format!("`{name}` is not lowercase hex: {text:?}"));
     }
     hex::decode(text).map_err(|e| format!("`{name}`: {e}"))
@@ -645,6 +647,7 @@ mod tests {
         // The node stamps pages on its own cadence: read again until a stamp covers the tip.
         let deadline = Instant::now() + Duration::from_secs(30);
         let (keys, tip, window) = loop {
+            #[allow(clippy::type_complexity)] // a one-off attempt result
             let attempt: Result<(BTreeMap<String, Vec<u8>>, u64, Window), String> = async {
                 let (keys, tip, window) = read_chain(served.addr, priced::OPERATOR).await?;
                 if tip == 0 {

@@ -132,8 +132,7 @@ fn validation_reads_the_described_kind_and_role() {
 
     let missing = full
         .check(described(&good[1..]))
-        .err()
-        .expect("an assigned image that is not admitted");
+        .expect_err("an assigned image that is not admitted");
     assert!(
         missing.contains("`http`") && missing.contains("not admitted"),
         "{missing}"
@@ -150,8 +149,7 @@ fn validation_reads_the_described_kind_and_role() {
         rows[row].2 = facts;
         let refused = full
             .check(described(&rows))
-            .err()
-            .expect("the wrong kind or role");
+            .expect_err("the wrong kind or role");
         assert!(refused.contains(carrier), "{refused}");
     }
 }

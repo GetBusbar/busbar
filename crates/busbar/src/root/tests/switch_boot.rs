@@ -71,9 +71,8 @@ fn the_cold_read_tick_runs_off_the_request_path() {
         at(MAIN_RS, "boot_app.take()") < loop_at,
         "the loop starts from the Ready book"
     );
-    for source in [include_str!("../listener_native_serve.rs")] {
-        assert!(!production(source).contains("cold_read_tick"));
-    }
+    let source = include_str!("../listener_native_serve.rs");
+    assert!(!production(source).contains("cold_read_tick"));
 }
 
 const CUSTODY_RS: &str = include_str!(

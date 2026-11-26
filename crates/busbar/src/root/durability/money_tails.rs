@@ -480,13 +480,13 @@ impl TailBook {
                 mine.0.push((me, outbox));
                 mine.0.len() - 1
             };
-            put.take().map(|put| put(&*mine.0[at].1))
+            put.take().map(|put| put(&mine.0[at].1))
         });
         match (done, put) {
             (Ok(Some(out)), _) => out,
             (_, Some(put)) => {
                 let shared = self.registry().shared();
-                put(&*shared)
+                put(&shared)
             }
             (_, None) => unreachable!("the put ran inside the thread's outbox"),
         }
@@ -586,18 +586,15 @@ impl TailBook {
                 .iter()
                 .map(|outbox| outbox.held.lock().unwrap_or_else(PoisonError::into_inner))
                 .collect();
-            #[cfg(test)]
-            let mut at = 0;
-            for held in &mut held {
+            for (_at, held) in held.iter_mut().enumerate() {
                 // TEST ONLY (row c3): every outbox locked, this one not yet swapped.
                 #[cfg(test)]
                 {
                     CUT_HOOK.with(|hook| {
                         if let Some(hook) = hook.borrow_mut().as_mut() {
-                            hook(at);
+                            hook(_at);
                         }
                     });
-                    at += 1;
                 }
                 taken.push(std::mem::take(&mut held.tails));
                 reached.push(held.next);

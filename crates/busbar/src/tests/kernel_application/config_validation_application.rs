@@ -1005,7 +1005,7 @@ fn test_validate_rejects_bad_breaker_params() {
 #[test]
 fn test_validate_accepts_good_breaker_params() {
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool["breaker"] = serde_json::to_value(&make_breaker(
+    pool["breaker"] = serde_json::to_value(make_breaker(
         15,
         120,
         Some(make_trip(config::BreakerTripMode::ErrorRate, 30, 1.0, 1, 3)),
@@ -1027,7 +1027,7 @@ fn test_validate_rejects_zero_cooldown_breaker() {
     ] {
         let mut pool = make_pool(vec![make_member("mymodel")]);
         pool["breaker"] =
-            serde_json::to_value(&make_breaker(base, max, None)).expect("a breaker writes");
+            serde_json::to_value(make_breaker(base, max, None)).expect("a breaker writes");
         let doc = valid_doc().pool("mypool", pool);
         let errs = doc.refusals().unwrap_err_or_default(format!(
             "breaker base={base} max={max} must fail validation"
@@ -1040,7 +1040,7 @@ fn test_validate_rejects_zero_cooldown_breaker() {
     }
 
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool["breaker"] = serde_json::to_value(&make_breaker(1, 1, None)).expect("a breaker writes");
+    pool["breaker"] = serde_json::to_value(make_breaker(1, 1, None)).expect("a breaker writes");
     let doc = valid_doc().pool("mypool", pool);
     assert!(
         doc.refusals().is_ok(),
@@ -1873,7 +1873,8 @@ fn test_a_cidr_metadata_entry_is_refused_with_the_1_5_5_text() {
     let mut cfg = no_host_entries_baseline();
     cfg.blocked_metadata_hosts = vec!["169.254.0.0/16".to_string()];
     let errs = validate(&cfg).expect_err("a CIDR entry is refused at boot, as on 1.5.5");
-    for (key, entry) in [("security.blocked_metadata_hosts", "169.254.0.0/16")] {
+    {
+        let (key, entry) = ("security.blocked_metadata_hosts", "169.254.0.0/16");
         let said = format!(
             "{key} entry '{entry}' contains '/' (CIDR is not supported here): these lists are matched by EXACT IP or hostname, so a CIDR/slash entry silently never matches and is a no-op. List exact IPs/hostnames instead (e.g. '169.254.169.254', not '169.254.0.0/16')"
         );
@@ -3320,6 +3321,7 @@ fn test_validate_rate_card_rejects_nan_and_negative_rates() {
 
 #[test]
 fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_retired_rate_field() {
+    #[allow(clippy::result_large_err)] // the parser's own error type
     let parse = |y: &str| {
         busbar_contract::yaml::from_str::<std::collections::BTreeMap<String, config::RateEntryCfg>>(
             y,
@@ -4675,11 +4677,10 @@ fn a_listener_acceptance_is_file_only_and_an_overlay_tls_makes_it_inert() {
         "an overlay body carrying the acceptance is refused"
     );
 
-    let text = format!(
-        "providers: {{}}\nauth: {{ chain: [], admin_auth: [] }}\n\
-         listen_insecure_transport: {{ accept: [plaintext], reason: \"until the cert lands\" }}\n\
-         admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback only\" }}\n"
-    );
+    let text = "providers: {}\nauth: { chain: [], admin_auth: [] }\n\
+         listen_insecure_transport: { accept: [plaintext], reason: \"until the cert lands\" }\n\
+         admin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback only\" }\n"
+        .to_string();
     let grammar = crate::root::boot::axis_test_grammar();
     let mut deploy =
         busbar_kernel::config::deploy_from_yaml_str(&text, &grammar).expect("the file reads");

@@ -189,6 +189,7 @@ impl AdminServing {
 
     /// The serving App configures the plane section `section` (a fixture plane's).
     #[must_use]
+    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
     pub(crate) fn probe_plane(self, section: &'static str) -> Self {
         self.edit(move |app| {
             app.plane_sections
@@ -200,6 +201,7 @@ impl AdminServing {
     /// The files the App was started from, in `directory`, are edited on disk into a document
     /// that cannot be read: what a reload reads is that, not the serving generation.
     #[must_use]
+    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
     pub(crate) fn broken_disk(self, directory: &std::path::Path) -> Self {
         let config_path = directory.join("config.yaml");
         let providers_path = directory.join("providers.yaml");
@@ -330,6 +332,8 @@ pub(crate) struct Kept {
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
     /// The boot the deployment serves: the owner of the retained upstream breakers.
+    #[allow(dead_code)]
+    // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
     booted: Arc<crate::root::min3_boot::Booted>,
     /// The key replay cache the admin surface answers mints and rotations from.
     replays: Arc<busbar_core_admin::keys::KeyReplayCache>,
@@ -406,6 +410,7 @@ impl Kept {
 
     /// Take every upstream lane the deployment serves down at Unix second `now`, through the
     /// retained breakers `/readyz` and `/info` read (an upstream that refuses every call).
+    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
     pub(crate) fn hard_down_every_lane(&self, now: u64) {
         self.booted.hard_down_every_lane(now);
     }
@@ -537,6 +542,7 @@ impl Kept {
     }
 
     /// The money book the application Store bound before activation.
+    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
     pub(crate) fn book(&self) -> &crate::root::durability::NodeBook {
         self.book
             .as_ref()
@@ -1182,6 +1188,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
 /// The native candidate factory a deployment's rules prepare every next generation through
 /// (`Rules::with_native_candidate`), built once here for every fixture that serves a native
 /// deployment.
+#[allow(clippy::too_many_arguments)] // test fixture builder; each argument is a distinct boot input
 pub(crate) fn native_candidate_factory(
     shared: Arc<busbar_plugin_loader::process::ProcessResources>,
     sources: Arc<crate::root::min3_boot::BootstrapSources>,
@@ -1782,7 +1789,7 @@ mod run_work_attach_tests {
 #[cfg(test)]
 pub(crate) mod graceful_stop_tests {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait as _};
+    use busbar_contract::json;
 
     /// Which phase a child process runs (`serve` or `restart`).
     const PHASE: &str = "BUSBAR_FIXTURE_GRACEFUL_PHASE";
@@ -2014,6 +2021,8 @@ pub(crate) mod graceful_stop_tests {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         // No teardown: the deployment's process-wide rows belong to this one boot.
+        #[allow(clippy::disallowed_methods)]
+        // a test child process exits without the first-start handover
         std::process::exit(0);
     }
 }

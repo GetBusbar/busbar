@@ -84,7 +84,7 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin() {
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .json(&json::json!({ "name": "svc" }))
         .send()
         .await
@@ -185,7 +185,7 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin_allowed() {
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .json(&json::json!({ "name": "svc" }))
         .send()
         .await
@@ -441,7 +441,7 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin() {
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .json(&body)
         .send()
         .await
@@ -545,7 +545,7 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_over_ttl() {
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .json(&body)
         .send()
         .await
@@ -649,7 +649,7 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_allowed() {
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .json(&body)
         .send()
         .await
