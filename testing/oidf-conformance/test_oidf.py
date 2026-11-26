@@ -436,6 +436,40 @@ class InstrumentFailure(unittest.TestCase):
                              ("not-run", False))
 
 
+class AdminAuth(unittest.TestCase):
+    """1.6.0 refuses `auth.admin_auth: []` at boot (BUSBAR-3115): the subject boots with an
+    admin-tokens admin chain over a per-run random BUSBAR_ADMIN_TOKEN, as h2spec.sh and evidence.py do."""
+
+    def config(self, directory):
+        return oidf.subject_config(fapi2=False, data=1234, admin=1235, issuer="https://issuer.example",
+                                   pki=directory, plugins=directory, jwks_url="https://jwks.example",
+                                   clients=[], callback="https://callback.example")
+
+    def test_generated_config_has_an_admin_tokens_admin_chain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "oidc.tar.gz").write_bytes(b"archive")
+            cfg = self.config(directory)
+        self.assertEqual(cfg["auth"]["admin_auth"], ["admin-tokens"])
+        self.assertEqual(cfg["auth"]["chain"], [oidf.IDP])
+        self.assertEqual(cfg["identity-providers"]["admin-tokens"],
+                         {"module": "admin-tokens", "token": {"env": "BUSBAR_ADMIN_TOKEN"}})
+        self.assertEqual(cfg["identity-providers"][oidf.IDP]["module"], "oidc")
+
+    def test_admin_token_is_random_per_run(self):
+        self.assertRegex(oidf.ADMIN_TOKEN, r"^[0-9a-f]{64}$")
+
+    def test_the_subject_and_its_inspection_get_the_admin_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "oidc.tar.gz").write_bytes(b"archive")
+            cfg = self.config(directory)
+            with mock.patch.object(oidf, "fresh_start", return_value=["/busbar"]) as fresh, \
+                    mock.patch.object(oidf.ssl, "create_default_context"), \
+                    mock.patch.object(oidf.subprocess, "Popen") as popen:
+                oidf.Subject("/busbar", directory, "subject", cfg, 1234)
+        self.assertEqual(fresh.call_args.args[4]["BUSBAR_ADMIN_TOKEN"], oidf.ADMIN_TOKEN)
+        self.assertEqual(popen.call_args.kwargs["env"]["BUSBAR_ADMIN_TOKEN"], oidf.ADMIN_TOKEN)
+
+
 class FreshStartup(unittest.TestCase):
     def test_generated_config_pins_the_exact_installed_oidc_archive(self):
         with tempfile.TemporaryDirectory() as directory:
