@@ -1241,7 +1241,7 @@ mod tests;
 #[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/request_credential_tests.rs"]
 mod credential_tests;
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
 #[path = "tests/request_registration_support.rs"]
 mod registration_support;
 #[cfg(test)]

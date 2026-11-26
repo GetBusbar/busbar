@@ -1028,6 +1028,6 @@ pub(crate) fn this_threads_bank() -> std::sync::Weak<dyn std::any::Any + Send + 
     })
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
 #[path = "tests/telemetry_bank_internals_tests.rs"]
 pub mod bank_internals;
