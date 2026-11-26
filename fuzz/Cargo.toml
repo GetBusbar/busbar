@@ -18,7 +18,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-busbar-artifact-verifier = { path = "../crates/busbar-artifact-verifier" }
+# The artifact_verifier target reads the seal's keys version (`wire::sealed_keys_version`), a test-support item.
+busbar-artifact-verifier = { path = "../crates/busbar-artifact-verifier", features = ["test-support"] }
 busbar-contract = { path = "../crates/busbar-contract" }
 busbar-core-admin = { path = "../crates/busbar-core-admin", features = ["fuzz"] }
 busbar-core-oauth2 = { path = "../crates/busbar-core-oauth2", features = ["fuzz"] }
