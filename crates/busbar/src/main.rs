@@ -2358,6 +2358,9 @@ pub(crate) mod test_common;
 mod build_stamp;
 
 #[cfg(test)]
+mod release_guard;
+
+#[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
 

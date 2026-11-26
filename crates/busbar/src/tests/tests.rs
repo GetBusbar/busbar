@@ -367,6 +367,50 @@ fn the_pgo_stamp_is_derived_only_from_the_flags_that_reached_the_compiler() {
     assert_eq!(flag_value(&flags, "lto"), None);
 }
 
+/// TIER-HARNESS (2A-sec): a tier build (busbar-release sets BUSBAR_RELEASE_BUILD on every engine cargo build)
+/// that enables `test-harness` is refused by the build script with a message naming the feature and the
+/// variable; a harness build outside a tier (the conformance gate, the test archives) and a tier build without
+/// the harness are not. An empty value is unset. The build script runs the same function on cargo's
+/// CARGO_FEATURE_TEST_HARNESS and the variable, and panics on a refusal.
+#[test]
+fn a_tier_build_refuses_the_test_harness() {
+    use crate::release_guard::{harness_refusal, RELEASE_BUILD_ENV};
+
+    assert_eq!(RELEASE_BUILD_ENV, "BUSBAR_RELEASE_BUILD");
+    for tier in ["1", "qa", "main", "rc", "final", "nightly"] {
+        let refusal = harness_refusal(true, Some(tier))
+            .unwrap_or_else(|| panic!("a tier build ({tier}) with test-harness must be refused"));
+        assert!(refusal.contains("test-harness"), "{refusal}");
+        assert!(refusal.contains(RELEASE_BUILD_ENV), "{refusal}");
+        assert_eq!(harness_refusal(false, Some(tier)), None, "{tier}");
+    }
+    assert_eq!(
+        harness_refusal(true, None),
+        None,
+        "the harness build itself"
+    );
+    assert_eq!(
+        harness_refusal(true, Some("")),
+        None,
+        "an empty value is unset"
+    );
+    assert_eq!(harness_refusal(false, None), None);
+
+    let script = include_str!("../../build.rs");
+    for wired in [
+        "include!(\"src/release_guard.rs\")",
+        "harness_refusal(",
+        "env::var_os(\"CARGO_FEATURE_TEST_HARNESS\")",
+        "env::var(RELEASE_BUILD_ENV)",
+        "panic!(\"{refusal}\")",
+    ] {
+        assert!(
+            script.contains(wired),
+            "build.rs does not run the refusal: {wired}"
+        );
+    }
+}
+
 #[test]
 fn a_flag_value_is_the_last_one_passed_under_its_exact_name() {
     use crate::build_stamp::flag_value;
