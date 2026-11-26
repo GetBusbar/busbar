@@ -103,7 +103,7 @@ check_build_environment() {
   while IFS= read -r profile_env; do
     case "$profile_env" in
       CARGO_PROFILE_RELEASE_LTO)
-        case "${!profile_env}" in fat|true) continue ;; esac ;;
+        case "${!profile_env}" in thin) continue ;; esac ;; # the release profile's lto (RAM-IS-A-BUG)
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS)
         [ "${!profile_env}" != 1 ] || continue ;;
       CARGO_PROFILE_RELEASE_OPT_LEVEL)
@@ -226,7 +226,7 @@ assert_line() {
       case "$key" in
         opt-level) want=3 ;;
         debug-assertions) want=false ;;
-        lto) want=fat ;;
+        lto) want=thin ;;
         codegen-units) want=1 ;;
         receipt) want=rustc-argv ;;
         package) want=busbar-default ;;
@@ -250,14 +250,14 @@ assert_line() {
 
 selftest() {
   local sha=1111111111111111111111111111111111111111 good bad fixture st_work output
-  good="profile=release opt-level=3 lto=fat codegen-units=1 debug-assertions=false pgo=false receipt=rustc-argv package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha"
+  good="profile=release opt-level=3 lto=thin codegen-units=1 debug-assertions=false pgo=false receipt=rustc-argv package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha"
   assert_line "$good" release false "$sha" >/dev/null || { echo 'SELFTEST FAILED: control rejected'; return 1; }
   assert_line "${good/pgo=false/pgo=true}" release true "$sha" >/dev/null \
     || { echo 'SELFTEST FAILED: PGO control rejected'; return 1; }
   assert_line 'profile=debug pgo=false' debug false >/dev/null \
     || { echo 'SELFTEST FAILED: debug control rejected'; return 1; }
   for fixture in profile=debug opt-level=0 opt-level=2 opt-level=s debug-assertions=true pgo=true \
-    lto=thin lto=off 'lto=(profile-table)' codegen-units=16 codegen-units=unknown \
+    lto=fat lto=off 'lto=(profile-table)' codegen-units=16 codegen-units=unknown \
     receipt=unverified package=busbar manifest=Cargo.toml source-clean=false source-clean=unknown \
     source-commit=2222222222222222222222222222222222222222; do
     # Replace exactly one accepted field; every other invariant remains the passing control.
@@ -272,7 +272,7 @@ selftest() {
       echo "SELFTEST FAILED: accepted missing $fixture"; return 1
     fi
   done
-  # A fat root table cannot rescue a thin dist/default artifact: only final rustc argv counts.
+  # An earlier -C lto in the argv (a root table's) never decides: only the final rustc value counts.
   read_rustc_arguments --crate-name busbar --crate-type bin -C lto=fat -Ccodegen-units=1 -Clto=thin
   [ "$RUSTC_LTO" = thin ] && [ "$RUSTC_CODEGEN_UNITS" = 1 ] && [ "$RUSTC_CRATE" = busbar ] && [ "$RUSTC_BIN" = true ] \
     || { echo 'SELFTEST FAILED: final Cargo overrides not read'; return 1; }
@@ -334,12 +334,14 @@ SPY
     mkdir -p "$CARGO_HOME" "$st_work/config-case/.cargo"
     cd "$st_work/config-case"
     check_build_environment || { echo 'SELFTEST FAILED: clean build environment rejected'; exit 1; }
-    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
       CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false \
       check_build_environment || { echo 'SELFTEST FAILED: matching release overrides rejected'; exit 1; }
-    if CARGO_PROFILE_RELEASE_LTO=thin check_build_environment >/dev/null 2>&1; then
-      echo 'SELFTEST FAILED: Cargo LTO env override accepted'; exit 1
-    fi
+    for lto in fat true off false; do
+      if CARGO_PROFILE_RELEASE_LTO=$lto check_build_environment >/dev/null 2>&1; then
+        echo "SELFTEST FAILED: Cargo LTO env override $lto accepted"; exit 1
+      fi
+    done
     if CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 check_build_environment >/dev/null 2>&1; then
       echo 'SELFTEST FAILED: Cargo codegen env override accepted'; exit 1
     fi
