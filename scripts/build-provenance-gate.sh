@@ -226,7 +226,7 @@ assert_line() {
       case "$key" in
         opt-level) want=3 ;;
         debug-assertions) want=false ;;
-        lto) want=fat ;;
+        lto) want=thin ;;
         codegen-units) want=1 ;;
         receipt) want=rustc-argv ;;
         package) want=busbar-default ;;
@@ -250,14 +250,14 @@ assert_line() {
 
 selftest() {
   local sha=1111111111111111111111111111111111111111 good bad fixture st_work output
-  good="profile=release opt-level=3 lto=fat codegen-units=1 debug-assertions=false pgo=false receipt=rustc-argv package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha"
+  good="profile=release opt-level=3 lto=thin codegen-units=1 debug-assertions=false pgo=false receipt=rustc-argv package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha"
   assert_line "$good" release false "$sha" >/dev/null || { echo 'SELFTEST FAILED: control rejected'; return 1; }
   assert_line "${good/pgo=false/pgo=true}" release true "$sha" >/dev/null \
     || { echo 'SELFTEST FAILED: PGO control rejected'; return 1; }
   assert_line 'profile=debug pgo=false' debug false >/dev/null \
     || { echo 'SELFTEST FAILED: debug control rejected'; return 1; }
   for fixture in profile=debug opt-level=0 opt-level=2 opt-level=s debug-assertions=true pgo=true \
-    lto=thin lto=off 'lto=(profile-table)' codegen-units=16 codegen-units=unknown \
+    lto=fat lto=off 'lto=(profile-table)' codegen-units=16 codegen-units=unknown \
     receipt=unverified package=busbar manifest=Cargo.toml source-clean=false source-clean=unknown \
     source-commit=2222222222222222222222222222222222222222; do
     # Replace exactly one accepted field; every other invariant remains the passing control.
