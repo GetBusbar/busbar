@@ -128,6 +128,28 @@ class ComposeTool(unittest.TestCase):
             self.assertEqual(capture.call_args.args[0][0], "/run/docker-compose")
 
 
+class ContainedPaths(unittest.TestCase):
+    """Every file the rig reads or writes under a checkout or source tree is validated to stay inside it."""
+
+    def test_a_path_inside_the_root_resolves(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = os.path.realpath(directory)
+            self.assertEqual(oidf.inside(root, "scripts", "x.json"), os.path.join(root, "scripts", "x.json"))
+
+    def test_escapes_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = os.path.realpath(directory)
+            for parts in (("..", "etc", "passwd"), ("/etc/passwd",), ("a", "..", "..", "b")):
+                with self.assertRaises(oidf.Refused):
+                    oidf.inside(root, *parts)
+
+    def test_a_symlink_out_of_the_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            os.symlink(outside, os.path.join(directory, "link"))
+            with self.assertRaises(oidf.Refused):
+                oidf.inside(directory, "link", "Cargo.lock")
+
+
 class VectorPin(unittest.TestCase):
     def test_the_pin_is_the_product_vector_row(self):
         root = tree()
