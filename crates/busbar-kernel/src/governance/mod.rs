@@ -2401,13 +2401,17 @@ pub(crate) const USAGE_WINDOW_HORIZON_SECS: u64 = 31 * SECS_PER_DAY;
 
 pub(crate) const USAGE_PURGE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
+/// The horizon prune is the node's retention sweep, its own upkeep (`work_count::upkeep`): no
+/// request waits for it, so its index scan of USAGE and its guard read (`busbar.scan.v1`) are
+/// never counted as the request it runs beside. WBAUDIT c2: the flusher's boot pass landed in the
+/// price_upkeep window on dev loop 41155 (scan USAGE `P` + the guard read, 2 counted trips).
 pub(crate) async fn purge_usage_windows(gov: &GovState) {
     let Ok(core) = gov.core_store() else {
         return;
     };
     let now = crate::store::now();
     let before = now.saturating_sub(USAGE_WINDOW_HORIZON_SECS);
-    match core.ledger().prune_usage_before(before).await {
+    match busbar_contract::work_count::upkeep(core.ledger().prune_usage_before(before)).await {
         Ok(purged) => tracing::debug!(
             purged,
             before,
