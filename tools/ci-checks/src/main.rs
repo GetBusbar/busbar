@@ -50,6 +50,8 @@
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - `openapi-additive`, `openapi-breaking --since-tag`: the served OpenAPI only grows (`openapi.rs`).
 //! - `size --baseline <tsv>`, `fork-pins`, `fleet-compile`: the nightly ratchets (`ratchets.rs`).
+//! - `test-libs`, `with-test-libs <command>...`: the plugin images the tests load by variable, built once
+//!   into `target/test-libs`, and a command run with their variables (`test_libs.rs`).
 //! - `verdict <junit-dir> <job>...`: the ONE verdict of a CI pipeline: every partition reported, and the
 //!   known-failures ratchet over their JUnit reports (`verdict.rs`).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
@@ -84,6 +86,7 @@ mod openapi;
 mod ratchets;
 mod record_op_source;
 mod spdx;
+mod test_libs;
 mod uncompiled_tests;
 mod verdict;
 
@@ -112,7 +115,7 @@ const CHECKS: [&str; 21] = [
     "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 18] = [
+const ARG_CHECKS: [&str; 19] = [
     "openapi-additive",
     "openapi-breaking",
     "size",
@@ -131,6 +134,7 @@ const ARG_CHECKS: [&str; 18] = [
     "core-boundary",
     "plugin-boundary",
     "abi-frozen",
+    "test-libs",
 ];
 
 /// A check's findings, or the error that stopped it.
@@ -175,6 +179,18 @@ const THIRD_PARTY_RNG: [&str; 5] = ["rand", "rand_core", "rand_chacha", "chacha2
 fn main() -> ExitCode {
     let root = repo_root();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(("with-test-libs", rest)) = args
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        return match test_libs::with_test_libs(rest) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(error) => {
+                eprintln!("with-test-libs: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // A check that takes arguments is named first and owns the rest of the command line.
     let (names, rest): (Vec<&str>, &[String]) = match args.split_first() {
         None => (CHECKS.to_vec(), &[]),
@@ -222,6 +238,7 @@ fn main() -> ExitCode {
             "fork-pins" => ratchets::fork_pins(&root, rest),
             "fleet-compile" => ratchets::fleet_compile(&root, rest),
             "verdict" => verdict::verdict(rest),
+            "test-libs" => test_libs::test_libs(&root),
             "abi-frozen" => abi_frozen::abi_frozen(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
