@@ -2270,7 +2270,7 @@ fn decode_errors<'a>(
         [one] => *one,
         _ => return None,
     };
-    if body.is_empty() || body.len() % 2 != 0 || body.len() > 512 {
+    if body.is_empty() || !body.len().is_multiple_of(2) || body.len() > 512 {
         return None;
     }
     let mut numbers: Vec<u16> = Vec::with_capacity(body.len() / 2);
