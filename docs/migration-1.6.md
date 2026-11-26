@@ -687,6 +687,34 @@ rate finer than one nano-unit (more than three decimal places of micro-units, su
 is never rounded: the upgrade refuses, naming the lane and field, and writes nothing until you
 correct the rate.
 
+Some counts differ from 1.5.5 for the same traffic. No rate conversion can make them equal, so
+review them:
+
+- Gemini tool-use prompt tokens. 1.5.5 counted input as `promptTokenCount -
+  cachedContentTokenCount` and never read `toolUsePromptTokenCount`. 1.6.0 counts input the same
+  way. It meters the tool-use prompt tokens as their own price-optional unit,
+  `tool_use_prompt_tokens`. A price-optional unit is always recorded and can be limited and
+  budgeted by count. A rate card may leave it unpriced, and it then costs nothing. A Gemini lane
+  therefore bills what 1.5.5 billed until you price the unit, which you do with
+  `pools.rate_card.<lane>.units.tool_use_prompt_tokens: "<rate>"`. Unproven: whether Google bills
+  these tokens. Google's API reference says only "Number of tokens present in tool-use prompt(s)".
+  Its pricing page says that context retrieved by Grounding with Google Search "is not charged as
+  input tokens". To settle it, compare a Cloud Billing export line for a grounded request with that
+  request's `usageMetadata`. If your invoice bills these tokens, price the unit at your input rate.
+- Cohere chat input and output. 1.5.5 counted the raw `tokens` input and output. 1.6.0 counts
+  `billed_units`, which is what Cohere invoices (docs.cohere.com/reference/chat: "The number of
+  billed input tokens"). Responses without `billed_units` are counted as before. A Cohere lane's
+  metered tokens can therefore differ from 1.5.5 by the gap between Cohere's raw and billed counts.
+  Unproven: the size and sign of that gap. Cohere's docs do not say which count is larger on which
+  traffic. A recorded response that carries both objects would settle it.
+- Cohere chat `search_units`. 1.5.5 read `billed_units.search_units` on embed and rerank only.
+  1.6.0 also ledgers it on chat when Cohere reports it. The upgrade writes the unit at 0, so the
+  bill is unchanged until you price it.
+- Cohere chat `classifications`. 1.5.5 never read `billed_units.classifications`. 1.6.0 counts it
+  on chat as its own price-optional unit, `classifications`. It costs nothing until you price it
+  with `pools.rate_card.<lane>.units.classifications: "<rate>"`, and a rate card needs no line for
+  it.
+
 The rate cards the upgrade converts are the ones 1.5.5 kept: `rate_card:` in config.yaml and the
 `root.rate_card` that admin-API changes wrote to the 1.5.5 overlay file, which the upgrade folds
 into config.yaml first. A 1.5.5 Store holds no rate card or rate history, so there is no Store
