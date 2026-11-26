@@ -313,6 +313,81 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
     }
 
+    /// RULING E8 option 2: a section read through the JSON facade (a plugin's settings) judges its
+    /// rules after the parse, so each refusal reaches the operator in its own words, never as the
+    /// facade's fixed "JSON value does not match the expected type", and never quotes a value.
+    #[test]
+    fn a_section_read_through_the_json_facade_names_its_own_refusals() {
+        const CANARY: &str = "canary-e8-split-section";
+        const MASKED: &str = "JSON value does not match the expected type";
+        let read = |input: &str| {
+            read_section::<crate::yaml::Value>(input.as_bytes(), "witness", "member", |_, _| Ok(()))
+                .map(|_| ())
+                .unwrap_err()
+        };
+        let cases = [
+            (
+                format!(r#"{{"hooks":{{"target":"{CANARY}"}}}}"#),
+                reserved_name_refusal("witness", "member", "hooks"),
+            ),
+            (
+                format!(r#"{{"{UPSTREAM_CREDENTIALS_KEY}":{{"target":"{CANARY}"}}}}"#),
+                reserved_name_refusal("witness", "member", UPSTREAM_CREDENTIALS_KEY),
+            ),
+            (
+                format!(r#"{{"hooks":"{CANARY}"}}"#),
+                "the reserved `witness.hooks:` all-witness attach must be a list of hook names"
+                    .to_owned(),
+            ),
+        ];
+        for (input, expected) in cases {
+            let error = read(&input);
+            assert_eq!(error, expected, "{input}");
+            assert_ne!(error, MASKED, "{input}");
+            assert!(!error.contains(CANARY), "{input}: {error}");
+        }
+
+        // The plane's own rule speaks for itself.
+        let error =
+            read_section::<crate::yaml::Value>(br#"{"one":{}}"#, "witness", "member", |name, _| {
+                Err(format!("the member `{name}` is refused by its plane"))
+            })
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(error, "the member `one` is refused by its plane");
+
+        // A registration of the wrong shape is named, its value is not quoted.
+        let input = format!(r#"{{"one":{{"n":"{CANARY}"}}}}"#);
+        let error = read_section::<std::collections::BTreeMap<String, u64>>(
+            input.as_bytes(),
+            "witness",
+            "member",
+            |_, _| Ok(()),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "the member `one` in `witness:` does not match the expected type"
+        );
+        assert!(!error.contains(CANARY), "{error}");
+
+        // A section the rules accept reads as the serde split reads it.
+        let parsed = read_section::<crate::yaml::Value>(
+            br#"{"hooks":["gate"],"upstream_credentials":"own","one":{}}"#,
+            "witness",
+            "member",
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(parsed.hooks, ["gate"]);
+        assert_eq!(
+            parsed.upstream_credentials,
+            Some(crate::config::UpstreamCreds::Own)
+        );
+        assert_eq!(parsed.entries.len(), 1);
+    }
+
     #[test]
     fn connection_is_an_accepted_credential_mode() {
         let parsed = parse(r#"{"upstream_credentials":"connection"}"#).unwrap();
