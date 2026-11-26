@@ -67,6 +67,7 @@
 # pt1/round-n45: total 420114 -> 420115, the exact count at the round tip, no headroom; +1 = N42-TAKE-NODE-EXPOSE cd41675f80 (kernel persistence/boot_identity.rs; 2A-sec 15:19; 1B standing term, approved fix). N42-NODEID-KNOWN-FIELDS ff0c802380 and N42-MEMBER-BUDGETS 7d918ebca3: tests only, 0. (Re-hand without pentest-970: its red test did not compile, preland 40966.)
 # pt1/round-n46: total 420115 -> 420124, the exact count at the round tip, no headroom; +9 = AIKIDO-PENTEST-970 10ed54925a (kernel host_services.rs; 2A-sec 15:11; 1B standing term, approved fix). E0509 test fix 9f89879ee4, n43 fixes backend-rev e986796ef5 (manifest), boundary-words eb9bb4cfd0 (doc comment), vendored-unsafe 78cf6664e0 (test + register): 0.
 # pt1/round-n49: total 420124 -> 420183, the exact count at the round tip, no headroom; +59 = E8-SPLIT-SECTION ab8f6bc21f (busbar-contract section.rs, new pub read_section beside split_section; 2A-move APPROVED 17:36; 1B standing term, approved fix). plane-mcp repin c200140950 (dist/default manifest + lock source line): 0.
+# pt1/round-n50: total 420183 -> 420190, the exact count at the round tip, no headroom; +7 = approved fixes (1B standing term): N47-TLS-FIRST-BYTE ca31992d93 +3 (busbar root/listener_native.rs peek; 2A-move 17:39), WBAUDIT c2 c0229f0e25 +4 (kernel prices/runtime.rs maintain(); r1 + 2A-move 17:38, red shown 41124). E8 ALLOW row drop d060efa08a (n49, test file): 0.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -93,4 +94,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	420183
+total	420190
