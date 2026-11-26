@@ -132,6 +132,7 @@ fn issued_credentials_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sch
 /// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named
 /// `issue`) each issued credential. The issued fields are absent on a token-only mint.
 #[derive(JsonSchema)]
+#[allow(dead_code)] // fields exist only to be described by the JsonSchema derive
 pub struct CreatedKeyView {
     pub id: String,
     pub name: String,
@@ -189,6 +190,7 @@ pub struct CreatedKeyView {
 /// `token`+`expires_at` (a 1.5.0 signed-token key: a new token at a new binding generation, every
 /// prior token now rejected) or `secret` (a legacy hashed-secret key) is present.
 #[derive(JsonSchema)]
+#[allow(dead_code)] // fields exist only to be described by the JsonSchema derive
 pub struct RotatedKeyView {
     pub id: String,
     pub name: String,
