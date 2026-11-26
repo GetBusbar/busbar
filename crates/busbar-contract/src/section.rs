@@ -214,7 +214,7 @@ enum Refusal {
 struct EntryCause {
     message: String,
     path: Option<String>,
-    category: &'static str,
+    naming: Option<String>,
 }
 
 impl EntryCause {
@@ -222,35 +222,22 @@ impl EntryCause {
         Self {
             message: e.message().to_owned(),
             path: e.path().map(str::to_owned),
-            category: e.category(),
+            naming: e.key_naming().map(str::to_owned),
         }
     }
 
     /// The part of the cause that names a key and quotes no value: the path to the refused
-    /// setting, and for an unknown or missing field its name; for a wrong type or value only what
-    /// was expected (serde quotes the written value before it).
+    /// setting, and what the structured refusal names (an unknown or missing field, or only what
+    /// was expected of a wrong type or value). Never read from the message text, which quotes the
+    /// written value.
     fn naming_keys(&self) -> String {
         let mut said = String::new();
         if let Some(path) = &self.path {
             said.push_str(&format!(" at `{path}`"));
         }
-        let detail = match self.category {
-            "unknown-field" | "missing-field" => Some(self.message.clone()),
-            "invalid-type" | "invalid-value" => {
-                let kind = if self.category == "invalid-type" {
-                    "invalid type"
-                } else {
-                    "invalid value"
-                };
-                self.message
-                    .split_once(", expected ")
-                    .map(|(_, expected)| format!("{kind}, expected {expected}"))
-            }
-            _ => None,
-        };
-        if let Some(detail) = detail {
+        if let Some(naming) = &self.naming {
             said.push_str(": ");
-            said.push_str(&detail);
+            said.push_str(naming);
         }
         said
     }
@@ -503,6 +490,27 @@ mod tests {
         );
         assert!(error.contains("`n`"), "{error}");
         assert!(!error.contains(CANARY), "{error}");
+
+        // A written value that itself contains ", expected " leaks no tail: the expected type comes
+        // from the structured refusal, never from splitting its message.
+        const TAIL: &str = "canary-tail-after-expected";
+        for written in [
+            format!("{CANARY}, expected {TAIL}"),
+            format!("{CANARY}, expected {TAIL}, expected {TAIL}"),
+        ] {
+            let input = format!(r#"{{"one":{{"n":"{written}"}}}}"#);
+            let error = read_section::<std::collections::BTreeMap<String, u64>>(
+                input.as_bytes(),
+                "witness",
+                "member",
+                |_, _| Ok(()),
+            )
+            .map(|_| ())
+            .unwrap_err();
+            assert!(!error.contains(CANARY), "{error}");
+            assert!(!error.contains(TAIL), "{error}");
+            assert_eq!(error.matches(", expected ").count(), 1, "{error}");
+        }
 
         // A section the rules accept reads as the serde split reads it.
         let parsed = read_section::<crate::yaml::Value>(
