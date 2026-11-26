@@ -812,9 +812,12 @@ impl Drop for TerminalReservation<'_> {
         }
     }
 }
-#[expect(
-    clippy::large_enum_variant,
-    reason = "NativeUnit is the live variant; boxing every retained entry buys nothing"
+#[cfg_attr(
+    test,
+    expect(
+        clippy::large_enum_variant,
+        reason = "only the cfg(test) fixture variant is small; NativeUnit is the live variant"
+    )
 )]
 enum RetainedState {
     Native(native::NativeUnit),
