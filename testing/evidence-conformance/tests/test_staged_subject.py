@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import hashlib
 import tempfile
 import unittest
 from unittest import mock
@@ -9,6 +10,25 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location("evidence", Path(__file__).parents[1] / "evidence.py")
 evidence = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evidence)
+
+FORGE = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oidc"
+LOCK = 'version = 4\n\n[[package]]\nname = "busbar-auth-oidc-plugin"\nversion = "1.6.0"\n'
+
+
+def pin(rev):
+    """oidf.oidc_pin: the busbar-auth-oidc row of scripts/ci-product-pins.json."""
+    return {"url": FORGE, "rev": rev, "package": "busbar-auth-oidc-plugin",
+            "image": "libbusbar_auth_oidc_plugin.so",
+            "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(), "sdk": "c" * 40}
+
+
+def plugin_source(destination):
+    root = Path(destination)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "Cargo.toml").write_text("fixture")
+    (root / "Cargo.lock").write_text(LOCK)
+    (root / ".busbar-ref").write_text("c" * 40 + "\n")
+    return True
 
 
 class StagedSubject(unittest.TestCase):
@@ -39,17 +59,15 @@ class StagedSubject(unittest.TestCase):
 
     def test_staged_oidc_uses_offline_builds_without_fetching(self):
         with tempfile.TemporaryDirectory() as directory:
-            def staged(pin, destination):
-                self.assertEqual((pin["url"], pin["rev"]), ("https://github.com/GetBusbar/busbar-auth-oidc", "a" * 40))
+            def staged(row, destination):
+                self.assertEqual((row["url"], row["rev"]), (FORGE, "a" * 40))
                 root = Path(destination)
                 self.assertEqual(root, Path(directory) / "oidc-module-src" / ("a" * 12))
                 self.assertEqual(list(root.iterdir()), [])
-                (root / "Cargo.toml").write_text("fixture")
-                return True
-            pin = {"url": "https://github.com/GetBusbar/busbar-auth-oidc", "rev": "a" * 40, "version": "1.6.0"}
+                return plugin_source(root)
             with mock.patch.dict(os.environ, CONFORMANCE_CAPABILITIES="manifest"), \
                     mock.patch.object(evidence, "cargo_target", return_value=directory), \
-                    mock.patch.object(evidence.oidf, "oidc_pin", return_value=pin), \
+                    mock.patch.object(evidence.oidf, "oidc_pin", return_value=pin("a" * 40)), \
                     mock.patch.object(evidence.oidf, "staged_oidc_source", side_effect=staged), \
                     mock.patch.object(evidence.oidf, "contract_patches", return_value=[]), \
                     mock.patch.object(evidence, "run", return_value=0) as run, \
@@ -60,13 +78,17 @@ class StagedSubject(unittest.TestCase):
                 for call in run.call_args_list + module_run.call_args_list:
                     self.assertEqual(call.args[0][0], "cargo")
                     self.assertEqual(call.kwargs["env"]["CARGO_NET_OFFLINE"], "true")
+                # test-libs.sh's build: the dropped-in image, from this tree's root (its .cargo/config.toml).
+                self.assertEqual(module_run.call_args.args[0][4:9],
+                                 ["-p", "busbar-auth-oidc-plugin", "--lib", "--features", "dropped-in"])
+                self.assertEqual(module_run.call_args.kwargs["cwd"], evidence.REPO)
             self.assertEqual(bins["oidc_version"], "1.6.0")
 
     def test_absent_or_wrong_pinned_source_fails_before_any_build_or_fetch(self):
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.dict(os.environ, CONFORMANCE_CAPABILITIES="manifest"), \
                 mock.patch.object(evidence, "cargo_target", return_value=directory), \
-                mock.patch.object(evidence.oidf, "oidc_pin", return_value={"url": "https://github.com/GetBusbar/busbar-auth-oidc", "rev": "a" * 40, "version": "1.6.0"}), \
+                mock.patch.object(evidence.oidf, "oidc_pin", return_value=pin("a" * 40)), \
                 mock.patch.object(evidence.oidf, "staged_oidc_source", side_effect=evidence.oidf.Refused("staged source mismatch")), \
                 mock.patch.object(evidence, "run") as run, \
                 mock.patch.object(evidence.oidf, "run") as module_run:
@@ -79,17 +101,14 @@ class StagedSubject(unittest.TestCase):
         """tls, h2, oidf-oauth2 and the evidence suites build each artefact with one argv into one
         directory, so only the first suite compiles it (Cargo fingerprints flags, dirs and paths)."""
         sb = evidence.oidf.subject_build
-        pin = {"url": "https://github.com/GetBusbar/busbar-auth-oidc", "rev": "b" * 40, "version": "1.6.0"}
 
         def staged(_pin, destination):
-            Path(destination).mkdir(parents=True, exist_ok=True)
-            (Path(destination) / "Cargo.toml").write_text("fixture")
-            return True
+            return plugin_source(destination)
 
         with tempfile.TemporaryDirectory() as directory:
             target = directory
             oidf_calls, evidence_calls = [], []
-            common = (mock.patch.object(evidence.oidf, "oidc_pin", return_value=pin),
+            common = (mock.patch.object(evidence.oidf, "oidc_pin", return_value=pin("b" * 40)),
                       mock.patch.object(evidence.oidf, "staged_oidc_source", side_effect=staged),
                       mock.patch.object(evidence.oidf, "contract_patches", return_value=["--config", "patch"]))
             with common[0], common[1], common[2], \

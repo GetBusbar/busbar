@@ -34,9 +34,11 @@ paths and upstream. A run-local JVM trust store trusts the subject's throwaway C
 The candidate needs no Docker executable, socket, external network or credentials.
 Missing or mismatched native inputs fail closed, without attempting downloads.
 
-The distribution-locked OIDC plugin source is a separate measured `oidc-source`
-bundle containing its source files and `source-identity.json` (`url`, `rev`).
-The adapter verifies its identity before copying it to the writable build area.
+The OIDC plugin source (the `busbar-auth-oidc` row of `scripts/ci-product-pins.json`)
+is a separate measured `oidc-source` bundle containing its source files and
+`source-identity.json` (`url`, `rev`). The adapter verifies its identity against
+that row before copying it to the writable build area, then checks its
+`Cargo.lock` digest and `.busbar-ref` as `scripts/test-libs.sh` does.
 Cargo dependencies and the Rust toolchain must already be hydrated; native builds
 use Cargo offline mode. Allow memory for MongoDB, the suite JVM and compilation.
 
@@ -53,7 +55,10 @@ runner wheels pinned by digest in `oidf.py`. Its positive control copies the
 pinned suite's own RP-against-OP CI pairing. Its negative control requires
 both named discovery and happy-flow modules to fail against FAPI-disabled
 busbar. The subject uses the shipped `dist/default` binary and the OIDC module
-at that distribution's locked revision.
+at its product vector pin, fetched from git.getbusbar.dev and built
+`--features dropped-in` against this tree exactly as `scripts/test-libs.sh`
+builds its `oidc` row (OIDC is a dropped-in product; dist/default does not
+carry it).
 
 Each newly owned memory Store uses the product's principal inspection CLI and
 an explicit creation receipt, then initializes and serves in one process/open.

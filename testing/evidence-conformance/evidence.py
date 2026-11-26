@@ -178,9 +178,10 @@ def build_subject(log, *, oidc=False):
                  else None)
     builds = oidf.subject_build.subject_argvs(REPO, target, pack=False)
     if oidc:
-        # The OIDC module is a dev-dependency of dist/default (cargo cannot build one alone with
-        # `-p`): its repo at the rev dist/default/Cargo.lock pins, its busbar-contract patched to THIS
-        # checkout (as dist/default's own [patch] does), so module and subject speak one plugin ABI.
+        # The OIDC module is a dropped-in product (dist/default does not carry it): its repo at the
+        # busbar-auth-oidc row of scripts/ci-product-pins.json, built --features dropped-in from this
+        # checkout's root with every busbar crate patched to it (scripts/test-libs.sh's build), so
+        # module and subject speak one plugin ABI.
         # oidf-oauth2 stages and builds the same module at the same place; this reuses it. The
         # pinned source is admitted before any build.
         try:
@@ -197,7 +198,7 @@ def build_subject(log, *, oidc=False):
     out = {"busbar": oidf.subject_build.busbar_path(target)}
     if oidc:
         try:
-            out["oidc"] = oidf.build_oidc_module(oidc_build, target, log, build_env, announce=say)
+            out["oidc"] = oidf.build_oidc_module(REPO, oidc_build, target, log, build_env, announce=say)
         except oidf.Refused as error:
             raise Refused(str(error)) from error
         out["oidc_version"] = version
