@@ -1245,7 +1245,9 @@ fn proto_timestamp(text: &str) -> bool {
     };
     let days = match month {
         4 | 6 | 9 | 11 => 30,
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
         2 => 28,
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         _ => return false,
@@ -1505,7 +1507,8 @@ impl ProtoShape {
                 let padding = text.len() - bare.len();
                 if padding > 2
                     || bare.len() % 4 == 1
-                    || (padding != 0 && (text.len() % 4 != 0 || bare.len() % 4 == 0))
+                    || (padding != 0
+                        && (!text.len().is_multiple_of(4) || bare.len().is_multiple_of(4)))
                     || !bare
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))

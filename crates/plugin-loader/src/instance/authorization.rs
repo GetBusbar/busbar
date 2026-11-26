@@ -175,7 +175,7 @@ pub(crate) fn settled_unwritten_origin(
             let moved = match node.as_str().map(pinned_origin) {
                 Some(Ok(origin)) => written_origins.contains(&origin),
                 // A string that pins nothing, or a reference object: only the same value he wrote there.
-                _ => written.iter().any(|w| *w == *node),
+                _ => written.contains(node),
             };
             !moved
         })

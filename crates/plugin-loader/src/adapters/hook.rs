@@ -260,7 +260,7 @@ fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool),
         let rec = rec?;
         match rec.tag {
             tag::ORDER => {
-                if core::mem::replace(&mut order, true) || rec.body.len() % 4 != 0 {
+                if core::mem::replace(&mut order, true) || !rec.body.len().is_multiple_of(4) {
                     return Err(RecErr::Size);
                 }
                 out.order = rec
