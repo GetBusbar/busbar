@@ -54,11 +54,9 @@ impl From<busbar_kernel::inbound::native::ArrivalRefusal> for data::DataPrepareE
     }
 }
 
+#[allow(clippy::large_enum_variant)]
+// DataSettlement is owned by value; boxing it costs one allocation per request (the size gap exists only in some cfgs)
 /// What must be finished after the response has gone.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "DataSettlement is owned by value; boxing it costs one allocation per request"
-)]
 enum Settlement {
     /// A request that reached money: its unit is settled once, by what the client was answered.
     Data(data::DataSettlement),

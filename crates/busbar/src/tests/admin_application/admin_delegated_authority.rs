@@ -272,7 +272,7 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
 
     let r = client
         .get(format!("http://{addr}/api/v1/admin/info"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .send()
         .await
         .unwrap();
@@ -280,7 +280,7 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
 
     let body = client
         .get(format!("http://{addr}/api/v1/admin/admin-auth"))
-        .header("authorization", format!("Bearer {}", &delegated_token))
+        .header("authorization", format!("Bearer {}", delegated_token))
         .send()
         .await
         .unwrap()

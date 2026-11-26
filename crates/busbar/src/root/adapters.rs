@@ -587,6 +587,7 @@ impl RetainedBreaker {
     /// Trip every route this breaker retains hard-down at Unix second `now`: the lane an upstream
     /// refusing every call takes, through the unit the seats and `/readyz` read.
     #[cfg(test)]
+    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
     pub(crate) fn hard_down_every_route(&self, now: u64) {
         let routes: Vec<_> = self
             .routes

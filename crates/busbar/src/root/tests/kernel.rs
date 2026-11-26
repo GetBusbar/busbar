@@ -2481,6 +2481,7 @@ async fn an_amendment_of_an_unpriced_sum_over_an_explicit_member_prices_every_me
     amendsum_declare(PLANE);
     let m = format!("{PLANE}\u{1f}m");
     let card = amendsum_lanes(PLANE, &[("m", vec![("widgets", 5)])]);
+    #[allow(clippy::type_complexity)] // one-off table of cases
     let cases: [(Vec<(&str, u64)>, [(&str, u64); 2]); 3] = [
         (
             vec![("widget_points", 13)],

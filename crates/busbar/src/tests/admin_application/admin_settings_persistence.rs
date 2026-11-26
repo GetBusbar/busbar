@@ -126,7 +126,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
 
     let put = client
         .put(format!("http://{addr}/api/v1/admin/config/settings"))
-        .header("authorization", format!("Bearer {}", &audit_token))
+        .header("authorization", format!("Bearer {}", audit_token))
         .header("content-type", "application/json")
         .body(
             json::json!({

@@ -98,6 +98,7 @@ impl SecondOpenHangs {
     }
 }
 
+#[allow(clippy::type_complexity)] // the open hook is a one-off fn-pointer parameter
 /// The runner's fixture over a store double and its `open`.
 fn fixture_over<S: Send + Sync + 'static>(
     store: S,

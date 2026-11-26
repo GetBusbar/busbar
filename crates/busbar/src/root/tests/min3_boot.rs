@@ -25,7 +25,7 @@ fn a_refused_compiled_image_refuses_boot_instead_of_falling_back() {
             ))
         },
     }];
-    let refusal = admit_linked_images(&rows).err().expect("boot must refuse");
+    let refusal = admit_linked_images(&rows).expect_err("boot must refuse");
     assert!(refusal.contains("layout"), "{refusal}");
     assert!(refusal.contains("old"), "{refusal}");
     assert!(refusal.contains("current"), "{refusal}");

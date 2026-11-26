@@ -91,7 +91,7 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let viewer = |r: reqwest::RequestBuilder| {
-        r.header("authorization", format!("Bearer {}", &viewer_token))
+        r.header("authorization", format!("Bearer {}", viewer_token))
             .header("content-type", "application/json")
     };
 

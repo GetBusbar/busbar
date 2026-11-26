@@ -193,9 +193,10 @@ async fn two_units_of_one_second_are_ordered_by_the_monotonic_stamp() {
             Vec::new(),
         );
     }
-    let durability = book.lock().unwrap_or_else(|p| p.into_inner());
-    let journal = durability.journal.clone();
-    drop(durability);
+    let journal = {
+        let durability = book.lock().unwrap_or_else(|p| p.into_inner());
+        durability.journal.clone()
+    };
     let replayed = selected(&journal).await;
     assert_eq!(replayed.len(), 2, "two postings, two records");
     assert_eq!(

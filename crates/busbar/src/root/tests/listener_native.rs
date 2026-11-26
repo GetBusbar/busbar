@@ -53,7 +53,7 @@ fn native_input_window_is_not_a_total_body_limit_and_replacement_overlaps() {
     body.append(&request, &chunk, 1024 * 1024).unwrap();
     body.append(&request, &chunk, 1024 * 1024).unwrap();
     assert_eq!(body.bytes.len(), 2 * PLAINTEXT_WINDOW);
-    assert_eq!(budget.used().0 as usize, 2 * PLAINTEXT_WINDOW);
+    assert_eq!(budget.used().0, 2 * PLAINTEXT_WINDOW);
     assert!(body.credit.request().same_request(&request));
     drop(body);
     assert_eq!(budget.used(), (0, 0));

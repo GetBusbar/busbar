@@ -599,6 +599,7 @@ async fn in_own_process(name: &str) -> bool {
 /// core's; the images are neutral fixtures (the positions each product sink declares are its own repository's).
 #[tokio::test]
 async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_value_secret() {
+    #[allow(unused_imports)] // shared module; some includers do not use it
     use busbar_contract::plugin_rows::PluginRows as _;
     if !in_own_process(
         "the_export_sinks_declare_url_reference_capable_and_the_auth_header_value_secret",

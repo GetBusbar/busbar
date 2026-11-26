@@ -5,6 +5,7 @@
 //! parks when idle and wakes on the next line; the request path moves its record and signs
 //! nothing; the book holds no signing capability.
 
+#[allow(unused_imports)] // used by some includers of this shared test module
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::JsonValueTrait as _;
 use std::sync::{Arc, Mutex};
@@ -826,12 +827,13 @@ async fn clean_stop_stamps_a_final_page() {
     assert_eq!((last.from, last.to), (1, 12));
     last.verify(&verifying_key())
         .expect("the final page verifies under the bound key");
-    let held = book.lock().unwrap();
-    assert_eq!(
-        Fingerprint::from_hex(&held.audit_records().last().unwrap().hash),
-        Some(last.fingerprint)
-    );
-    drop(held);
+    {
+        let held = book.lock().unwrap();
+        assert_eq!(
+            Fingerprint::from_hex(&held.audit_records().last().unwrap().hash),
+            Some(last.fingerprint)
+        );
+    }
 
     // Nothing unstamped: no final page.
     let (_fixture, quiet, task) = notarised(1).await;

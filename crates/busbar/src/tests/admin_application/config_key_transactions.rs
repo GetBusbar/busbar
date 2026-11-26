@@ -279,7 +279,7 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
         busbar_kernel::config::overlay::OverlayStore::from_core(calls).expect("actual overlay"),
     );
     let served = prepared.serve(app).await;
-    let app = served.current();
+    let _app = served.current();
     let handle = std::sync::Arc::clone(served.handle());
     let (addr, server, kept) = served.into_parts();
     assert_eq!(mint(addr, "first", Some("team")).await, StatusCode::CREATED);
@@ -756,6 +756,7 @@ struct SlowStore {
 }
 impl SlowStore {
     /// `inner` with every key scan of the identity namespace delayed by `delay`, counted in `reads`.
+    #[allow(clippy::new_ret_no_self)] // a constructor returning the backend trait object
     fn new(
         inner: Arc<dyn PersistenceBackend>,
         delay: Duration,

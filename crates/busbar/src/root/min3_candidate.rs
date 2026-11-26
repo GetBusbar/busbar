@@ -342,6 +342,7 @@ pub(crate) struct Factory {
 }
 
 impl Factory {
+    #[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
     pub(crate) fn new(
         process: Arc<busbar_plugin_loader::process::ProcessResources>,
         bootstrap: Arc<super::min3_boot::BootstrapSources>,

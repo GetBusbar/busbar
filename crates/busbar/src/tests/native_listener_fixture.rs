@@ -900,7 +900,7 @@ pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 pub(crate) fn the_rest_free(
     mut units: busbar_contract::json::Value,
 ) -> busbar_contract::json::Value {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
+    use busbar_contract::json::JsonValueMutTrait as _;
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
@@ -1311,7 +1311,7 @@ fn sealed(fixture: &NativeFixture) -> Vec<busbar_contract::caps::Outcome> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .audit_records()
         .iter()
-        .map(|record| record.outcome.unit_end.clone())
+        .map(|record| record.outcome.unit_end)
         .collect()
 }
 
