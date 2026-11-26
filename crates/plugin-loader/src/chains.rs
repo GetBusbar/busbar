@@ -1389,6 +1389,10 @@ impl Registry {
                     s.name
                 ))
             })?;
+        // PLUG-A2A-OPEN-4K: a CHECK that asked a host service is still FAULT (audited, the open refused), but its
+        // error says so: `Fault(Panic)` with no panic message sent the reader looking for a panic that never ran.
+        let denied = AtomicBool::new(false);
+        let denied_at = &denied;
         drv.run::<K, _>(ENTRY_OPEN, max_out, req, move |req, out| {
             if flags & busbar_plugin_abi::plugin::OPEN_DRY_RUN != 0 {
                 let (answer, attempted) = check_host::run(|host| {
@@ -1396,6 +1400,7 @@ impl Registry {
                 });
                 if attempted {
                     drop(answer);
+                    denied_at.store(true, Ordering::Relaxed);
                     return busbar_plugin_abi::host_side::driver::First::Done(Status::FAULT, None);
                 }
                 answer.into()
@@ -1406,7 +1411,17 @@ impl Registry {
             }
         })
         .await
-        .map_err(OpenError::Call)
+        .map_err(|error| {
+            if denied.load(Ordering::Relaxed) {
+                plan_error(format!(
+                    "{}: the plugin's config-only CHECK asked a host service (clock, random, crypto, log or a \
+                     kind service), which CHECK does not offer; the check is refused ({error:?})",
+                    s.name
+                ))
+            } else {
+                OpenError::Call(error)
+            }
+        })
     }
 
     /// The generic open (§11.2): prepare, run the `open` chain under a leased slot, and on OK + INSTANCE build the
