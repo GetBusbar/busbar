@@ -280,6 +280,7 @@ fn duration_ms(
         .map_err(|e| format!("{at}: `{k}:` {e}"))
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/section_tests.rs"]
 mod section_tests;

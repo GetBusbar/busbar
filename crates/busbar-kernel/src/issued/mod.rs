@@ -216,5 +216,6 @@ impl KeyCarriers {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod tests;

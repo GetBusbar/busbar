@@ -1565,6 +1565,7 @@ impl DurableWork for StoreWork {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/port_work_tests.rs"]
 mod tests;

@@ -555,6 +555,7 @@ fn attr_name(name: &str) -> bool {
 /// The projection grammar's config-time resolution, with its refusals: built off the request path.
 pub(crate) use crate::off_path::export::resolve_projection;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/projection_tests.rs"]
 mod tests;

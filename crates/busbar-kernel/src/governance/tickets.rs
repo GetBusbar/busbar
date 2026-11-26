@@ -1052,10 +1052,12 @@ impl GovState {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/tickets_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/tickets_native_tests.rs"]
 mod native_tests;

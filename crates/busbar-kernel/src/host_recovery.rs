@@ -302,6 +302,7 @@ pub(crate) fn recovery_binding_of(
     })
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_recovery_tests.rs"]
 mod tests;

@@ -1603,6 +1603,7 @@ impl Drop for PhysicalExecutionOwner {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "../tests/native_physical_admission.rs"]
 pub(crate) mod tests;

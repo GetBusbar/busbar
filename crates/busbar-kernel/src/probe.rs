@@ -217,6 +217,7 @@ where
     (my_gen, work)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/probe_tests.rs"]
 mod probe_tests;

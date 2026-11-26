@@ -69,6 +69,7 @@ pub fn judge(
     Ok(())
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/verdict_facts_tests.rs"]
 mod tests;

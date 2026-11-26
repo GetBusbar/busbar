@@ -262,6 +262,7 @@ impl Bootstrap {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/host_record_bootstrap_tests.rs"]
 mod tests;

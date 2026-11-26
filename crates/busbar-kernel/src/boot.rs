@@ -68,6 +68,7 @@ pub fn generate_signing_key_hex() -> Result<String, String> {
     Ok(hex::encode(signer.secret_bytes()))
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/boot_tests.rs"]
 mod boot_tests;

@@ -872,6 +872,7 @@ impl ClientSink for Watched {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/request_summary_tests.rs"]
 mod request_summary_tests;

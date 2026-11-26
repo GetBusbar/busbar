@@ -51,7 +51,8 @@ pub fn plugin_text(
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod plugin_text_tests {
     use crate::plugin_text::{PluginCode, PluginText};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -524,6 +525,7 @@ pub fn init_logging(
     Ok(publisher)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "log_filter_tests.rs"]
 mod log_filter_tests;

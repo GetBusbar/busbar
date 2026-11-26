@@ -173,6 +173,7 @@ pub struct PlaneReqCtx {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListenerScheme(pub u8);
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/plane_routes_pairing.rs"]
 mod pairing_tests;

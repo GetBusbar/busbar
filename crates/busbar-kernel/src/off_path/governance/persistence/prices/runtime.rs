@@ -1299,7 +1299,8 @@ impl crate::rate_apply::RateCommit for ConfirmedRateCard {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 mod retry_tests {
     use super::super::tests::{entry, runtime_book, Backend};
     use super::*;

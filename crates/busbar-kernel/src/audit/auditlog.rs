@@ -1859,7 +1859,8 @@ impl RosterCache {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/audit_chain_view_tests.rs"]
 mod chain_view_tests;
 
@@ -3881,7 +3882,8 @@ pub async fn ensure_global_audit_stream_registered() {
         .expect("native audit test setup drains");
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/auditlog_tests.rs"]
 mod tests;
 
@@ -4600,7 +4602,8 @@ async fn drain_native_bounded(
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/auditlog_native_tests.rs"]
 mod native_tests;
 
@@ -4709,10 +4712,12 @@ pub fn held_operator_rows() -> Vec<String> {
         .collect()
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/audit_keyset_tests.rs"]
 mod keyset_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/audit_row_tests.rs"]
 mod row_tests;

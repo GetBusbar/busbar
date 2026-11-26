@@ -519,6 +519,7 @@ impl<'a> Iterator for Headers<'a> {
 }
 impl ExactSizeIterator for Headers<'_> {}
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/request_snapshot.rs"]
 mod tests;

@@ -474,6 +474,7 @@ pub(crate) fn retry_unrecorded_without_drain() -> usize {
         .expect("the retry thread returns")
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/undrained_tests.rs"]
 mod tests;

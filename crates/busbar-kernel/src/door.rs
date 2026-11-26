@@ -169,14 +169,17 @@ impl std::fmt::Display for VerifyRefusal<'_> {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/door_tests.rs"]
 mod door_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/door_destination_tests.rs"]
 mod door_destination_tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/door_op_id_tests.rs"]
 mod door_op_id_tests;

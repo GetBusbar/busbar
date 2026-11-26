@@ -213,6 +213,7 @@ impl MoneyBatch {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/fold_tests.rs"]
 mod tests;

@@ -1082,7 +1082,8 @@ fn check_bucket(bucket: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "ledger_tests.rs"]
 mod tests;
 
@@ -1110,6 +1111,7 @@ fn submission_result(submission: Submission) -> Result<u8> {
     }
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/ledger_tests.rs"]
 mod migration_encoding_tests;

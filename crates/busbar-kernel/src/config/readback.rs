@@ -578,7 +578,8 @@ fn plane_attachments_view(
     json!(sections)
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/readback_tests.rs"]
 mod tests;
 

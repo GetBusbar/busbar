@@ -1406,10 +1406,12 @@ fn parent_text(tokens: &[String]) -> String {
     tokens.iter().map(|t| format!("/{}", escaped(t))).collect()
 }
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/min3_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(busbar_loom_models)))]
+#[cfg(test)]
+#[cfg(not(busbar_loom_models))]
 #[path = "tests/registration_hooks_lifted.rs"]
 mod registration_hooks_lifted;
