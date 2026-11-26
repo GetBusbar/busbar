@@ -19,10 +19,10 @@
 // and the KernelServices it reaches) is deeper than the default 128 auto-trait steps when an
 // async fn proves its future Send. The graph is acyclic; the limit only admits its depth.
 #![recursion_limit = "256"]
-// RAM-IS-A-BUG (loom job): `--cfg busbar_loom_models` compiles this crate's lib test with only the loom models (feature
+// RAM-IS-A-BUG (loom job): the loom cfg flag compiles this crate's lib test with only the loom tests (feature
 // `loom`): every other unit-test module keeps a plain `#[cfg(test)]` (the core-lines counter reads it as test code)
-// with `#[cfg(not(busbar_loom_models))]` beneath it, so the loom job no longer builds the 6287-test harness (half of
-// the crate's source) at opt-level 3 to run seven models. The test-only helpers those modules use stay compiled and
+// with the loom-excluding `#[cfg(not(...))]` beneath it, so the loom job no longer builds the 6287-test harness (half of
+// the crate's source) at opt-level 3 to run seven loom tests. The test-only helpers those modules use stay compiled and
 // unused under the cfg (the loom job allows those lints on its command line, not here: no product line).
 
 extern crate self as busbar_kernel;
