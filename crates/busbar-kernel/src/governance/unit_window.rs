@@ -295,6 +295,6 @@ impl std::fmt::Debug for UnitHold {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "unit_window_tests.rs"]
 mod tests;

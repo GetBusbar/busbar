@@ -744,6 +744,6 @@ pub fn plane_carried_series(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "../tests/metric_catalogue_tests.rs"]
 mod tests;

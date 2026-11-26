@@ -4734,7 +4734,7 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/far_end_tests.rs"]
 pub(super) mod tests;
 

@@ -740,7 +740,7 @@ fn slot_queue_full(tx: &mpsc::Sender<ChannelMsg>, message: bytes::Bytes) -> bool
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod slot_queue_tests {
     use super::*;
 

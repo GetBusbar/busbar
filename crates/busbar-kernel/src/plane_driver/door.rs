@@ -166,6 +166,6 @@ pub(crate) fn admin_openapi(decl: &PlaneDecl) -> Option<&'static [u8]> {
     row(decl).and_then(|d| d.reg.admin_openapi)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/door_tests.rs"]
 mod tests;

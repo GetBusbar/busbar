@@ -37,6 +37,6 @@ pub fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> RecordStoreResult<
         .map_err(|e| RecordStoreError::from(format!("plane body decode: {e}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plane_view_tests.rs"]
 mod plane_view_tests;

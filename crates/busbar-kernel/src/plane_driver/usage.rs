@@ -587,6 +587,6 @@ impl UnitEstimates {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/usage_tests.rs"]
 mod usage_tests;

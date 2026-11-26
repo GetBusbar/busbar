@@ -1004,6 +1004,6 @@ impl StatusResponseExt for StatusCode {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plugin_routes_tests.rs"]
 mod tests;

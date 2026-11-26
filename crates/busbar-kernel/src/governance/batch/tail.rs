@@ -776,6 +776,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/tail_tests.rs"]
 mod tests;

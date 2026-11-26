@@ -1563,18 +1563,18 @@ pub(super) fn stamp_retry_after(items: &mut [ToClient], wait: Option<u32>) {
     fields.push(crate::cold::retry_after_field(RETRY_AFTER, wait));
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/port_serve_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/unbilled_tests.rs"]
 mod unbilled_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/unit_reserve_driver_tests.rs"]
 mod unit_reserve_driver_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/stated_audit_tests.rs"]
 mod stated_audit_tests;

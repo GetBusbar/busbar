@@ -94,6 +94,6 @@ pub fn hook_families(app: &App) -> Vec<busbar_contract::export_calls::Family> {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/scrape_tests.rs"]
 pub(crate) mod tests;

@@ -1170,31 +1170,31 @@ pub fn plugin_fetch_status_refusal(url: &str, code: u32) -> Option<String> {
     Some(format!("GET {url}: HTTP {shown}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/store_row_tests.rs"]
 mod store_row_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plugin_refusal_tests.rs"]
 mod plugin_refusal_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plugin_fetch_rule_tests.rs"]
 mod plugin_fetch_rule_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/central2_secret_claim_tests.rs"]
 mod central2_secret_claim_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/central2_boot_log_tests.rs"]
 mod central2_boot_log_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/central2_missing_plugin_tests.rs"]
 mod central2_missing_plugin_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/linked_auth_preflight_tests.rs"]
 mod linked_auth_preflight_tests;
 

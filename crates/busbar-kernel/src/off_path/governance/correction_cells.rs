@@ -1031,11 +1031,11 @@ impl NodeCorrectionCells<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "../../governance/tests/correction_rows_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "../../governance/tests/correction_memory_tests.rs"]
 mod memory_tests;
 
@@ -1067,6 +1067,6 @@ fn usage_hook(starts: bool) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "../../governance/tests/correction_store.rs"]
 pub(crate) mod test_store;

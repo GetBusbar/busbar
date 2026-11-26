@@ -562,7 +562,7 @@ pub(super) async fn load(
         .map_err(|_| Error::Corrupt)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
 

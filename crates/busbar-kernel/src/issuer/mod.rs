@@ -7,6 +7,6 @@
 
 pub mod seam;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/issuer_seam_tests.rs"]
 pub(crate) mod issuer_seam_tests;

@@ -351,10 +351,10 @@ pub enum NamedMapShape {
     Settings,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/named_map_tests.rs"]
 mod named_map_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plane_boot_validation_tests.rs"]
 mod plane_policy_tests;

@@ -37,7 +37,7 @@ pub fn first(refusal: &str) -> Option<&str> {
     Some(rest.split('\n').next().unwrap_or(rest))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests {
     use super::*;
 

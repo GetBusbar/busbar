@@ -423,6 +423,6 @@ fn raise_copy(
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/run_riders_tests.rs"]
 mod tests;

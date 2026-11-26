@@ -267,5 +267,5 @@ impl DatagramBridge {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod tests;

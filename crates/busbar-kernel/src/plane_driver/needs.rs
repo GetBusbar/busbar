@@ -83,6 +83,6 @@ impl std::error::Error for NeedRefusal {}
 
 pub use crate::off_path::plane_needs::resolve_member_needs;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/needs_tests.rs"]
 mod tests;

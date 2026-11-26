@@ -629,6 +629,6 @@ impl Drop for Crossing<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "commit_tests.rs"]
 mod tests;

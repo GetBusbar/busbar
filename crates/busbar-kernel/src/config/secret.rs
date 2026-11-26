@@ -363,23 +363,23 @@ pub fn resolve_linked_string_at_config(
     SecretResolver::builtins_only().resolve_string_at_config(secret, scope)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/secret_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/resolver_tests.rs"]
 mod resolver_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/settings_resolution_tests.rs"]
 mod settings_resolution_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/linked_secret_hardening_tests.rs"]
 mod linked_secret_hardening_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/loader_declared_settings.rs"]
 mod loader_declared_settings;
 

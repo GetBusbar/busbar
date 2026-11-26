@@ -49,10 +49,10 @@ pub fn parse_err_log(bytes_len: usize) -> String {
     crate::cold::host::json_parse_err_log(bytes_len)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/depth_guard_tests.rs"]
 mod depth_guard_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/json_sort_keys_tests.rs"]
 mod json_sort_keys_tests;

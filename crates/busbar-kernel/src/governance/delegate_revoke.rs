@@ -110,6 +110,6 @@ fn audit_revoke(root: &str, by: Option<&str>, id: &str, now: u64) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/delegate_revoke_tests.rs"]
 mod tests;

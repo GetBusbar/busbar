@@ -29,7 +29,7 @@ use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 use test_atomics::{fence, AtomicBool, AtomicU64, Ordering};
 
 /// Test builds: loom's atomics under the loom feature, std's otherwise.
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 mod test_atomics {
     #[cfg(feature = "loom")]
     pub(super) use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};

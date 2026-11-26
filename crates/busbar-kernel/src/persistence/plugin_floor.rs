@@ -458,7 +458,7 @@ impl PluginFloor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(busbar_loom_models)))]
 #[path = "tests/plugin_floor_tests.rs"]
 mod tests;
 
