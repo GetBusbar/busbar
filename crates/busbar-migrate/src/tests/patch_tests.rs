@@ -81,7 +81,13 @@ fn a_whole_document_flow_mapping_is_rewritten_in_flow_from_its_source_slices() {
         &["governance"],
         tree_of("store: {module: memory}\n"),
     );
-    set(&mut planned, &["auth", "chain"], tree_of("[keys]\n"));
+    // `auth.chain` is a sequence: built as a value, never through `tree_of` (a config.yaml whose
+    // top level is a sequence is CONFIG, as in 1.5.5).
+    set(
+        &mut planned,
+        &["auth", "chain"],
+        yaml::Value::Array(vec![yaml::Value::Text("keys".to_owned())]),
+    );
     let written = rewrite(source, &tree_of(source), &planned, "config.yaml")
         .unwrap_or_else(|refusal| panic!("a flow document is migrated, never refused: {refusal}"));
     assert!(yaml::same_tree(&tree_of(&written), &planned), "{written}");
