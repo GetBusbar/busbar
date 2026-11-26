@@ -42,11 +42,12 @@ The results are read from the suite's own plan export (`--export-dir`), held to 
 module list.
 
 THE RESOURCE OWNER. busbar's authorization server authenticates the resource owner on its consent
-screen (`{issuer}/consent`, `RouteAuth::Admin`: the operator, through the admin chain). The suite's
-headless browser (HtmlUnit, inside the suite server) reaches it because the subject's generated
-config runs the documented open admin posture (`auth.admin_auth: []`, dev only, loopback only); the
-browser presses Approve (Deny for user-rejects-authentication). This lives ONLY in the generated
-subject config here and changes no product default.
+screen (`RouteAuth::Admin`: the operator, through the admin chain). 1.6.0 removed the open admin
+posture (`auth.admin_auth: []` is refused at boot, BUSBAR-3115), so the generated subject config
+names an admin-tokens admin chain over a per-run random BUSBAR_ADMIN_TOKEN (ADMIN_TOKEN, passed only
+in the subject's env), as testing/h2-conformance/h2spec.sh and evidence.py do. The suite's headless
+browser (HtmlUnit, inside the suite server) presses Approve (Deny for user-rejects-authentication).
+This lives ONLY in the generated subject config here and changes no product default.
 
 THE PROTECTED RESOURCE the suite calls with the issued token is busbar's own `GET /stats`
 (`RouteAuth::Key`): the kernel's DPoP door verifies the proof through the AS plane, and the data
@@ -199,6 +200,10 @@ SCOPE = "conformance"
 RESOURCE_PATH = "/stats"
 IDP = "fapi-as"
 AS_KID = "busbar-oidf-as"
+# The per-run operator credential: 1.6.0 refuses `auth.admin_auth: []` (BUSBAR-3115), so the subject's
+# admin chain is admin-tokens over this bearer token (the h2spec.sh / evidence.py shape). It reaches
+# busbar only through BUSBAR_ADMIN_TOKEN in the subject's env; it is never written to config or logs.
+ADMIN_TOKEN = secrets.token_hex(32)
 
 PLAN_TIMEOUT = int(os.environ.get("OIDF_PLAN_TIMEOUT", "3600"))
 
@@ -772,6 +777,7 @@ def subject_config(*, fapi2, data, admin, issuer, pki, plugins, jwks_url, client
             "clients": declared,
         },
         "identity-providers": {
+            "admin-tokens": {"module": "admin-tokens", "token": {"env": "BUSBAR_ADMIN_TOKEN"}},
             IDP: {
                 "module": "oidc",
                 "settings": {"issuer": issuer, "audience": issuer, "jwks_url": jwks_url, "role_claim": "scope",
@@ -786,7 +792,7 @@ def subject_config(*, fapi2, data, admin, issuer, pki, plugins, jwks_url, client
                        "sha256": sha256_file(os.path.join(plugins, "oidc.tar.gz"))}],
         },
         "advanced": {"allow_destinations": ["127.0.0.1"]},
-        "auth": {"chain": [IDP], "admin_auth": [], "role_bindings": {IDP: {SCOPE: {}}}},
+        "auth": {"chain": [IDP], "admin_auth": ["admin-tokens"], "role_bindings": {IDP: {SCOPE: {}}}},
     }
 
 
@@ -842,7 +848,7 @@ class Subject:
             f.write(yaml_of(cfg))
         with open(prov, "w") as f:
             f.write("{}\n")
-        env = dict(os.environ, BUSBAR_CONFIG=conf, BUSBAR_PROVIDERS=prov)
+        env = dict(os.environ, BUSBAR_CONFIG=conf, BUSBAR_PROVIDERS=prov, BUSBAR_ADMIN_TOKEN=ADMIN_TOKEN)
         self.data = data
         argv = fresh_start(busbar, conf, prov, self.dir, env)
         self.ctx = ssl.create_default_context(cafile=cfg["tls"]["cert"]["file"].replace("chain.pem", "ca.pem"))
