@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""python3 -I testing/oidf-conformance/test_oidf.py: the OIDF rig finds busbar's OIDC module at the
-rev busbar SHIPS (dist/default's lock, held to release/plugin-pins.tsv when that names it)."""
+"""python3 -I testing/oidf-conformance/test_oidf.py: the OIDF rig builds busbar's OIDC module from the
+busbar-auth-oidc row of the product vector (scripts/ci-product-pins.json), fetched from the forge and
+built `--features dropped-in` against this tree, exactly as scripts/test-libs.sh builds its `oidc` row."""
 import json
 import hashlib
 import io
+import os
 import re
 import sys
 import tempfile
@@ -16,30 +18,71 @@ import oidf  # noqa: E402
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 REV = "82b88d5f331a31124cdfccc65fa3d7e9d78fb8ab"
-URL = "https://github.com/GetBusbar/busbar-auth-oidc"
+SDK = "c" * 40
+COHORT = "d" * 40
+URL = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oidc"
 
-LOCK = f'''version = 4
-
-[[package]]
-name = "busbar-auth-oidc"
-version = "1.6.0"
-source = "git+{URL}?rev={REV}#{REV}"
+PLUGIN_LOCK = f'''version = 4
 
 [[package]]
 name = "busbar-auth-oidc-plugin"
 version = "1.6.0"
-source = "git+{URL}?rev={REV}#{REV}"
+dependencies = [
+ "busbar-contract",
+ "busbar-plugin-abi",
+]
+
+[[package]]
+name = "busbar-contract"
+version = "1.6.0"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev={SDK}#{SDK}"
+
+[[package]]
+name = "busbar-plugin-abi"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar?rev={SDK}#{SDK}"
+
+[[package]]
+name = "serde"
+version = "1.0.228"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 '''
+LOCK_SHA = hashlib.sha256(PLUGIN_LOCK.encode()).hexdigest()
 
 
-def checkout(lock=LOCK, pins=None):
-    d = Path(tempfile.mkdtemp())
-    (d / "dist" / "default").mkdir(parents=True)
-    (d / "dist" / "default" / "Cargo.lock").write_text(lock)
-    if pins is not None:
-        (d / "release").mkdir()
-        (d / "release" / "plugin-pins.tsv").write_text(pins)
-    return d
+def row(**over):
+    """The busbar-auth-oidc row of scripts/ci-product-pins.json."""
+    pin = {"repo": "busbar-auth-oidc", "url": URL, "commit": REV, "package": "busbar-auth-oidc-plugin",
+           "kind": "auth", "alias": "oidc", "image": "libbusbar_auth_oidc_plugin.so",
+           "lock_sha256": LOCK_SHA, "former_names": ["busbar-auth-oidc-plugin"], "sdk": SDK}
+    pin.update(over)
+    return {k: v for k, v in pin.items() if v is not None}
+
+
+PIN = {"url": URL, "rev": REV, "package": "busbar-auth-oidc-plugin",
+       "image": "libbusbar_auth_oidc_plugin.so", "lock_sha256": LOCK_SHA, "sdk": SDK}
+
+
+def tree(root=None, products=None, crates=("busbar-contract", "busbar-plugin-abi")):
+    """An engine checkout: the product vector and the crates a plugin lock reaches."""
+    root = Path(root or tempfile.mkdtemp())
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    vector = {"sdk": COHORT, "products": [row()] if products is None else products}
+    (root / "scripts" / "ci-product-pins.json").write_text(json.dumps(vector))
+    for crate in crates:
+        (root / "crates" / crate).mkdir(parents=True, exist_ok=True)
+        (root / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\nversion = "1.6.0"\n')
+    return root
+
+
+def plugin_source(destination, lock=PLUGIN_LOCK, ref=SDK):
+    """The pinned plugin source as staged or fetched: manifest, pinned lock, .busbar-ref."""
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "Cargo.toml").write_text('[workspace]\nmembers = ["plugin"]\n')
+    (destination / "Cargo.lock").write_text(lock)
+    (destination / ".busbar-ref").write_text(f"{ref}\n")
+    return True
 
 
 class ComposeTool(unittest.TestCase):
@@ -85,64 +128,140 @@ class ComposeTool(unittest.TestCase):
             self.assertEqual(capture.call_args.args[0][0], "/run/docker-compose")
 
 
-class ShippedPin(unittest.TestCase):
-    def test_public_source_pin_identities(self):
+class VectorPin(unittest.TestCase):
+    def test_the_pin_is_the_product_vector_row(self):
+        root = tree()
+        # dist/default no longer carries OIDC; a stale lock there is never read.
+        (root / "dist" / "default").mkdir(parents=True)
+        (root / "dist" / "default" / "Cargo.lock").write_text("version = 4\n")
+        self.assertEqual(oidf.oidc_pin(str(root)), PIN)
+
+    def test_a_row_without_its_own_sdk_takes_the_cohort(self):
+        self.assertEqual(oidf.oidc_pin(str(tree(products=[row(sdk=None)])))["sdk"], COHORT)
+
+    def test_not_exactly_one_row_is_refused(self):
+        other = row(repo="busbar-auth-oauth", url="https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth")
+        for products in ([], [other], [row(), row()]):
+            with self.subTest(rows=len(products)), self.assertRaisesRegex(oidf.Refused, "exactly one"):
+                oidf.oidc_pin(str(tree(products=products)))
+
+    def test_a_source_off_the_forge_is_refused(self):
         for url in ("https://github.com/GetBusbar/busbar-auth-oidc",
-                    "https://github.com/GetBusbar/busbar-auth-oidc.git",
-                    "https://www.github.com/GetBusbar/busbar-auth-oidc"):
-            with self.subTest(url=url):
-                self.assertEqual(oidf.oidc_pin(str(checkout(lock=LOCK.replace(URL, url))))["url"], url)
+                    "https://example.invalid/GetBusbar/busbar-auth-oidc",
+                    "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth"):
+            with self.subTest(url=url), self.assertRaises(oidf.Refused):
+                oidf.oidc_pin(str(tree(products=[row(url=url)])))
 
-    def test_an_unrecognized_oidc_source_is_refused(self):
-        with self.assertRaises(oidf.Refused):
-            oidf.oidc_pin(str(checkout(lock=LOCK.replace(URL, "https://example.invalid/GetBusbar/busbar-auth-oidc"))))
+    def test_a_malformed_row_is_refused(self):
+        for bad in ({"commit": "82b88d5"}, {"lock_sha256": "x" * 64}, {"sdk": "short"},
+                    {"package": None}, {"image": None}):
+            with self.subTest(bad=bad), self.assertRaises(oidf.Refused):
+                oidf.oidc_pin(str(tree(products=[row(**bad)])))
 
-    def test_the_oidc_module_is_found_at_the_shipped_pin(self):
-        # The real checkout: the rev dist/default's lock pins, which is the rev its manifest names.
-        manifest = (CHECKOUT / "dist" / "default" / "Cargo.toml").read_text()
-        named = re.search(r'^busbar-auth-oidc-plugin = \{ git = "([^"]+)", rev = "([0-9a-f]{40})" \}',
-                          manifest, re.M)
-        self.assertIsNotNone(named, "dist/default/Cargo.toml names no busbar-auth-oidc-plugin rev")
+    def test_an_unreadable_vector_is_refused(self):
+        root = tree()
+        (root / "scripts" / "ci-product-pins.json").write_text("{")
+        with self.assertRaisesRegex(oidf.Refused, "ci-product-pins.json"):
+            oidf.oidc_pin(str(root))
+
+    def test_this_checkout_pins_oidc_on_the_forge(self):
         pin = oidf.oidc_pin(str(CHECKOUT))
-        self.assertEqual((pin["url"], pin["rev"]), named.groups())
-        self.assertRegex(pin["version"], r"^\d+\.\d+\.\d+")
+        self.assertEqual(pin["url"], URL)
+        self.assertRegex(pin["rev"], r"^[0-9a-f]{40}$")
+        self.assertEqual(pin["package"], "busbar-auth-oidc-plugin")
 
-    def test_the_pin_is_read_from_dist_default_not_the_root_lock(self):
-        pin = oidf.oidc_pin(str(checkout()))
-        self.assertEqual(pin, {"url": URL, "rev": REV, "version": "1.6.0"})
 
-    def test_a_lock_without_the_module_is_refused(self):
-        with self.assertRaises(oidf.Refused) as e:
-            oidf.oidc_pin(str(checkout(lock="version = 4\n")))
-        self.assertIn("dist/default/Cargo.lock pins no busbar-auth-oidc-plugin", str(e.exception))
+class ContractPatches(unittest.TestCase):
+    def test_every_busbar_crate_the_lock_reaches_is_patched_to_this_tree_under_both_urls(self):
+        root = tree()
+        expected = [f'--config=patch."{url}".{crate}.path="{root / "crates" / crate}"'
+                    for crate in ("busbar-contract", "busbar-plugin-abi")
+                    for url in ("https://github.com/GetBusbar/busbar",
+                                "https://git.getbusbar.dev/GetBusbar/busbar.git")]
+        self.assertEqual(oidf.contract_patches(str(root), PLUGIN_LOCK), expected)
 
-    def test_plugin_pins_agreeing_with_the_lock_pass(self):
-        pins = f"# header\nbusbar-auth-oidc\tv1.6.0\t{REV}\nbusbar-auth-oauth\tv1.6.0\t{'c' * 40}\n"
-        self.assertEqual(oidf.oidc_pin(str(checkout(pins=pins)))["rev"], REV)
+    def test_a_crate_carried_under_third_party_is_patched_too(self):
+        root = tree()
+        (root / "third_party" / "dimpl").mkdir(parents=True)
+        (root / "third_party" / "dimpl" / "Cargo.toml").write_text('[package]\nname = "dimpl"\n')
+        lock = PLUGIN_LOCK + f'\n[[package]]\nname = "dimpl"\nversion = "0.1.0"\nsource = "git+https://github.com/GetBusbar/busbar.git#{SDK}"\n'
+        self.assertIn(f'--config=patch."https://github.com/GetBusbar/busbar".dimpl.path="{root / "third_party" / "dimpl"}"',
+                      oidf.contract_patches(str(root), lock))
 
-    def test_plugin_pins_disagreeing_with_the_lock_are_refused(self):
-        pins = f"GetBusbar/busbar-auth-oidc\tv1.6.0\t{'d' * 40}\n"
-        with self.assertRaises(oidf.Refused) as e:
-            oidf.oidc_pin(str(checkout(pins=pins)))
-        self.assertIn("release/plugin-pins.tsv", str(e.exception))
+    def test_a_crate_this_tree_does_not_carry_is_refused(self):
+        with self.assertRaisesRegex(oidf.Refused, "busbar-plugin-abi"):
+            oidf.contract_patches(str(tree(crates=("busbar-contract",))), PLUGIN_LOCK)
 
-    def test_an_empty_plugin_pins_file_defers_to_the_lock(self):
-        self.assertEqual(oidf.oidc_pin(str(checkout(pins="# empty until tagged\n")))["rev"], REV)
+    def test_a_lock_reaching_no_busbar_crate_is_refused(self):
+        lock = 'version = 4\n\n[[package]]\nname = "serde"\nversion = "1.0.228"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        with self.assertRaises(oidf.Refused):
+            oidf.contract_patches(str(tree()), lock)
+
+
+class Stage(unittest.TestCase):
+    def stage(self, root, target, **source):
+        with mock.patch.object(oidf, "staged_oidc_source",
+                               side_effect=lambda pin, destination: plugin_source(destination, **source)):
+            return oidf.stage_oidc_module(str(root), str(target), "log", {})
+
+    def test_the_build_is_test_libs_dropped_in_build(self):
+        root, target = tree(), Path(tempfile.mkdtemp())
+        argv, version = self.stage(root, target)
+        source = target / "oidc-module-src" / REV[:12]
+        self.assertEqual(argv, ["cargo", "build", "--manifest-path", str(source / "Cargo.toml"),
+                                "-p", "busbar-auth-oidc-plugin", "--lib", "--features", "dropped-in",
+                                *oidf.contract_patches(str(root), PLUGIN_LOCK),
+                                "--target-dir", str(target / "oidf-oidc-plugin")])
+        self.assertNotIn("--locked", argv)
+        self.assertEqual(version, "1.6.0")
+
+    def test_a_source_lock_other_than_the_pinned_lock_is_refused(self):
+        with self.assertRaisesRegex(oidf.Refused, "lock"):
+            self.stage(tree(), tempfile.mkdtemp(), lock=PLUGIN_LOCK + "\n")
+
+    def test_a_source_off_the_cohort_is_refused_and_candidate_is_admitted(self):
+        with self.assertRaisesRegex(oidf.Refused, "SDK"):
+            self.stage(tree(), tempfile.mkdtemp(), ref="e" * 40)
+        self.assertEqual(self.stage(tree(), tempfile.mkdtemp(), ref="candidate")[1], "1.6.0")
+
+    def test_the_source_is_fetched_from_the_forge_at_the_pinned_commit(self):
+        root, target = tree(), Path(tempfile.mkdtemp())
+        source = target / "oidc-module-src" / REV[:12]
+        calls = []
+
+        def run(argv, log, **kwargs):
+            calls.append(argv)
+            if "checkout" in argv:
+                plugin_source(source)
+            return 0
+
+        with mock.patch.object(oidf, "staged_oidc_source", return_value=False), \
+                mock.patch.object(oidf, "run", side_effect=run), \
+                mock.patch.object(oidf, "capture", return_value=(0, REV + "\n", "")):
+            oidf.stage_oidc_module(str(root), str(target), "log", {})
+        self.assertEqual(calls[1], ["git", "-C", str(source), "fetch", "-q", "--depth", "1", URL, REV])
+
+    def test_the_build_runs_from_this_tree_and_puts_the_pinned_lock_back(self):
+        root, target = tree(), Path(tempfile.mkdtemp())
+        argv, _ = self.stage(root, target)
+        lock = target / "oidc-module-src" / REV[:12] / "Cargo.lock"
+        for rc in (0, 101):
+            def run(argv, log, **kwargs):
+                self.assertEqual(kwargs["cwd"], str(root))
+                lock.write_text("re-resolved by the patches")
+                return rc
+
+            with self.subTest(rc=rc), mock.patch.object(oidf, "run", side_effect=run):
+                if rc:
+                    with self.assertRaises(oidf.Refused):
+                        oidf.build_oidc_module(str(root), argv, str(target), "log", {})
+                else:
+                    self.assertEqual(oidf.build_oidc_module(str(root), argv, str(target), "log", {}),
+                                     oidf.subject_build.oidc_library(str(target)))
+                self.assertEqual(lock.read_text(), PLUGIN_LOCK)
 
 
 class Subject(unittest.TestCase):
-    def test_contract_overrides_follow_the_exact_manifest_sources(self):
-        sources = ("https://github.com/GetBusbar/busbar",
-                   "https://github.com/GetBusbar/busbar.git")
-        for urls in ((sources[0],), (sources[1],), sources):
-            manifest = "\n".join(f'c{i} = {{ package = "busbar-contract", git = "{url}" }}'
-                                 for i, url in enumerate(urls))
-            args = oidf.contract_patches(manifest, "/checkout/crates/busbar-contract")
-            self.assertEqual(set(args[1::2]), {f'patch.{json.dumps(url)}.busbar-contract.path="/checkout/crates/busbar-contract"'
-                                             for url in urls})
-        with self.assertRaises(oidf.Refused):
-            oidf.contract_patches('[patch."https://example.invalid/other"]\nx = { path = "x" }', "/contract")
-
     def record(self, result, reason=""):
         return {"control": {"ok": True}, "subject": {"modules": [("subject", "FINISHED", result, reason)]},
                 "negative": {"modules": [(name, "FINISHED", "FAILED", "expected")
@@ -191,18 +310,18 @@ class Subject(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, target, work = [root / name for name in ("source", "target", "work")]
-            (source / "dist/default").mkdir(parents=True)
-            (source / "dist/default/Cargo.lock").write_text(LOCK)
+            tree(source)
             work.mkdir()
             wrong_binary = target / "debug/busbar"
             binary = target / "dist-default/debug/busbar"
             for path in (wrong_binary, binary):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("stale artifact from another build")
-            calls = []
+            calls, cwds = [], []
 
             def run(argv, log, **kwargs):
                 calls.append(argv)
+                cwds.append(kwargs.get("cwd"))
                 if argv[0] != "cargo":
                     return 0
                 env = kwargs["env"]
@@ -222,10 +341,8 @@ class Subject(unittest.TestCase):
                 return 0
 
             def stage(pin, destination):
-                self.assertEqual(pin, {"url": URL, "rev": REV, "version": "1.6.0"})
-                (Path(destination) / "Cargo.toml").write_text(
-                    '[dependencies]\nbusbar-contract = { git = "https://github.com/GetBusbar/busbar" }\n')
-                return True
+                self.assertEqual(pin, PIN)
+                return plugin_source(destination)
 
             with mock.patch.dict(oidf.os.environ, {"RUSTUP_TOOLCHAIN": "1.98.0",
                     "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_BUILD_JOBS": "1"}), \
@@ -243,6 +360,8 @@ class Subject(unittest.TestCase):
             self.assertEqual(calls[2][-2:], ["--target-dir", str(target / "oidf-oidc-plugin")])
             self.assertEqual(calls[2][calls[2].index("--manifest-path") + 1],
                              str(target / "oidc-module-src" / REV[:12] / "Cargo.toml"))
+            self.assertEqual(calls[2][4:9], ["-p", "busbar-auth-oidc-plugin", "--lib", "--features", "dropped-in"])
+            self.assertEqual(cwds[2], str(source))
             self.assertEqual(calls[3][0], str(target / "debug/busbar-plugin-pack"))
             self.assertEqual(len(calls), 4)
 
