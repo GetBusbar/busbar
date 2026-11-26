@@ -863,7 +863,7 @@ pub fn decode_describe(
         let same_word = d.caller_carriers[..at]
             .iter()
             .filter(|earlier| earlier.protocol == one.protocol);
-        if !d.protocols.iter().any(|word| *word == one.protocol)
+        if !d.protocols.contains(&one.protocol)
             || same_word.clone().count() >= p::CALLER_CARRIERS_PER_PROTOCOL
             || same_word
                 .clone()

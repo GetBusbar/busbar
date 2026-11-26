@@ -17,7 +17,7 @@ fn record(tag: u16, body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(body.len()).expect("small body");
     bytes.extend_from_slice(&len.to_ne_bytes());
     bytes.extend_from_slice(body);
-    while bytes.len() % 8 != 0 {
+    while !bytes.len().is_multiple_of(8) {
         bytes.push(0);
     }
     bytes

@@ -48,10 +48,7 @@ pub fn parse_work_reference(text: &[u8]) -> Option<[u8; 16]> {
         return None;
     }
     let mut reference = [0u8; 16];
-    for (byte, pair) in reference.iter_mut().zip(text.chunks_exact(2)) {
-        let &[high, low] = pair else {
-            return None;
-        };
+    for (byte, &[high, low]) in reference.iter_mut().zip(text.as_chunks::<2>().0) {
         *byte = (nibble(high)? << 4) | nibble(low)?;
     }
     Some(reference)

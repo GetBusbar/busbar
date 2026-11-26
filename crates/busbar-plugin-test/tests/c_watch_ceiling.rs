@@ -90,7 +90,10 @@ fn a_declared_long_ceiling_is_not_reported_and_the_default_is_reported_once_at_5
     let (tick, busy_ms) = reported.expect("the default ceiling is reported");
     // A Registry's own watchdog thread may share the global tick, so ticks can only come faster than this
     // case's scans: reported by the 51st scan at the latest (5 s + 100 ms), at a busy time of at least 5 s.
-    assert!(busy_ms >= 5_000 && busy_ms % 100 == 0, "busy {busy_ms} ms");
+    assert!(
+        busy_ms >= 5_000 && busy_ms.is_multiple_of(100),
+        "busy {busy_ms} ms"
+    );
     assert!(
         tick <= 51,
         "reported at scan {tick}: 5 s + 100 ms at the latest"
