@@ -30,14 +30,73 @@ fn a_document_with_no_key_gets_the_stamp_alone() {
 
 #[test]
 fn a_root_the_stamp_cannot_open_is_refused_by_proof_one() {
-    for source in [
-        "{listen: x}\n",
-        "- a\n- b\n",
-        "  listen: x\n  admin_listen: y\n",
-    ] {
+    for source in ["- a\n- b\n", "  listen: x\n  admin_listen: y\n"] {
         let refused = stamp(source, 1).unwrap_err();
         assert_eq!(refused.word(), "CONFIG", "{source:?}");
     }
+}
+
+/// RULES A6 (migrate, never refuse): a config.yaml written as one flow mapping (a 1.5.5 document
+/// written as JSON, which is YAML; the core conformance suites write theirs so, job 160581) is
+/// stamped like a block one. The stamp opens the flow mapping, every authored key and scalar copied
+/// from its source slice, and the document reads back as the stamp followed by the source's tree.
+#[test]
+fn a_whole_document_flow_mapping_is_stamped_in_flow() {
+    assert_eq!(
+        stamp("{listen: x}\n", 1).unwrap(),
+        "{config_version: 1, listen: x}\n"
+    );
+    let source = "# written by a rig\n{\n  \"listen\": \"127.0.0.1:1\",\n  \"store\": {\"module\": \"memory\"},\n  \"providers\": {}\n}\n";
+    let written = stamp(source, 1).unwrap();
+    assert!(
+        written.starts_with("# written by a rig\n{config_version: 1, "),
+        "{written}"
+    );
+    assert!(written.contains("\"listen\": \"127.0.0.1:1\""), "{written}");
+    assert!(
+        written.contains("\"store\": {\"module\": \"memory\"}"),
+        "{written}"
+    );
+    let reread = tree_of(&written);
+    let (first, rest) = reread.as_mapping().unwrap().split_first().unwrap();
+    assert_eq!(first.0.as_str(), Some("config_version"));
+    assert_eq!(first.1.as_u64(), Some(1));
+    assert!(
+        yaml::same_tree(&Value::Map(rest.to_vec()), &tree_of(source)),
+        "{written}"
+    );
+}
+
+/// RULES A6: the chain's edits of a whole-document flow mapping (job 160581: BUSBAR-9007 VERIFY at
+/// `(the document)` for the h2 and evidence-audit-trail subjects' JSON config.yaml) re-emit it in
+/// flow style, as an edit inside any flow collection does: unchanged keys and scalars keep their
+/// source text, the document reads back as planned.
+#[test]
+fn a_whole_document_flow_mapping_is_rewritten_in_flow_from_its_source_slices() {
+    let source = "{\"listen\": \"127.0.0.1:1\", \"store\": {\"module\": \"memory\"},\n \"providers\": {}, \"auth\": {\"chain\": [], \"admin_auth\": []}}\n";
+    let mut planned = tree_of(source);
+    remove(&mut planned, &["store"]);
+    set(
+        &mut planned,
+        &["governance"],
+        tree_of("store: {module: memory}\n"),
+    );
+    set(&mut planned, &["auth", "chain"], tree_of("[keys]\n"));
+    let written = rewrite(source, &tree_of(source), &planned, "config.yaml")
+        .unwrap_or_else(|refusal| panic!("a flow document is migrated, never refused: {refusal}"));
+    assert!(yaml::same_tree(&tree_of(&written), &planned), "{written}");
+    for kept in [
+        "\"listen\": \"127.0.0.1:1\"",
+        "\"providers\": {}",
+        "\"admin_auth\": []",
+    ] {
+        assert!(written.contains(kept), "`{kept}` keeps its text: {written}");
+    }
+    assert!(!written.contains("\"store\""), "{written}");
+    assert!(
+        written.starts_with('{') && written.ends_with("}\n"),
+        "{written}"
+    );
 }
 
 /// Rewrite `source` to its tree after `change`, through the patch writer.
