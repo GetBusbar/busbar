@@ -471,6 +471,34 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
     }
 
+    /// A registration serde refuses is named down to the key (`unknown field `oauth``, the
+    /// wrong-typed setting's path), so the operator learns which key is wrong; the value written
+    /// there is never quoted.
+    #[test]
+    fn a_refused_registration_names_the_key_and_never_quotes_a_value() {
+        const CANARY: &str = "canary-keynames-value";
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Registration {
+            #[allow(dead_code)]
+            port: u64,
+        }
+        let read = |input: String| {
+            read_section::<Registration>(input.as_bytes(), "witness", "member", |_, _| Ok(()))
+                .map(|_| ())
+                .unwrap_err()
+        };
+        let error = read(format!(r#"{{"one":{{"port":1,"oauth":"{CANARY}"}}}}"#));
+        assert!(error.contains("the member `one` in `witness:`"), "{error}");
+        assert!(error.contains("unknown field `oauth`"), "{error}");
+        assert!(!error.contains(CANARY), "{error}");
+
+        let error = read(format!(r#"{{"one":{{"port":"{CANARY}"}}}}"#));
+        assert!(error.contains("the member `one` in `witness:`"), "{error}");
+        assert!(error.contains("`port`"), "{error}");
+        assert!(!error.contains(CANARY), "{error}");
+    }
+
     #[test]
     fn connection_is_an_accepted_credential_mode() {
         let parsed = parse(r#"{"upstream_credentials":"connection"}"#).unwrap();
