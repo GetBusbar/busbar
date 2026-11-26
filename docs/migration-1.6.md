@@ -732,6 +732,61 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
 
+#### Streams plane: Gemini Live counts outside the token classes
+
+1.5.5 had no streams plane. There is no 1.5.5 rate card to convert for it, and no 1.5.5 Gemini
+Live bill to match. A `streams.rate_card` is written fresh on 1.6.0.
+
+The streams plane reports every Gemini Live `usageMetadata` count exactly as Google stated it.
+It never takes the larger of two related counts, and it never invents a count Google did not
+state. Two of those counts are not token classes:
+
+- `tool_use_prompt_tokens`: Gemini Live's `toolUsePromptTokenCount`, the server-side tool-use
+  prompt tokens Google reports beside the prompt. The llm plane ledgers Gemini's count under the
+  same name. These tokens are never counted as `text_tokens_in` or as any other input class.
+- `unitemized_tokens`: the part of Gemini Live's stated `totalTokenCount` that the itemized counts
+  (prompt, response with thinking, and tool-use prompt) do not reach. It is never assigned to
+  input or output.
+
+Both classes are always recorded and can be limited and budgeted by count. Neither counts toward
+the `tokens` sum. They differ in pricing:
+
+- `tool_use_prompt_tokens` is PRICE-OPTIONAL (`UC_PRICE_OPTIONAL`). A rate card that leaves it out
+  prices it at nothing and is not refused. To charge it, write it by name:
+  `streams.rate_card.<lane>.units.tool_use_prompt_tokens: <rate>`.
+- `unitemized_tokens` is PRICE-REQUIRED, like every other streams class. The llm plane declares
+  the same name the same way: one rule per class name across planes. A `streams.rate_card` lane
+  that does not price `unitemized_tokens` is REFUSED at boot, on reload and on every apply. Add
+  `streams.rate_card.<lane>.units.unitemized_tokens: <rate>` (for example your text input rate,
+  or `0` to leave it free on purpose) before you start 1.6.0.
+
+Some Gemini Live reports cannot be counted as Google stated them. The OpenAI Realtime reader
+applies the same rules:
+
+- a cached count (`cachedContentTokenCount` or `cacheTokensDetails`) with no prompt count, or one
+  above the prompt count;
+- a cached row above the prompt row of the same modality;
+- cache rows that add up to more than `cachedContentTokenCount`;
+- breakdown rows (every row, text and unspecified rows included) that add up to more than
+  `promptTokenCount` or `responseTokenCount`, or a response audio row above `responseTokenCount`;
+- a stated total below the itemized counts.
+
+Any of these reports is unreadable. Nothing
+is stated for it (it is never read as an input of 0, and text is never zeroed to make room), and
+the session states one `USAGE_UNREAD` record, which core counts.
+
+Unproven: whether Google bills tool-use prompt tokens on Live sessions, and at which rate. Google's
+reference describes them only as tokens "present in tool-use prompt(s)". You can settle this by
+comparing a Cloud Billing export line for a Live session that used tools with that session's
+`usageMetadata`. If your invoice bills them, price `tool_use_prompt_tokens` at your text input
+rate.
+
+A deployment that ran a 1.6.0 pre-release build saw these counts land in other classes. Tool-use
+tokens went to `text_tokens_in` (or to the modality the tool-use breakdown named). An unitemized
+remainder went to input, or to output when only the prompt was reported. Where a count and its
+breakdown disagreed, the larger was billed. Pre-release data is not a supported upgrade source
+(see above). Booked usage is not repriced.
+
 ### Store data upgrade
 
 Each Store upgrades a 1.5.5 dataset into the current format on the first 1.6.0 boot and
