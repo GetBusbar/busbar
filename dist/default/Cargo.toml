@@ -705,7 +705,7 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "ed3128cee7e248e4ed7e16cc5d8cea139ed68e14" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "ddc4c29fd78a594b5e89573b68f7bca792698d8a" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "f24f1ff8a83f1813a40f08a0f755b2b369e5927d" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "f24f1ff8a83f1813a40f08a0f755b2b369e5927d" }
