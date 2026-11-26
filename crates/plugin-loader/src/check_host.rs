@@ -27,9 +27,12 @@ extern "C" fn level(_: Ctx<'_>) -> u32 {
     attempted();
     0
 }
-extern "C" fn grow(_: Ctx<'_>, _: &mut RawOut, _: usize) -> bool {
-    attempted();
-    false
+/// Growing the entry's own answer block is not a host service: it is the host's buffer, bounded by the image's
+/// max_out, and no I/O (`host_vt::vt::grow`, as every other entry grows). A CHECK whose ENDPOINT or settled records
+/// pass the first 4 KiB block grows like any answer; past max_out the plugin gets `Full` and answers its size-limit
+/// refusal. PLUG-A2A-OPEN-4K: denying it made every such CHECK, and so every open of that bag, a FAULT.
+extern "C" fn grow(_: Ctx<'_>, raw: &mut RawOut, need: usize) -> bool {
+    busbar_plugin_abi::host_side::host_vt::vt::grow(raw, need)
 }
 /// The one host read a CHECK may make (IF round 28/29 §5 `deployment`, §11.2 `BootPlan`): a plugin binds to the
 /// install in `check`, and core re-runs the 2a/2b checks once the id is published. A pure read of process state,
@@ -83,6 +86,22 @@ mod tests {
         assert!(
             !run(|_| ()).1,
             "a fresh pure parser does not inherit another check's attempt"
+        );
+    }
+
+    /// PLUG-A2A-OPEN-4K: growing the answer block is not an attempt (a CHECK answer may pass 4 KiB). Outside an
+    /// entry there is no ACTIVE block, so this grow is refused, and still not counted.
+    #[test]
+    fn a_grow_is_not_an_attempt() {
+        let (grown, attempted) = run(|host| {
+            let mut block = [0u8; 8];
+            let mut raw = RawOut::over(&mut block);
+            host.scoped(|ctx| host.fns().grow.expect("grow entry")(ctx, &mut raw, 64))
+        });
+        assert!(!grown, "no ACTIVE block outside an entry");
+        assert!(
+            !attempted,
+            "a grow is the host's buffer, not a host service"
         );
     }
 

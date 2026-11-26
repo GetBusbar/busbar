@@ -191,6 +191,9 @@ fn a_check_whose_settled_answer_passes_max_out_is_a_size_refusal_never_a_fault()
         Err(OpenError::Call(CallError::Fault(reason))) => {
             panic!("an answer past max_out is a size-limit refusal, not FAULT {reason:?}")
         }
-        Err(_) => {}
+        Err(e) => assert!(
+            format!("{e:?}").contains("do not fit"),
+            "the SDK's size-limit refusal of the check, got {e:?}"
+        ),
     }
 }
