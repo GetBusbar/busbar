@@ -27,7 +27,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json::{self, JsonValueTrait as _};
 
 use crate::Outcome;
 
@@ -188,7 +188,7 @@ pub(crate) fn product_pin(pins: &json::Value, repo: &str) -> Result<Pin, String>
     let rows: Vec<&json::Value> = pins["products"]
         .as_array()
         .ok_or_else(|| format!("{PINS} has no products"))?
-        .iter()
+        .into_iter()
         .filter(|row| row["repo"].as_str() == Some(repo))
         .collect();
     let [row] = rows.as_slice() else {
@@ -429,33 +429,44 @@ fn build_product(
 ) -> Result<PathBuf, String> {
     let pin = product_pin(pins, row.repo)?;
     let source = root.join(OUT).join("src").join(row.repo);
-    if git_out(&source, &["rev-parse", "-q", "--verify", "HEAD"]).as_deref() != Some(&pin.commit) {
-        let _ = std::fs::remove_dir_all(&source);
-        std::fs::create_dir_all(&source)
+    // Every run starts from an empty folder (2A-sec): a reused folder could carry untracked or ignored
+    // files into the build.
+    if source.exists() {
+        std::fs::remove_dir_all(&source)
             .map_err(|error| format!("{}: {error}", source.display()))?;
-        let forge = std::env::var("TEST_LIBS_GIT").unwrap_or_else(|_| {
-            format!(
-                "{}/GetBusbar",
-                std::env::var("CI_SERVER_URL")
-                    .unwrap_or_default()
-                    .trim_end_matches('/')
-            )
-        });
-        let git = |args: &[&str]| {
-            let mut command = Command::new("git");
-            command.arg("-C").arg(&source).args(args);
-            command
-        };
-        run(&mut git(&["init", "-q"]), "git init")?;
-        let url = format!("{forge}/{}.git", row.repo);
-        run(
-            &mut git(&["fetch", "-q", "--depth", "1", &url, &pin.commit]),
-            &format!("{} at {} could not be fetched", row.repo, pin.commit),
-        )?;
-        run(&mut git(&["checkout", "-q", "FETCH_HEAD"]), "git checkout")?;
     }
-    if git_out(&source, &["rev-parse", "HEAD"]).as_deref() != Some(&pin.commit)
-        || git_out(&source, &["status", "--porcelain", "--untracked-files=no"]).as_deref()
+    std::fs::create_dir_all(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+    let forge = std::env::var("TEST_LIBS_GIT").unwrap_or_else(|_| {
+        format!(
+            "{}/GetBusbar",
+            std::env::var("CI_SERVER_URL")
+                .unwrap_or_default()
+                .trim_end_matches('/')
+        )
+    });
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(&source).args(args);
+        command
+    };
+    run(&mut git(&["init", "-q"]), "git init")?;
+    let url = format!("{forge}/{}.git", row.repo);
+    run(
+        &mut git(&["fetch", "-q", "--depth", "1", &url, &pin.commit]),
+        &format!("{} at {} could not be fetched", row.repo, pin.commit),
+    )?;
+    run(&mut git(&["checkout", "-q", "FETCH_HEAD"]), "git checkout")?;
+    if git_out(&source, &["rev-parse", "HEAD"]).as_deref() != Some(pin.commit.as_str())
+        || git_out(
+            &source,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ],
+        )
+        .as_deref()
             != Some("")
     {
         return Err(format!("{} is not the pinned source", source.display()));
