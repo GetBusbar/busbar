@@ -12,9 +12,7 @@ use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::UnitKey;
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_sdk::plane::{
-    UsageRec, AUDIT_APPLIED, FROM_CORE, P_EXHAUSTED, P_LOOKUP, SRC_REPORTED, W_MEMBER,
-};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, FROM_CORE, P_EXHAUSTED, P_LOOKUP, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -70,8 +68,6 @@ enum It {
     UpPath(&'static str),
     UpEnd,
     Usage(&'static str, u64),
-    /// The plane's EXPECT of a class, in whole units.
-    Expect(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
     /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
@@ -114,16 +110,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpMethod(m) => PlaneOut::UpMethod(m),
             It::UpPath(p) => PlaneOut::UpPath(p),
             It::UpEnd => PlaneOut::UpEnd,
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-            It::Expect(class, amount) => PlaneOut::Expect {
-                class,
-                amount: *amount,
-                scale: 0,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
             It::Conversation(bytes) => PlaneOut::Conversation(bytes),
@@ -215,7 +204,6 @@ impl Calls for Plane {
             .iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: (*class).into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect();
@@ -2136,16 +2124,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
     let mut usage = SessionUsage::declaring(&["tokens"]);
-    usage
-        .answer(
-            "tokens",
-            UsageRec {
-                amount: 4,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-        )
-        .unwrap();
+    usage.ledger("tokens", 4).unwrap();
     books.audit(&AuditRow {
         verdict: AUDIT_APPLIED,
         action: "act".into(),

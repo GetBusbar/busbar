@@ -25,7 +25,9 @@ use zerocopy::FromBytes;
 
 use crate::fail::{FAIL_FACT_KEYS, FAIL_TEXT_WIRE_MAX, FaultReason};
 use crate::host_side::out_bufs::HostOut;
-use crate::records::{FactRec, FailRec, MetricObs, RecErr, RecHead, Records, U32Rec, tag};
+use crate::records::{
+    FactRec, FailRec, LedgerRec, MetricObs, RecErr, RecHead, Records, U32Rec, ledger, tag,
+};
 use crate::types::Status;
 
 /// Where a validated answer's parts lie in its bytes (offsets let an `OwnedAnswer` re-borrow without walking the records again).
@@ -38,6 +40,8 @@ struct Layout {
     error: u32,
     facts: [Option<u64>; 2],
     has_metrics: bool,
+    /// Whether any LEDGER or LEDGER_UNREAD record stands in the answer ([`decode_ledger`]).
+    has_ledger: bool,
 }
 
 /// The bytes one record takes: head, body, zero padding to 8.
@@ -61,8 +65,12 @@ fn ok_generic(t: u16) -> bool {
             | tag::H_METHOD..=tag::H_BODY_LEN
             | tag::CONVERSATION
             | tag::D_METHODS..=tag::D_ENDPOINT_PATH
+            | tag::D_LEDGER
+            | tag::D_LEDGER_SUM
             | tag::ID_SUBJECT..=tag::ID_CLAIM
             | tag::METRIC
+            | tag::LEDGER
+            | tag::LEDGER_UNREAD
             | tag::REC_PRED..=tag::REC_DEL
             | tag::ENDPOINT
             | tag::BOOT_LINE
@@ -103,6 +111,7 @@ fn layout_ok(bytes: &[u8], caller: Caller) -> Result<Layout, FaultReason> {
             t => {
                 top_level(t)?;
                 layout.has_metrics |= t == tag::METRIC;
+                layout.has_ledger |= matches!(t, tag::LEDGER | tag::LEDGER_UNREAD);
             }
         }
     }
@@ -141,6 +150,7 @@ fn layout_fail(status: Status, bytes: &[u8]) -> Result<Layout, FaultReason> {
         error: 0,
         facts: [None; 2],
         has_metrics: false,
+        has_ledger: false,
     };
     let mut seen_error = false;
     let mut seen_fact = false;
@@ -194,6 +204,7 @@ pub struct Answer<'o> {
     error: u32,
     facts: [Option<u64>; 2],
     has_metrics: bool,
+    has_ledger: bool,
 }
 
 /// What `Answer::deferred` answers: an answer the envelope judged whole (any status but OK), or an OK answer whose
@@ -334,6 +345,7 @@ impl<'o> Answer<'o> {
             error: layout.error,
             facts: layout.facts,
             has_metrics: layout.has_metrics,
+            has_ledger: layout.has_ledger,
         }
     }
 
@@ -464,6 +476,89 @@ pub fn decode_metrics(
         f(decode_metric(rec.body).map_err(FaultReason::BadRecords)?);
     }
     Ok(())
+}
+
+/// One LEDGER row as core reads it (SDK rc.2, generic part): `count` more of `thing` for the answer's request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LedgerIn<'a> {
+    pub thing: &'a str,
+    pub count: u64,
+}
+
+/// One LEDGER body, checked: Pod `LedgerRec` with `_r` 0, then the thing (`ledger::valid_thing`). Whether the
+/// thing is one the image declared (D_LEDGER) is the caller's to judge: it holds the declaration.
+pub fn decode_ledger_row(body: &[u8]) -> Result<LedgerIn<'_>, RecErr> {
+    let (row, thing) = LedgerRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
+    if row._r != 0 {
+        return Err(RecErr::Reserved);
+    }
+    let thing = core::str::from_utf8(thing).map_err(|_| RecErr::Utf8)?;
+    if !ledger::valid_thing(thing) {
+        return Err(RecErr::Utf8);
+    }
+    Ok(LedgerIn {
+        thing,
+        count: row.count,
+    })
+}
+
+/// One D_LEDGER describe body, checked (SDK rc.2, any kind): Pod `LedgerDeclRec` (flags within `ledger::LD_*`,
+/// `_r` 0), then the thing (`ledger::valid_thing`). Answers (flags, thing). Uniqueness and the count bound are
+/// the describe reader's (it holds the list).
+pub fn decode_ledger_decl(body: &[u8]) -> Result<(u32, &str), RecErr> {
+    let (decl, thing) =
+        crate::records::LedgerDeclRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
+    if decl.flags & !ledger::LD_PRICE_OPTIONAL != 0 || decl._r != 0 {
+        return Err(RecErr::Reserved);
+    }
+    let thing = core::str::from_utf8(thing).map_err(|_| RecErr::Utf8)?;
+    if !ledger::valid_thing(thing) {
+        return Err(RecErr::Utf8);
+    }
+    Ok((decl.flags, thing))
+}
+
+/// One LEDGER_UNREAD body, checked: exactly one reason byte of the wire set (`ledger::LU_*`).
+pub fn decode_ledger_unread(body: &[u8]) -> Result<u8, RecErr> {
+    match *body {
+        [reason @ (ledger::LU_UNREADABLE | ledger::LU_TRUNCATED)] => Ok(reason),
+        [_] => Err(RecErr::Reserved),
+        _ => Err(RecErr::Size),
+    }
+}
+
+/// The one decoder of the generic LEDGER and LEDGER_UNREAD records of every kind's answer (SDK rc.2): each row
+/// is handed to `f` in answer order; the answer's LEDGER_UNREAD reason, if it states one, is returned. All or
+/// nothing: every ledger record is checked first (a malformed row, an unknown reason or a second LEDGER_UNREAD
+/// is FAULT BadRecords and nothing is handed on). REFUSED and FAILED answers carry no records.
+pub fn decode_ledger(
+    answer: &Answer<'_>,
+    f: &mut impl FnMut(LedgerIn<'_>),
+) -> Result<Option<u8>, FaultReason> {
+    if !answer.has_ledger {
+        return Ok(None);
+    }
+    let records = || {
+        answer
+            .records()
+            .filter_map(Result::ok)
+            .filter(|rec| matches!(rec.tag, tag::LEDGER | tag::LEDGER_UNREAD))
+    };
+    let mut unread = None;
+    for rec in records() {
+        if rec.tag == tag::LEDGER {
+            decode_ledger_row(rec.body).map_err(FaultReason::BadRecords)?;
+        } else {
+            let reason = decode_ledger_unread(rec.body).map_err(FaultReason::BadRecords)?;
+            if unread.replace(reason).is_some() {
+                return Err(FaultReason::BadRecords(RecErr::Unknown(tag::LEDGER_UNREAD)));
+            }
+        }
+    }
+    for rec in records().filter(|rec| rec.tag == tag::LEDGER) {
+        f(decode_ledger_row(rec.body).map_err(FaultReason::BadRecords)?);
+    }
+    Ok(unread)
 }
 
 #[cfg(test)]

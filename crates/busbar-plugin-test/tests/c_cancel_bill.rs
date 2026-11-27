@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-CANCEL-BILL (ABI-MIN3-INTERFACE §14): Cumulative USAGE and the §12.4 cancel table.
+//! C-CANCEL-BILL (ABI-MIN3-INTERFACE §14): Additive LEDGER rows and the §12.4 cancel table.
 //!
 //! W1-K8A: the arm runs on the kernel's own decider (`plane_driver::usage`, IF §12.4) with the facts the
 //! driver keeps (`far_end_answered`, `streamed`). Rule 4 (the budget hold released once on its own path)
@@ -9,24 +9,14 @@
 
 use busbar_contract::caps::ReasonCode;
 use busbar_kernel::plane_driver::usage::{bill, Bill, Ending, SessionUsage, CANCEL_RULES};
-use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED, UNIT_COUNT};
 use busbar_ports::plane::UsageClass;
 
 /// A session whose plane described one class, `tokens` (NEEDS 142: every session declares its classes).
 fn tokens_session() -> SessionUsage {
     SessionUsage::declared(std::sync::Arc::from([UsageClass {
         class: "tokens".into(),
-        unit: UNIT_COUNT,
         expected_units: None,
     }]))
-}
-
-fn reported(amount: u64) -> UsageRec {
-    UsageRec {
-        amount,
-        scale: 0,
-        source: SRC_REPORTED,
-    }
 }
 
 fn posted(bill: &Bill<'_>) -> Option<Vec<u64>> {
@@ -45,16 +35,16 @@ fn cancel(far_end_answered: bool, streamed: bool) -> Ending {
 }
 
 #[test]
-fn cumulative_usage_and_the_cancel_table() {
-    // USAGE answered on three pieces as 10, 25, 40.
+fn additive_ledger_rows_and_the_cancel_table() {
+    // LEDGER answered on three pieces as 10, 15, 15: each row states only what that answer added.
     let mut session = tokens_session();
-    for amount in [10, 25, 40] {
-        session.answer("tokens", reported(amount)).unwrap();
+    for added in [10, 15, 15] {
+        session.ledger("tokens", added).unwrap();
     }
     assert_eq!(
         posted(&bill(Ending::End, &session)),
         Some(vec![40]),
-        "end posts 40, not 75"
+        "end posts the 40 the rows summed to"
     );
     assert_eq!(
         posted(&bill(cancel(true, true), &session)),
@@ -78,7 +68,7 @@ fn cumulative_usage_and_the_cancel_table() {
     );
     // A report the session refuses is never kept, so it is never billed: the failed session still bills 40.
     assert!(
-        session.answer("BAD CLASS", reported(999)).is_err(),
+        session.ledger("BAD CLASS", 999).is_err(),
         "a report with an invalid class is refused"
     );
     assert_eq!(
@@ -87,22 +77,8 @@ fn cumulative_usage_and_the_cancel_table() {
         "the refused report adds nothing to what a failed session bills"
     );
 
-    // INTERFACE-MOVE row 20 (doctor-authorised): the retired source 2 (estimated) is never kept, so an
-    // estimate can never reach a cancel's bill.
-    let mut estimated = tokens_session();
-    assert!(
-        estimated
-            .answer(
-                "tokens",
-                UsageRec {
-                    amount: 40,
-                    scale: 0,
-                    source: 2,
-                },
-            )
-            .is_err(),
-        "a retired estimated source is refused"
-    );
+    // A session that was stated nothing keeps nothing, so a cancel never has an estimate to post.
+    let estimated = tokens_session();
     assert_eq!(
         bill(cancel(true, true), &estimated),
         Bill::Nothing,

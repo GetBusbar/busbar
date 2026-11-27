@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::records::VirtualKey;
-use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED};
 
 use super::{Admit, PortBilling};
 use crate::config::groups::GroupCfg;
@@ -78,16 +77,7 @@ fn admit(r: &Rig, group: Option<&str>) -> Admit {
 
 fn five_tokens() -> SessionUsage {
     let mut usage = SessionUsage::declaring(&["requests", "tokens"]);
-    usage
-        .answer(
-            "tokens",
-            UsageRec {
-                amount: 5,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-        )
-        .unwrap();
+    usage.ledger("tokens", 5).unwrap();
     usage
 }
 

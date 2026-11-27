@@ -50,6 +50,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
         groups: std::collections::BTreeMap::new(),
         rate_card: None,
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         store: Some(config::StoreCfg {
             module: "inert-store-metadata".into(),
             settings: Default::default(),

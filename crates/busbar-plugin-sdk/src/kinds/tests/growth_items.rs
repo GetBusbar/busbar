@@ -758,33 +758,32 @@ fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
     }
 }
 
-/// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. Every counted class is `UNIT_COUNT`
-/// (or a physical unit); a total of classes is a `D_UNIT_SUM` the plane names.
+/// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. SDK rc.2 (money ruling): the plane's
+/// units and its `D_UNIT_SUM` 0x01C8 are retired with its money records; a total of ledger things is the
+/// generic `D_LEDGER_SUM` any kind names.
 #[test]
 fn the_token_unit_is_retired_and_never_reused() {
     assert!(plane::RETIRED_VALUES.contains(&("UNIT_TOKENS", 2)));
-    for live in [
-        plane::UNIT_COUNT,
-        plane::UNIT_BYTES,
-        plane::UNIT_MILLISECONDS,
-        plane::UNIT_CHARACTERS,
-    ] {
-        assert_ne!(live, 2);
-    }
-    assert!(plane::tag::LIST.contains(&plane::tag::D_UNIT_SUM));
+    assert!(plane::RETIRED_TAGS.contains(&0x01C8));
+    assert!(!plane::tag::LIST.contains(&0x01C8));
+    assert!(crate::versions::COMMON.contains(&crate::records::tag::D_LEDGER_SUM));
 }
 
 /// D-MEDIA-GENERIC-PATH (media sessions as a declared plane capability, PT2-MEDIA-SESSIONS): the route's
 /// media declaration, the stream head record core writes on a declared route's rendezvous streams, the
 /// flush and pacing words and the transport's describe items gating them, each the next free number of
-/// its range (D_UNIT_SUM holds 0x01C8; numbers are never renumbered once landed).
+/// its range (the retired D_UNIT_SUM holds 0x01C8; numbers are never renumbered once landed).
 #[test]
 fn media_session_words_take_free_numbers() {
     use plane::tag as p;
     assert_eq!(p::D_ROUTE_MEDIA, 0x01C9);
     assert!(is_describe(p::D_ROUTE_MEDIA) && p::LIST.contains(&p::D_ROUTE_MEDIA));
     assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_MEDIA));
-    assert_ne!(p::D_ROUTE_MEDIA, p::D_UNIT_SUM);
+    assert_ne!(
+        p::D_ROUTE_MEDIA,
+        0x01C8,
+        "the retired D_UNIT_SUM keeps its number"
+    );
     assert_eq!(core::mem::size_of::<plane::RouteMediaRec>(), 16);
     assert_eq!((plane::MS_REMOTE, plane::MS_MIRROR_ONLY), (1, 2));
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_sdk::plane as p;
 use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::{AttemptState, Declaration};
 use busbar_ports::codec::fallback_wire::words::{self as w, tag};
@@ -14,12 +13,10 @@ fn classes() -> Vec<UsageClass> {
     vec![
         UsageClass {
             class: "tokens.in".into(),
-            unit: p::UNIT_COUNT,
             expected_units: Some(20.0),
         },
         UsageClass {
             class: "request".into(),
-            unit: p::UNIT_COUNT,
             expected_units: Some(1.0),
         },
     ]
@@ -289,10 +286,10 @@ fn malformed_knowledge_reserved_words_and_trailing_bytes_refuse() {
             &w::AttemptUsageRec {
                 attempt: 1,
                 _r: 1,
-                usage: p::UsageRec {
+                usage: w::UsageRec {
                     amount: 0,
                     scale: 0,
-                    source: p::SRC_REPORTED,
+                    source: w::SRC_REPORTED,
                 },
             },
             b"tokens.in",

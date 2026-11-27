@@ -477,6 +477,7 @@ impl Harness {
             caller_upstreams: &[],
             token_exchange_upstreams: &[],
             route_auth: None,
+            expected_units: None,
             store_migration: None,
         };
         self.registry

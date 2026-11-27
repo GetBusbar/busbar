@@ -3,10 +3,10 @@
 
 //! A BUDGET OF A UNIT IS HARD FOR REAL TRAFFIC (design d, row S8). Each test drives whole
 //! sessions over the port ([`super::run_session`]) through a real pending admission whose money is
-//! the real [`PlaneMoney`] over a real [`GovState`]: the scripted plane FORWARDs and states its
-//! EXPECT in its `request` answer, the request's one admission reserves that estimate on the
+//! the real [`PlaneMoney`] over a real [`GovState`]: the scripted plane FORWARDs, the operator's
+//! expectation (`expected_units`) is the estimate, the request's one admission reserves it on the
 //! group's `{ budget: N, of: widget_points, per: month }` (a made-up sum, on a plane name only
-//! these tests use), the far end answers, the plane states its USAGE, and the unit is settled as
+//! these tests use), the far end answers, the plane states its LEDGER, and the unit is settled as
 //! the listener settles it (`port_mount::Settle`). The window is read under the bucket's shard
 //! guard: the settled count of the sum and the live holds on it.
 
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::count::Count;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_plugin_sdk::host_side::caller::BoxFut;
-use busbar_plugin_sdk::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER, W_STREAM};
+use busbar_plugin_sdk::plane::{FROM_CORE, RV_ACCEPT, W_MEMBER, W_STREAM};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::{FactRef, PortError};
 
@@ -43,7 +43,7 @@ use crate::plane_driver::port_upstream::{
 use crate::plane_driver::request_admission::{
     AdmittedRequest, RequestAllocation, RequestMemberSetReceipt, RequestRoutes, RequestWalk,
 };
-use crate::plane_driver::usage::{estimate_of_default, estimate_scaled, UnitEstimates};
+use crate::plane_driver::usage::{estimate_of_default, UnitEstimates};
 use crate::plane_driver::{CoreAudit, EndPost, FeeRefund, PlaneMoney};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 use crate::refusal::{ClientRefusal, CoreRefusals};
@@ -76,8 +76,8 @@ fn n(count: u64) -> Count {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The scripted plane. A request's body states `<expect> <actual>`: the plane EXPECTs `expect`
-// widgets in its `request` answer, FORWARDs to member `m`, and states `actual` widgets used.
+// The scripted plane. A request's body states `<actual>`: the plane FORWARDs to member `m` and states `actual` widgets used
+// (the operator's expectation of `widgets` is [`Plane::expecting`], the plane's declared `expected_units`).
 // ---------------------------------------------------------------------------------------------
 
 /// One session: what it stated and how many far-end pieces it has answered.
@@ -123,35 +123,33 @@ struct Plane {
     gov: Arc<GovState>,
     /// The window (settled, reserved) as each `upstream` call found it, in call order.
     upstreams: Mutex<Vec<(Count, Count)>>,
+    /// The operator's expectation of `widgets` (`<plane>.expected_units.widgets`); `None`: none stated.
+    expected: Mutex<Option<u64>>,
 }
 
 impl Plane {
+    /// The operator states `count` as the expectation of `widgets` (or none).
+    fn expecting(&self, count: Option<u64>) {
+        *self.expected.lock().unwrap() = count;
+    }
+
     fn upstreams(&self) -> Vec<(Count, Count)> {
         self.upstreams.lock().unwrap().clone()
     }
 }
 
-fn stated(body: &[u8]) -> (u64, u64) {
+fn stated(body: &[u8]) -> u64 {
     let text = std::str::from_utf8(body).expect("a fixture body is text");
-    let mut words = text.split_whitespace();
-    let mut next = || {
-        words
-            .next()
-            .and_then(|word| word.parse().ok())
-            .expect("a fixture body states two counts")
-    };
-    let expect = next();
-    let actual = next();
-    (expect, actual)
+    text.trim()
+        .parse()
+        .expect("a fixture body states one count")
 }
 
-/// The plane's cumulative USAGE of `actual` widgets.
+/// The plane's LEDGER row of `actual` widgets.
 fn usage(actual: u64, sink: &mut dyn FnMut(PlaneOut<'_>)) {
-    sink(PlaneOut::Usage {
-        class: "widgets",
-        amount: actual,
-        scale: 0,
-        source: SRC_REPORTED,
+    sink(PlaneOut::Ledger {
+        thing: "widgets",
+        count: actual,
     });
 }
 
@@ -179,8 +177,11 @@ impl Calls for Plane {
             .into_iter()
             .map(|class| UsageClass {
                 class: class.into(),
-                unit: 0,
-                expected_units: None,
+                expected_units: if class == "widgets" {
+                    self.expected.lock().unwrap().map(|count| count as f64)
+                } else {
+                    None
+                },
             })
             .collect();
         (0, declared.into(), Arc::default())
@@ -205,14 +206,9 @@ impl Calls for Plane {
                 then: Some(Then::of(rest)),
             });
         }
-        let (expect, actual) = stated(body);
+        let actual = stated(body);
         sink(PlaneOut::Forward { stream: false });
         sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
-        sink(PlaneOut::Expect {
-            class: "widgets",
-            amount: expect,
-            scale: 0,
-        });
         Ok(Live {
             actual,
             pieces: 0,
@@ -256,16 +252,15 @@ impl Calls for Plane {
         }
         live.pieces += 1;
         match live.pieces {
-            // The HEAD: the running usage.
+            // The HEAD: the plane's one LEDGER row (rows add; it states each count once).
             1 => usage(live.actual, sink),
             // The BODY: nothing.
             2 => {}
-            // The END: the whole reply and the final usage.
+            // The END: the whole reply.
             _ => {
                 sink(PlaneOut::Respond { status: 200 });
                 sink(PlaneOut::Body(b"ok"));
                 sink(PlaneOut::End);
-                usage(live.actual, sink);
             }
         }
         Ok(())
@@ -563,6 +558,7 @@ async fn rig(id: &str, cap: u64) -> Rig {
         plane: Plane {
             gov: Arc::clone(&gov),
             upstreams: Mutex::new(Vec::new()),
+            expected: Mutex::new(None),
         },
         refusals: crate::plane_driver::port_session::WalkRefusals::new(),
         gov,
@@ -688,7 +684,7 @@ impl Effects for Admitting<'_> {
     fn emit(&self, _: u64, _: &[u8]) {}
 }
 
-/// One whole session of `request` stating `body` (`<expect> <actual>`), over `far`.
+/// One whole session of `request` stating `body` (`<actual>`), over `far`.
 async fn serve(
     rig: &Rig,
     request: &mut Request,
@@ -743,8 +739,9 @@ fn admitted(request: &Request) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstream() {
     let rig = rig("vk_s8_second", 50).await;
+    rig.plane.expecting(Some(40));
     let mut first = request(&rig, 801, &["m1"]);
-    Box::pin(serve(&rig, &mut first, b"40 30", &mut Far::answering()))
+    Box::pin(serve(&rig, &mut first, b"30", &mut Far::answering()))
         .await
         .expect("the first unit runs");
     assert!(admitted(&first));
@@ -756,7 +753,7 @@ async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstrea
     assert_eq!(used(&rig.gov), (n(0), n(40)), "in flight until it settles");
 
     let mut second = request(&rig, 802, &["m1"]);
-    let refused = Box::pin(serve(&rig, &mut second, b"40 30", &mut Far::answering())).await;
+    let refused = Box::pin(serve(&rig, &mut second, b"30", &mut Far::answering())).await;
     assert!(
         matches!(refused, Err(SessionError::AdmissionRefused(_))),
         "{refused:?}"
@@ -790,11 +787,12 @@ async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstrea
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_upstream_gives_back_its_whole_hold() {
     let rig = rig("vk_s8_failed", 50).await;
+    rig.plane.expecting(Some(40));
     let mut failed = request(&rig, 811, &["m1"]);
     let _ = Box::pin(serve(
         &rig,
         &mut failed,
-        b"40 30",
+        b"30",
         &mut Far::failing(usize::MAX),
     ))
     .await;
@@ -812,8 +810,9 @@ async fn a_failed_upstream_gives_back_its_whole_hold() {
     );
     assert_eq!(rig.gov.unit_windows.live_cells(), 0);
 
+    rig.plane.expecting(Some(50));
     let mut whole = request(&rig, 812, &["m1"]);
-    Box::pin(serve(&rig, &mut whole, b"50 0", &mut Far::answering()))
+    Box::pin(serve(&rig, &mut whole, b"0", &mut Far::answering()))
         .await
         .expect("the whole cap is free again");
     assert!(admitted(&whole));
@@ -827,8 +826,9 @@ async fn a_failed_upstream_gives_back_its_whole_hold() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
     let rig = rig("vk_s8_below", 50).await;
+    rig.plane.expecting(Some(40));
     let mut first = request(&rig, 821, &["m1"]);
-    Box::pin(serve(&rig, &mut first, b"40 10", &mut Far::answering()))
+    Box::pin(serve(&rig, &mut first, b"10", &mut Far::answering()))
         .await
         .expect("the first unit runs");
     assert_eq!(used(&rig.gov), (n(0), n(40)));
@@ -836,14 +836,15 @@ async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
     assert_eq!(used(&rig.gov), (n(10), n(0)), "10 settled, 30 freed");
 
     let mut next = request(&rig, 822, &["m1"]);
-    Box::pin(serve(&rig, &mut next, b"40 40", &mut Far::answering()))
+    Box::pin(serve(&rig, &mut next, b"40", &mut Far::answering()))
         .await
         .expect("10 settled + 40 fits 50");
     assert!(admitted(&next));
     assert_eq!(used(&rig.gov), (n(10), n(40)));
 
+    rig.plane.expecting(Some(1));
     let mut over = request(&rig, 823, &["m1"]);
-    let refused = Box::pin(serve(&rig, &mut over, b"1 1", &mut Far::answering())).await;
+    let refused = Box::pin(serve(&rig, &mut over, b"1", &mut Far::answering())).await;
     assert!(
         matches!(refused, Err(SessionError::AdmissionRefused(_))),
         "{refused:?}"
@@ -858,8 +859,9 @@ async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retried_unit_holds_its_estimate_once() {
     let rig = rig("vk_s8_retry", 50).await;
+    rig.plane.expecting(Some(40));
     let mut retried = request(&rig, 831, &["m1", "m2"]);
-    Box::pin(serve(&rig, &mut retried, b"40 35", &mut Far::failing(1)))
+    Box::pin(serve(&rig, &mut retried, b"35", &mut Far::failing(1)))
         .await
         .expect("the second member serves");
     assert_eq!(retried.walk.failed, 1, "the first member failed");
@@ -891,7 +893,10 @@ async fn racing_units_on_the_driver_path_never_pass_the_cap_nor_charge_twice() {
     const THREADS: u64 = 6;
     const UNITS: u64 = 12;
     const CHECKERS: usize = 2;
+    // The operator's one expectation of a unit: every actual stays within it.
+    const ESTIMATE: u64 = 20;
     let rig = rig("vk_s8_race", CAP).await;
+    rig.plane.expecting(Some(ESTIMATE));
     let posted = AtomicU64::new(0);
     let over = AtomicU64::new(0);
     let served = AtomicU64::new(0);
@@ -928,9 +933,8 @@ async fn racing_units_on_the_driver_path_never_pass_the_cap_nor_charge_twice() {
                         .expect("a worker runtime");
                     for k in 0..UNITS {
                         let seed = t * 31 + k * 7;
-                        let estimate = 5 + seed % 16;
-                        let actual = (seed * 13) % (estimate + 1);
-                        let body = format!("{estimate} {actual}");
+                        let actual = (seed * 13) % (ESTIMATE + 1);
+                        let body = format!("{actual}");
                         // The whole unit on the worker's runtime: registered, served, settled.
                         runtime.block_on(async {
                             let mut unit = request(rig, 10_000 + t * 100 + k, &["m1"]);
@@ -975,23 +979,26 @@ async fn racing_units_on_the_driver_path_never_pass_the_cap_nor_charge_twice() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn an_expect_becomes_a_count_rounded_up_to_the_count_scale() {
-    assert_eq!(estimate_scaled(40, 0), Some(n(40)));
-    assert_eq!(estimate_scaled(15, 1), Some(Count::from_micros(1_500_000)));
-    assert_eq!(estimate_scaled(7, 6), Some(Count::from_micros(7)));
+fn an_operators_expectation_becomes_a_count_rounded_up_to_the_count_scale() {
+    let estimated = |expected: f64| {
+        let classes: Arc<[UsageClass]> = Arc::from(vec![UsageClass {
+            class: "widgets".into(),
+            expected_units: Some(expected),
+        }]);
+        UnitEstimates::of(&classes)
+            .each()
+            .map(|(_, count)| count)
+            .next()
+    };
+    assert_eq!(estimated(40.0), Some(n(40)));
+    assert_eq!(estimated(1.5), Some(Count::from_micros(1_500_000)));
     assert_eq!(
-        estimate_scaled(1, 9),
+        estimated(0.000_000_1),
         Some(Count::from_micros(1)),
         "a quantity finer than the scale rounds up to one micro-unit, never down to nothing"
     );
-    assert_eq!(estimate_scaled(1_001, 9), Some(Count::from_micros(2)));
-    assert_eq!(estimate_scaled(2_000, 9), Some(Count::from_micros(2)));
-    assert_eq!(estimate_scaled(0, 9), Some(Count::ZERO));
-    assert_eq!(
-        estimate_scaled(1, 10),
-        None,
-        "a scale past 9 states no count"
-    );
+    assert_eq!(estimated(0.0), Some(Count::ZERO));
+    assert_eq!(estimated(f64::NAN), None, "a non-count states no estimate");
 }
 
 #[test]
@@ -1014,49 +1021,36 @@ fn a_declared_default_becomes_a_count_rounded_up_and_a_non_count_is_none() {
 }
 
 #[test]
-fn an_expect_wins_over_the_declared_default_and_a_class_with_neither_has_none() {
+fn the_operators_expectation_is_the_estimate_and_a_class_without_one_has_none() {
     let declared: Arc<[UsageClass]> = Arc::from(vec![
         UsageClass {
             class: "widgets".into(),
-            unit: 0,
             expected_units: Some(99.0),
         },
         UsageClass {
             class: "gadgets".into(),
-            unit: 0,
             expected_units: Some(4.0),
         },
         UsageClass {
             class: "sprockets".into(),
-            unit: 0,
             expected_units: None,
         },
         UsageClass {
             class: "cogs".into(),
-            unit: 0,
             expected_units: Some(f64::NAN),
         },
     ]);
-    let stated = [
-        ("widgets", 3_u64, 0_u32),
-        ("widgets", 5, 0),
-        ("undeclared", 7, 0),
-    ];
-    let estimates = UnitEstimates::of(&declared, &stated.iter().copied());
+    let estimates = UnitEstimates::of(&declared);
     let each: Vec<(&str, Count)> = estimates.each().collect();
     assert_eq!(
         each,
-        [("widgets", n(5)), ("gadgets", n(4))],
-        "the largest EXPECT, else the default; no default, NaN and an undeclared class: none"
+        [("widgets", n(99)), ("gadgets", n(4))],
+        "the operator's expectation of each; no expectation and NaN: none"
     );
-    let none = UnitEstimates::of(
-        &Arc::from(vec![UsageClass {
-            class: "widgets".into(),
-            unit: 0,
-            expected_units: None,
-        }]),
-        &std::iter::empty(),
-    );
+    let none = UnitEstimates::of(&Arc::from(vec![UsageClass {
+        class: "widgets".into(),
+        expected_units: None,
+    }]));
     assert!(none.is_empty(), "settle-only: nothing is reserved");
 }
 

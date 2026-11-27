@@ -800,7 +800,7 @@ pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'st
 }
 
 /// Every class an unqualified rate card lane prices under `units:`: the classes the linked plane
-/// image owning the unqualified (1.5.5) lanes declares at describe (`D_USAGE_CLASS`, less core's
+/// image owning the unqualified (1.5.5) lanes declares at describe (`D_LEDGER`, less core's
 /// fee units), read from the image once, never listed here.
 pub(crate) fn declared_lane_classes() -> &'static [String] {
     static CLASSES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();

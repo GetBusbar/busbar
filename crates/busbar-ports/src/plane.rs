@@ -183,22 +183,16 @@ pub enum PlaneOut<'o> {
     PreparedEstimates(crate::codec::fallback_wire::PreparedEstimates<'o>),
     AttemptUsage(crate::codec::fallback_wire::AttemptUsage<'o>),
     AttemptUsageEnd(crate::codec::fallback_wire::AttemptEnd),
-    Usage {
-        class: &'o str,
-        amount: u64,
-        scale: u32,
-        source: u32,
+    /// LEDGER (generic, SDK rc.2): `count` more of `thing` for this session, ADDED to what its earlier answers
+    /// stated (never a running total).
+    Ledger {
+        thing: &'o str,
+        count: u64,
     },
-    /// USAGE_UNREAD (INTERFACE-MOVE row 11): this answer's usage could not be read, for `reason`
-    /// (UR_UNREADABLE or UR_TRUNCATED).
-    UsageUnread {
+    /// LEDGER_UNREAD (generic, SDK rc.2): this answer's ledger could not be read, for `reason`
+    /// (`ledger::LU_UNREADABLE` or `LU_TRUNCATED`).
+    LedgerUnread {
         reason: u8,
-    },
-    /// EXPECT (request answer, or round 18 a deferred-FORWARD `piece(FROM_CORE)` answer).
-    Expect {
-        class: &'o str,
-        amount: u64,
-        scale: u32,
     },
     /// ATTEMPT: the outcome of the current attempt (or DECLINE from `upstream`). reason is operator-only.
     Attempt {
@@ -460,11 +454,50 @@ pub struct HeadSpan {
     pub routes: Box<[(u32, bool)]>,
 }
 
+/// One ledger thing a plane declared (generic D_LEDGER, SDK rc.2), as core keeps it: its name and the
+/// operator's expectation of it per request (`<plane>.expected_units.<thing>`; `None` = no expectation, so a
+/// budget on it is settle-only and a hook sees no expected units). The plane states no expectation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageClass {
     pub class: Box<str>,
-    pub unit: u32,
     pub expected_units: Option<f64>,
+}
+
+/// SDK rc.2 (money ruling): `classes` (a plane's declared things) with the operator's expectation of each
+/// (`<plane>.expected_units`, `expected`: thing -> count per request) filled in; a thing the operator names
+/// none of keeps none. Refused (naming the thing): an expectation of a thing the plane does not ledger, or
+/// one that is not a finite count at or above zero. The plane states no expectation: what a hook's cost
+/// term (`CostTermRec.expected_units`) and a budget reserve read is the operator's alone.
+///
+/// # Errors
+/// The refusal text, naming the key under `expected_units`.
+pub fn with_expected(
+    classes: &[UsageClass],
+    expected: &std::collections::BTreeMap<String, f64>,
+) -> Result<std::sync::Arc<[UsageClass]>, String> {
+    if let Some(thing) = expected
+        .keys()
+        .find(|thing| !classes.iter().any(|class| *class.class == ***thing))
+    {
+        return Err(format!(
+            "expected_units.{thing}: the plane ledgers no `{thing}` (its D_LEDGER things are the only names)"
+        ));
+    }
+    if let Some((thing, value)) = expected
+        .iter()
+        .find(|(_, value)| !value.is_finite() || **value < 0.0)
+    {
+        return Err(format!(
+            "expected_units.{thing}: {value} is not a count (a finite number at or above zero)"
+        ));
+    }
+    Ok(classes
+        .iter()
+        .map(|class| UsageClass {
+            class: class.class.clone(),
+            expected_units: expected.get(&*class.class).copied(),
+        })
+        .collect())
 }
 
 /// Round 10: one answer core encodes for P_WORK (§8.8 `encode_work_answers`), in intent order. `reference` is

@@ -583,6 +583,7 @@ struct Applied {
     caller_upstreams: Vec<Box<str>>,
     token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
+    expected_units: Option<std::collections::BTreeMap<String, f64>>,
     version: u64,
 }
 
@@ -649,6 +650,11 @@ pub struct InstanceSpec<'a> {
     /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
     /// None for every other kind and for an open that states none.
     pub route_auth: Option<&'a json::Value>,
+    /// SDK rc.2 (money ruling): the operator's expectation per request of each ledger thing this plane instance
+    /// declares (`<plane>.expected_units`), what core fills a hook's `CostTermRec.expected_units` and a budget
+    /// reserve with. Never written into the plugin's settings. None for every other kind and for a plane block
+    /// that writes none.
+    pub expected_units: Option<&'a std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Clone)]
@@ -1267,7 +1273,7 @@ impl Registry {
             let proxy = crate::call::kinds::plane::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let frame = chains::frame(&opened.described.items);
-            let describe = crate::adapters::plane::decode_describe(
+            let mut describe = crate::adapters::plane::decode_describe(
                 Records::new(&frame),
                 opened.described.methods,
                 opened.described.facts,
@@ -1275,6 +1281,12 @@ impl Registry {
             .map_err(|e| {
                 OpenError::Unknown(format!("{}: the plane's describe: {}", spec.name, e.0))
             })?;
+            // SDK rc.2: the operator's expectations of the plane's ledger things (the plane states none).
+            if let Some(expected) = spec.expected_units {
+                describe.usage_classes =
+                    busbar_ports::plane::with_expected(&describe.usage_classes, expected)
+                        .map_err(|why| OpenError::Unknown(format!("{}.{why}", spec.name)))?;
+            }
             // The ADDED plane items this image may state, from its admission (row 24 C).
             let additions = self
                 .entry_of(spec.identity)
@@ -1656,6 +1668,7 @@ impl Registry {
                 caller_upstreams: &stored.caller_upstreams,
                 token_exchange_upstreams: &stored.token_exchange_upstreams,
                 route_auth: stored.route_auth.as_ref(),
+                expected_units: stored.expected_units.as_ref(),
             };
             self.check_endpoints_with_refs(&spec, &stored.refs).await?;
             let port =
@@ -1717,6 +1730,7 @@ impl Registry {
                 caller_upstreams: s.caller_upstreams.to_vec(),
                 token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
                 route_auth: s.route_auth.cloned(),
+                expected_units: s.expected_units.cloned(),
                 version,
             },
         );

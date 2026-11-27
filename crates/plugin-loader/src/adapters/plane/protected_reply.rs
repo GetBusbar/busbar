@@ -138,7 +138,6 @@ mod tests {
         use busbar_ports::plane::UsageClass;
         let classes = [UsageClass {
             class: "tokens.in".into(),
-            unit: p::UNIT_COUNT,
             expected_units: None,
         }];
         let attempts = [Box::<str>::from("tokens.in")];

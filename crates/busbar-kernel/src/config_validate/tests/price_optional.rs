@@ -3,7 +3,7 @@
 
 //! INTERFACE-MOVE row 10 (RULING, standing reviewer lane 1A money, 24 Nov 20:5x,
 //! ROW10-PRICE-OPTIONAL-UNREAD): `judge_plane_rate_card` reads the plane's price-optional classes
-//! (`describe.price_optional`, `UC_PRICE_OPTIONAL`) ONCE at config apply. A present card that names a
+//! (`describe.price_optional`, `LD_PRICE_OPTIONAL`) ONCE at config apply. A present card that names a
 //! lane and leaves a price-REQUIRED class unpriced is refused by name and code (BUSBAR-3118), with
 //! "0 explicitly makes it free" as its fix; an OPTIONAL class left unpriced is free (stated at an
 //! explicit 0 when the card is applied) and raises no advisory; an absent card is billing off, as

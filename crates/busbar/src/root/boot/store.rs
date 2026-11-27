@@ -80,6 +80,7 @@ async fn open_config_store(
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     };
     opener
         .open_store(&spec)

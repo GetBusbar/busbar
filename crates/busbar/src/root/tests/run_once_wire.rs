@@ -58,7 +58,7 @@ use busbar_kernel::registry::Generation;
 use busbar_kernel::teller::{Ended, UnitCtx};
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra, ENTRY_ID_LEN};
 use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
-use busbar_plugin_sdk::plane::{WorkAns, P_WORK, SRC_REPORTED, WORK_FIND, WORK_LIVE, WORK_OPEN};
+use busbar_plugin_sdk::plane::{WorkAns, P_WORK, WORK_FIND, WORK_LIVE, WORK_OPEN};
 use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -236,8 +236,6 @@ impl Host {
         let rows = [UsageItem {
             class: CLASS.into(),
             amount: STATED,
-            scale: 0,
-            source: SRC_REPORTED,
         }];
         let statement = RunStatement {
             run,

@@ -231,31 +231,6 @@ crate::kind! {
             pub status: u32,
             pub code: u32,
         }
-        /// Billable usage. `amount` × 10^-`scale` units of the declared class (D_USAGE_CLASS); scale 0..=9.
-        /// source = SRC_REPORTED (the one source). Tail = class text (`[a-z0-9_.:]{1,64}`). Core maps it to the ledger (§12.4).
-        /// Round 11: **cumulative**. A USAGE states the session's running total for (class, source) so
-        /// far; a later USAGE for the same (class, source) in any answer of the same session replaces it,
-        /// never adds. Core posts only the last value per (class, source), once, when the session ends
-        /// (`end`, or core's cancel rule of §12.4), so a plane may repeat it on every `piece`.
-        /// A running report is cumulative and NEVER LOWER than the previous report of the same (class, source):
-        /// usage that went down is not a report a plane may state.
-        pub struct UsageRec {
-            pub amount: u64,
-            pub scale: u32,
-            pub source: u32,
-        }
-        /// Describe: one billable class this plane may report. unit = UNIT_*. expected_units = the amount
-        /// of this class one request is expected to use when the plane states no EXPECT for it (NaN = no
-        /// default: the class is left out of candidate cost recipes). Tail = class text. INTERFACE-MOVE row 10:
-        /// flags = UC_* (was a reserved zero). With no flag the class is PRICE-REQUIRED (fail closed): a
-        /// configured lane whose rate card does not price it refuses the configuration at apply.
-        /// UC_PRICE_OPTIONAL: an unpriced class costs nothing at any amount. Judged once, at config apply;
-        /// no request meets an unpriced class after that. Any other bit is DescribeInvalid.
-        pub struct UsageClassRec {
-            pub unit: u32,
-            pub flags: u32,
-            pub expected_units: f64,
-        }
         /// The outcome of one upstream attempt, stated as a fact for core to decide on (185). verdict =
         /// ATT_*; class = FC_* (from the protocol body and the operator's `error_map`, not only the status);
         /// retry_after_s = what the upstream asked (body or header), 0 = none. Tail = operator-only reason text
@@ -628,16 +603,6 @@ crate::kind! {
             /// binding and drops it otherwise (the plane never learns which).
             UP_CARRIER = 0x0116;
             UP_SCOPE = 0x0117;
-            /// billable usage, cumulative per (class, source) (any answer; the last one counts; UsageRec).
-            USAGE = 0x0118;
-            /// INTERFACE-MOVE row 11: the one form of "this usage could not be read". Body: exactly one reason
-            /// byte, UR_*; at most once per answer, in any answer that may state USAGE. The wire set is what a
-            /// plane can know: UR_UNREADABLE (the usage could not be read) or UR_TRUNCATED (the answer was cut
-            /// before its usage arrived). Core's own judgements (unpriced, a refused class, scale or source, an
-            /// expired run) are never encoded on the wire. Any other byte is FAULT BadRecords. The USAGE the answer does
-            /// state stands as stated (a fee, a zero); absence of a class means zero; a gap is stated, never
-            /// inferred, never estimated.
-            USAGE_UNREAD = 0x0202;
             /// core-resolved intents and their core-built answers (delivered as FROM_CORE pieces).
             ENTITLE = 0x0119;
             ENTITLE_ANS = 0x011A;
@@ -669,10 +634,6 @@ crate::kind! {
             /// per-attempt outcome (AttemptRec + reason), compliance audit row (AuditRec + action + resource).
             ATTEMPT = 0x0138;
             AUDIT = 0x0139;
-            /// `request` answer: expected usage of one class for this request (UsageRec + class text; `source`
-            /// is reserved and must be 0: core refuses anything else). Core prices it per candidate into
-            /// C_COST_TERM (§8.4). Plane-local.
-            EXPECT = 0x013A;
             /// Plane 2.0, additive: the server-issued handle this session acts on (a protocol session-id header,
             /// a task id), as TEXT, 1..=128 bytes (the key-text bound of the IF's SIGNAL and CHANNEL
             /// keys). Request and FROM_CORE piece answers only. For a caller the chain verified it changes
@@ -715,12 +676,11 @@ crate::kind! {
             /// describe: D_ROUTE* (RouteRec + path pattern), D_PROVIDER_PROTOCOL* (TEXT: a provider-entry
             /// `protocol` word this plane serves, ≤ 128 bytes of `[A-Za-z0-9._-]`; core treats the word as
             /// opaque: it matches it, never interprets it), D_TICK_S (U64Rec: the period core calls
-            /// admin(ADMIN_TICK); absent = never), D_USAGE_CLASS* (UsageClassRec + class).
+            /// admin(ADMIN_TICK); absent = never). The ledger things are generic (`records::tag::D_LEDGER`).
             /// Round 13: D_PROVIDER_SCHEMA (UTF-8 JSON Schema, the D_SCHEMA draft) = the keys this plane owns in a
             /// `providers:` entry; at most one (§8.6 provider keys).
             D_ROUTE = 0x0180;
             D_TICK_S = 0x0182;
-            D_USAGE_CLASS = 0x0183;
             D_PROVIDER_SCHEMA = 0x0185;
             /// Round 8, describe: the OpenAPI path fragment of this plane's ROUTE_ADMIN routes (UTF-8 JSON object:
             /// keys = those routes' path patterns relative to the instance's admin mount, plus an optional
@@ -987,15 +947,6 @@ crate::kind! {
             D_METRIC_LABEL = 0x01B6;
             ML_SLOT = 0x01B7;
             ML_WORD = 0x01B8;
-            /// 1.6 growth (GENERIC-UNITS), describe, additive, at most 16: a name this plane gives to the count of
-            /// some of its own D_USAGE_CLASS classes together. Body: texts as one length byte and its bytes each:
-            /// the name (`[a-z][a-z0-9_]{0,31}`, none of core's own limit words, at most once per image), then
-            /// 1..=64 class names, each one of this plane's D_USAGE_CLASS names, none twice (`unit_sum::read`).
-            /// A sum is a unit in the same list as the classes: the rate card, a limit and a budget name it as
-            /// they name a class, and core counts toward it exactly the named classes on this plane's lanes. It
-            /// carries no permission: every ledgered unit can be priced, limited and budgeted. Core reads no word
-            /// of a name. Absent: the plane declares no sum. A describe written without it still loads.
-            D_UNIT_SUM = 0x01C8;
             /// 1.6 growth (media sessions, a declared plane capability), describe: RouteMediaRec, no tail, at
             /// most one per D_ROUTE id (a declared route). The route opens media sessions: a session on it may
             /// state RENDEZVOUS RV_ACCEPT at most `accepts` times (1..=1), and RV_REMOTE only with MS_REMOTE,
@@ -1255,22 +1206,9 @@ crate::kind! {
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
             RV_REMOTE: u32 = 2;
-        /// usage sources (map 1:1 to the ledger's existing sources, §12.4) and units. INTERFACE-MOVE row 20: 2 was
-        /// SRC_ESTIMATED and 3 SRC_FLOOR, both retired (RETIRED_VALUES), never reused: usage a plane read is
-        /// SRC_REPORTED; usage it could not read is stated with USAGE_UNREAD, never estimated or floored. A USAGE
-        /// stating 2 or 3 is refused (BUSBAR-7115).
-            SRC_REPORTED: u32 = 1;
-        /// USAGE_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse).
-            UR_UNREADABLE: u8 = 1;
-            UR_TRUNCATED: u8 = 2;
-            UNIT_COUNT: u32 = 1;
-        /// UsageClassRec.flags (INTERFACE-MOVE row 10): the class may stay unpriced (it then costs nothing).
-            UC_PRICE_OPTIONAL: u32 = 1;
-        /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
-        /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.
-            UNIT_BYTES: u32 = 3;
-            UNIT_MILLISECONDS: u32 = 4;
-            UNIT_CHARACTERS: u32 = 5;
+        // SDK rc.2 (money ruling): SRC_REPORTED 1, UR_UNREADABLE 1, UR_TRUNCATED 2, UNIT_COUNT 1, UNIT_BYTES 3,
+        // UNIT_MILLISECONDS 4, UNIT_CHARACTERS 5 and UC_PRICE_OPTIONAL 1 left with the plane's money records: a
+        // ledger row has no source, scale or unit (`records::ledger`).
         /// 0x100 (round 3's kind code CONNECT_REQUIRED) is retired: it is the generic R_CONNECT_REQUIRED now.
         /// describe fact bits: FB_PROBES = core may call `probe` per member (today's TAIL_PROBES).
             FB_PROBES: u64 = 1;
@@ -1519,7 +1457,10 @@ crate::kind! {
         // 0x013B..=0x0145 (replaced by RUN_USAGE). INTERFACE-MOVE row 1-I: the selected-session words
         // SELECTED_RESOURCE 0x0160, PREPARED_ESTIMATES 0x0161, PREPARED_ESTIMATE 0x0162, ATTEMPT_USAGE 0x0163,
         // ATTEMPT_USAGE_END 0x0164 and D_ATTEMPT_CLASS 0x0198 (no plugin stated them; core keeps its reader in
-        // busbar_ports::codec::fallback_wire until DEL-SELECTED deletes it).
+        // busbar_ports::codec::fallback_wire until DEL-SELECTED deletes it). SDK rc.2 (money ruling): the plane's money
+        // words USAGE 0x0118, USAGE_UNREAD 0x0202, EXPECT 0x013A, D_USAGE_CLASS 0x0183 and D_UNIT_SUM 0x01C8 left the
+        // plane for the generic ledger (`records::tag::LEDGER`, `LEDGER_UNREAD`, `D_LEDGER`, `D_LEDGER_SUM`); core fills
+        // a hook's expected units from the operator's config. Never reused.
         retired {
             0x0107, 0x0108, 0x0109, 0x0115, 0x011D, 0x011E, 0x0121, 0x0122, 0x0126, 0x0127, 0x0128,
             0x0129, 0x014F, 0x0150, 0x016E, 0x016F, 0x0172, 0x0181, 0x0186, 0x0187, 0x0188, 0x0189,
@@ -1528,6 +1469,7 @@ crate::kind! {
             0x013B, 0x013C, 0x013D, 0x013E, 0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0144, 0x0145,
             0x0160, 0x0161, 0x0162, 0x0163, 0x0164, 0x0198,
             0x01CC,
+            0x0118, 0x0202, 0x013A, 0x0183, 0x01C8,
         }
         // Plane revision 2 (ABI-CHANGE-FLOW 2 A-C; the first routine ADDED item after the interface move, 2A-sec
         // ruling on UP_ORIGIN_PATH): hashed into ADDITIONS_FP, never FP, so images built at revision 1 keep loading

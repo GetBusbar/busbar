@@ -14,7 +14,6 @@ fn declared() -> PlaneDescribe {
     PlaneDescribe {
         usage_classes: vec![UsageClass {
             class: "tokens.in".into(),
-            unit: p::UNIT_COUNT,
             expected_units: None,
         }]
         .into(),
@@ -259,12 +258,8 @@ fn attempt_describe() -> Reply {
     let mut reply = Reply::new();
     reply
         .put_pod_tail(
-            t::D_USAGE_CLASS,
-            &p::UsageClassRec {
-                unit: p::UNIT_COUNT,
-                flags: 0,
-                expected_units: f64::NAN,
-            },
+            busbar_plugin_sdk::records::tag::D_LEDGER,
+            &busbar_plugin_sdk::records::LedgerDeclRec { flags: 0, _r: 0 },
             b"tokens.in",
         )
         .unwrap();
@@ -272,7 +267,7 @@ fn attempt_describe() -> Reply {
     // The token-unit class is added by a declared sum (the pin guard refuses an image without one).
     reply
         .put(
-            t::D_UNIT_SUM,
+            busbar_plugin_sdk::records::tag::D_LEDGER_SUM,
             &busbar_plugin_sdk::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
         )
         .unwrap();

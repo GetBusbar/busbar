@@ -31,8 +31,8 @@ use busbar_plugin_sdk::host_side::out_bufs::{sync_out, BufQueues};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_sdk::records::{
-    commit, tag as g, FactRec, FactTextRec, Rec, RecDelRec, RecErr, RecPredRec, RecPutRec, Records,
-    Reply, U32Rec, U64Rec, Writer,
+    commit, ledger, tag as g, FactRec, FactTextRec, Rec, RecDelRec, RecErr, RecPredRec, RecPutRec,
+    Records, Reply, U32Rec, U64Rec, Writer,
 };
 use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
 use busbar_plugin_sdk::vocab::route1;
@@ -343,7 +343,7 @@ pub fn decode_describe(
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
     let mut charges: Vec<&[u8]> = Vec::new();
-    // D_UNIT_SUM bodies, judged once the classes are known.
+    // D_LEDGER_SUM bodies (generic, SDK rc.2), judged once the things are known.
     let mut sums: Vec<&[u8]> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
     let mut route_auth_path = false;
@@ -429,31 +429,25 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
-            t::D_USAGE_CLASS => {
-                let bad = DescribeInvalid("describe.usage_class");
-                if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
-                    && usage_classes.len() >= attempt_wire::MAX_CLASSES
+            // SDK rc.2 (money ruling): the plane's ledger things are the generic D_LEDGER items (any kind's
+            // describe), read here into the plane's declared classes. A thing carries no unit and no
+            // expectation: core's expectation of a thing is the operator's (`<plane>.expected_units`).
+            g::D_LEDGER => {
+                let bad = DescribeInvalid("describe.ledger");
+                let (flags, thing) =
+                    busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
+                        .map_err(|_| bad)?;
+                if usage_classes.len() >= ledger::THINGS_MAX
+                    || usage_classes.iter().any(|x| *x.class == *thing)
                 {
                     return Err(bad);
                 }
-                let (u, tail) = rec.pod_tail::<p::UsageClassRec>().map_err(|_| bad)?;
-                let class = class_text(tail).map_err(|_| bad)?;
-                let e = u.expected_units;
-                if u.flags & !p::UC_PRICE_OPTIONAL != 0
-                    || !(p::UNIT_COUNT..=p::UNIT_CHARACTERS).contains(&u.unit)
-                    || p::RETIRED_VALUES.contains(&("UNIT_TOKENS", u.unit))
-                    || !(e.is_nan() || (e.is_finite() && e >= 0.0))
-                    || usage_classes.iter().any(|x| *x.class == *class)
-                {
-                    return Err(bad);
-                }
-                if u.flags & p::UC_PRICE_OPTIONAL != 0 {
-                    d.price_optional.push(class.into());
+                if flags & ledger::LD_PRICE_OPTIONAL != 0 {
+                    d.price_optional.push(thing.into());
                 }
                 usage_classes.push(UsageClass {
-                    class: class.into(),
-                    unit: u.unit,
-                    expected_units: (!e.is_nan()).then_some(e),
+                    class: thing.into(),
+                    expected_units: None,
                 });
             }
             t::D_ADMIN_OPENAPI => {
@@ -668,7 +662,7 @@ pub fn decode_describe(
                 d.route_spans.push((h.route, name.into()));
             }
             t::D_ROUTE_CHARGES => charges.push(rec.body),
-            t::D_UNIT_SUM => sums.push(rec.body),
+            g::D_LEDGER_SUM => sums.push(rec.body),
             t::D_ROUTE_ISSUES => {
                 let bad = DescribeInvalid("describe.route_issues");
                 let fact = rec.pod::<U32Rec>().map_err(|_| bad)?;
@@ -1244,7 +1238,6 @@ struct Seen {
     accept_keys: u32,
     /// The W_NEEDS stated beside the accept: at most [`ACCEPT_NEEDS_MAX`].
     accept_needs: usize,
-    expect: bool,
     intent: bool,
     client: bool,
     /// ATTEMPT with RETRY, HARD or DECLINE: no to-client record and (DECLINE) no upstream record.
@@ -1265,7 +1258,7 @@ struct Seen {
     output: bool,
     /// OUTPUT_UNREAD stated (once per answer, with its client records).
     unread: bool,
-    /// USAGE_UNREAD stated (once per answer, INTERFACE-MOVE row 11).
+    /// LEDGER_UNREAD stated (once per answer; the generic successor of the plane's USAGE_UNREAD).
     usage_unread: bool,
     /// RUN_USAGE stated (once per answer, INTERFACE-MOVE row 2).
     run_usage: bool,
@@ -1520,28 +1513,20 @@ impl RetiredRefusals {
     }
 }
 
-/// A retired interface word one refused answer stated: a retired record number, or a retired usage source.
+/// A retired interface word one refused answer stated: a retired record number. (A USAGE stating a retired
+/// source was the other kind of word; SDK rc.2 retired USAGE itself, so its number is the word.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetiredWord {
     Tag(u16),
-    UsageSource(u32),
 }
 
 /// The first retired word `recs` states at its top level, if any: a record number on the plane kind's retired
-/// list, or a USAGE / EXPECT stating a usage source the move retired (2 estimated, 3 floor).
+/// list (the plane's money words USAGE, USAGE_UNREAD and EXPECT among them, SDK rc.2).
 pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
     recs.filter_map(Result::ok).find_map(|rec| {
-        if p::RETIRED_TAGS.contains(&rec.tag) {
-            return Some(RetiredWord::Tag(rec.tag));
-        }
-        if rec.tag != t::USAGE && rec.tag != t::EXPECT {
-            return None;
-        }
-        let source = rec.pod_tail::<p::UsageRec>().ok()?.0.source;
-        p::RETIRED_VALUES
-            .iter()
-            .any(|&(name, value)| name.starts_with("SRC_") && value == source)
-            .then_some(RetiredWord::UsageSource(source))
+        p::RETIRED_TAGS
+            .contains(&rec.tag)
+            .then_some(RetiredWord::Tag(rec.tag))
     })
 }
 
@@ -1819,11 +1804,7 @@ fn walk<'o>(
     // it. One after the response is the kernel's to refuse (it alone knows the response began).
     let opens_beside = s.work_opens > 1;
     let late = s.forward && (s.intent || s.client || opens_beside);
-    if late
-        || (s.expect && !s.forward)
-        || (s.no_client && s.client)
-        || (s.decline && (s.up || s.selected || s.prepared))
-    {
+    if late || (s.no_client && s.client) || (s.decline && (s.up || s.selected || s.prepared)) {
         return Err(misplaced(t::FORWARD));
     }
     if s.trailers && s.render != 4 {
@@ -1883,8 +1864,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     let ok = match tag {
         g::METRIC => true,
         g::FACT | g::FACT_TEXT => call != Call::Demux && call != Call::Tick,
-        t::USAGE | t::AUDIT => session,
-        t::USAGE_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
+        g::LEDGER | t::AUDIT => session,
+        g::LEDGER_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
         t::RUN_USAGE => session && !core::mem::replace(&mut s.run_usage, true),
         rt::SELECTED_RESOURCE | rt::PREPARED_ESTIMATES => call == Call::Upstream,
         rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => {
@@ -1901,7 +1882,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::SIGHT => flow || call == Call::End,
         t::COMMIT | t::WAKE_AT | t::DETACH | t::SIGNAL | t::FINISH | t::HANDLE => flow,
         t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
-        t::FORWARD | t::EXPECT => call == Call::Request || call == Call::Piece(p::FROM_CORE),
+        t::FORWARD => call == Call::Request || call == Call::Piece(p::FROM_CORE),
         t::UP_CARRIER => upstream,
         t::T_PROTOCOL => protocol_slot,
         t::UP_ORIGIN_PATH => origin_slot,
@@ -1949,7 +1930,6 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                 return bad;
             }
         }
-        t::EXPECT => s.expect = true,
         rt::SELECTED_RESOURCE => {
             if core::mem::replace(&mut s.selected, true) {
                 return bad;
@@ -2204,35 +2184,16 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         rt::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
         rt::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
         rt::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
-        // INTERFACE-MOVE row 11: one reason byte of the wire set (UR_UNREADABLE, UR_TRUNCATED).
-        t::USAGE_UNREAD => {
-            let [reason] = *body else {
-                return Err(RecErr::Size);
-            };
-            check(matches!(reason, p::UR_UNREADABLE | p::UR_TRUNCATED))?;
-            PlaneOut::UsageUnread { reason }
-        }
-        t::USAGE | t::EXPECT => {
-            let (u, tail) = rec.pod_tail::<p::UsageRec>()?;
-            let class = class_text(tail)?;
-            check(u.scale <= 9)?;
-            // INTERFACE-MOVE row 20: usage is reported (SRC_REPORTED) or marked unread (USAGE_UNREAD); the
-            // retired sources 2 and 3 are refused (BUSBAR-7115). EXPECT's source is reserved: 0.
-            if rec.tag == t::USAGE {
-                check(u.source == p::SRC_REPORTED)?;
-                PlaneOut::Usage {
-                    class,
-                    amount: u.amount,
-                    scale: u.scale,
-                    source: u.source,
-                }
-            } else {
-                check(u.source == 0)?;
-                PlaneOut::Expect {
-                    class,
-                    amount: u.amount,
-                    scale: u.scale,
-                }
+        // SDK rc.2 (money ruling): the generic ledger, read by the sdk's one decoder of each record (the plane
+        // walks its answer once, so it reads the records where they stand; `decode_ledger` is the other kinds').
+        g::LEDGER_UNREAD => PlaneOut::LedgerUnread {
+            reason: busbar_plugin_sdk::host_side::answer::decode_ledger_unread(body)?,
+        },
+        g::LEDGER => {
+            let row = busbar_plugin_sdk::host_side::answer::decode_ledger_row(body)?;
+            PlaneOut::Ledger {
+                thing: row.thing,
+                count: row.count,
             }
         }
         t::ATTEMPT => {
@@ -4715,7 +4676,7 @@ mod tests {
             PlaneOut::Forward { stream } => format!("forward {stream}"),
             PlaneOut::Want(k, _) => format!("want {k:#x}"),
             PlaneOut::Fact(k, _) => format!("fact {k:#x}"),
-            PlaneOut::Expect { class, amount, .. } => format!("expect {class} {amount}"),
+            PlaneOut::Ledger { thing, count } => format!("ledger {thing} {count}"),
             PlaneOut::Work {
                 op,
                 target,
@@ -4869,16 +4830,11 @@ mod tests {
             "/poll/{*rest}",
         );
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
-        let class = p::UsageClassRec {
-            unit: p::UNIT_COUNT,
-            flags: 0,
-            expected_units: f64::NAN,
-        };
-        r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
-            .unwrap();
-        // A token-unit class is added by a declared sum (the pin guard refuses an image without one).
+        let thing = busbar_plugin_sdk::records::LedgerDeclRec { flags: 0, _r: 0 };
+        r.put_pod_tail(g::D_LEDGER, &thing, b"tokens.in").unwrap();
+        // A token-unit thing is added by a declared sum (the pin guard refuses an image without one).
         r.put(
-            t::D_UNIT_SUM,
+            g::D_LEDGER_SUM,
             &busbar_plugin_sdk::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
         )
         .unwrap();
@@ -4897,32 +4853,32 @@ mod tests {
         assert_eq!(d.admin_openapi, None);
     }
 
-    /// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. A class stating it (or a unit past
-    /// the last) refuses the describe; the same class stated as `UNIT_COUNT` loads.
+    /// SDK rc.2 (money ruling): the plane's D_USAGE_CLASS 0x0183 (and with it the retired token unit) is a
+    /// retired word: a describe stating it is refused as retired; the same thing stated as a generic D_LEDGER
+    /// loads, and a D_LEDGER with an unknown flag or a bad thing is `describe.ledger`.
     #[test]
-    fn a_usage_class_stating_the_retired_token_unit_refuses_the_describe() {
-        let state = |unit: u32| {
+    fn a_usage_class_is_a_retired_word_and_a_ledger_thing_loads() {
+        let state = |tag: u16, flags: u32, thing: &[u8]| {
             let mut r = Reply::new();
             route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
-            let class = p::UsageClassRec {
-                unit,
-                flags: 0,
-                expected_units: f64::NAN,
-            };
-            r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
-                .unwrap();
+            let decl = busbar_plugin_sdk::records::LedgerDeclRec { flags, _r: 0 };
+            r.put_pod_tail(tag, &decl, thing).unwrap();
             describe(&r, p::ALL, 0)
         };
-        let retired = p::RETIRED_VALUES
-            .iter()
-            .find(|(name, _)| *name == "UNIT_TOKENS")
-            .map(|(_, number)| *number)
-            .expect("UNIT_TOKENS is on the plane retired list");
         assert_eq!(
-            state(retired).unwrap_err(),
-            DescribeInvalid("describe.usage_class")
+            state(0x0183, 0, b"tokens.in").unwrap_err(),
+            DescribeInvalid("describe.retired")
         );
-        assert!(state(p::UNIT_COUNT).is_ok());
+        assert!(state(g::D_LEDGER, 0, b"tokens.in").is_ok());
+        assert!(state(g::D_LEDGER, ledger::LD_PRICE_OPTIONAL, b"tokens.in").is_ok());
+        assert_eq!(
+            state(g::D_LEDGER, 2, b"tokens.in").unwrap_err(),
+            DescribeInvalid("describe.ledger")
+        );
+        assert_eq!(
+            state(g::D_LEDGER, 0, b"Tokens In").unwrap_err(),
+            DescribeInvalid("describe.ledger")
+        );
     }
 
     /// Plane 2.0: the plane-only path items (0x4000-0x4002) load; the two core-written positions are
@@ -5252,19 +5208,10 @@ mod tests {
         let mut r = Reply::new();
         forward(&mut r);
         r.put_fact(p::W_MEMBER, 1).unwrap();
-        r.put_pod_tail(
-            t::EXPECT,
-            &p::UsageRec {
-                amount: 10,
-                scale: 0,
-                source: 0,
-            },
-            b"tokens",
-        )
-        .unwrap();
+        r.put_ledger("tokens", 10).unwrap();
         assert_eq!(
             run(Call::Request, &r).unwrap(),
-            ["forward false", "want 0x106", "expect tokens 10"]
+            ["forward false", "want 0x106", "ledger tokens 10"]
         );
         assert!(run(Call::Piece(p::FROM_CORE), &r).is_ok());
         assert_eq!(run(Call::Piece(p::FROM_CLIENT), &r), Err(bad(t::FORWARD)));

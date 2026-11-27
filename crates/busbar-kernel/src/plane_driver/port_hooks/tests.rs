@@ -240,7 +240,6 @@ fn projection() -> Projection {
         fields: Vec::new(),
         conversation: Some(Arc::new(b"generic-conversation".to_vec().into())),
         content_type: None,
-        expects: Vec::new(),
     }
 }
 
@@ -547,50 +546,31 @@ fn a_plane_stated_projection_is_kept_by_name_and_type_and_shaped_off_with_the_en
 }
 
 #[test]
-fn deferred_answers_keep_latest_expect_and_declared_defaults_without_fabricating_zero() {
+fn quantities_are_the_operators_expectations_without_fabricating_zero() {
     let classes = vec![
         UsageClass {
             class: "explicit".into(),
-            unit: 1,
             expected_units: Some(99.0),
         },
         UsageClass {
             class: "default".into(),
-            unit: 1,
             expected_units: Some(4.0),
         },
         UsageClass {
             class: "missing".into(),
-            unit: 1,
             expected_units: None,
         },
+        UsageClass {
+            class: "bad".into(),
+            expected_units: Some(f64::NAN),
+        },
     ];
-    let mut projection = Projection::default();
-    for (amount, scale) in [(100, 0), (125, 2)] {
-        let mut answer = Answer::default();
-        answer.expects.push(ExpectItem {
-            class: "explicit".into(),
-            amount,
-            scale,
-        });
-        projection.absorb(&mut answer);
-    }
     let mut out = Vec::new();
-    quantities(&classes, &projection.expects, &mut out).unwrap();
+    quantities(&classes, &mut out);
     assert_eq!(
         out,
-        vec![("explicit".into(), 1.25), ("default".into(), 4.0)]
+        vec![("explicit".into(), 99.0), ("default".into(), 4.0)]
     );
-    assert!(quantities(
-        &classes,
-        &[ExpectItem {
-            class: "undeclared".into(),
-            amount: 1,
-            scale: 0
-        }],
-        &mut out,
-    )
-    .is_err());
 }
 
 /// The stage narrows its candidate list in place while it is the list's only holder, copies the

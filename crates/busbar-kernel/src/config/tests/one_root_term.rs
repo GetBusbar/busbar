@@ -83,6 +83,9 @@ fn lifted(deploy: &DeployCfg, term: &str) -> Vec<&'static str> {
     if deploy.plane_fees.contains_key(term) {
         out.push("fees");
     }
+    if deploy.plane_expected_units.contains_key(term) {
+        out.push("expected_units");
+    }
     if deploy.plane_routes.contains_key(term) {
         out.push("routes");
     }
@@ -125,18 +128,20 @@ pools: { p: { members: [m1], breaker: { trip: 3 }, gates: [g] } }
 work: { max_live: 4, retain_s: 60 }
 rate_card: { srv: { units: { calls: 3 } } }
 fees: { per_request: 3 }
+expected_units: { calls: 2 }
 insecure_transport: { accept: plaintext, reason: lab }
 ";
 
 /// Core's top-level words in every plane block. The member-set key (`pools` in [`RESERVED_BLOCK`]) is
 /// no word of these: it is core's in a block because that block's plane declared it ([`DECLARED_SET_KEY`]).
-const TOP_LEVEL_RESERVED: [&str; 7] = [
+const TOP_LEVEL_RESERVED: [&str; 8] = [
     "hooks",
     "upstream_credentials",
     "routes",
     "work",
     "rate_card",
     "fees",
+    "expected_units",
     "insecure_transport",
 ];
 

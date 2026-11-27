@@ -256,7 +256,6 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
         } else {
             None
         },
-        expects: Vec::new(),
     };
     let selected = Arc::clone(input.selected);
     let scope = Arc::clone(input.scope);

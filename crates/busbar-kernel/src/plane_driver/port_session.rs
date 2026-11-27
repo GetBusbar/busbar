@@ -81,9 +81,9 @@ impl<T> Owned<T> {
 }
 
 use busbar_plugin_sdk::plane::{
-    UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
-    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO,
-    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, WORK_OPEN, W_NEEDS,
+    ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED,
+    FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO, JUDGE_REFUSE_PRIVATE,
+    JUDGE_RESOLVE, WORK_OPEN, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -544,21 +544,12 @@ impl Forward {
     }
 }
 
-/// One USAGE the plane stated (IF §12.4): its running total for (class, source).
+/// One LEDGER row the plane stated (generic, SDK rc.2): `amount` more of the thing `class`, added to the
+/// session's sum (never a running total).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageItem {
     pub class: Box<str>,
     pub amount: u64,
-    pub scale: u32,
-    pub source: u32,
-}
-
-/// One EXPECT: this request's expected usage of a class, for candidate cost recipes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExpectItem {
-    pub class: Box<str>,
-    pub amount: u64,
-    pub scale: u32,
 }
 
 /// One ATTEMPT (IF §8.6): `reason` is operator-only text.
@@ -659,13 +650,12 @@ pub struct Answer {
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
-    /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
+    /// LEDGER rows in answer order (additive; the task sums them per thing).
     pub usage: Vec<UsageItem>,
-    /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
-    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). `Task::checked` keeps it on the session's usage
+    /// LEDGER_UNREAD (generic, SDK rc.2), the plane's statement that this answer's ledger could not be read
+    /// (its `ledger::LU_*` wire reason: LU_UNREADABLE or LU_TRUNCATED). `Task::checked` keeps it on the session's usage
     /// ([`SessionUsage::state_unread`]); the session's end marks the unit unread from it, once (BUSBAR-5046).
     pub usage_unread: Option<u8>,
-    pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
     /// AUDIT rows in answer order.
@@ -1790,7 +1780,7 @@ impl Answer {
                 ));
             }
             PlaneOut::OutputUnread => self.unread = true,
-            PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
+            PlaneOut::LedgerUnread { reason } => self.usage_unread = Some(reason),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1927,31 +1917,10 @@ impl Answer {
                     bytes: bytes.to_vec(),
                 });
             }
-            PlaneOut::Usage {
-                class,
-                amount,
-                scale,
-                source,
-            } => self.usage.push(UsageItem {
-                class: class.into(),
-                amount,
-                scale,
-                source,
+            PlaneOut::Ledger { thing, count } => self.usage.push(UsageItem {
+                class: thing.into(),
+                amount: count,
             }),
-            PlaneOut::Expect {
-                class,
-                amount,
-                scale,
-            } => {
-                if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
-                    return Err(Violation::ForwardOutOfPlace(origin));
-                }
-                self.expects.push(ExpectItem {
-                    class: class.into(),
-                    amount,
-                    scale,
-                });
-            }
             PlaneOut::Attempt {
                 verdict,
                 class,
@@ -3474,12 +3443,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     fn validated_usage(&mut self, answer: &Answer) -> Result<SessionUsage, SessionError> {
         let mut usage = self.usage.clone();
         for u in &answer.usage {
-            let rec = UsageRec {
-                amount: u.amount,
-                scale: u.scale,
-                source: u.source,
-            };
-            if let Err(why) = usage.answer(&u.class, rec) {
+            if let Err(why) = usage.ledger(&u.class, u.amount) {
                 if why == UsageInvalid::Class {
                     self.usage.refuse_undeclared(&u.class);
                 }
@@ -3552,7 +3516,6 @@ pub fn render<K: Calls + ?Sized>(
         || !answer.intents.is_empty()
         || answer.finish
         || !answer.usage.is_empty()
-        || !answer.expects.is_empty()
         || answer.attempt.is_some()
     {
         return Err(SessionError::NotDriven);

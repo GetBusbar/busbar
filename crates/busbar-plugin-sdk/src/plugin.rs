@@ -396,6 +396,18 @@ impl Describe<'_> {
         let decl = MetricDecl { id, kind };
         self.write(|w| built.and_then(|()| w.put_pod_tail(tag::D_METRIC, &decl, tail.as_bytes())))
     }
+    /// SDK rc.2, generic part: a ledger thing this plugin may state in LEDGER rows (D_LEDGER), any kind.
+    /// `flags` = `ledger::LD_*` (0 = price-required).
+    pub fn ledger(&mut self, thing: &str, flags: u32) -> &mut Self {
+        let decl = crate::records::LedgerDeclRec { flags, _r: 0 };
+        self.write(|w| w.put_pod_tail(tag::D_LEDGER, &decl, thing.as_bytes()))
+    }
+    /// SDK rc.2, generic part: a name for the count of some of this plugin's ledger things together
+    /// (D_LEDGER_SUM), any kind. A name or thing longer than 255 bytes cannot be written (Full).
+    pub fn ledger_sum(&mut self, name: &str, things: &[&str]) -> &mut Self {
+        let body = crate::unit_sum::body(name, things);
+        self.write(|w| body.ok_or(Full).and_then(|b| w.put(tag::D_LEDGER_SUM, &b)))
+    }
     /// Round 34 (PLUGIN-ERROR-CODES): the error numbers this plugin's Fails (`Fail::with_error`) and
     /// `Host::log_error` lines may carry (D_ERRORS): strictly ascending, 1..=256 of them, each 1..=9999. A plugin
     /// writes `pub const ERRORS: &[u16] = &[7070, 7071];` and `d.errors(ERRORS)`. Docs text lives in the repo's

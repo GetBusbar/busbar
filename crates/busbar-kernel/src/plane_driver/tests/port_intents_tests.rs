@@ -129,7 +129,7 @@ enum It {
     },
     /// RUN_USAGE naming this run (WK_REF text), evidence digest [5; 32].
     RunUsage(&'static str),
-    /// USAGE of `class` (one of the script's declared classes), reported, scale 0.
+    /// LEDGER row of `class` (one of the script's declared classes).
     Usage {
         class: &'static str,
         amount: u64,
@@ -251,11 +251,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 run,
                 evidence: [5; 32],
             })),
-            It::Usage { class, amount } => sink(PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: busbar_plugin_sdk::plane::SRC_REPORTED,
+            It::Usage { class, amount } => sink(PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             }),
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
@@ -800,10 +798,10 @@ impl Host {
     }
 
     fn run_usage_now(&self, statement: &RunStatement<'_>) -> RunStated {
-        let rows: Vec<(&str, u64, u32)> = statement
+        let rows: Vec<(&str, u64)> = statement
             .rows
             .iter()
-            .map(|row| (&*row.class, row.amount, row.scale))
+            .map(|row| (&*row.class, row.amount))
             .collect();
         self.note(format!(
             "run_usage run={} evidence={} rows={rows:?}",
@@ -3474,7 +3472,6 @@ fn r13_final_at_once() -> Script {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect(),
@@ -3494,8 +3491,6 @@ fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_o
     let fee = crate::plane_driver::port_session::UsageItem {
         class: busbar_contract::plane::PER_REQUEST.into(),
         amount: 1,
-        scale: 0,
-        source: busbar_plugin_sdk::plane::SRC_REPORTED,
     };
     assert_eq!(
         first.usage,
@@ -3515,7 +3510,7 @@ fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_o
     // The run's statement (what its receipt digest is taken over) carries no fee-unit row.
     assert_eq!(
         host.seen(),
-        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18, 0)]"#]
+        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18)]"#]
     );
 }
 

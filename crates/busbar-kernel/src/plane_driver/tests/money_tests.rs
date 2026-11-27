@@ -4229,10 +4229,13 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
     use crate::plane_driver::port_money::PortMoney;
     use crate::plane_driver::usage::{SessionUsage, UsageInvalid};
     for (case, expect) in [
-        ("open", &["unit:1 lane:m reason:unpriced refused:scale"][..]),
+        (
+            "open",
+            &["unit:1 lane:m reason:unpriced refused:overflow"][..],
+        ),
         (
             "ledgered",
-            &["unit:1 lane:m reason:unpriced refused:scale"][..],
+            &["unit:1 lane:m reason:unpriced refused:overflow"][..],
         ),
         ("absent", &[][..]),
     ] {
@@ -4251,7 +4254,7 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
         for _ in 0..3 {
             port.refused(
                 &ctx(1),
-                UsageInvalid::Scale,
+                UsageInvalid::Overflow,
                 &SessionUsage::default(),
                 Some("k"),
             );
@@ -4262,19 +4265,19 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
 }
 
 /// X4U-UNREAD point 3 (reviewer 1 RULING X4 Q-A): `busbar_billing_truncated_total` (the 1.5.5 name)
-/// is fed where truncation is known: a unit whose plane stated USAGE_UNREAD UR_TRUNCATED, counted
+/// is fed where truncation is known: a unit whose plane stated LEDGER_UNREAD LU_TRUNCATED, counted
 /// once with its one `plane-usage-unread` row, however often its end is told. An unreadable (not
 /// truncated) statement, and a statement for a unit the seam no longer holds, move nothing.
 #[tokio::test]
 async fn a_plane_stated_truncation_is_counted_once_per_unit_in_the_1_5_5_family() {
     use crate::plane_driver::port_money::PortMoney;
     use crate::plane_driver::usage::{Ending, SessionUsage};
-    use busbar_plugin_sdk::plane::{UR_TRUNCATED, UR_UNREADABLE};
+    use busbar_plugin_sdk::records::ledger::{LU_TRUNCATED, LU_UNREADABLE};
     const TRUNCATED: &str = "busbar_billing_truncated_total{}";
     for (case, reason, absent, expect) in [
-        ("truncated", UR_TRUNCATED, false, 1),
-        ("unreadable", UR_UNREADABLE, false, 0),
-        ("absent", UR_TRUNCATED, true, 0),
+        ("truncated", LU_TRUNCATED, false, 1),
+        ("unreadable", LU_UNREADABLE, false, 0),
+        ("absent", LU_TRUNCATED, true, 0),
     ] {
         let Rig { money, gov, .. } = rig(None, 0).await;
         if absent {

@@ -269,11 +269,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 reference: None,
                 lifetime_s: Some(3_600),
             },
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: busbar_plugin_sdk::plane::SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             },
         });
     }
@@ -318,7 +316,6 @@ impl Calls for Plane {
             .iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: (*class).into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect();

@@ -129,6 +129,7 @@ async fn check_retained(process: &ProcessResources, files: &FileImages) {
             caller_upstreams: &[],
             token_exchange_upstreams: &[],
             route_auth: None,
+            expected_units: None,
         })
         .await
         .unwrap();

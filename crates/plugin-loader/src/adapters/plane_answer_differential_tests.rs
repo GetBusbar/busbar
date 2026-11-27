@@ -49,17 +49,8 @@ fn print(o: &PlaneOut<'_>) -> String {
         PlaneOut::Want(key, value) => format!("Want {key} {value:?}"),
         PlaneOut::Fact(key, value) => format!("Fact {key} {value:?}"),
         PlaneOut::Conversation(b) => format!("Conversation {b:?}"),
-        PlaneOut::Usage {
-            class,
-            amount,
-            scale,
-            source,
-        } => format!("Usage {class} {amount} {scale} {source}"),
-        PlaneOut::Expect {
-            class,
-            amount,
-            scale,
-        } => format!("Expect {class} {amount} {scale}"),
+        PlaneOut::Ledger { thing, count } => format!("Ledger {thing} {count}"),
+        PlaneOut::LedgerUnread { reason } => format!("LedgerUnread {reason}"),
         PlaneOut::Audit {
             verdict,
             action,
@@ -245,14 +236,9 @@ fn record(rng: &mut Rng, r: &mut Reply) {
             .unwrap(),
         10 => r.put(g::METRIC, b"abc").unwrap(),
         11 => r
-            .put_pod_tail(
-                t::USAGE,
-                &p::UsageRec {
-                    amount: rng.below(5000),
-                    scale: rng.pick(&[0, 3, 12]),
-                    source: p::SRC_REPORTED,
-                },
-                rng.pick(&[&b"request_units"[..], b"Bad Class", b""]),
+            .put_ledger(
+                rng.pick(&["request_units", "Bad Class", ""]),
+                rng.below(5000),
             )
             .unwrap(),
         12 => r
@@ -424,7 +410,7 @@ fn corpus() -> Vec<Input> {
             r.put(g::D_METHODS, b"").unwrap();
             token(r, (1 << 63) | 5)
         }),
-        // A late FORWARD after 40 items; a late refusal after METRIC, USAGE and STORE.
+        // A late FORWARD after 40 items; a late refusal after METRIC, LEDGER and STORE.
         ok(Call::Request, false, &|r| {
             served(r, 40);
             r.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })
@@ -432,16 +418,7 @@ fn corpus() -> Vec<Input> {
         }),
         ok(Call::Request, false, &|r| {
             r.put_metric(1, 1, 2.0, &[]).unwrap();
-            r.put_pod_tail(
-                t::USAGE,
-                &p::UsageRec {
-                    amount: 1,
-                    scale: 0,
-                    source: p::SRC_REPORTED,
-                },
-                b"request_units",
-            )
-            .unwrap();
+            r.put_ledger("request_units", 1).unwrap();
             served(r, 35);
             r.put(0x4FFF, b"").unwrap()
         }),

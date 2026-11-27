@@ -1879,10 +1879,9 @@ impl HookPort for ShowsFields {
 /// serves on it.
 const ESTIMATING: &str = "hfacts-estimating-seat";
 
-/// A hook is shown the unit of work's estimate of each unit by name, generically: the plane's
-/// EXPECT of a class (`expected.widgets`), a declared class's default where the plane stated
-/// none (`expected.gadgets`), the sum of its plane that adds them (`expected.widget_points`, the
-/// count `units::total_of` gives the admission), and nothing for a class with neither. Each value
+/// A hook is shown the unit of work's estimate of each unit by name, generically: the operator's
+/// expectation of a class (`expected.widgets`, `expected.gadgets`), the sum of its plane that adds them
+/// (`expected.widget_points`, the count `units::total_of` gives the admission), and nothing for a class with neither. Each value
 /// is the count's decimal text, and the hook hears it before the money is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name() {
@@ -1895,17 +1894,16 @@ async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name
     .expect("the fixture sum installs");
     let declared = |class: &str, expected_units| busbar_ports::plane::UsageClass {
         class: class.into(),
-        unit: 0,
         expected_units,
     };
     let classes: Arc<[busbar_ports::plane::UsageClass]> = Arc::from(vec![
-        declared("widgets", None),
+        declared("widgets", Some(7.0)),
         declared("gadgets", Some(2.5)),
         declared("sprockets", None),
     ]);
     let plane = Plane {
         classes: &["widgets", "gadgets", "sprockets"],
-        request: vec![It::Expect("widgets", 7), It::Respond(200), It::End],
+        request: vec![It::Respond(200), It::End],
         ..Plane::default()
     };
     let order = Order::default();
