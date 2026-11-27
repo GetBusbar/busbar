@@ -17,7 +17,7 @@ export-field	ingress_protocol	ingress_protocol	2	unchanged
 export-field	pool	member_set	3	renamed
 export-field	model_requested	member_requested	4	renamed
 export-field	model_served	member_served	5	renamed
-export-field	provider	provider	6	unchanged
+export-field	provider	-	-	removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact (attr.<name>, attributes or usage on logs), bit kept unused
 export-field	outcome	outcome	7	unchanged
 export-field	status	status	8	unchanged
 export-field	latency_ms	latency_ms	9	unchanged
@@ -31,8 +31,8 @@ export-field	ingress	ingress	16	unchanged
 export-field	op	op	17	unchanged
 export-field	lane	lane	18	unchanged
 export-field	model	member	19	renamed
-export-field	tokens_in	units_in	20	renamed
-export-field	tokens_out	units_out	21	renamed
+export-field	tokens_in	-	-	removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact (attr.<name>, attributes or usage on logs), bit kept unused; the sealed class counts arrive as usage
+export-field	tokens_out	-	-	removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact (attr.<name>, attributes or usage on logs), bit kept unused; the sealed class counts arrive as usage
 export-field	cost_cents	cost_cents	22	unchanged
 export-field	subject	subject	23	unchanged
 export-field	identity_provider	identity_provider	24	unchanged
@@ -48,9 +48,9 @@ export-field	prev_hash	prev_hash	33	unchanged
 export-field	kind	kind	34	unchanged
 export-field	actor	actor	35	unchanged
 export-field	resource	resource	36	unchanged
-export-field	messages	request_items	37	renamed
-export-field	content	content	38	unchanged
-export-field	finish_reason	end_reason	39	renamed
+export-field	messages	-	-	removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact (attr.<name>, attributes or usage on logs), bit kept unused; content export is the content stream
+export-field	content	-	-	removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact (attr.<name>, attributes or usage on logs), bit kept unused; content export is the content stream
+export-field	finish_reason	-	-	removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact (attr.<name>, attributes or usage on logs), bit kept unused
 hook-signal	requested_model	requested_member	0	renamed
 hook-signal	request_total_chars	request_total_chars	1	unchanged
 hook-signal	request_message_count	request_message_count	2	unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields)
