@@ -291,6 +291,13 @@ impl LoginGuard {
     /// A refresher that did not start is logged: an owed count is then written only with a later
     /// record of its key or by a full gate's sweep (the shutdown pass is the refresher's too).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: one clock read when the node's login guard is built and handed to the refresher"
+        )
+    )]
     pub fn kept() -> Arc<Self> {
         let guard = Arc::new(Self::default());
         let kept = Arc::downgrade(&guard) as std::sync::Weak<dyn crate::refresh::Refreshable>;
@@ -600,6 +607,13 @@ impl LoginGuard {
 
     /// Log, audit and count one credential submission a source's budget refused; its
     /// `Retry-After`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "throttle refusal, not the admitted path: the metric label is the configured login method name, bounded by configuration"
+        )
+    )]
     fn source_refused(
         &self,
         policy: &LoginLimitsPolicy,
@@ -795,15 +809,19 @@ impl std::fmt::Debug for CredentialAttempt {
         f.debug_struct("CredentialAttempt")
             .field("method", &self.method)
             .field("state", &"<redacted>")
-            .field(
-                "fields",
-                &self
-                    .form
-                    .iter()
-                    .map(|(k, _)| k.as_str())
-                    .collect::<Vec<_>>(),
-            )
+            .field("fields", &FieldNames(&self.form))
             .field("source", &self.source)
+            .finish()
+    }
+}
+
+/// The posted field NAMES of a form, printed as a list (the values never): no collected copy.
+struct FieldNames<'a>(&'a [(String, String)]);
+
+impl std::fmt::Debug for FieldNames<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(k, _)| k.as_str()))
             .finish()
     }
 }
@@ -872,6 +890,13 @@ pub struct Canonical {
 pub struct DuplicateField(pub std::sync::Arc<str>);
 
 /// Reduce a posted form to the declared one.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "the forwarded list is collected once per credential submission and holds at most one entry per declared field of the configured login form (a duplicate is refused first), so its length is bounded by configuration"
+    )
+)]
 pub fn canonicalise(
     form: &LoginForm,
     posted: &[(String, String)],
