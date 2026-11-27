@@ -1121,6 +1121,13 @@ impl PlaneMoney {
     }
 
     /// Must run inside the source cell's `with_admitted_call` transaction and once latch.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per ticket reservation, sized by the core-issued ticket id (prefix plus core-minted id); the reservation owns it past the borrowed identity"
+        )
+    )]
     pub fn reserve_ticket_admission(
         &self,
         parent: UnitKey,
@@ -1608,6 +1615,13 @@ impl PlaneMoney {
     /// settlement posts them, its negative classes returned to the cells and metering rows they
     /// were published to (`GovState::record_session_returned`), so the session's tails sum to
     /// exactly this bill. With nothing published the counts post unchanged.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per unit settlement: the sweep splits its own signed remainder, bounded by the route's declared money classes, into what posts and what returns"
+        )
+    )]
     fn bill(
         &self,
         m: &UnitMoney,
@@ -2067,6 +2081,13 @@ fn named(
     Some(units)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "once per plane usage report, sized by the plane's unit rows (not client input); the Vec is the billing counts a usage fold and a settlement own"
+    )
+)]
 pub(super) fn reported(units: &[UnitCount]) -> Vec<(u32, Count)> {
     units
         .iter()
@@ -2078,6 +2099,13 @@ pub(super) fn reported(units: &[UnitCount]) -> Vec<(u32, Count)> {
 impl MoneySeam for PlaneMoney {
     /// SHUTDOWN-HANG F4: every open unit of the 16 shards, read once at exit. Each entry shares
     /// the unit's money facts and, for a governed unit, a clone of its grant.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "off-path: once at exit (SHUTDOWN-HANG F4), bounded by the open unit count; the evidence owns each unit's last report"
+        )
+    )]
     fn open_units(&self, out: &mut Vec<super::OpenUnitEvidence>) {
         for shard in &self.units {
             let all = locked(shard);

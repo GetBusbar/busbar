@@ -204,6 +204,13 @@ impl PlaneMoney {
         self.admit_existing_with(request, classes, fee, None)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per admitted unit, sized by the configured member-set name the unit's money owns"
+        )
+    )]
     fn admit_existing_with(
         &self,
         request: CommittingRequest,
