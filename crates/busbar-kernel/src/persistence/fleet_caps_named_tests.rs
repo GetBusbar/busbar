@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! 2B-UNITS U2 at the ledger: every count is an entry under its unit's NAME, the first named
-//! count cap's included, so the record never depends on the order a bucket lists its caps. Made-up
-//! unit names only.
+//! 2B-UNITS U2 at the ledger: every count is an entry under its unit's NAME, whichever the bucket
+//! lists first, so the record never depends on the order a bucket lists its caps. Made-up unit
+//! names only.
 
 use super::*;
 
@@ -11,24 +11,24 @@ const WIDGETS: &str = "bfleet_widget_points";
 const GADGETS: &str = "bfleet_gadget_points";
 const BUCKET: &str = "group:bf-named@day";
 
-/// A count cap of `cap` on the unit `count`, beside `units`.
-fn counting<'a>(count: &'static str, cap: u128, units: &'a [(&'static str, u128)]) -> Capped<'a> {
+/// A cap of `cap` on the unit `first`, listed before `units` (the ledger has no first or
+/// privileged count: `first` is only the first entry of the one named list). The list is leaked
+/// so the test's `Capped` can borrow it for the test's whole run.
+fn counting(first: &'static str, cap: u128, units: &[(&'static str, u128)]) -> Capped<'static> {
+    let mut named = vec![(first, cap)];
+    named.extend_from_slice(units);
     Capped {
-        caps: Caps {
-            requests: None,
-            tokens_micros: Some(cap),
-            spend: None,
-        },
-        count,
-        units,
+        caps: Caps::default(),
+        units: Box::leak(named.into_boxed_slice()),
     }
 }
 
-/// An ask of exactly `count` of the count figure and `units` of each further unit.
-fn exactly(count: u128, units: &[u128]) -> Ask {
+/// An ask of exactly `first` of the first listed unit and `units` of each unit after it.
+fn exactly(first: u128, units: &[u128]) -> Ask {
     let figures = Figures {
-        tokens_micros: count,
-        units: units.iter().copied().collect(),
+        units: std::iter::once(first)
+            .chain(units.iter().copied())
+            .collect(),
         ..Figures::default()
     };
     Ask {
@@ -119,8 +119,8 @@ async fn a_reordered_cap_list_reads_each_entry_by_its_unit_name() {
         Claimed::Exhausted(WIDGETS),
         "widgets were spent under the old order and stay spent under the new one"
     );
-    assert_eq!(room.tokens_micros, 7, "gadgets continue from their own 3");
-    assert_eq!(room.units[0], 0);
+    assert_eq!(room.units[0], 7, "gadgets continue from their own 3");
+    assert_eq!(room.units[1], 0);
     let (claimed, room) = store
         .claim_named(
             BUCKET,
@@ -132,7 +132,7 @@ async fn a_reordered_cap_list_reads_each_entry_by_its_unit_name() {
         .await
         .unwrap();
     assert_eq!(claimed, Claimed::Granted(exactly(7, &[0]).want));
-    assert_eq!(room.tokens_micros, 0);
+    assert_eq!(room.units[0], 0);
     assert_eq!(
         store.granted_unit(BUCKET, 2, WIDGETS).await.unwrap(),
         Some(10)
@@ -153,17 +153,14 @@ async fn a_reordered_cap_list_reads_each_entry_by_its_unit_name() {
             sprockets,
             &exactly(1, &[]),
             &Figures {
-                tokens_micros: 2,
+                units: [2].into_iter().collect(),
                 ..Figures::default()
             },
         )
         .await
         .unwrap();
     assert_eq!(claimed, Claimed::Granted(exactly(1, &[]).want));
-    assert_eq!(
-        room.tokens_micros, 7,
-        "two counted before the cap, one granted"
-    );
+    assert_eq!(room.units[0], 7, "two counted before the cap, one granted");
 }
 
 /// The stored layout, version 1 (FORMATS: fleet caps are born in 1.6.0): requests, spend, and one
@@ -293,29 +290,28 @@ async fn a_v2_node_grants_nothing_over_a_current_record() {
 // B5a (designer's review of U2, blocking point 1): no two caps may read and write ONE entry.
 
 #[tokio::test]
-async fn a_unit_named_like_the_unnamed_count_cannot_share_its_entry() {
+async fn a_unit_named_like_a_core_key_cannot_share_an_entry() {
     let store = FleetCapStore::new(crate::real_store::core().await);
-    let caps = Caps {
-        requests: None,
-        tokens_micros: Some(10),
-        spend: None,
-    };
-    // A caller that does not name its count spends the whole cap of 10.
-    assert_eq!(
+    // A name outside the unit grammar (`#...`, the shape of core's own carry keys) names no unit:
+    // the cap list is refused, so it can never share an entry with anything.
+    assert!(matches!(
         store
-            .claim(BUCKET, 6, caps, exactly(10, &[]), Figures::default())
-            .await
-            .unwrap(),
-        Claimed::Granted(exactly(10, &[]).want)
-    );
-    // A unit really NAMED `count` (the unit grammar admits the word) is a different unit: it
-    // starts from its own entry, never from the unnamed count's 10.
-    let none: [(&str, u128); 0] = [];
+            .claim_named(
+                BUCKET,
+                6,
+                counting("#count", 10, &[]),
+                &exactly(1, &[]),
+                &Figures::default(),
+            )
+            .await,
+        Err(Error::UnitList("#count"))
+    ));
+    // A unit really NAMED `count` (the unit grammar admits the word) is a unit like any other.
     let (claimed, room) = store
         .claim_named(
             BUCKET,
             6,
-            counting("count", 10, &none),
+            counting("count", 10, &[]),
             &exactly(1, &[]),
             &Figures::default(),
         )
@@ -326,26 +322,17 @@ async fn a_unit_named_like_the_unnamed_count_cannot_share_its_entry() {
         Claimed::Granted(exactly(1, &[]).want),
         "the unit named `count` has its own entry"
     );
-    assert_eq!(room.tokens_micros, 9);
+    assert_eq!(room.units[0], 9);
     assert_eq!(
         store.granted_unit(BUCKET, 6, "count").await.unwrap(),
         Some(1)
-    );
-    assert_eq!(
-        store
-            .granted(BUCKET, 6)
-            .await
-            .unwrap()
-            .map(|f| f.tokens_micros),
-        Some(10),
-        "the unnamed count's entry is untouched"
     );
 }
 
 #[tokio::test]
 async fn a_unit_listed_twice_is_refused() {
     let store = FleetCapStore::new(crate::real_store::core().await);
-    // The count's unit again among the further units, and one further unit listed twice.
+    // The first listed unit listed again, and a later unit listed twice.
     let again = [(WIDGETS, 5)];
     let twice = [(GADGETS, 5), (GADGETS, 3)];
     for (window, capped, ask) in [
@@ -361,14 +348,7 @@ async fn a_unit_listed_twice_is_refused() {
         );
         assert!(
             store
-                .release_named(
-                    BUCKET,
-                    window,
-                    capped.count,
-                    capped.units,
-                    &ask.want,
-                    &Figures::default()
-                )
+                .release_named(BUCKET, window, capped.units, &ask.want, &Figures::default())
                 .await
                 .is_err(),
             "and at the release"
@@ -535,13 +515,13 @@ async fn a_renewal_conflict_rereads_and_retries_without_touching_the_line_batch(
     assert_eq!(answers.len(), 2);
     match &answers[0] {
         Ok((Claimed::Granted(granted), room)) => {
-            assert_eq!(granted.tokens_micros, 2, "only what is left under the cap");
-            assert_eq!(room.tokens_micros, 0);
+            assert_eq!(granted.units[0], 2, "only what is left under the cap");
+            assert_eq!(room.units[0], 0);
         }
         other => panic!("widgets renewed on the fresh record, not {other:?}"),
     }
     match &answers[1] {
-        Ok((Claimed::Granted(granted), _)) => assert_eq!(granted.tokens_micros, 3),
+        Ok((Claimed::Granted(granted), _)) => assert_eq!(granted.units[0], 3),
         other => panic!("gadgets renewed, not {other:?}"),
     }
     assert_eq!(
