@@ -375,13 +375,13 @@ impl<T: Send> Slots<T> {
     /// Saved numbers cannot authorize mutation through a shared table.
     ///
     /// ```compile_fail,E0596
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::<String>::new();
     /// let shared = &slots;
     /// shared.remove(0, 1); // E0596: a shared reference is not removal authority.
     /// ```
     /// ```no_run
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let mut slots = Slots::<String>::new();
     /// let exclusive = &mut slots;
     /// exclusive.remove(0, 1);
@@ -391,7 +391,7 @@ impl<T: Send> Slots<T> {
     /// `Arc<Slots>`. Its removal expression no longer typechecks.
     ///
     /// ```compile_fail,E0596
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// use std::sync::Arc;
     /// let slots = Arc::new(Slots::<String>::new());
     /// let owned = slots.insert("first".into()).unwrap();
@@ -405,7 +405,7 @@ impl<T: Send> Slots<T> {
     /// });
     /// ```
     /// ```no_run
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// use std::sync::Arc;
     /// let slots = Arc::new(Slots::<String>::new());
     /// let owned = slots.insert("first".into()).unwrap();
@@ -518,41 +518,41 @@ impl<T: Send> Default for Slots<T> {
 /// not ownership. No public constructor or Clone/Copy implementation can duplicate this authority.
 ///
 /// ```compile_fail,E0382
-/// use crate::ffi::Slots;
+/// use busbar_plugin_sdk::ffi::Slots;
 /// let slots = Slots::new();
 /// let owned = slots.insert(7).unwrap();
 /// let moved = owned;
 /// owned.take(); // E0382: authority moved to `moved`.
 /// ```
 /// ```no_run
-/// use crate::ffi::Slots;
+/// use busbar_plugin_sdk::ffi::Slots;
 /// let slots = Slots::new();
 /// let owned = slots.insert(7).unwrap();
 /// let moved = owned;
 /// moved.take();
 /// ```
 /// ```compile_fail,E0277
-/// use crate::ffi::Slots;
+/// use busbar_plugin_sdk::ffi::Slots;
 /// fn require_sync<T: Sync>(_: &T) {}
 /// let slots = Slots::new();
 /// let owned = slots.insert(7).unwrap();
 /// require_sync(&owned); // E0277: OwnedSlot cannot be shared between threads.
 /// ```
 /// ```no_run
-/// use crate::ffi::Slots;
+/// use busbar_plugin_sdk::ffi::Slots;
 /// fn require_send<T: Send>(_: T) {}
 /// let slots = Slots::new();
 /// let owned = slots.insert(7).unwrap();
 /// require_send(owned);
 /// ```
 /// ```compile_fail,E0451
-/// use crate::ffi::{OwnedSlot, Slots};
+/// use busbar_plugin_sdk::ffi::{OwnedSlot, Slots};
 /// use core::marker::PhantomData;
 /// let slots = Slots::<u32>::new();
 /// let forged = OwnedSlot { table: &slots, identity: Some((0, 1)), not_sync: PhantomData };
 /// ```
 /// ```no_run
-/// use crate::ffi::{OwnedSlot, Slots};
+/// use busbar_plugin_sdk::ffi::{OwnedSlot, Slots};
 /// use core::marker::PhantomData;
 /// let slots = Slots::<u32>::new();
 /// let owned: OwnedSlot<'_, u32> = slots.insert(7).unwrap();
@@ -573,7 +573,7 @@ impl<T: Send> OwnedSlot<'_, T> {
     /// Borrow the occupant only for this exclusive handle borrow.
     ///
     /// ```compile_fail,E0499
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::new();
     /// let mut owned = slots.insert(7).unwrap();
     /// let value = owned.get_mut().unwrap();
@@ -581,7 +581,7 @@ impl<T: Send> OwnedSlot<'_, T> {
     /// *value = 8;
     /// ```
     /// ```no_run
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::new();
     /// let mut owned = slots.insert(7).unwrap();
     /// let value = owned.get_mut().unwrap();
@@ -589,7 +589,7 @@ impl<T: Send> OwnedSlot<'_, T> {
     /// owned.get_mut();
     /// ```
     /// ```compile_fail,E0505
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::new();
     /// let mut owned = slots.insert(7).unwrap();
     /// let value = owned.get_mut().unwrap();
@@ -597,7 +597,7 @@ impl<T: Send> OwnedSlot<'_, T> {
     /// *value = 8;
     /// ```
     /// ```no_run
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::new();
     /// let mut owned = slots.insert(7).unwrap();
     /// let value = owned.get_mut().unwrap();
@@ -605,14 +605,14 @@ impl<T: Send> OwnedSlot<'_, T> {
     /// core::mem::forget(owned);
     /// ```
     /// ```compile_fail,E0505
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::new();
     /// let mut owned = slots.insert(7).unwrap();
     /// drop(slots); // E0505: the table cannot die before its handle.
     /// owned.get_mut();
     /// ```
     /// ```no_run
-    /// use crate::ffi::Slots;
+    /// use busbar_plugin_sdk::ffi::Slots;
     /// let slots = Slots::new();
     /// let mut owned = slots.insert(7).unwrap();
     /// owned.get_mut();
