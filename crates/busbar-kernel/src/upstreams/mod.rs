@@ -9,17 +9,17 @@
 //! the connector's destination guard is it (§12.1).
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/connection_acceptance.rs"]
 mod connection_acceptance;
 mod declared;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod declared_tests;
 mod entry;
 mod table;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;
 
 pub use declared::{

@@ -43,11 +43,11 @@ pub mod current_credential;
 pub mod drain;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/current_credential_tests.rs"]
 mod current_credential_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/delegate_use_tests.rs"]
 mod delegate_use_tests;
 pub(crate) mod exact_debt;
@@ -2428,57 +2428,57 @@ pub(crate) async fn purge_usage_windows(gov: &GovState) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/native_ledger_fixture.rs"]
 mod native_ledger_fixture;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "tests/cold_commit.rs"]
 pub(crate) mod cold_commit;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/limits_tests.rs"]
 mod limits_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/budget_cell_tests.rs"]
 mod budget_cell_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/unit_budget_admission_tests.rs"]
 mod unit_budget_admission_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/unit_reserve_tests.rs"]
 mod unit_reserve_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/unit_total_tests.rs"]
 mod unit_total_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/model_cell_constructor_rule.rs"]
 mod model_cell_constructor_rule;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/batch_retry_safety.rs"]
 mod batch_retry_safety;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "../tests/key_expires_at_tests.rs"]
 mod key_expires_at_tests;
 

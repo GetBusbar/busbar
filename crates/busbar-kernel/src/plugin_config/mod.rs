@@ -6,15 +6,15 @@
 
 mod binder;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod network_tests;
 mod pem;
 mod pointer;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod wipe_tests;
 
 pub(crate) use binder::check_projection;

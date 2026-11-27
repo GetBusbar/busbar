@@ -348,6 +348,6 @@ impl UpgradeAuthorization {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_upgrade_tests.rs"]
 mod tests;

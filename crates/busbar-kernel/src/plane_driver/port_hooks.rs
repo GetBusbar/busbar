@@ -672,5 +672,5 @@ pub struct Selection<'a> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 pub(crate) mod tests;

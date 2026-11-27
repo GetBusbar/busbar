@@ -52,7 +52,7 @@ pub fn plugin_text(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod plugin_text_tests {
     use crate::plugin_text::{PluginCode, PluginText};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -526,6 +526,6 @@ pub fn init_logging(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "log_filter_tests.rs"]
 mod log_filter_tests;

@@ -1008,6 +1008,6 @@ impl StatusResponseExt for StatusCode {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/plugin_routes_tests.rs"]
 mod tests;

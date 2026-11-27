@@ -101,6 +101,6 @@ where
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/detached_tests.rs"]
 mod detached_tests;

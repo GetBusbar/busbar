@@ -434,6 +434,6 @@ pub fn message_spelling(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/schemes_tests.rs"]
 mod tests;

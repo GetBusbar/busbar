@@ -268,6 +268,7 @@ fn status_of(refused: DataRefused) -> u16 {
         .status
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn bound_without_proof_is_dead() {
     let bare = verdict_of(&[("authorization", "Bearer issued-bound")]).await;
@@ -291,6 +292,7 @@ async fn bound_without_proof_is_dead() {
     assert_eq!(admission_of(proven), Ok(Some(issued(true))));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn dead_is_401_and_unavailable_is_503() {
     let dead = verdict_of(&[("authorization", "Bearer issued-dead")]).await;
@@ -305,6 +307,7 @@ async fn dead_is_401_and_unavailable_is_503() {
     assert_eq!(admission_of(live), Ok(Some(issued(false))));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn not_mine_goes_on_down_the_chain() {
     for fields in [
@@ -322,6 +325,7 @@ async fn not_mine_goes_on_down_the_chain() {
     }
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn the_seam_names_no_protocol() {
     // Spelled in pieces so this file does not hold the words it looks for.
@@ -346,6 +350,7 @@ fn the_seam_names_no_protocol() {
     }
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn clock_work_is_held_by_tick() {
     let tick = include_str!("../../tick.rs");

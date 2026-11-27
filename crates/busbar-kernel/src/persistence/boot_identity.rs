@@ -1906,7 +1906,7 @@ pub use predecessor_seal::{
 pub use retire_error::RetireError;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/predecessor_seal_tests.rs"]
 mod predecessor_seal_tests;
 
@@ -2171,26 +2171,26 @@ impl BootIdentity {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/boot_identity_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/expired_writers_tests.rs"]
 mod expired_writers_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/fence_settle_tests.rs"]
 mod fence_settle_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/record_ops_tests.rs"]
 mod record_ops_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/ported_writer_retirement.rs"]
 mod ported_writer_retirement;

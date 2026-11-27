@@ -774,7 +774,7 @@ pub(crate) fn credential_flush_results(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/credential_flush_results.rs"]
 mod credential_flush_result_tests;
 
@@ -1602,26 +1602,26 @@ where
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/state_tests.rs"]
 mod state_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/app_parts_tests.rs"]
 mod app_parts_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/wait_for_commit_flag.rs"]
 mod wait_for_commit_flag;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/bound_key_tests.rs"]
 mod bound_key_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/admission_reload_race.rs"]
 mod admission_reload_race;

@@ -311,6 +311,7 @@ async fn opening(prices: &Prices<'_>) {
     applied(prices, prices.activate(key(1)).await.unwrap()).await;
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn unknown_keeps_exact_operation_and_never_grants_publication() {
     let backend = Arc::new(Backend::default());
@@ -364,6 +365,7 @@ async fn unknown_keeps_exact_operation_and_never_grants_publication() {
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn restart_retains_activation_and_retirement_boundaries_and_provenance() {
     let backend = Arc::new(Backend::default());
@@ -459,6 +461,7 @@ async fn restart_retains_activation_and_retirement_boundaries_and_provenance() {
     assert_eq!(recovered.intents[&key(3)].phase, Phase::Retired);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn competing_heads_conflict_and_actual_base_is_preserved() {
     let backend = Arc::new(Backend::default());
@@ -507,6 +510,7 @@ async fn competing_heads_conflict_and_actual_base_is_preserved() {
     assert_eq!(prices.submit(&mut next).await.unwrap(), Outcome::Conflict);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn strict_restart_refuses_unknown_metadata_and_missing_body() {
     let backend = Arc::new(Backend::default());
@@ -544,6 +548,7 @@ async fn strict_restart_refuses_unknown_metadata_and_missing_body() {
     ));
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn raw_price_records_exceed_legacy_limit_and_keep_signed_envelope() {
     let backend = Arc::new(Backend::default());
@@ -568,6 +573,7 @@ async fn raw_price_records_exceed_legacy_limit_and_keep_signed_envelope() {
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn cancellation_retains_native_candidate_before_crossing() {
     let backend = Arc::new(Backend::default());
@@ -592,6 +598,7 @@ async fn cancellation_retains_native_candidate_before_crossing() {
     assert_eq!(sent[0].fingerprint(), sent[1].fingerprint());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn historical_projection_uses_cutover_bounded_amendments_and_node_ownership() {
     let backend = Arc::new(Backend::default());
@@ -636,6 +643,7 @@ async fn historical_projection_uses_cutover_bounded_amendments_and_node_ownershi
     assert_eq!(node.current().entry_at(50).unwrap().key(), key(3));
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_replay() {
     use busbar_kernel_ledger::cost::PlaneFees;
@@ -713,6 +721,7 @@ async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_rep
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn void_is_future_only_and_retains_audit_without_deleting_entry() {
     let backend = Arc::new(Backend::default());
@@ -778,6 +787,7 @@ pub(super) async fn runtime_book(
     (store, book)
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_drops_a_definitively_stale_amendment_and_refreshes_the_window() {
     let backend = Arc::new(Backend::default());
@@ -806,6 +816,7 @@ async fn runtime_drops_a_definitively_stale_amendment_and_refreshes_the_window()
     assert_eq!(book.rate_card_at(50).unwrap().0, foreign_key);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_activation_unknown_and_rescan_cannot_publish_before_generation_commit() {
     let backend = Arc::new(Backend::default());
@@ -847,6 +858,7 @@ async fn runtime_activation_unknown_and_rescan_cannot_publish_before_generation_
     assert!(snapshot.activations.contains_key(&key));
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_uncertain_retirement_finishes_before_superseding_original() {
     let backend = Arc::new(Backend::default());
@@ -893,6 +905,7 @@ async fn runtime_uncertain_retirement_finishes_before_superseding_original() {
     assert_eq!(book.own().unwrap().1, replacement);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_cancellation_retries_the_exact_native_plan_and_keeps_provenance() {
     let backend = Arc::new(Backend::default());
@@ -920,6 +933,7 @@ async fn runtime_cancellation_retries_the_exact_native_plan_and_keeps_provenance
     assert_eq!(book.entry(&key).unwrap().actor, "cancelled original actor");
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_unknown_final_activation_stays_private_until_its_applied_receipt() {
     let backend = Arc::new(Backend::default());
@@ -955,6 +969,7 @@ async fn runtime_unknown_final_activation_stays_private_until_its_applied_receip
     assert_eq!(book.own().unwrap().1, card);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_unknown_void_readback_does_not_publish_or_rewrite_its_original() {
     let backend = Arc::new(Backend::default());
@@ -1011,6 +1026,7 @@ async fn runtime_unknown_void_readback_does_not_publish_or_rewrite_its_original(
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_serving_boot_refuses_historical_import_without_writing() {
     let backend = Arc::new(Backend::default());
@@ -1030,6 +1046,7 @@ async fn runtime_serving_boot_refuses_historical_import_without_writing() {
     assert!(!book.is_loaded());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn runtime_boot_keeps_unknown_original_across_an_interrupted_wait() {
     let backend = Arc::new(Backend::default());
@@ -1079,6 +1096,7 @@ async fn foreign_future_entry(store: &CoreStore, time: u64, base: EntryKey) -> E
     key
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test(start_paused = true)]
 async fn price_rescan_deadline_preserves_the_published_history_for_retry() {
     let backend = Arc::new(Backend::default());
@@ -1114,6 +1132,7 @@ async fn price_rescan_deadline_preserves_the_published_history_for_retry() {
     assert_eq!(book.rate_card_at(at).unwrap().0, foreign);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn price_rescan_without_change_does_not_scan() {
     let backend = Arc::new(Backend::default());
@@ -1137,6 +1156,7 @@ async fn price_rescan_without_change_does_not_scan() {
     assert_eq!(probes_after - probes, 20, "one generation probe per rescan");
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn foreign_void_triggers_rescan() {
     let backend = Arc::new(Backend::default());
@@ -1182,6 +1202,7 @@ async fn foreign_void_triggers_rescan() {
     assert_eq!(counts(&backend).0 - scans, 0);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn the_stored_history_is_read_from_the_store_not_from_this_nodes_copy() {
     let backend = Arc::new(Backend::default());
@@ -1210,6 +1231,7 @@ async fn the_stored_history_is_read_from_the_store_not_from_this_nodes_copy() {
     assert!(book.entry(&foreign).is_none());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn guard_error_falls_back_to_scan() {
     let backend = Arc::new(Backend::default());
@@ -1232,6 +1254,7 @@ async fn guard_error_falls_back_to_scan() {
 /// Every entry author as the store holds it, read back through the store's own JSON reader. A
 /// migrated entry (written by the first boot after an upgrade from a journal-kept card history)
 /// carries numbers inside the `kind`-tagged author; the next read must take them.
+#[cfg(busbar_unit_tests = "b")]
 #[test]
 fn stored_entry_authors_decode_byte_for_byte() {
     let cases = [
@@ -1289,6 +1312,7 @@ fn stored_entry_authors_decode_byte_for_byte() {
 /// SUMSNAP: an entry whose card records sum members is version 2 and reads back whole; an entry
 /// of a card that records none stays version 1, byte for byte; a version that does not match its
 /// card is refused.
+#[cfg(busbar_unit_tests = "b")]
 #[test]
 fn an_entry_recording_sum_members_is_version_two_and_round_trips() {
     let plain = entry(5, None);

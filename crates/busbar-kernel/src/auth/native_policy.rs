@@ -121,6 +121,6 @@ impl IdentityPolicy for ChainPolicy {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_policy_tests.rs"]
 mod tests;

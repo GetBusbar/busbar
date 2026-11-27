@@ -2882,11 +2882,11 @@ fn meter_row_names(delta: &MeterDelta) -> impl Iterator<Item = Option<String>> +
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/commit_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/commit_latch_reload_tests.rs"]
 mod latch_reload_tests;

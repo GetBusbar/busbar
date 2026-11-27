@@ -16,33 +16,33 @@ pub mod ask_line;
 pub mod authority;
 pub mod budget;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod budget_tests;
 pub mod carrier;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod carrier_tests;
 pub mod frame;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod frame_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod guarded_link_tests;
 pub mod line_carriers;
 pub mod link;
 pub mod protected;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod protected_tests;
 pub mod respawn;
 pub mod signals;
 pub mod stdio;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod stdio_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;
 
 /// One long-lived upstream connection shared by many plane sessions: a stdio child (CARRIER_STDIO) or a held

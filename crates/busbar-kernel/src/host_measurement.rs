@@ -603,5 +603,5 @@ fn refused_terminal(id: [u8; 16], snapshot: &UnitCheckpoint, error: &impl std::f
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod tests;

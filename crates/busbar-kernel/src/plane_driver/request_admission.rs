@@ -1288,12 +1288,12 @@ impl AdmittedRequest {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/request_admission_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/request_credential_tests.rs"]
 mod credential_tests;
 #[cfg(test)]

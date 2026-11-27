@@ -235,6 +235,6 @@ pub fn route_auth_facts(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/route_auth_facts.rs"]
 mod tests;
